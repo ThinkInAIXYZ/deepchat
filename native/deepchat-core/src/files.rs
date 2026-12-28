@@ -1411,26 +1411,90 @@ pub fn extract_odt(path: &Path) -> Result<String, String> {
         .map_err(|e| format!("read content.xml failed: {e}"))?;
     let mut reader = XmlReader::from_str(&xml);
     let mut buf = Vec::new();
-    let mut out = String::new();
+    let mut lines = Vec::<String>::new();
+    let mut paragraphs = Vec::<usize>::new();
+    let layout = Regex::new(r"\s+").unwrap();
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(XmlEvent::Text(e)) => {
-                out.push_str(&html_escape::decode_html_entities(e.as_ref()));
+            Ok(XmlEvent::Start(e))
+                if matches!(
+                    local_name(e.name().as_ref()).as_str(),
+                    "p" | "h" | "title" | "desc"
+                ) =>
+            {
+                // Reserve anchored paragraphs in document order without breaking the outer sentence.
+                paragraphs.push(lines.len());
+                lines.push(String::new());
             }
-            Ok(XmlEvent::End(e)) => {
-                let local = local_name(e.name().as_ref());
-                if local == "p" || local == "h" || local == "table-row" {
-                    if !out.ends_with('\n') {
-                        out.push('\n');
+            Ok(XmlEvent::End(e))
+                if matches!(
+                    local_name(e.name().as_ref()).as_str(),
+                    "p" | "h" | "title" | "desc"
+                ) =>
+            {
+                paragraphs.pop();
+            }
+            Ok(XmlEvent::Start(e) | XmlEvent::Empty(e)) => {
+                if let Some(&index) = paragraphs.last() {
+                    let text = &mut lines[index];
+                    match local_name(e.name().as_ref()).as_str() {
+                        "line-break" if text.trim().is_empty() => text.clear(),
+                        "line-break" => text.push('\n'),
+                        "tab" => text.push('\t'),
+                        "s" => {
+                            let count = e
+                                .attributes()
+                                .flatten()
+                                .find(|a| local_name(a.key.as_ref()) == "c")
+                                .map(|a| {
+                                    let raw: &str = a.value.as_ref();
+                                    if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) {
+                                        raw.parse::<usize>().unwrap_or(1000).min(1000)
+                                    } else {
+                                        1
+                                    }
+                                })
+                                .unwrap_or(1);
+                            text.extend(std::iter::repeat_n(' ', count));
+                        }
+                        _ => {}
                     }
                 }
             }
-            Ok(XmlEvent::Eof) | Err(_) => break,
+            Ok(XmlEvent::Text(e)) => {
+                if let Some(&index) = paragraphs.last() {
+                    let text = &mut lines[index];
+                    let value = layout.replace_all(e.as_ref(), " ");
+                    text.push_str(if text.is_empty() {
+                        value.trim_start()
+                    } else {
+                        &value
+                    });
+                }
+            }
+            Ok(XmlEvent::GeneralRef(e)) => {
+                if let Some(&index) = paragraphs.last() {
+                    let name: &str = e.as_ref();
+                    lines[index].push_str(&html_escape::decode_html_entities(&format!("&{name};")));
+                }
+            }
+            Ok(XmlEvent::CData(e)) => {
+                if let Some(&index) = paragraphs.last() {
+                    lines[index].push_str(e.as_ref());
+                }
+            }
+            Ok(XmlEvent::Eof) => break,
+            Err(e) => return Err(format!("invalid ODT content: {e}")),
             _ => {}
         }
         buf.clear();
     }
-    Ok(out.trim().to_string())
+    Ok(lines
+        .iter()
+        .map(|line| line.trim_end())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 // ============================================================================
@@ -4057,6 +4121,27 @@ mod tests {
         let utf32_doc = extract_document(&utf32_path).unwrap();
         assert_eq!(utf32_doc.format, "binary");
         assert!(utf32_doc.text.is_empty());
+    }
+
+    #[test]
+    fn odt_preserves_explicit_indents_after_leading_breaks() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("indent.odt");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"<office:body>
+            <text:p><text:line-break/>
+              first</text:p>
+            <text:p><text:span><text:line-break/> <text:line-break/> </text:span> <text:s text:c="2"/>second<text:line-break/> third</text:p>
+            <text:p><text:line-break/><text:tab/>A &amp; B</text:p>
+        </office:body>"#).unwrap();
+        zip.finish().unwrap();
+        assert_eq!(
+            extract_odt(&path).unwrap(),
+            "first\n  second\n third\n\tA & B"
+        );
     }
 
     #[test]
