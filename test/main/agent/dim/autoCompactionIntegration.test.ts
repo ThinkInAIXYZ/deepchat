@@ -4,6 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
+import type { DimPluginClient } from '@/agent/dim/pluginClient'
+import type { DimSessionRef } from '@/agent/dim/sessionConnection'
 import { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
 import { DimModelBridge } from '@/agent/dim/modelBridge'
 import { DimSessionControls } from '@/agent/dim/sessionControls'
@@ -18,7 +20,6 @@ vi.unmock('node:fs')
 
 type Json = Record<string, unknown>
 type ProviderMessage = { role?: string; content?: string | Json[] }
-type DimClient = { call<T>(method: string, params?: Json): Promise<T> }
 type ContextReply = {
   contextWindow: number
   outputTokens: number
@@ -33,7 +34,10 @@ type HistoryEvent = {
   data?: Json
 }
 
-async function readEvents(client: DimClient, ref: Json): Promise<HistoryEvent[]> {
+async function readEvents(
+  client: Pick<DimPluginClient, 'call'>,
+  ref: DimSessionRef
+): Promise<HistoryEvent[]> {
   const events: HistoryEvent[] = []
   let after = '0'
   for (let page = 0; page < 50; page += 1) {
@@ -97,6 +101,7 @@ function imageBlock(data: string) {
 }
 
 it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
+  ['appended', 80],
   ['text', 50],
   ['text', 80],
   ['vision', 50],
@@ -109,7 +114,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
 ] as const)(
   'applies the %s compaction trigger and respects the next setting of %i',
   async (mode, nextPercent) => {
-    const vision = mode !== 'text'
+    const appended = mode === 'appended'
+    const vision = mode !== 'text' && !appended
+    let roots: string[] = []
     const returnsImage = mode === 'screenshot' || mode === 'short'
     const toolLimit = returnsImage ? 1 : mode === 'budget' ? 3 : 0
     const executed: unknown[] = []
@@ -132,7 +139,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       if (vision && main) mainBodies.push(body.messages ?? [])
       const max = body.max_tokens ?? body.max_completion_tokens ?? 0
       const bytes = Buffer.byteLength(raw, 'utf8')
-      const usage = Math.max(1, Math.ceil(bytes / 4))
+      const usage = appended && main ? 49_000 : Math.max(1, Math.ceil(bytes / 4))
       requests.push({ kind: summary ? 'summary' : title ? 'title' : 'main', status: 0, usage, max })
       const tooManyImages =
         returnsImage &&
@@ -207,6 +214,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       content: { latest: (...args) => new DimContent(supervisor).latest(...args) },
       resolve: scopes.context,
       authorize,
+      ...(appended && { ownedPaths: async () => roots }),
       prepare: async () => ({ messages: [] })
     })
     const readTrigger = vi.fn((id: string, signal: AbortSignal) =>
@@ -317,6 +325,36 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         outputTokens: 4_000,
         thresholdTokens: 52_800
       })
+
+      if (appended) {
+        // A branch stamp alone must not calibrate the next request.
+        await send('first')
+        await send('second')
+        roots = [path.join(profile, 'dimcode.sqlite.session-files', randomUUID())]
+        await send('a'.repeat(100_000))
+        await send('b'.repeat(44_000))
+        await send('after compaction')
+        const events = await readEvents(client, ref)
+        const budgets = events.filter((event) => event.name === 'budget').map((event) => event.data)
+        expect(budgets.map((budget) => budget?.baselineSource)).toEqual([
+          'full_estimate',
+          'full_estimate',
+          'full_estimate',
+          'provider_baseline',
+          'full_estimate'
+        ])
+        expect(budgets[3]?.baselinePromptTokens).toBe(49_000)
+        const growth = Number(budgets[3]?.deltaTokens)
+        expect(Number(budgets[2]?.estimatedInputTokens) + growth).toBeLessThan(52_800)
+        expect(budgets[3]?.estimatedInputTokens).toBe(49_000 + growth)
+        expect(budgets[3]?.estimatedInputTokens).toBeGreaterThan(52_800)
+        expect(
+          events.filter((event) => event.name === 'compaction-start').map((event) => event.data)
+        ).toMatchObject([{ request_id: budgets[3]?.request_id, trigger: 'threshold' }])
+        expect(events.find((event) => event.name === 'compaction')?.data?.status).toBe('completed')
+        expect(requests.filter((request) => request.kind === 'main')).toHaveLength(5)
+        return
+      }
 
       if (vision) {
         if (toolLimit) await client.call('session.deepchat_tools.refresh', ref)
