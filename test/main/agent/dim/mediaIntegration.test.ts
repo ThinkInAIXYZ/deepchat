@@ -5,6 +5,7 @@ import { DimSessionControls } from '@/agent/dim/sessionControls'
 import { prepareDimPayload } from '@/agent/dim/payload'
 import { DimScopes } from '@/agent/dim/scopes'
 import { DimContent } from '@/agent/dim/content'
+import type { DimSessionRef } from '@/agent/dim/sessionConnection'
 import { DimProjectionStore } from '@/agent/dim/projectionStore'
 import { nativeMediaReference } from '@shared/dimMedia'
 import { expect, it, vi } from 'vitest'
@@ -1291,6 +1292,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     const pngBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
     const MAX_IMAGES = 4
+    const overflowRequests: { images: string[]; current: boolean }[] = []
+    let rejections: ReadonlyArray<readonly [number, Record<string, string>]> | undefined
+    let overflowSummary = ''
     const chatRequests: Array<{
       model: string
       imageCount: number
@@ -1382,6 +1386,17 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           }
           return false
         })
+      if (body.model.startsWith('vision-overflow') && !isSummary && !isTitle && rejections) {
+        overflowRequests.push({ images: imageUrls, current: userPromptContains('current image') })
+        const rejection = rejections[overflowRequests.length - 1]
+        if (rejection) {
+          const [status, error] = rejection
+          response
+            .writeHead(status, { 'Content-Type': 'application/json', 'Retry-After': '0' })
+            .end(JSON.stringify({ error }))
+          return
+        }
+      }
       const wantsLookupTool =
         !isSummary && !isTitle && toolResultCount === 0 && userPromptContains('USE_LOOKUP_TOOL')
       const wantsScreenshotThenText =
@@ -1519,7 +1534,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         return
       }
       const reply = isSummary
-        ? 'Summary of earlier screenshots and observations.'
+        ? overflowSummary || 'Summary of earlier screenshots and observations.'
         : `Reply ok (${imageCount} images)`
       if (body.stream) {
         response
@@ -1643,6 +1658,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       let client = await host.start()
       const controls = new DimSessionControls(host)
       const content = new DimContent(host)
+      const latestEventData = async (scope: DimSessionRef, kind: string) => {
+        const { event } = await content.latest(scope, [kind])
+        if (!event) throw new Error(`Missing ${kind} event for session ${scope.sessionId}`)
+        return event.data
+      }
 
       // Part 1: Multi-turn vision conversation hits provider 4-image limit on Turn 5 while
       // token count is far below the 200k window. Should auto-compact, keep the current turn's
@@ -1666,9 +1686,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           content: [{ type: 'text', text: `Inspect screenshot #${turn}` }, imageBlock()]
         })
         await client.call('deepchat.host.idle', ref)
-        const latestEnd = await content.latest(ref, ['turn/end'])
         expect(
-          latestEnd?.event.data,
+          await latestEventData(ref, 'turn/end'),
           `turn ${turn} ended unexpectedly: ${JSON.stringify(chatRequests)}`
         ).toMatchObject({ status: 'completed' })
         if (turn === 5 || turn === 8) {
@@ -1746,7 +1765,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', singleRef)
-      expect((await content.latest(singleRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(singleRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
 
@@ -1758,7 +1777,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         content: [{ type: 'text', text: 'Follow-up screenshot' }, imageBlock()]
       })
       await client.call('deepchat.host.idle', singleRef)
-      expect((await content.latest(singleRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(singleRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
 
@@ -1783,7 +1802,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', singleRef2)
-      expect((await content.latest(singleRef2, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(singleRef2, 'turn/end')).toMatchObject({
         status: 'completed'
       })
 
@@ -1831,7 +1850,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', batchRef)
-      expect((await content.latest(batchRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(batchRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
 
@@ -1847,7 +1866,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', batchRef)
-      expect((await content.latest(batchRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(batchRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
 
@@ -1859,7 +1878,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         content: [{ type: 'text', text: 'Follow up with single image C' }, imageBlock('batchC-1')]
       })
       await client.call('deepchat.host.idle', batchRef)
-      expect((await content.latest(batchRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(batchRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
 
@@ -1901,7 +1920,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', noNumberRef)
-      expect((await content.latest(noNumberRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(noNumberRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
       const noNumberRequests = chatRequests.filter(
@@ -1942,7 +1961,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', noNumberFollowUpRef)
-      expect((await content.latest(noNumberFollowUpRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(noNumberFollowUpRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
       const noNumberAll = chatRequests.filter(
@@ -1981,7 +2000,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', noNumberBatchRef)
-      expect((await content.latest(noNumberBatchRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(noNumberBatchRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
       await client.call('deepchat.host.input', {
@@ -1995,7 +2014,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', noNumberBatchRef)
-      expect((await content.latest(noNumberBatchRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(noNumberBatchRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
       const noNumberBatchReqs = chatRequests.filter(
@@ -2039,7 +2058,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', sseRef)
-      expect((await content.latest(sseRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(sseRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
       const sseRequests = chatRequests.filter(
@@ -2080,7 +2099,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', sseAfterOutputRef)
-      expect((await content.latest(sseAfterOutputRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(sseAfterOutputRef, 'turn/end')).toMatchObject({
         status: 'failed'
       })
       const sseAfterOutputRequests = chatRequests.filter(
@@ -2112,7 +2131,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', toolRef)
-      const toolEnd = (await content.latest(toolRef, ['turn/end']))?.event.data
+      const toolEnd = await latestEventData(toolRef, 'turn/end')
       expect(
         toolEnd,
         `toolRef failed: ${JSON.stringify({ toolEnd, reqs: chatRequests.slice(toolStartIndex) })}`
@@ -2155,7 +2174,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', screenshotToolRef)
-      const screenshotToolEnd = (await content.latest(screenshotToolRef, ['turn/end']))?.event.data
+      const screenshotToolEnd = await latestEventData(screenshotToolRef, 'turn/end')
       expect(
         screenshotToolEnd,
         `screenshotToolRef failed: ${JSON.stringify({ screenshotToolEnd, reqs: chatRequests.slice(screenshotToolStartIndex) })}`
@@ -2204,7 +2223,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', placeholderBadRef)
-      expect((await content.latest(placeholderBadRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(placeholderBadRef, 'turn/end')).toMatchObject({
         status: 'failed'
       })
 
@@ -2229,7 +2248,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ]
       })
       await client.call('deepchat.host.idle', placeholderGoodRef)
-      expect((await content.latest(placeholderGoodRef, ['turn/end']))?.event.data).toMatchObject({
+      expect(await latestEventData(placeholderGoodRef, 'turn/end')).toMatchObject({
         status: 'completed'
       })
       const placeholderReqs = chatRequests.filter(
@@ -2248,6 +2267,146 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect(placeholderReqs[1].imageUrls).toEqual(
         placeholderGoodTags.map((tag) => imageDataUrl(tag).url)
       )
+
+      // A status-only 413 and a structured overflow can have identical stored failure codes.
+      const overflowModel = (name: string) =>
+        new DimModelBridge(host).configure({
+          key: name,
+          displayName: name,
+          connection: {
+            driverKind: 'openai-compatible',
+            auth: { type: 'anonymous' },
+            baseUrl: provider.baseUrl
+          },
+          model: {
+            modelId: name,
+            displayName: name,
+            status: 'active',
+            capabilities: {
+              modalities: ['text', 'image'],
+              toolCalling: false,
+              streaming: true,
+              structuredOutput: true,
+              vision: true,
+              audio: false,
+              reasoning: false,
+              contextWindow: 128000,
+              maxOutputTokens: 1024
+            }
+          }
+        })
+      const payload = { message: 'payload', code: 'gateway_error' }
+      const limit = {
+        type: 'invalid_request_error',
+        message: 'Too many images in prompt. At most 1 images per prompt.'
+      }
+      const overflow = { ...payload, type: 'context_too_long' }
+      const busy = [503, { message: 'busy' }] as const
+      const checkOverflow = async (
+        name: string,
+        errors: NonNullable<typeof rejections>,
+        expected: string[],
+        summaries: number,
+        status: 'completed' | 'failed',
+        history = 'H',
+        short = false
+      ) => {
+        const model = await overflowModel('vision-overflow-' + name)
+        const { sessionId } = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+          cwd: profile,
+          model: { ...model },
+          tools: []
+        })
+        const scope = { sessionId, branchId: 'main' }
+        const sendImage = async (text: string, tags: string) => {
+          await client.call('deepchat.host.input', {
+            ...scope,
+            mode: 'queue',
+            submissionId: randomUUID(),
+            rawBlocks: [],
+            content: [{ type: 'text', text }, ...Array.from(tags, (tag) => imageBlock(tag))]
+          })
+          await client.call('deepchat.host.idle', scope)
+        }
+        await sendImage('history' + ' z'.repeat(short ? 0 : 5200), history)
+        const start = chatRequests.length
+        overflowRequests.length = 0
+        rejections = errors
+        overflowSummary = short ? 'Earlier screenshot. '.repeat(30) : ''
+        await sendImage('current image', 'A')
+        rejections = undefined
+        overflowSummary = ''
+        const end = await latestEventData(scope, 'turn/end')
+        expect(end.status, name).toBe(status)
+        expect(chatRequests.slice(start).filter((request) => request.isSummary)).toHaveLength(
+          summaries
+        )
+        expect(overflowRequests).toEqual(
+          expected.map((tags) => ({
+            images: Array.from(tags, (tag) => imageDataUrl(tag).url),
+            current: true
+          }))
+        )
+        return { scope, error: end.error }
+      }
+      await checkOverflow('gateway', [[413, payload]], ['HA'], 0, 'failed')
+      await checkOverflow('structured', [[413, overflow]], ['HA', 'A'], 1, 'completed')
+      await checkOverflow('limit', [[413, limit]], ['HA', 'A'], 0, 'completed')
+      const exhausted = await checkOverflow(
+        'spent',
+        [...Array(6).fill(busy), [400, limit], [400, overflow]],
+        [...Array(7).fill('HA'), 'A'],
+        0,
+        'failed'
+      )
+      expect(
+        (await latestEventData(exhausted.scope, 'step/model-output-end')).failure
+      ).toMatchObject({ attempts: 8 })
+
+      // A longer summary cannot replace an already pruned prompt, even on a new session.
+      for (const known of [false, true]) {
+        const blocked = await checkOverflow(
+          'pruned',
+          known
+            ? [[400, overflow]]
+            : [
+                [400, limit],
+                [400, overflow]
+              ],
+          known ? ['A'] : ['HA', 'A'],
+          1,
+          'failed',
+          'H',
+          true
+        )
+        expect(blocked.error).toContain('does not reduce input')
+        expect((await latestEventData(blocked.scope, 'context/compaction')).status).toBe('failed')
+      }
+      const four = await checkOverflow(
+        'four',
+        [
+          [400, { ...limit, message: 'At most 4 image(s) may be provided in one prompt.' }],
+          [400, overflow]
+        ],
+        ['HBCDA', 'A'],
+        1,
+        'failed',
+        'HBCD'
+      )
+      // One historical image gives the same replacement and retained messages
+      // without the learned four-image pressure.
+      const plain = await checkOverflow(
+        'plain',
+        [
+          [400, overflow],
+          [400, overflow]
+        ],
+        ['HA', 'A'],
+        1,
+        'failed'
+      )
+      expect(plain.error).toContain('Largest estimated parts:')
+      expect(four.error).toBe(plain.error)
 
       // Part 7: Restart host and verify persisted ContextUsage restores cleanly on the original session.
       await host.stop()

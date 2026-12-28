@@ -19,6 +19,8 @@ async function fixture() {
       version: 'pinned',
       sourceCommit: 'source'
     }),
+    'resources/dim-sdk/context-overflow.patch': 'patch',
+    'resources/dim-sdk/summary-overflow.patch': 'patch',
     'resources/dim-native-host-lock.json': '{}',
     'resources/runtime-versions.json': JSON.stringify({
       schemaVersion: 3,
@@ -36,6 +38,7 @@ async function fixture() {
     'native/dim-host/Cargo.lock': 'lock',
     'native/dim-host/rust-toolchain.toml': '[toolchain]\nchannel = "1.98.1"\n',
     'native/dim-host/src/main.rs': 'native source',
+    'native/dim-patches/stream-retry.patch': 'patch',
     'plugins/dim/deepchat-host/index.mjs': 'plugin source',
     'scripts/build-dim-host.mjs': 'builder',
     'scripts/prepare-dim-source.mjs': 'assembly',
@@ -82,4 +85,8 @@ it('prepares missing dependencies, reuses verified assets offline and rebuilds c
   await writeFile(path.join(f.root, 'plugins/dim/deepchat-host/index.mjs'), 'updated plugin')
   await prepareDevRuntime(f.options)
   expect(f.run.mock.calls.length).toBeGreaterThan(count)
+  const afterPlugin = f.run.mock.calls.length
+  await writeFile(path.join(f.root, 'native/dim-patches/stream-retry.patch'), 'updated patch')
+  await prepareDevRuntime(f.options)
+  expect(f.run.mock.calls.length).toBeGreaterThan(afterPlugin)
 })

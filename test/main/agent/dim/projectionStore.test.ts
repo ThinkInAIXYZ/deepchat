@@ -145,6 +145,34 @@ it.each([
   ])
 })
 
+it('keeps a replaced attempt neutral and preserves the final overflow details', () => {
+  const { data, binding, projection } = database()
+  const turn = { turn_id: 'turn', request_id: 'request' }
+  const inspector = data.dimTimelineInspectorTable
+  const head = inspector.head(binding)
+  const latest = () => inspector.get(head, inspector.max(head))?.facts
+  projection.apply(binding, event(1, 'turn', 'start', turn))
+  const attempt = projection.apply(
+    binding,
+    event(2, 'step', 'model-output-end', {
+      ...turn,
+      status: 'failed',
+      error: 'first rejection',
+      budget: { inputTokens: 10800 }
+    })
+  )
+  expect(attempt.completed).toBeUndefined()
+  expect(latest()?.isError).toBeUndefined()
+  expect(latest()?.contentPreview).toBeUndefined()
+  const error = 'Rejected. Largest estimated parts: messages 24000 tokens'
+  const failure = { ...turn, request_id: 'retry', status: 'failed', error }
+  projection.apply(binding, event(3, 'step', 'model-output-end', failure))
+  expect(latest()).toMatchObject({ isError: true, contentPreview: error })
+  projection.apply(binding, event(4, 'turn', 'end', failure))
+  const [message] = data.deepchatMessagesTable.getBySession('app')
+  expect(JSON.parse(message.content)).toMatchObject([{ type: 'error', content: error }])
+})
+
 it('refuses a late event belonging to a replaced native session before writing content', () => {
   const { data, binding, projection } = database()
   projection.installGeneration(

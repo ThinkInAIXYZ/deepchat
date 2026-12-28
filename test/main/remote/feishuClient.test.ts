@@ -229,6 +229,42 @@ describe('FeishuClient', () => {
     })
   })
 
+  it.each([{ chatId: 'oc_1' }, { chatId: 'oc_1', replyToMessageId: 'om_source' }])(
+    'adds no code fences to long plain text for %o',
+    async (target) => {
+      const client = new FeishuClient({
+        brand: 'feishu',
+        appId: 'cli_feishu',
+        appSecret: 'secret',
+        verificationToken: 'verify',
+        encryptKey: 'encrypt'
+      })
+      const { create, reply } = (client as any).sdk.im.message
+      create.mockResolvedValue({})
+      reply.mockResolvedValue({})
+      const lines = Array.from({ length: 300 }, (_, index) => `line ${index} ${'x'.repeat(30)}`)
+      const text = ['Result:', '```ts', ...lines, '```', 'Done.'].join('\n')
+
+      await client.sendText(target, text)
+
+      const requests = (target.replyToMessageId ? reply : create).mock.calls.map(
+        ([request]: any[]) => request.data
+      )
+      const parts = requests.map((data: any) => JSON.parse(data.content).text)
+      expect(requests.every((data: any) => data.msg_type === 'text')).toBe(true)
+      expect(parts.length).toBeGreaterThan(1)
+      expect(parts.every((part: string) => part.length <= 8_000)).toBe(true)
+      expect(parts.join('\n')).toBe(text)
+
+      await client.sendMarkdown({ chatId: 'oc_2' }, text)
+
+      const [markdown] = create.mock.calls
+        .map(([request]: any[]) => request.data)
+        .filter((data: any) => data.msg_type === 'post')
+      expect(JSON.parse(markdown.content).zh_cn.content[0][0].text).toMatch(/\n```$/)
+    }
+  )
+
   it('fails fast when CardKit card entity omits message_id', async () => {
     const client = new FeishuClient({
       brand: 'feishu',

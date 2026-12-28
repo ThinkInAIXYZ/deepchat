@@ -459,6 +459,71 @@ describe('TelegramPoller', () => {
     }
   })
 
+  it('waits with a message that disappears when the closing fence is complete', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const code = `\`\`\`\`\n${'a'.repeat(4_085)}`
+      const run = async (texts: string[]) => {
+        const client = createClient()
+        const getSnapshot = vi.fn()
+        for (const [index, text] of texts.entries()) {
+          const completed = index === texts.length - 1
+          getSnapshot.mockResolvedValueOnce({
+            messageId: 'msg-1',
+            text,
+            traceText: '',
+            statusText: 'Running: writing...',
+            finalText: completed ? text : '',
+            completed,
+            pendingInteraction: null
+          })
+        }
+        client.getUpdates
+          .mockResolvedValueOnce([{ update_id: 1 }])
+          .mockImplementation(createBlockingUpdates())
+        const poller = new TelegramPoller({
+          client: client as any,
+          parser: {
+            parseUpdate: vi.fn().mockReturnValue({
+              kind: 'message',
+              updateId: 1,
+              chatId: 100,
+              messageThreadId: 0,
+              messageId: 20,
+              chatType: 'private',
+              fromId: 123,
+              text: 'hello',
+              command: null
+            })
+          } as any,
+          router: {
+            handleMessage: vi.fn().mockResolvedValue({
+              replies: [],
+              conversation: { sessionId: 'session-1', eventId: 'msg-1', getSnapshot }
+            })
+          } as any,
+          bindingStore: createBindingStore() as any
+        })
+
+        await poller.start()
+        await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS * texts.length)
+        expect(getSnapshot).toHaveBeenCalledTimes(texts.length)
+        await poller.stop()
+        return client.sendMessage.mock.calls.map(([, text]) => text as string)
+      }
+
+      const partial = `${code}\n\n\n\n\`\`\``
+      expect(await run([partial, `${partial}\``])).toHaveLength(1)
+
+      const sent = await run([partial, partial])
+      expect(sent).toHaveLength(2)
+      expect(sent[1]).toContain('```')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('ignores not-modified errors from plain edit fallback', async () => {
     const client = createClient()
     client.editMessageText

@@ -15,6 +15,8 @@ const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 async function sourceDigest(root) {
   const files = [
     'resources/dim-runtime-lock.json',
+    'resources/dim-sdk/context-overflow.patch',
+    'resources/dim-sdk/summary-overflow.patch',
     'resources/dim-native-host-lock.json',
     'resources/runtime-versions.json',
     'resources/dim-plugin-runtime/package.json',
@@ -39,6 +41,7 @@ async function sourceDigest(root) {
     }
   }
   await collect('native/dim-host/src')
+  await collect('native/dim-patches')
   await collect('plugins/dim')
   const hash = createHash('sha256')
   for (const file of files.sort()) {

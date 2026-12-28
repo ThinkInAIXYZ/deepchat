@@ -1,14 +1,20 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const lock = JSON.parse(await readFile(path.join(root, 'resources/dim-runtime-lock.json'), 'utf8'))
+const nativeLock = JSON.parse(
+  await readFile(path.join(root, 'resources/dim-native-host-lock.json'), 'utf8')
+)
 const directory = path.join(root, 'native/dim-source')
-function git(args) {
-  const result = spawnSync('git', ['-C', directory, ...args], {
+const digest = (content) => createHash('sha256').update(content).digest('hex')
+function git(args, cwd = directory, input) {
+  const result = spawnSync('git', ['-C', cwd, ...args], {
+    input,
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
     windowsHide: true
@@ -30,6 +36,7 @@ if (git(['rev-parse', 'HEAD']) !== lock.sourceCommit)
   throw new Error('Pinned dim source revision mismatch')
 if (git(['ls-files', '--others', '--exclude-standard']))
   throw new Error('Pinned dim source contains untracked files')
+const sourcePatches = nativeLock.sourcePatches ?? []
 const filename = 'crates/dim-app-server/src/provider.rs'
 const original = git(['show', `HEAD:${filename}`]) + '\n'
 const before = 'Self::keyed(names, false, true)'
@@ -180,7 +187,6 @@ const titleFile = 'crates/dim-session-title/src/lib.rs'
 const decisionFile = 'vendor/aimux/aimux-providers/src/jev.rs'
 const commandFile = 'crates/dim-agent-capabilities/src/host_platform.rs'
 const executorFile = 'crates/dim-agent-capabilities/src/tool_executor.rs'
-const digest = (content) => createHash('sha256').update(content).digest('hex')
 const googleOptionsFile = 'vendor/aimux/aimux-providers/src/google/language_model_options.rs'
 const googleOptionsOriginal = git(['show', `HEAD:${googleOptionsFile}`]) + '\n'
 const googleLevels = 'Some("minimal" | "low" | "medium" | "high")'
@@ -440,6 +446,21 @@ if (waitCurrent !== waitOriginal && waitCurrent !== waitExpected)
   throw new Error('Pinned native wait source has unexpected changes')
 if (waitCurrent !== waitExpected) await writeFile(path.join(directory, waitFile), waitExpected)
 const agentLoopFile = 'crates/dim-agent-capabilities/src/agent_loop.rs'
+const overflowFiles = [
+  'crates/dim-agent-aimux/src/stream.rs',
+  agentLoopFile,
+  'crates/dim-agent-capabilities/src/context_policy.rs',
+  'crates/dim-agent-capabilities/src/context_preparation.rs',
+  'crates/dim-agent-capabilities/src/host.rs',
+  'crates/dim-agent-capabilities/src/model_provider.rs',
+  'crates/dim-agent-capabilities/src/model_provider/recovery.rs',
+  'crates/dim-agent-capabilities/src/output.rs',
+  'crates/dim-agent-capabilities/src/summary_strategy.rs',
+  'crates/dim-agent-capabilities/tests/context_flow.rs',
+  'crates/dim-agent-capabilities/tests/context_flow/product_summary.rs',
+  'crates/dim-agent-capabilities/tests/host_flows.rs',
+  'xtask/src/summary_eval.rs'
+]
 const inputQueueFile = 'crates/dim-agent-capabilities/src/input_queue.rs'
 const codeModeFile = 'crates/dim-codemode/src/branch.rs'
 // Keep the inactive Git Bash override in the same revision-checked write as
@@ -516,9 +537,10 @@ git([
   `:!${googleOptionsFile}`,
   `:!${usageFile}`,
   `:!${waitFile}`,
-  `:!${agentLoopFile}`,
+  ...overflowFiles.map((file) => `:!${file}`),
   `:!${inputQueueFile}`,
-  `:!${codeModeFile}`
+  `:!${codeModeFile}`,
+  ...sourcePatches.flatMap((patch) => patch.files.map((file) => `:!${file.path}`))
 ])
 if (current !== expected) await writeFile(path.join(directory, filename), expected)
 const assemblyOriginal = git(['show', `HEAD:${assemblyFile}`]) + '\n'
@@ -1028,11 +1050,77 @@ for (const [before, after] of [
     throw new Error('Native agent loop applied-input cancel seam changed')
   agentLoopExpected = agentLoopExpected.replace(before, after)
 }
-const agentLoopCurrent = await readFile(path.join(directory, agentLoopFile), 'utf8')
-if (agentLoopCurrent !== agentLoopOriginal && agentLoopCurrent !== agentLoopExpected)
-  throw new Error('Pinned native agent loop has unexpected changes')
-if (agentLoopCurrent !== agentLoopExpected)
-  await writeFile(path.join(directory, agentLoopFile), agentLoopExpected)
+// The three overlapping files can also come from the overflow-only checkout.
+// Accept those exact outputs on upgrade, never use them as patch inputs.
+const overflowOnly = new Map([
+  [
+    'crates/dim-agent-capabilities/src/model_provider.rs',
+    '8f819646b97c18e92409b6acbb5478ad72a80bfa8be51f02ec75f85b622df86d'
+  ],
+  [
+    'crates/dim-agent-capabilities/src/model_provider/recovery.rs',
+    '29bb1378bc25d8f97570567aafbc0710ec0225c8109fa4ec8c75bc51555c7284'
+  ],
+  [
+    'crates/dim-agent-capabilities/src/output.rs',
+    'd65ea6571a2215d3c5b2d69608b20cf3fd83991731eeffc43f1ea12ce1b80d8f'
+  ]
+])
+const overflowPatches = []
+const stage = await mkdtemp(path.join(tmpdir(), 'deepchat-dim-patches-'))
+try {
+  const sources = new Map()
+  const sourceFiles = new Map(
+    sourcePatches.flatMap((patch) => patch.files.map((file) => [file.path, file.sha256]))
+  )
+  for (const file of new Set([...overflowFiles, ...sourceFiles.keys()])) {
+    const original = git(['show', `HEAD:${file}`]) + '\n'
+    const base = file === agentLoopFile ? agentLoopExpected : original
+    await mkdir(path.dirname(path.join(stage, file)), { recursive: true })
+    await writeFile(path.join(stage, file), base)
+    sources.set(file, new Set([digest(original), digest(base), overflowOnly.get(file)]))
+  }
+
+  // Verify the stream retry layer before applying #3350 and #3363 over it.
+  const apply = ['-c', 'core.autocrlf=false', 'apply', '--no-index']
+  for (const patch of sourcePatches) {
+    const patchText = await readFile(path.join(root, patch.path), 'utf8')
+    if (digest(patchText) !== patch.sha256)
+      throw new Error(`Native source patch digest mismatch: ${patch.path}`)
+    git([...apply, '-'], stage, patchText)
+    for (const file of patch.files) {
+      if (digest(await readFile(path.join(stage, file.path))) !== file.sha256)
+        throw new Error(`Native source patch content mismatch: ${file.path}`)
+      sources.get(file.path).add(file.sha256)
+    }
+  }
+  git([...apply, path.join(root, 'resources/dim-sdk/context-overflow.patch')], stage)
+  for (const file of overflowFiles) {
+    sources.get(file).add(digest(await readFile(path.join(stage, file))))
+  }
+  git([...apply, path.join(root, 'resources/dim-sdk/summary-overflow.patch')], stage)
+
+  const pending = []
+  for (const [file, accepted] of sources) {
+    const patched = await readFile(path.join(stage, file))
+    const sha256 = digest(patched)
+    if (overflowFiles.includes(file)) {
+      if (nativeLock.extensionPatches.find((entry) => entry.path === file)?.sha256 !== sha256)
+        throw new Error(`Native overflow patch content mismatch: ${file}`)
+      overflowPatches.push({ path: file, sha256 })
+    } else if (sourceFiles.get(file) !== sha256) {
+      throw new Error(`Native source patch content mismatch: ${file}`)
+    }
+    const target = path.join(directory, file)
+    const current = digest(await readFile(target))
+    if (current === sha256) continue
+    if (!accepted.has(current)) throw new Error(`Pinned dim source has unexpected changes: ${file}`)
+    pending.push({ target, patched })
+  }
+  for (const { target, patched } of pending) await writeFile(target, patched)
+} finally {
+  await rm(stage, { recursive: true, force: true })
+}
 
 const inputQueueOriginal = git(['show', `HEAD:${inputQueueFile}`]) + '\n'
 let inputQueueExpected = inputQueueOriginal
@@ -1174,6 +1262,7 @@ export const nativeSource = {
     ).match(/pub const FORMAT: u32 = (\d+);/)?.[1]
   ),
   assemblyPatch: { path: filename, sha256: createHash('sha256').update(expected).digest('hex') },
+  sourcePatches,
   extensionPatches: [
     { path: assemblyFile, sha256: createHash('sha256').update(assemblyExpected).digest('hex') },
     { path: secretsFile, sha256: createHash('sha256').update(secretsExpected).digest('hex') },
@@ -1192,7 +1281,7 @@ export const nativeSource = {
     { path: cliFile, sha256: digest(cliExpected) },
     ...endpointPatches,
     { path: waitFile, sha256: digest(waitExpected) },
-    { path: agentLoopFile, sha256: digest(agentLoopExpected) },
+    ...overflowPatches,
     { path: inputQueueFile, sha256: digest(inputQueueExpected) },
     { path: codeModeFile, sha256: digest(codeModeExpected) },
     ...shellSettingsPatches

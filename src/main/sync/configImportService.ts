@@ -328,7 +328,13 @@ export class SyncConfigImportService {
         if (!fileName.startsWith('models_') || !fileName.endsWith('.json')) {
           continue
         }
-        const providerId = decodeURIComponent(fileName.slice('models_'.length, -'.json'.length))
+        const rawProviderId = fileName.slice('models_'.length, -'.json'.length)
+        let providerId = rawProviderId
+        try {
+          providerId = decodeURIComponent(rawProviderId)
+        } catch {
+          providerId = rawProviderId
+        }
         const store = this.readJsonFile<Record<string, unknown>>(path.join(dir, fileName))
         if (!store) {
           continue

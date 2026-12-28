@@ -17,6 +17,7 @@ import {
   type RemoteDeliverySegment
 } from '../../types'
 import { EndpointOperationQueue } from '../endpointOperationQueue'
+import { chunkMarkdownText, deferPartialClosingFence } from '../markdownChunks'
 import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import type { DiscordCommandRouteResult } from './commandRouter'
 import { DiscordCommandRouter } from './commandRouter'
@@ -58,29 +59,8 @@ type DiscordProcessedInboundEntry = {
 
 type DiscordRemoteDeliveryState = RemoteDeliveryState<string>
 
-const chunkDiscordText = (text: string, limit: number = DISCORD_OUTBOUND_TEXT_LIMIT): string[] => {
-  const normalized = text.trim() || '(No text output)'
-  if (normalized.length <= limit) {
-    return [normalized]
-  }
-
-  const chunks: string[] = []
-  let remaining = normalized
-
-  while (remaining.length > limit) {
-    const window = remaining.slice(0, limit)
-    const splitIndex = Math.max(window.lastIndexOf('\n\n'), window.lastIndexOf('\n'))
-    const nextIndex = splitIndex > Math.floor(limit * 0.55) ? splitIndex : limit
-    chunks.push(remaining.slice(0, nextIndex).trim())
-    remaining = remaining.slice(nextIndex).trim()
-  }
-
-  if (remaining) {
-    chunks.push(remaining)
-  }
-
-  return chunks
-}
+const chunkDiscordText = (text: string, limit: number = DISCORD_OUTBOUND_TEXT_LIMIT): string[] =>
+  chunkMarkdownText(text.trim() || '(No text output)', limit)
 
 const discordSlashCommands = (): DiscordSlashCommandDefinition[] => {
   const commandsWithArgs = new Set(['pair', 'new', 'use', 'model'])
@@ -519,7 +499,8 @@ export class DiscordRuntime {
           target,
           endpointKey,
           deliveryState,
-          deliverySegments
+          deliverySegments,
+          true
         )
       }
 
@@ -579,7 +560,8 @@ export class DiscordRuntime {
     target: DiscordTransportTarget,
     endpointKey: string,
     state: DiscordRemoteDeliveryState,
-    segments: RemoteDeliverySegment[]
+    segments: RemoteDeliverySegment[],
+    isStreaming = false
   ): Promise<DiscordRemoteDeliveryState> {
     if (segments.length === 0) {
       return state
@@ -596,7 +578,8 @@ export class DiscordRuntime {
       const syncedSegment = await this.syncDeliverySegment(
         target,
         nextState.segments[index] ?? null,
-        segment
+        segment,
+        isStreaming && index === segments.length - 1
       )
       syncedSegments.push(syncedSegment)
     }
@@ -610,10 +593,14 @@ export class DiscordRuntime {
   private async syncDeliverySegment(
     target: DiscordTransportTarget,
     existing: DiscordRemoteDeliveryState['segments'][number] | null,
-    segment: RemoteDeliverySegment
+    segment: RemoteDeliverySegment,
+    canGrow: boolean
   ): Promise<DiscordRemoteDeliveryState['segments'][number]> {
     const normalized = segment.text.trim()
-    const nextChunks = chunkDiscordText(normalized)
+    const chunks = chunkDiscordText(normalized)
+    const nextChunks = canGrow
+      ? deferPartialClosingFence(chunks, existing?.messageIds.length ?? 0)
+      : chunks
 
     if (!existing) {
       const messageIds: string[] = []

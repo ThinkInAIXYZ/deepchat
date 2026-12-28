@@ -59,6 +59,7 @@ export async function verifyDimRuntime({
     manifest.apiVersion !== hostLock.apiVersion ||
     manifest.cargoLockSha256 !== hostLock.cargoLockSha256 ||
     JSON.stringify(manifest.assemblyPatch) !== JSON.stringify(hostLock.assemblyPatch) ||
+    JSON.stringify(manifest.sourcePatches) !== JSON.stringify(hostLock.sourcePatches) ||
     JSON.stringify(manifest.extensionPatches) !== JSON.stringify(hostLock.extensionPatches) ||
     (manifest.rustTarget !== undefined && manifest.rustTarget !== expectedRustTarget) ||
     (!development && manifest.profile !== 'release')

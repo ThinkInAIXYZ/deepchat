@@ -1,6 +1,11 @@
+import path from 'node:path'
+
+export function baseNameFromPath(filePath: string): string {
+  return path.win32.basename(filePath)
+}
+
 export function nameFromMarkdownPath(filePath: string): string {
-  const filename = filePath.split('/').pop() || ''
-  return filename.replace('.md', '')
+  return baseNameFromPath(filePath).replace(/\.md$/, '')
 }
 
 export function titleToName(title: string): string {

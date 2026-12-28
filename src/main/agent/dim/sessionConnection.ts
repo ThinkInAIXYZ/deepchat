@@ -16,6 +16,17 @@ export interface DimEvent {
   name: string
   data: Record<string, JsonValue>
 }
+
+/** A failed attempt with a budget hands control back to context preparation. */
+export function isDimRecoveryAttempt(event: DimEvent): boolean {
+  return (
+    event.type === 'step' &&
+    event.name === 'model-output-end' &&
+    event.data.status === 'failed' &&
+    event.data.budget != null
+  )
+}
+
 export interface DimInputReceipt {
   inputId: string
   sequence: number | string

@@ -577,6 +577,22 @@ impl ModelDriver for Driver {
         cancel: CancellationToken,
     ) -> HostFuture<'_, ModelStream> {
         Box::pin(async move {
+            let mut current = request;
+            self.invoke_counted(&mut current, connection, cancel, &mut 0)
+                .await
+        })
+    }
+
+    fn invoke_counted<'a>(
+        &'a self,
+        actual: &'a mut Arc<ModelRequest>,
+        connection: ModelConnection,
+        cancel: CancellationToken,
+        dispatched: &'a mut u8,
+    ) -> HostFuture<'a, ModelStream> {
+        use dim_agent_capabilities::model_provider::MAX_ATTEMPTS;
+        let request = actual.clone();
+        Box::pin(async move {
             let state = ready(&self.0)?;
             let model = ModelId {
                 provider_id: request.provider_id.clone(),
@@ -597,6 +613,9 @@ impl ModelDriver for Driver {
                     if cancel.is_cancelled() {
                         return Err(HostError::Cancelled("Model request cancelled".into()));
                     }
+                    // Count wire dispatches here, not the enclosing media invocation.
+                    *actual = current.clone();
+                    *dispatched += 1;
                     let attempt_result = match state
                         .model
                         .0
@@ -637,7 +656,8 @@ impl ModelDriver for Driver {
                                 active_user_images,
                                 attempts,
                             );
-                            if attempts >= MAX_DIRECT_IMAGE_LIMIT_RETRIES
+                            if *dispatched >= MAX_ATTEMPTS
+                                || attempts >= MAX_DIRECT_IMAGE_LIMIT_RETRIES
                                 || next_target >= current_images
                             {
                                 return Err(error);
@@ -661,6 +681,7 @@ impl ModelDriver for Driver {
                     emitted_output,
                 }) as ModelStream);
             };
+            *dispatched += 1;
             let (sender, receiver) = mpsc::unbounded_channel();
             let stop = cancel.child_token();
             let worker_stop = stop.clone();
@@ -1164,40 +1185,29 @@ impl ResolveContextModel for MediaContext {
                     crate::vision_pins::Projection::Measure,
                 )
                 .await?;
-                // Only apply learned per-prompt image limits to live, compactable ContextPolicy
-                // requests so persistent ContextUsage keeps a stable counter algorithm across
-                // turns/restarts and un-cuttable single-message prompts fall through to
-                // `prune_excess_images()` instead of being compacted down to zero images.
-                let image_limit = if is_live_request {
-                    learned_image_limit(&state, &model_id)
-                        .filter(|limit| can_compact_images_below_limit(&request, *limit))
-                } else {
-                    None
-                };
-                return Ok(crate::compaction::apply(
-                    if request
-                        .capability_snapshot
-                        .as_ref()
-                        .is_some_and(|snapshot| snapshot.capabilities.vision)
-                    {
-                        if is_live_request {
-                            crate::vision_pins::check_input(&request, base.as_ref())?;
-                        }
-                        match image_limit {
-                            Some(limit) => Arc::new(
-                                crate::media_history::VisionContext::with_image_limit(
-                                    base,
-                                    Some(limit),
-                                ),
-                            ) as Arc<dyn ContextModel>,
-                            None => Arc::new(crate::media_history::VisionContext::new(base))
-                                as Arc<dyn ContextModel>,
-                        }
-                    } else {
-                        base
-                    },
-                    trigger,
-                ));
+                // VisionContext delegates the threshold but owns request projection
+                // and content estimates, including when the trigger is customized.
+                let base = crate::compaction::apply(base, trigger);
+                if !request
+                    .capability_snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.capabilities.vision)
+                {
+                    return Ok(base);
+                }
+                if is_live_request {
+                    crate::vision_pins::check_input(&request, base.as_ref())?;
+                }
+                // Only compactable live requests get image pressure. Direct pruning
+                // still applies when the active input itself reaches the limit.
+                let limit = is_live_request
+                    .then(|| learned_image_limit(&state, &model_id))
+                    .flatten();
+                let pressure =
+                    limit.filter(|limit| can_compact_images_below_limit(&request, *limit));
+                let vision = crate::media_history::VisionContext::with_image_limit(base, pressure)
+                    .with_prune_limit(limit);
+                return Ok(Arc::new(vision) as Arc<dyn ContextModel>);
             }
             if !is_live_request {
                 return Ok(crate::compaction::apply(base, trigger));

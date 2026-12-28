@@ -106,15 +106,20 @@ const detailsId = `message-error-details-${useId()}`
 const errorExplanation = computed(() => {
   const content = props.block.content || ''
 
-  if (content.includes('400')) return 'common.error.error400'
-  if (content.includes('401')) return 'common.error.error401'
-  if (content.includes('403')) return 'common.error.error403'
-  if (content.includes('404')) return 'common.error.error404'
-  if (content.includes('429')) return 'common.error.error429'
-  if (content.includes('500')) return 'common.error.error500'
-  if (content.includes('502')) return 'common.error.error502'
-  if (content.includes('503')) return 'common.error.error503'
-  if (content.includes('504')) return 'common.error.error504'
+  // Native estimates use "N tokens". Singular "token" can start a reason like "401 Token expired".
+  const tokenCount = /\b\d+\s+(?:tokens\b|token\b(?![ \t]+\p{L}))/giu
+  const status =
+    content.match(/\bHTTP\s+(\d{3})\b/i)?.[1] ??
+    content.replace(tokenCount, '').match(/\b(400|401|403|404|429|500|502|503|504)\b/)?.[1]
+  if (status === '400') return 'common.error.error400'
+  if (status === '401') return 'common.error.error401'
+  if (status === '403') return 'common.error.error403'
+  if (status === '404') return 'common.error.error404'
+  if (status === '429') return 'common.error.error429'
+  if (status === '500') return 'common.error.error500'
+  if (status === '502') return 'common.error.error502'
+  if (status === '503') return 'common.error.error503'
+  if (status === '504') return 'common.error.error504'
 
   return ''
 })

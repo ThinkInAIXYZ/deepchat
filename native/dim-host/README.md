@@ -12,8 +12,47 @@ suite. Its TS plugin bindings do not expose arbitrary `ModelConfig` adoption or
 `ProviderSecretHost` dependency and resolving explicitly marked custom-header
 references through that same host when a connection is opened. Every SDK
 extension is enumerated and hashed in the provenance lock; all other tracked
-source must match the pinned revision. Loop, queue, context and model drivers
-remain upstream implementations.
+source must match the pinned revision.
+
+The assembly applies `native/dim-patches/stream-retry.patch` after input cancellation.
+`sourcePatches` verifies that patch and its five outputs at this step.
+The overflow patches also touch `model_provider.rs`, `model_provider/recovery.rs`
+and `output.rs`. Their final hashes are recorded in `extensionPatches`.
+Removing either layer requires revisiting the overlapping hunks and removing
+the corresponding upgrade hashes from `overflowOnly`.
+
+`resources/dim-sdk/context-overflow.patch` adapts [Dim #3350](https://github.com/arcships/dim/pull/3350)
+(MIT, core `0396c0096e`, tests `ba6c165857`) after stream retry.
+On alpha.23 a bare HTTP 413 and an explicit context rejection can produce identical
+stored failures. Only a structured match during classification enables the new main
+request recovery. Image limit handling runs first. Recovery keeps the current image,
+shares the existing retry limits and does not learn a smaller window for later calls.
+The media driver counts each dispatch, including direct image pruning, against the
+same eight attempts and five minutes of backoff. It reports the last request sent so
+recovery can compare it with a projected candidate before committing a summary.
+The comparison restores pinned image inputs from their original events and applies
+the same image limits as dispatch. Stored excerpts stay unchanged. Image pressure
+affects compaction policy only. If the retry budget is spent or output is already
+committed before recovery, the turn reports the provider rejection without an
+estimate. If compaction fails or is skipped, the turn reports the compaction
+reason and the original rejection stays in the event log. If the retried request
+is too long, the turn reports that rejection. These last two cases include
+ordinary content estimates for the rejected request when available.
+The desktop follows `d7f852c31b` by deferring errors during recovery to the turn result.
+When a future pin includes equivalent behavior, retire the media driver and candidate
+projection hooks, patch, preparation step, runtime fingerprint entry and notice.
+Regenerate the native lock and recheck ordinary 413 responses, image limits and
+event replay against that pin before removing the guards.
+
+`resources/dim-sdk/summary-overflow.patch` applies [Dim #3363](https://github.com/arcships/dim/pull/3363)
+(MIT, core `64d151566c`) after #3350. The summarizer uses the provider's
+`ContextTooLong` classification, which on this pin includes an otherwise
+unclassified HTTP 413. The main request still requires a structured code.
+A rejected summary resumes at the first unaccepted text with a half-size probe.
+Both plans of one compaction share the learned size and one call per chunk plus
+eight extra calls. Cutoff replies count as chunks and their text is discarded.
+On an equivalent pin, remove this layer, its assembly and cache entries and its
+notice, then regenerate the native lock and retest both recovery paths.
 
 The builder assembly additionally exposes `replace_session_host`: an explicit
 per-Session host factory using dim's own SessionIdentity. The context plugin
