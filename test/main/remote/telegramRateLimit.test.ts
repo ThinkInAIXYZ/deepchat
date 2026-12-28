@@ -238,6 +238,7 @@ describe('Telegram rate limits', () => {
     const second = deliverReport(service, 100, 'Second')
     await deliverReport(service, 200, 'Other chat')
     await service.saveTelegramSettings(SETTINGS)
+    await service.saveTelegramSettings({ ...SETTINGS, defaultWorkdir: '/tmp' })
     await vi.advanceTimersByTimeAsync(30_000)
     await Promise.all([first, second])
 

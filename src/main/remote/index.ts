@@ -1973,11 +1973,10 @@ export class RemoteService {
   }
 
   private buildTelegramAdapterSignature(settings: TelegramRemoteSettings): string {
+    // The runner reads session defaults from the binding store for each new turn.
     return JSON.stringify({
       botToken: settings.botToken.trim(),
-      remoteEnabled: settings.remoteEnabled,
-      defaultAgentId: settings.defaultAgentId.trim(),
-      defaultWorkdir: settings.defaultWorkdir.trim()
+      remoteEnabled: settings.remoteEnabled
     })
   }
 
