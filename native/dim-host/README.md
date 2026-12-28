@@ -14,8 +14,15 @@ references through that same host when a connection is opened. Every SDK
 extension is enumerated and hashed in the provenance lock; all other tracked
 source must match the pinned revision.
 
+The assembly applies `native/dim-patches/stream-retry.patch` after input cancellation.
+`sourcePatches` verifies that patch and its five outputs at this step.
+The overflow patches also touch `model_provider.rs`, `model_provider/recovery.rs`
+and `output.rs`. Their final hashes are recorded in `extensionPatches`.
+Removing either layer requires revisiting the overlapping hunks and removing
+the corresponding upgrade hashes from `overflowOnly`.
+
 `resources/dim-sdk/context-overflow.patch` adapts [Dim #3350](https://github.com/arcships/dim/pull/3350)
-(MIT, core `0396c0096e`, tests `ba6c165857`) after the input cancellation change.
+(MIT, core `0396c0096e`, tests `ba6c165857`) after stream retry.
 On alpha.23 a bare HTTP 413 and an explicit context rejection can produce identical
 stored failures. Only a structured match during classification enables the new main
 request recovery. Image limit handling runs first. Recovery keeps the current image,

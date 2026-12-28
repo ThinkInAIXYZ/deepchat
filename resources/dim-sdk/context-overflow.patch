@@ -1,5 +1,5 @@
 Backport of https://github.com/arcships/dim/pull/3350 (0396c0096e4ba0baf4bd3882386f917006dc6bbc)
-Adapted to the DeepChat assembly of 0.1.0-alpha.23. Remove when the pin provides equivalent recovery.
+Apply after the stream retry patch and input cancellation on 0.1.0-alpha.23. Remove when the pin provides equivalent recovery.
 MIT License
 
 Copyright (c) 2026 arcships
@@ -968,7 +968,7 @@ index f42b6ef9e..57ba0dac2 100644
      fn compact(
          &self,
 diff --git a/crates/dim-agent-capabilities/src/model_provider/recovery.rs b/crates/dim-agent-capabilities/src/model_provider/recovery.rs
-index 146fc4d24..c66841993 100644
+index ee97e2265..618aa1efa 100644
 --- a/crates/dim-agent-capabilities/src/model_provider/recovery.rs
 +++ b/crates/dim-agent-capabilities/src/model_provider/recovery.rs
 @@ -28,4 +28,5 @@ const SPENT_FAILURE_CHAIN: &str = "the failure chain's retry budget is spent";
@@ -977,12 +977,11 @@ index 146fc4d24..c66841993 100644
 +    fn rejected(&mut self, _request: Arc<ModelRequest>) {}
      /// The attempt `retry.attempt` starts at `retry.retry_at_ms` after the
      /// failure `retry.kind` with `retry.reason`; `None` clears the retry when
-@@ -90,10 +91,15 @@ pub async fn invoke<S: Send + RetryObserver, T>(
-         loop {
-             check_cancel(cancel)?;
+@@ -114,9 +115,14 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+                 check_cancel(cancel)?;
+             }
 -            recovery_state.attempts += 1;
 +            let mut actual = request.clone();
-             let attempt = cancel.child_token();
              let mut replay_safe = true;
              let result = match host
                  .0
@@ -995,13 +994,13 @@ index 146fc4d24..c66841993 100644
 +                )
                  .await
              {
-@@ -105,4 +111,5 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+@@ -131,4 +137,5 @@ pub async fn invoke<S: Send + RetryObserver, T>(
                  break result;
              };
 +            state.rejected(actual);
              let forbidden = policy
                  .as_ref()
-@@ -197,5 +204,5 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+@@ -232,5 +239,5 @@ pub async fn invoke<S: Send + RetryObserver, T>(
              let facts = model
                  .get_or_insert_with(|| Box::new(ModelFailureFacts::unknown(Some(message.clone()))));
 -            facts.attempts = recovery_state.attempts.max(1);
@@ -1009,7 +1008,7 @@ index 146fc4d24..c66841993 100644
              facts.waited = recovery_state.waited;
              facts.retry_after_stop = recovery_state.retry_after_stop;
 diff --git a/crates/dim-agent-capabilities/src/model_provider.rs b/crates/dim-agent-capabilities/src/model_provider.rs
-index d7737a180..c7cdccc57 100644
+index 525ed8989..1ba8e66be 100644
 --- a/crates/dim-agent-capabilities/src/model_provider.rs
 +++ b/crates/dim-agent-capabilities/src/model_provider.rs
 @@ -53,5 +53,5 @@ struct ModelState {
@@ -1039,7 +1038,7 @@ index d7737a180..c7cdccc57 100644
 +
  pub struct ModelProvider {
      state: Mutex<ModelState>,
-@@ -82,4 +90,44 @@ pub struct ModelProvider {
+@@ -83,4 +91,44 @@ pub struct ModelProvider {
  }
  impl ModelProvider {
 +    fn classify_overflow(&self, call: &ModelCallData, error: &mut HostError, committed: bool) {
@@ -1072,7 +1071,7 @@ index d7737a180..c7cdccc57 100644
 +        } else if let Some(note) = self.context.overflow_note(call) {
 +            *message = append_note(message, &note);
 +            // A local validation failure has no provider facts. Leave it to
-+            // complete() to carry the chain without counting another dispatch.
++            // terminal() to carry the chain without counting another dispatch.
 +            if let Some(facts) = model {
 +                facts.reason = Some(match facts.reason.take() {
 +                    Some(reason) => append_note(&reason, &note),
@@ -1082,15 +1081,15 @@ index d7737a180..c7cdccc57 100644
 +        }
 +    }
 +
-     /// Writes the request's terminal; an output that did not complete closes
+     /// Builds the request's terminal; an output that did not complete closes
      /// its started calls in the same batch, before the terminal.
-@@ -106,4 +154,5 @@ impl ModelProvider {
+@@ -107,4 +155,5 @@ impl ModelProvider {
                  let facts = model.unwrap_or_else(|| {
                      let mut facts = ModelFailureFacts::unknown(Some(message.clone()));
 +                    facts.attempts = 0;
                      if let Some(chain) = failure_chain {
                          facts.attempts = chain.attempts;
-@@ -520,4 +569,8 @@ impl ModelProvider {
+@@ -524,4 +573,8 @@ impl ModelProvider {
              }
          };
 +        let mut result = result;
@@ -1100,35 +1099,24 @@ index d7737a180..c7cdccc57 100644
          // The final recheck, the terminal and releasing the request are one
          // step under the state lock the steer handler takes: a steer consumed
 diff --git a/crates/dim-agent-capabilities/src/output.rs b/crates/dim-agent-capabilities/src/output.rs
-index fc9a9f077..96efb9b23 100644
+index dfbf6f701..cfc6a83b4 100644
 --- a/crates/dim-agent-capabilities/src/output.rs
 +++ b/crates/dim-agent-capabilities/src/output.rs
-@@ -99,5 +99,5 @@ pub(crate) struct Output {
+@@ -183,5 +183,5 @@ pub(crate) struct Output {
      gate: Arc<OutputGate>,
      progress: Arc<StateCell<ModelProgress>>,
 -    scope: ModelCallData,
 +    pub scope: ModelCallData,
      /// Text of the current block not committed yet.
      text: String,
-@@ -114,4 +114,5 @@ pub(crate) struct Output {
+@@ -198,5 +198,5 @@ pub(crate) struct Output {
      text_since: Option<Instant>,
-     pub started: Vec<StartedCall>,
+     /// Whether this attempt committed an event to the Timeline.
+-    committed: bool,
 +    pub committed: bool,
+     pub started: Vec<StartedCall>,
      committed_text: String,
-     committed_thinking: String,
-@@ -145,4 +146,5 @@ impl Output {
-             text_since: None,
-             started: Vec::new(),
-+            committed: false,
-             committed_text: String::new(),
-             committed_thinking: String::new(),
-@@ -268,4 +270,5 @@ impl Output {
-         }
-         .map_err(|error| HostError::failed(error.to_string()))?;
-+        self.committed = true;
-         let (turn_id, request_id) = match &event.kind {
-             EventKind::Text(d) | EventKind::Thinking(d) => (&d.turn_id, &d.request_id),
-@@ -526,4 +529,8 @@ impl Output {
+@@ -691,4 +691,8 @@ impl Output {
 
  impl crate::model_provider::RetryObserver for Output {
 +    fn rejected(&mut self, request: Arc<ModelRequest>) {
@@ -1137,13 +1125,7 @@ index fc9a9f077..96efb9b23 100644
 +
      fn waiting(&mut self, retry: Option<crate::model_provider::RetryWaiting<'_>>) {
          self.show(|progress| {
-@@ -602,4 +609,5 @@ async fn parse_output(
-         }
-         if let ModelChunk::Usage(usage) = chunk {
-+            output.committed = true;
-             output
-                 .timeline
-@@ -726,4 +734,5 @@ async fn parse_output(
+@@ -999,4 +1003,5 @@ async fn parse_output(
                          model: Some(Box::new(ModelFailureFacts {
                              kind: ModelFailureKind::OutputLimit,
 +                            structured_overflow: false,
