@@ -1133,10 +1133,19 @@ impl CronSchedulerService {
                 Ok(())
             })?;
 
-            match self
-                .chat
-                .send_message(&sid, &json!({ "text": prompt }), Vec::new())
-            {
+            let max_turns = job_opt
+                .as_ref()
+                .and_then(|job| job.pointer("/runtime/maxTurns"))
+                .and_then(Value::as_u64)
+                .filter(|&limit| limit > 0)
+                .unwrap_or(DEFAULT_MAX_TURNS as u64);
+            match self.chat.send_message_with_options(
+                &sid,
+                &json!({ "text": prompt }),
+                Vec::new(),
+                None,
+                Some(max_turns),
+            ) {
                 Ok(sent) => {
                     let assistant_msg_id = sent
                         .get("messageId")

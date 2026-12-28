@@ -1,0 +1,4 @@
+# NSH builds generated workspaces from the repository root. Both Rust
+# wrappers must link the same QuickJS C implementation in the desktop process.
+[patch.crates-io]
+rquickjs-sys = { path = "native/nsh-quickjs-sys" }

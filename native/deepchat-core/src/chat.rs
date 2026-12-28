@@ -24,7 +24,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-const MAX_TOOL_LOOP_STEPS: usize = 24;
+mod dim;
+
 const RUN_MESSAGE_MAX_TEXT_BYTES: usize = 128 * 1024;
 
 /// Hook callback allowing Wave 4/5 tools & MCP servers to execute directly inside Rust chat turns.
@@ -34,6 +35,7 @@ pub type ToolExecutorCallback = Arc<
         + Sync,
 >;
 
+type ToolPolicy = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type ToolListerCallback = Arc<dyn Fn(&str, &str) -> Vec<ToolDefinition> + Send + Sync>;
 pub type SystemPromptBuilder = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 pub type MemoryRecallCallback = Arc<
@@ -98,10 +100,16 @@ struct PendingInteractionEntry {
 
 #[derive(Debug, Clone)]
 struct SteeredInputEntry {
-    text: String,
-    files: Vec<Value>,
+    content: Value,
     message_id: String,
     pending_input_id: Option<String>,
+}
+
+#[derive(Default)]
+struct TurnOptions {
+    tools: Vec<ToolDefinition>,
+    submission_id: Option<String>,
+    max_rounds: Option<u64>,
 }
 
 struct ActiveTurn {
@@ -109,7 +117,7 @@ struct ActiveTurn {
     first_assistant: String,
     submission_id: Option<String>,
     cancel: CancellationToken,
-    steered_inputs: Mutex<Vec<SteeredInputEntry>>,
+    steered_inputs: Mutex<Option<Vec<SteeredInputEntry>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -122,7 +130,7 @@ struct RunRecord {
 
 /// Unified Rust Chat & Agent Run Engine.
 /// Guarantees causal persistence before UI projection, single-process streaming via `NativeLlmEngine`,
-/// full multi-step tool loop with permission gates, multimodal attachment encoding, and Zod-strict
+/// Dim agent execution with product permission gates, multimodal input, and Zod-strict
 /// stream/session/run events.
 pub struct ChatService {
     sessions: Arc<SessionService>,
@@ -132,13 +140,13 @@ pub struct ChatService {
     ctx: RwLock<Option<Arc<CoreRuntimeContext>>>,
     turn_start: Mutex<()>,
     active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurn>>>>, // sessionId -> turn
-    pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>, // toolCallId -> waiter
+    pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>, // interaction ID -> waiter
     resolved_child_approvals: Arc<Mutex<HashMap<String, Vec<(String, String)>>>>, // sessionId -> [(toolCallId, permReqId)]
     remembered_tools_by_session: Arc<Mutex<HashMap<String, HashSet<String>>>>,
     run_records: Arc<Mutex<HashMap<String, RunRecord>>>, // runId -> record
     tool_executor: RwLock<Option<ToolExecutorCallback>>,
     tool_lister: RwLock<Option<ToolListerCallback>>,
-    tool_policy_checker: RwLock<Option<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>>,
+    tool_policy_checker: RwLock<Option<ToolPolicy>>,
     system_prompt_builder: RwLock<Option<SystemPromptBuilder>>,
     memory_recall: RwLock<Option<MemoryRecallCallback>>,
     ocr_extractor: RwLock<Option<OcrExtractorCallback>>,
@@ -192,10 +200,7 @@ impl ChatService {
         }
     }
 
-    pub fn set_tool_policy_checker(
-        &self,
-        checker: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
-    ) {
+    pub fn set_tool_policy_checker(&self, checker: ToolPolicy) {
         if let Ok(mut g) = self.tool_policy_checker.write() {
             *g = Some(checker);
         }
@@ -232,16 +237,14 @@ impl ChatService {
             .unwrap_or(false)
     }
 
-    /// Starts a streaming chat turn:
-    /// 1. Persists the user message & pending assistant message causally into SQLite FIRST.
-    /// 2. Spawns async `NativeLlmEngine` multi-step tool loop pushing Zod-valid stream/session events.
+    /// Persist the input and pending assistant before starting the agent.
     pub fn send_message(
         &self,
         session_id: &str,
         raw_content: &Value,
         tools: Vec<ToolDefinition>,
     ) -> Result<Value, String> {
-        self.send_message_with_options(session_id, raw_content, tools, None)
+        self.send_message_with_options(session_id, raw_content, tools, None, None)
     }
 
     pub(crate) fn send_if_idle(&self, sid: &str, text: &str) -> Result<Option<Value>, String> {
@@ -255,24 +258,34 @@ impl ChatService {
         {
             return Ok(None);
         }
-        self.start_turn(start, sid, &json!({ "text": text }), Vec::new(), None, None)
-            .map(Some)
+        self.start_turn(
+            start,
+            sid,
+            &json!({ "text": text }),
+            TurnOptions::default(),
+            None,
+        )
+        .map(Some)
     }
 
-    fn send_message_with_options(
+    pub(crate) fn send_message_with_options(
         &self,
         session_id: &str,
         raw_content: &Value,
         provided_tools: Vec<ToolDefinition>,
         submission_id: Option<String>,
+        max_rounds: Option<u64>,
     ) -> Result<Value, String> {
         let start = self.turn_start.lock().map_err(|e| e.to_string())?;
         self.start_turn(
             start,
             session_id,
             raw_content,
-            provided_tools,
-            submission_id,
+            TurnOptions {
+                tools: provided_tools,
+                submission_id,
+                max_rounds,
+            },
             None,
         )
     }
@@ -282,10 +295,14 @@ impl ChatService {
         start_guard: std::sync::MutexGuard<'_, ()>,
         session_id: &str,
         raw_content: &Value,
-        provided_tools: Vec<ToolDefinition>,
-        submission_id: Option<String>,
+        options: TurnOptions,
         retry: Option<&Value>,
     ) -> Result<Value, String> {
+        let TurnOptions {
+            tools: provided_tools,
+            submission_id,
+            max_rounds,
+        } = options;
         let (user_text, files, inline_items, search_flag, active_skills) =
             parse_send_message_content(raw_content);
         if user_text.trim().is_empty()
@@ -334,23 +351,6 @@ impl ChatService {
             .and_then(Value::as_str)
             .map(String::from);
         let gen_settings = session["generationSettings"].clone();
-        let raw_disabled_tools: Vec<String> = session
-            .get("disabledAgentTools")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let disabled_tools: HashSet<String> =
-            crate::tools::canonicalize_disabled_tool_names(&raw_disabled_tools)
-                .into_iter()
-                .collect();
-        // Resolve effective tool mode ONCE per turn: session override -> model config -> fallback ("agent")
-        let (effective_tool_mode, _) = self.sessions.resolve_effective_tool_mode(session_id);
-
         // Step 1: Causal persistence BEFORE any UI projection!
         let mut user_payload = json!({
             "text": user_text,
@@ -381,7 +381,7 @@ impl ChatService {
             .as_str()
             .unwrap()
             .to_owned();
-        let mut history = prepared.history;
+        let history = prepared.history;
 
         // Register active run BEFORE broadcasting `sessions.messages.changed` so concurrent
         // `sessions.listMessagesPage` / `sessions.restore` calls never treat this live pending
@@ -426,15 +426,13 @@ impl ChatService {
             .and_then(|g| g.clone());
         let memory_recall = self.memory_recall.read().ok().and_then(|g| g.clone());
 
-        let llm_messages = history.messages(caps.vision, ocr_extractor.as_ref());
-
         let cancel = CancellationToken::new();
         let turn = Arc::new(ActiveTurn {
             request_id: request_id.clone(),
             first_assistant: assistant_msg_id.clone(),
             submission_id,
             cancel: cancel.clone(),
-            steered_inputs: Mutex::new(Vec::new()),
+            steered_inputs: Mutex::new(Some(Vec::new())),
         });
         if let Ok(mut g) = self.active_turns.lock() {
             if let Some(prev) = g.insert(session_id.to_string(), Arc::clone(&turn)) {
@@ -471,22 +469,21 @@ impl ChatService {
         let acp_runner = self.acp_turn_runner.read().ok().and_then(|g| g.clone());
         let sid = session_id.to_string();
         let req_id_clone = request_id.clone();
-        let mut msg_id_clone = assistant_msg_id.clone();
+        let msg_id_clone = assistant_msg_id.clone();
         let raw_content_owned = raw_content.clone();
         let prompt_for_title = user_text.clone();
 
         tokio::spawn(async move {
             let turn_started_ms = now_ms();
-            let mut completed_blocks: Vec<Value> = Vec::new();
-            let mut current_messages = llm_messages;
-            let mut final_status = "sent".to_string();
-            let mut failure_error: Option<String> = None;
-            let mut total_in = 0u64;
-            let mut total_out = 0u64;
-            let mut total_cached = 0u64;
-            let mut total_cache_write = 0u64;
-            let mut total_tool_calls = 0usize;
-            let mut provider_rounds = 0usize;
+            let completed_blocks: Vec<Value>;
+            let final_status;
+            let failure_error;
+            let total_in = 0u64;
+            let total_out = 0u64;
+            let total_cached = 0u64;
+            let total_cache_write = 0u64;
+            let total_tool_calls;
+            let provider_rounds;
 
             // Optional ACP turn delegation path (A01–A04)
             if provider_id == "acp" {
@@ -749,1215 +746,85 @@ impl ChatService {
                 }
             }
 
-            // Standard multi-step DeepChat LLM + tool loop (up to 24 rounds)
-            let initial_tool_mode = effective_tool_mode;
-            let initial_disabled_tools = disabled_tools;
-            let mut llm_extra_meta: Option<serde_json::Map<String, Value>> = None;
-            let mut policy = sessions.compaction_policy(&agent_id);
-            for step in 0..MAX_TOOL_LOOP_STEPS {
-                let events_cb = Arc::clone(&events);
-                let sid_cb = sid.clone();
-                let mid_cb = msg_id_clone.clone();
-                let rid_cb = req_id_clone.clone();
-                let pid_cb = provider_id.clone();
-                let mod_cb = model_id.clone();
-                let rev_cb = Arc::clone(&revision);
-                let prior_blocks_snapshot = completed_blocks.clone();
-
-                // T09: Compute the step's exact canonicalized allowed tool definitions from live
-                // session mode, capabilities, and disabledAgentTools so the outbound `tools` array
-                // and execution-time allowlist ALWAYS stay in lockstep.
-                let (step_tool_mode, _) = if step == 0 {
-                    (initial_tool_mode, "initial")
-                } else {
-                    sessions.resolve_effective_tool_mode(&sid)
-                };
-                let step_disabled_tools: HashSet<String> = if step == 0 {
-                    initial_disabled_tools.clone()
-                } else {
-                    load_session_disabled_tool_set(&sessions, &sid)
-                };
-                let step_allow_orch = sessions
-                    .is_orchestration_allowed(&sid, step_tool_mode)
-                    .is_ok();
-                let step_allow_img = sessions
-                    .resolve_image_generation_target(Some(&sid))
-                    .is_some();
-                let step_tools: Vec<ToolDefinition> = if !provided_tools.is_empty() {
-                    provided_tools.clone()
-                } else if let Some(ref lister) = tool_lister {
-                    lister(&sid, step_tool_mode)
-                } else {
-                    Vec::new()
-                }
-                .into_iter()
-                .filter(|t| {
-                    !crate::tools::is_tool_disabled(&t.name, &step_disabled_tools)
-                        && crate::tools::is_builtin_tool_allowed_for_mode(
-                            &t.name,
-                            step_tool_mode,
-                            step_allow_orch,
-                            step_allow_img,
-                        )
-                })
-                .collect();
-                let step_allowed_names: HashSet<String> = step_tools
-                    .iter()
-                    .flat_map(|t| [t.name.clone(), crate::tools::canonicalize_tool_name(&t.name)])
-                    .collect();
-
-                // Automatic memory recall before EACH model request (#2817):
-                // Uses the latest consumed user question so tool follow-ups keep the last
-                // consumed user question until a new user input (e.g. steer) is consumed.
-                let recall_query =
-                    select_latest_consumed_user_question(&current_messages).unwrap_or_default();
-                let recalled_memory = if let Some(ref recall_cb) = memory_recall {
-                    match recall_cb(agent_id.clone(), sid.clone(), recall_query).await {
-                        Ok(section) => section.filter(|s| !s.trim().is_empty()),
-                        Err(err) => {
-                            eprintln!(
-                                "[deepchat-core] automatic memory recall failed (non-fatal): {err}"
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                let mut step_text = String::new();
-                let mut step_reasoning = String::new();
-                let mut step_reasoning_start: Option<i64> = None;
-                let mut step_reasoning_end: Option<i64> = None;
-                let mut step_text_start: Option<i64> = None;
-
-                let budget = effective_params
-                    .context_length
-                    .saturating_sub(effective_params.max_tokens);
-                let mut request_messages = Vec::new();
-                let mut overflow = None;
-                let result = loop {
-                    if cancel.is_cancelled() {
-                        break Err("cancelled".to_owned());
-                    }
-                    request_messages = assemble_request_messages(
-                        session_system_prompt.as_deref(),
-                        system_prompt_builder.as_ref(),
-                        &sid,
-                        &agent_id,
-                        recalled_memory.as_deref(),
-                        &current_messages,
-                    );
-                    if step == 0
-                        && let Some(rule) = &policy
-                    {
-                        let used = estimate_request(&request_messages, &step_tools);
-                        if overflow.is_some() || rule.should_compact(used, budget) {
-                            let retain = rule.retain;
-                            policy = None;
-                            match sessions
-                                .compact_history(&sid, &mut history, retain, cancel.clone())
-                                .await
-                            {
-                                Ok(true) => {
-                                    current_messages =
-                                        history.messages(caps.vision, ocr_extractor.as_ref());
-                                    continue;
-                                }
-                                Ok(false) => {
-                                    if let Some(err) = overflow.take() {
-                                        break Err(format!(
-                                            "{err} (no compactable history, estimated input {used}/{budget})"
-                                        ));
-                                    }
-                                }
-                                Err(err) if err == "cancelled" => break Err(err),
-                                Err(err) => {
-                                    break Err(format!(
-                                        "Compaction failed (estimated input {used}/{budget}): {err}"
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    provider_rounds += 1;
-                    let attempt = llm
-                        .stream_chat(
-                            &provider_id,
-                            &model_id,
-                            &request_messages,
-                            &step_tools,
-                            &effective_params,
-                            cancel.clone(),
-                            |chunk| match chunk {
-                                LlmStreamChunk::ReasoningDelta(d) => {
-                                    let ts = now_ms();
-                                    if step_reasoning_start.is_none() {
-                                        step_reasoning_start = Some(ts);
-                                    }
-                                    step_reasoning_end = Some(ts);
-                                    step_reasoning.push_str(&d);
-                                    let r_start = step_reasoning_start.unwrap_or(ts);
-                                    let r_end = step_reasoning_end.unwrap_or(ts);
-
-                                    let mut live_blocks = prior_blocks_snapshot.clone();
-                                    live_blocks.push(json!({
-                                        "id": format!("{mid_cb}-r-{step}"),
-                                        "type": "reasoning_content",
-                                        "content": step_reasoning,
-                                        "status": "loading",
-                                        "timestamp": r_start,
-                                        "reasoning_time": { "start": r_start, "end": r_end },
-                                    }));
-                                    emit_stream_snapshot(
-                                        &events_cb,
-                                        &rid_cb,
-                                        &sid_cb,
-                                        &mid_cb,
-                                        &pid_cb,
-                                        &mod_cb,
-                                        &rev_cb,
-                                        live_blocks,
-                                    );
-                                }
-                                LlmStreamChunk::TextDelta(d) => {
-                                    let ts = now_ms();
-                                    if step_text_start.is_none() {
-                                        step_text_start = Some(ts);
-                                    }
-                                    step_text.push_str(&d);
-
-                                    let mut live_blocks = prior_blocks_snapshot.clone();
-                                    if !step_reasoning.is_empty() {
-                                        let r_start = step_reasoning_start.unwrap_or(ts);
-                                        let r_end = step_reasoning_end.unwrap_or(r_start);
-                                        live_blocks.push(json!({
-                                            "id": format!("{mid_cb}-r-{step}"),
-                                            "type": "reasoning_content",
-                                            "content": step_reasoning,
-                                            "status": "success",
-                                            "timestamp": r_start,
-                                            "reasoning_time": { "start": r_start, "end": r_end },
-                                        }));
-                                    }
-                                    live_blocks.push(json!({
-                                        "id": format!("{mid_cb}-c-{step}"),
-                                        "type": "content",
-                                        "content": step_text,
-                                        "status": "loading",
-                                        "timestamp": step_text_start.unwrap_or(ts),
-                                    }));
-                                    emit_stream_snapshot(
-                                        &events_cb,
-                                        &rid_cb,
-                                        &sid_cb,
-                                        &mid_cb,
-                                        &pid_cb,
-                                        &mod_cb,
-                                        &rev_cb,
-                                        live_blocks,
-                                    );
-                                }
-                                _ => {}
-                            },
-                        )
-                        .await;
-                    if step == 0
-                        && policy.is_some()
-                        && step_text.is_empty()
-                        && step_reasoning.is_empty()
-                        && let Err(err) = &attempt
-                        && crate::llm::context_overflow(err)
-                    {
-                        overflow = Some(err.clone());
-                        sessions.record_message_trace(
-                            &msg_id_clone,
-                            &sid,
-                            &provider_id,
-                            &model_id,
-                            1,
-                            &format!("provider://{provider_id}/{model_id}"),
-                            "{}",
-                            &json!({"error": "context_length_exceeded", "step": 1}).to_string(),
-                        );
-                        continue;
-                    }
-                    break attempt;
-                };
-
-                // Record lightweight request trace for message traces / tape inspector
-                sessions.record_message_trace(
-                    &msg_id_clone,
-                    &sid,
-                    &provider_id,
-                    &model_id,
-                    provider_rounds as i64,
-                    &format!("provider://{provider_id}/{model_id}"),
-                    "{}",
-                    &json!({
-                        "model": model_id,
-                        "messageCount": request_messages.len(),
-                        "toolCount": step_tools.len(),
-                        "step": step + 1,
-                    })
-                    .to_string(),
-                );
-
-                match result {
-                    Ok(completion) => {
-                        total_in += completion.usage.prompt_tokens;
-                        total_out += completion.usage.completion_tokens;
-                        total_cached += completion.usage.cached_tokens.unwrap_or(0);
-                        total_cache_write += completion.usage.cache_write_tokens.unwrap_or(0);
-
-                        let step_done_ts = now_ms();
-                        if !completion.reasoning.is_empty() {
-                            let r_start = step_reasoning_start.unwrap_or(step_done_ts);
-                            let r_end = step_reasoning_end.unwrap_or(step_done_ts).max(r_start);
-                            completed_blocks.push(json!({
-                                "id": format!("{msg_id_clone}-r-{step}"),
-                                "type": "reasoning_content",
-                                "content": completion.reasoning,
-                                "status": "success",
-                                "timestamp": r_start,
-                                "reasoning_time": { "start": r_start, "end": r_end },
-                            }));
-                        }
-                        if !completion.text.is_empty() {
-                            completed_blocks.push(json!({
-                                "id": format!("{msg_id_clone}-c-{step}"),
-                                "type": "content",
-                                "content": completion.text,
-                                "status": "success",
-                                "timestamp": step_text_start.unwrap_or(step_done_ts),
-                            }));
-                        }
-
-                        if completion.tool_calls.is_empty() {
-                            // If a user steered mid-stream while the model was producing its answer,
-                            // finalize the pre-steer assistant message, flip steered receipt unread -> read,
-                            // start a fresh assistant message chronologically after the steered user message,
-                            // and continue the loop so the model addresses it!
-                            let consumed_steer = drain_and_mark_steered_inputs(
-                                &turn,
-                                &sessions,
-                                &events,
-                                &sid,
-                                &req_id_clone,
-                                &provider_id,
-                                &model_id,
-                                &revision,
-                                caps.vision,
-                                ocr_extractor.as_ref(),
-                                &mut msg_id_clone,
-                                &mut completed_blocks,
-                                &mut current_messages,
-                                if !completion.text.is_empty() {
-                                    Some(completion.text.as_str())
-                                } else {
-                                    None
-                                },
-                            );
-                            if consumed_steer {
-                                continue;
-                            }
-                            emit_stream_snapshot(
-                                &events,
-                                &req_id_clone,
-                                &sid,
-                                &msg_id_clone,
-                                &provider_id,
-                                &model_id,
-                                &revision,
-                                completed_blocks.clone(),
-                            );
-                            break;
-                        }
-
-                        current_messages.push(ChatMessageInput {
-                            role: "assistant".into(),
-                            content: completion.text.clone(),
-                            tool_call_id: None,
-                            tool_calls: completion.tool_calls.clone(),
-                        });
-
-                        let mut turn_cancelled = false;
-                        for (tc_idx, tc) in completion.tool_calls.iter().enumerate() {
-                            total_tool_calls += 1;
-                            let canonical_name = crate::tools::canonicalize_tool_name(&tc.name);
-                            let block_id = format!("{msg_id_clone}-tc-{step}-{tc_idx}");
-                            let tc_started_ts = now_ms();
-                            let tc_started_inst = std::time::Instant::now();
-
-                            // D01: Record lightweight redacted `tool_call` tape entry at dispatch
-                            let dispatch_summary =
-                                summarize_tool_dispatch_metadata(&tc.name, &tc.arguments);
-                            let _ = sessions.record_tool_tape_entry(
-                                &sid,
-                                "tool_call",
-                                &req_id_clone,
-                                &msg_id_clone,
-                                &tc.id,
-                                &tc.name,
-                                "dispatched",
-                                None,
-                                None,
-                                Some(&dispatch_summary),
-                            );
-
-                            // T09: Execution-time allowlist & live session capability gating BEFORE
-                            // any user prompt (`ask_user`), permission gate, or tool executor call!
-                            let (live_mode, _) = sessions.resolve_effective_tool_mode(&sid);
-                            let live_disabled = load_session_disabled_tool_set(&sessions, &sid);
-                            let live_allow_orch = sessions
-                                .is_orchestration_allowed(&sid, live_mode)
-                                .is_ok();
-                            let live_allow_img = sessions
-                                .resolve_image_generation_target(Some(&sid))
-                                .is_some();
-                            let in_step_allowlist = step_allowed_names.contains(&tc.name)
-                                || step_allowed_names.contains(&canonical_name);
-                            let disabled_now =
-                                crate::tools::is_tool_disabled(&tc.name, &step_disabled_tools)
-                                    || crate::tools::is_tool_disabled(&tc.name, &live_disabled);
-                            let mode_cap_ok = crate::tools::is_builtin_tool_allowed_for_mode(
-                                &canonical_name,
-                                live_mode,
-                                live_allow_orch,
-                                live_allow_img,
-                            );
-
-                            if !in_step_allowlist || disabled_now || !mode_cap_ok {
-                                let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
-                                let err_text = format!(
-                                    "Tool '{}' is disabled or unavailable in '{}' mode",
-                                    tc.name, live_mode
-                                );
-                                let rejected_json = json!({
-                                    "ok": false,
-                                    "isError": true,
-                                    "error": err_text,
-                                    "reason": "tool_disabled_or_unavailable",
-                                    "tool": canonical_name,
-                                    "requestedTool": tc.name,
-                                    "toolMode": live_mode,
-                                })
-                                .to_string();
-                                let _ = sessions.record_tool_tape_entry(
-                                    &sid,
-                                    "tool_result",
-                                    &req_id_clone,
-                                    &msg_id_clone,
-                                    &tc.id,
-                                    &tc.name,
-                                    "error",
-                                    Some(dur_ms),
-                                    Some(&err_text),
-                                    Some(&err_text),
-                                );
-                                completed_blocks.push(json!({
-                                    "id": block_id,
-                                    "type": "tool_call",
-                                    "status": "error",
-                                    "timestamp": tc_started_ts,
-                                    "tool_call": {
-                                        "id": tc.id,
-                                        "name": tc.name,
-                                        "params": tc.arguments,
-                                        "response": rejected_json,
-                                    }
-                                }));
-                                emit_stream_snapshot(
-                                    &events,
-                                    &req_id_clone,
-                                    &sid,
-                                    &msg_id_clone,
-                                    &provider_id,
-                                    &model_id,
-                                    &revision,
-                                    completed_blocks.clone(),
-                                );
-                                current_messages.push(ChatMessageInput {
-                                    role: "tool".into(),
-                                    content: rejected_json,
-                                    tool_call_id: Some(tc.id.clone()),
-                                    tool_calls: Vec::new(),
-                                });
-                                continue;
-                            }
-
-                            let policy = tool_policy_checker
-                                .as_ref()
-                                .and_then(|checker| {
-                                    checker(&canonical_name).or_else(|| checker(&tc.name))
-                                });
-                            let remember_key =
-                                tool_approval_remember_key(&canonical_name, &tc.arguments);
-                            let already_remembered = remembered_tools
-                                .lock()
-                                .ok()
-                                .and_then(|g| g.get(&sid).map(|s| s.contains(&remember_key)))
-                                .unwrap_or(false);
-
-                            // T05: Native structured `ask_user` interaction flow (handles canonical aliases)
-                            if canonical_name == "ask_user" {
-                                match parse_ask_user_questions(&tc.arguments) {
-                                    Err(validation_err) => {
-                                        let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
-                                        let err_out = format!("Invalid ask_user input: {validation_err}");
-                                        let _ = sessions.record_tool_tape_entry(
-                                            &sid,
-                                            "tool_result",
-                                            &req_id_clone,
-                                            &msg_id_clone,
-                                            &tc.id,
-                                            &tc.name,
-                                            "error",
-                                            Some(dur_ms),
-                                            Some(&err_out),
-                                            None,
-                                        );
-                                        completed_blocks.push(json!({
-                                            "id": block_id,
-                                            "type": "tool_call",
-                                            "status": "error",
-                                            "timestamp": tc_started_ts,
-                                            "tool_call": {
-                                                "id": tc.id,
-                                                "name": tc.name,
-                                                "params": tc.arguments,
-                                                "response": err_out,
-                                            }
-                                        }));
-                                        emit_stream_snapshot(
-                                            &events,
-                                            &req_id_clone,
-                                            &sid,
-                                            &msg_id_clone,
-                                            &provider_id,
-                                            &model_id,
-                                            &revision,
-                                            completed_blocks.clone(),
-                                        );
-                                        current_messages.push(ChatMessageInput {
-                                            role: "tool".into(),
-                                            content: err_out,
-                                            tool_call_id: Some(tc.id.clone()),
-                                            tool_calls: Vec::new(),
-                                        });
-                                        continue;
-                                    }
-                                    Ok(questions) => {
-                                        let decision = request_ask_user_interaction(
-                                            &pending_interactions,
-                                            &sessions,
-                                            &events,
-                                            &req_id_clone,
-                                            &sid,
-                                            &msg_id_clone,
-                                            &provider_id,
-                                            &model_id,
-                                            &revision,
-                                            &completed_blocks,
-                                            &block_id,
-                                            tc,
-                                            &questions,
-                                            &cancel,
-                                        )
-                                        .await;
-                                        let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
-                                        let action_block_id = format!("{msg_id_clone}-q-{}", tc.id);
-                                        let q_texts = questions
-                                            .iter()
-                                            .filter_map(|q| q.get("question").and_then(Value::as_str))
-                                            .collect::<Vec<_>>()
-                                            .join("\n");
-                                        let q_json = serde_json::to_string(&questions)
-                                            .unwrap_or_else(|_| "[]".into());
-                                        let first_q = questions.first();
-                                        let first_multi = first_q
-                                            .and_then(|q| q.get("multiSelect"))
-                                            .and_then(Value::as_bool)
-                                            .unwrap_or(false);
-                                        let first_custom = first_q
-                                            .and_then(|q| q.get("allowCustom"))
-                                            .and_then(Value::as_bool)
-                                            .unwrap_or(true);
-                                        let first_opts = first_q
-                                            .and_then(|q| q.get("options"))
-                                            .cloned()
-                                            .unwrap_or_else(|| json!([]));
-
-                                        if decision.approved {
-                                            let (answer_summary, response_json) =
-                                                format_ask_user_answer(&questions, &decision);
-                                            let _ = sessions.record_tool_tape_entry(
-                                                &sid,
-                                                "tool_result",
-                                                &req_id_clone,
-                                                &msg_id_clone,
-                                                &tc.id,
-                                                &tc.name,
-                                                "success",
-                                                Some(dur_ms),
-                                                None,
-                                                Some("User answered structured question"),
-                                            );
-                                            completed_blocks.push(json!({
-                                                "id": block_id,
-                                                "type": "tool_call",
-                                                "status": "success",
-                                                "timestamp": tc_started_ts,
-                                                "tool_call": {
-                                                    "id": tc.id,
-                                                    "name": tc.name,
-                                                    "params": tc.arguments,
-                                                    "response": response_json,
-                                                }
-                                            }));
-                                            completed_blocks.push(json!({
-                                                "id": action_block_id,
-                                                "type": "action",
-                                                "action_type": "question_request",
-                                                "status": "success",
-                                                "timestamp": tc_started_ts,
-                                                "content": q_texts,
-                                                "tool_call": {
-                                                    "id": tc.id,
-                                                    "name": "ask_user",
-                                                    "params": tc.arguments,
-                                                },
-                                                "extra": {
-                                                    "toolCallId": tc.id,
-                                                    "runId": req_id_clone,
-                                                    "interactionStatus": "answered",
-                                                    "needsUserAction": false,
-                                                    "questionResolution": "replied",
-                                                    "dimRequestId": req_id_clone,
-                                                    "dimQuestions": q_json,
-                                                    "questions": questions,
-                                                    "questionHeader": first_q.and_then(|q| q.get("header")).cloned().unwrap_or(Value::Null),
-                                                    "question": q_texts,
-                                                    "questionText": q_texts,
-                                                    "options": first_opts,
-                                                    "questionOptions": first_opts,
-                                                    "multiSelect": first_multi,
-                                                    "questionMultiple": first_multi,
-                                                    "allowOther": first_custom,
-                                                    "questionCustom": first_custom,
-                                                    "answerText": answer_summary,
-                                                }
-                                            }));
-                                            // T13: Durably persist answered ask_user state immediately so a crash
-                                            // after submission preserves the user's answer without duplicating tool_result!
-                                            let settled_json = serde_json::to_string(&completed_blocks)
-                                                .unwrap_or_else(|_| "[]".into());
-                                            let _ = sessions.update_message_content(
-                                                &msg_id_clone,
-                                                &settled_json,
-                                                "pending",
-                                                None,
-                                            );
-                                            emit_stream_snapshot(
-                                                &events,
-                                                &req_id_clone,
-                                                &sid,
-                                                &msg_id_clone,
-                                                &provider_id,
-                                                &model_id,
-                                                &revision,
-                                                completed_blocks.clone(),
-                                            );
-                                            current_messages.push(ChatMessageInput {
-                                                role: "tool".into(),
-                                                content: response_json,
-                                                tool_call_id: Some(tc.id.clone()),
-                                                tool_calls: Vec::new(),
-                                            });
-                                            continue;
-                                        } else {
-                                            let is_turn_cancel = cancel.is_cancelled();
-                                            let cancel_json = json!({
-                                                "status": "cancelled",
-                                                "declined": true,
-                                                "answers": [],
-                                            })
-                                            .to_string();
-                                            let err_note = if is_turn_cancel {
-                                                "ask_user cancelled because turn stopped"
-                                            } else {
-                                                "User cancelled ask_user question"
-                                            };
-                                            let _ = sessions.record_tool_tape_entry(
-                                                &sid,
-                                                "tool_result",
-                                                &req_id_clone,
-                                                &msg_id_clone,
-                                                &tc.id,
-                                                &tc.name,
-                                                "cancelled",
-                                                Some(dur_ms),
-                                                Some(err_note),
-                                                None,
-                                            );
-                                            completed_blocks.push(json!({
-                                                "id": block_id,
-                                                "type": "tool_call",
-                                                "status": "denied",
-                                                "timestamp": tc_started_ts,
-                                                "tool_call": {
-                                                    "id": tc.id,
-                                                    "name": tc.name,
-                                                    "params": tc.arguments,
-                                                    "response": cancel_json,
-                                                }
-                                            }));
-                                            completed_blocks.push(json!({
-                                                "id": action_block_id,
-                                                "type": "action",
-                                                "action_type": "question_request",
-                                                "status": "rejected",
-                                                "timestamp": tc_started_ts,
-                                                "content": q_texts,
-                                                "tool_call": {
-                                                    "id": tc.id,
-                                                    "name": "ask_user",
-                                                    "params": tc.arguments,
-                                                },
-                                                "extra": {
-                                                    "toolCallId": tc.id,
-                                                    "runId": req_id_clone,
-                                                    "interactionStatus": "rejected",
-                                                    "needsUserAction": false,
-                                                    "questionResolution": "rejected",
-                                                    "dimRequestId": req_id_clone,
-                                                    "dimQuestions": q_json,
-                                                    "questions": questions,
-                                                    "questionHeader": first_q.and_then(|q| q.get("header")).cloned().unwrap_or(Value::Null),
-                                                    "question": q_texts,
-                                                    "questionText": q_texts,
-                                                    "options": first_opts,
-                                                    "questionOptions": first_opts,
-                                                    "multiSelect": first_multi,
-                                                    "questionMultiple": first_multi,
-                                                    "allowOther": first_custom,
-                                                    "questionCustom": first_custom,
-                                                }
-                                            }));
-                                            let settled_json = serde_json::to_string(&completed_blocks)
-                                                .unwrap_or_else(|_| "[]".into());
-                                            let _ = sessions.update_message_content(
-                                                &msg_id_clone,
-                                                &settled_json,
-                                                "pending",
-                                                None,
-                                            );
-                                            emit_stream_snapshot(
-                                                &events,
-                                                &req_id_clone,
-                                                &sid,
-                                                &msg_id_clone,
-                                                &provider_id,
-                                                &model_id,
-                                                &revision,
-                                                completed_blocks.clone(),
-                                            );
-                                            if is_turn_cancel {
-                                                turn_cancelled = true;
-                                                break;
-                                            }
-                                            current_messages.push(ChatMessageInput {
-                                                role: "tool".into(),
-                                                content: cancel_json,
-                                                tool_call_id: Some(tc.id.clone()),
-                                                tool_calls: Vec::new(),
-                                            });
-                                            continue;
-                                        }
-                                    }
-                                }
-                            }
-
-                            if policy.as_deref() == Some("deny") {
-                                let denied_msg = "Tool call denied by plugin policy".to_string();
-                                let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
-                                let _ = sessions.record_tool_tape_entry(
-                                    &sid,
-                                    "tool_result",
-                                    &req_id_clone,
-                                    &msg_id_clone,
-                                    &tc.id,
-                                    &tc.name,
-                                    "denied",
-                                    Some(dur_ms),
-                                    Some(&denied_msg),
-                                    None,
-                                );
-                                completed_blocks.push(json!({
-                                    "id": block_id,
-                                    "type": "tool_call",
-                                    "status": "denied",
-                                    "timestamp": tc_started_ts,
-                                    "tool_call": {
-                                        "id": tc.id,
-                                        "name": tc.name,
-                                        "params": tc.arguments,
-                                        "response": denied_msg,
-                                    }
-                                }));
-                                emit_stream_snapshot(
-                                    &events,
-                                    &req_id_clone,
-                                    &sid,
-                                    &msg_id_clone,
-                                    &provider_id,
-                                    &model_id,
-                                    &revision,
-                                    completed_blocks.clone(),
-                                );
-                                current_messages.push(ChatMessageInput {
-                                    role: "tool".into(),
-                                    content: denied_msg,
-                                    tool_call_id: Some(tc.id.clone()),
-                                    tool_calls: Vec::new(),
-                                });
-                                continue;
-                            }
-
-                            let needs_approval = match policy.as_deref() {
-                                Some("allow") => false,
-                                Some("ask") => permission_mode == "default" && !already_remembered,
-                                _ => {
-                                    permission_mode == "default"
-                                        && !is_read_only_tool_call(&canonical_name, &tc.arguments)
-                                        && !already_remembered
-                                }
-                            };
-
-                            let (approved, cancelled_at_approval) = if !needs_approval {
-                                (true, false)
-                            } else {
-                                let decision = request_tool_approval(
-                                    &pending_interactions,
-                                    &sessions,
-                                    &events,
-                                    &req_id_clone,
-                                    &sid,
-                                    &msg_id_clone,
-                                    &provider_id,
-                                    &model_id,
-                                    project_dir.as_deref(),
-                                    &revision,
-                                    &completed_blocks,
-                                    tc,
-                                    &cancel,
-                                )
-                                .await;
-                                if decision.approved && decision.remember_for_session {
-                                    if let Ok(mut g) = remembered_tools.lock() {
-                                        g.entry(sid.clone())
-                                            .or_default()
-                                            .insert(remember_key.clone());
-                                    }
-                                }
-                                (decision.approved, decision.cancelled || cancel.is_cancelled())
-                            };
-
-                            if !approved {
-                                let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
-                                let (tape_st, denied_msg) = if cancelled_at_approval {
-                                    ("cancelled", "Tool call cancelled".to_string())
-                                } else {
-                                    ("denied", "Tool call denied by user".to_string())
-                                };
-                                let _ = sessions.record_tool_tape_entry(
-                                    &sid,
-                                    "tool_result",
-                                    &req_id_clone,
-                                    &msg_id_clone,
-                                    &tc.id,
-                                    &tc.name,
-                                    tape_st,
-                                    Some(dur_ms),
-                                    Some(&denied_msg),
-                                    None,
-                                );
-                                completed_blocks.push(json!({
-                                    "id": block_id,
-                                    "type": "tool_call",
-                                    "status": "denied",
-                                    "timestamp": tc_started_ts,
-                                    "tool_call": {
-                                        "id": tc.id,
-                                        "name": tc.name,
-                                        "params": tc.arguments,
-                                        "response": denied_msg,
-                                    }
-                                }));
-                                emit_stream_snapshot(
-                                    &events,
-                                    &req_id_clone,
-                                    &sid,
-                                    &msg_id_clone,
-                                    &provider_id,
-                                    &model_id,
-                                    &revision,
-                                    completed_blocks.clone(),
-                                );
-                                if cancelled_at_approval {
-                                    turn_cancelled = true;
-                                    break;
-                                }
-                                current_messages.push(ChatMessageInput {
-                                    role: "tool".into(),
-                                    content: denied_msg,
-                                    tool_call_id: Some(tc.id.clone()),
-                                    tool_calls: Vec::new(),
-                                });
-                                continue;
-                            }
-
-                            // Emit live loading tool_call block while executing!
-                            let mut running_snapshot = completed_blocks.clone();
-                            running_snapshot.push(json!({
-                                "id": block_id,
-                                "type": "tool_call",
-                                "status": "loading",
-                                "timestamp": tc_started_ts,
-                                "tool_call": {
-                                    "id": tc.id,
-                                    "name": tc.name,
-                                    "params": tc.arguments,
-                                }
-                            }));
-                            emit_stream_snapshot(
-                                &events,
-                                &req_id_clone,
-                                &sid,
-                                &msg_id_clone,
-                                &provider_id,
-                                &model_id,
-                                &revision,
-                                running_snapshot,
-                            );
-
-                            let outcome = if let Some(exec) = &tool_executor {
-                                let args_val: Value = serde_json::from_str(&tc.arguments)
-                                    .unwrap_or_else(|_| json!({}));
-                                let exec_fut = exec(
-                                    sid.clone(),
-                                    tc.id.clone(),
-                                    canonical_name.clone(),
-                                    args_val,
-                                );
-                                tokio::select! {
-                                    _ = cancel.cancelled() => ToolExecOutcome {
-                                        status: "cancelled",
-                                        output: "Tool execution cancelled".to_string(),
-                                        is_error: true,
-                                        tape_error_summary: Some("Tool execution cancelled".to_string()),
-                                        tape_summary: Some("Tool execution cancelled".to_string()),
-                                        cancelled: true,
-                                    },
-                                    res = exec_fut => classify_tool_exec_result(&tc.name, res),
-                                }
-                            } else {
-                                let msg = format!(
-                                    "Tool `{}` is not registered in this runtime",
-                                    tc.name
-                                );
-                                ToolExecOutcome {
-                                    status: "error",
-                                    output: msg.clone(),
-                                    is_error: true,
-                                    tape_error_summary: Some(msg.clone()),
-                                    tape_summary: Some(msg),
-                                    cancelled: false,
-                                }
-                            };
-
-                            let tool_status = outcome.status;
-                            let tool_output = outcome.output;
-                            let cancelled_during_exec = outcome.cancelled;
-                            let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
-                            let _ = sessions.record_tool_tape_entry(
-                                &sid,
-                                "tool_result",
-                                &req_id_clone,
-                                &msg_id_clone,
-                                &tc.id,
-                                &tc.name,
-                                tool_status,
-                                Some(dur_ms),
-                                outcome.tape_error_summary.as_deref(),
-                                outcome.tape_summary.as_deref(),
-                            );
-
-                            let (display_output, llm_tool_content) =
-                                if !outcome.is_error && tool_status == "success" {
-                                    let (clean_text, images) =
-                                        extract_tool_result_images(&tc.name, &tool_output);
-                                    if images.is_empty() {
-                                        (clean_text.clone(), clean_text)
-                                    } else if caps.vision {
-                                        let parts: Vec<Value> = images
-                                            .into_iter()
-                                            .map(|(mime, b64)| {
-                                                json!({
-                                                    "type": "image",
-                                                    "mimeType": mime,
-                                                    "data": b64,
-                                                })
-                                            })
-                                            .collect();
-                                        (
-                                            clean_text.clone(),
-                                            crate::llm::encode_multimodal_content(&clean_text, &parts),
-                                        )
-                                    } else {
-                                        let note = format!(
-                                            "{clean_text}\nNote: The current model cannot view images. Do not guess visual coordinates without a vision-capable model."
-                                        );
-                                        (clean_text, note)
-                                    }
-                                } else {
-                                    (tool_output.clone(), tool_output.clone())
-                                };
-
-                            let mut tc_obj = json!({
-                                "id": tc.id,
-                                "name": tc.name,
-                                "params": tc.arguments,
-                                "response": display_output,
-                            });
-                            let mut llm_tool_content = llm_tool_content;
-                            let mut extra_obj: Option<Value> = None;
-                            let mut generated_image_blocks: Vec<Value> = Vec::new();
-
-                            if tool_status == "success" {
-                                if tc.name == "html_render" {
-                                    if let Ok(parsed_out) = serde_json::from_str::<Value>(&tool_output)
-                                    {
-                                        if let Some(summary) =
-                                            parsed_out.get("summary").and_then(Value::as_str)
-                                        {
-                                            tc_obj["response"] = json!(summary);
-                                            llm_tool_content = summary.to_string();
-                                        }
-                                        if let Some(hr) = parsed_out.get("htmlRender") {
-                                            tc_obj["htmlRender"] = hr.clone();
-                                            extra_obj = Some(json!({
-                                                "htmlRender": hr,
-                                                "sections": [],
-                                            }));
-                                            if let Some(pid) =
-                                                hr.get("panelId").and_then(Value::as_str)
-                                            {
-                                                sessions.bind_html_render_panel_block(
-                                                    &sid,
-                                                    pid,
-                                                    &msg_id_clone,
-                                                    &block_id,
-                                                );
-                                            }
-                                        }
-                                    }
-                                } else if tc.name == "html_render_section" {
-                                    if let Ok(parsed_out) = serde_json::from_str::<Value>(&tool_output)
-                                    {
-                                        if let Some(summary) =
-                                            parsed_out.get("summary").and_then(Value::as_str)
-                                        {
-                                            tc_obj["response"] = json!(summary);
-                                            llm_tool_content = summary.to_string();
-                                        }
-                                        if let (Some(pid), Some(secs)) = (
-                                            parsed_out.get("panelId").and_then(Value::as_str),
-                                            parsed_out.get("sections").and_then(Value::as_array),
-                                        ) {
-                                            for prev in &mut completed_blocks {
-                                                if prev.pointer("/tool_call/htmlRender/panelId")
-                                                    .and_then(Value::as_str)
-                                                    == Some(pid)
-                                                {
-                                                    if let Some(obj) = prev.as_object_mut() {
-                                                        let ex = obj
-                                                            .entry("extra".to_string())
-                                                            .or_insert_with(|| json!({}));
-                                                        if let Some(ex_map) = ex.as_object_mut() {
-                                                            ex_map.insert(
-                                                                "sections".into(),
-                                                                Value::Array(secs.clone()),
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else if tc.name == "image_generate" {
-                                    if let Ok(parsed_out) = serde_json::from_str::<Value>(&tool_output)
-                                    {
-                                        if let Some(arts) =
-                                            parsed_out.get("artifacts").and_then(Value::as_array)
-                                        {
-                                            for (img_idx, art) in arts.iter().enumerate() {
-                                                if let Some(path) =
-                                                    art.get("path").and_then(Value::as_str)
-                                                {
-                                                    let mime = art
-                                                        .get("mimeType")
-                                                        .and_then(Value::as_str)
-                                                        .unwrap_or("image/png");
-                                                    let uri = format!("file://{path}");
-                                                    generated_image_blocks.push(json!({
-                                                        "id": format!("{block_id}-img-{img_idx}"),
-                                                        "type": "image",
-                                                        "status": "success",
-                                                        "timestamp": now_ms(),
-                                                        "mediaUri": uri,
-                                                        "image_data": {
-                                                            "data": uri,
-                                                            "mimeType": mime,
-                                                        }
-                                                    }));
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            let mut blk = json!({
-                                "id": block_id,
-                                "type": "tool_call",
-                                "status": if cancelled_during_exec { "denied" } else { tool_status },
-                                "timestamp": tc_started_ts,
-                                "tool_call": tc_obj,
-                            });
-                            if let Some(ex) = extra_obj {
-                                blk["extra"] = ex;
-                            }
-                            completed_blocks.push(blk);
-                            completed_blocks.extend(generated_image_blocks);
-                            emit_stream_snapshot(
-                                &events,
-                                &req_id_clone,
-                                &sid,
-                                &msg_id_clone,
-                                &provider_id,
-                                &model_id,
-                                &revision,
-                                completed_blocks.clone(),
-                            );
-
-                            if cancelled_during_exec {
-                                turn_cancelled = true;
-                                break;
-                            }
-
-                            current_messages.push(ChatMessageInput {
-                                role: "tool".into(),
-                                content: llm_tool_content,
-                                tool_call_id: Some(tc.id.clone()),
-                                tool_calls: Vec::new(),
-                            });
-                        }
-
-                        if turn_cancelled {
-                            final_status = "sent".into();
-                            let mut m = serde_json::Map::new();
-                            m.insert("runOutcome".into(), json!("cancelled"));
-                            llm_extra_meta = Some(m);
-                            break;
-                        }
-
-                        // Drain any live user steering messages injected mid-turn and mark them read!
-                        let _ = drain_and_mark_steered_inputs(
-                            &turn,
-                            &sessions,
-                            &events,
-                            &sid,
-                            &req_id_clone,
-                            &provider_id,
-                            &model_id,
-                            &revision,
-                            caps.vision,
-                            ocr_extractor.as_ref(),
-                            &mut msg_id_clone,
-                            &mut completed_blocks,
-                            &mut current_messages,
-                            None,
-                        );
-                    }
-                    Err(err) => {
-                        // Keep already displayed output on cancellation and transport errors.
-                        let ts = now_ms();
-                        if !step_reasoning.is_empty() {
-                            let r_start = step_reasoning_start.unwrap_or(ts);
-                            let r_end = step_reasoning_end.unwrap_or(ts).max(r_start);
-                            completed_blocks.push(json!({
-                                "id": format!("{msg_id_clone}-r-{step}"),
-                                "type": "reasoning_content",
-                                "content": step_reasoning,
-                                "status": "success",
-                                "timestamp": r_start,
-                                "reasoning_time": { "start": r_start, "end": r_end },
-                            }));
-                        }
-                        if !step_text.is_empty() {
-                            completed_blocks.push(json!({
-                                "id": format!("{msg_id_clone}-c-{step}"),
-                                "type": "content",
-                                "content": step_text,
-                                "status": "success",
-                                "timestamp": step_text_start.unwrap_or(ts),
-                            }));
-                        }
-                        if err == "cancelled" {
-                            final_status = "sent".into();
-                            let mut m = serde_json::Map::new();
-                            m.insert("runOutcome".into(), json!("cancelled"));
-                            llm_extra_meta = Some(m);
-                        } else {
-                            final_status = "error".into();
-                            failure_error = Some(err.clone());
-                            completed_blocks.push(json!({
-                                "id": format!("{msg_id_clone}-err-{step}"),
-                                "type": "error",
-                                "content": err,
-                                "status": "error",
-                                "timestamp": now_ms(),
-                            }));
-                        }
-                        break;
-                    }
-                }
+            let product = Arc::new(dim::Product {
+                code_mode: sessions.resolve_effective_tool_mode(&sid).0 == "code",
+                sessions: sessions.clone(),
+                events: events.clone(),
+                llm,
+                turn,
+                revision,
+                sid: sid.clone(),
+                provider_id: provider_id.clone(),
+                model_id: model_id.clone(),
+                agent_id,
+                project_dir,
+                permission_mode,
+                pending_interactions,
+                remembered_tools,
+                tool_executor,
+                tool_lister,
+                tool_policy_checker,
+                provided_tools,
+                max_rounds,
+                effective_params,
+                caps,
+                memory_recall,
+                session_system_prompt,
+                system_prompt_builder,
+                ocr_extractor,
+                history: tokio::sync::Mutex::new(dim::History::new(history)),
+                state: Mutex::new(dim::Projection::new(msg_id_clone)),
+                line: Default::default(),
+                fatal: Default::default(),
+            });
+            let result = product.run(user_payload).await;
+            let mut projection = std::mem::take(&mut *product.state.lock().unwrap());
+            let mut extra = serde_json::Map::new();
+            extra.insert("dimTimeline".into(), Value::Array(projection.facts));
+            if let Some(limit) = max_rounds {
+                extra.insert("maxProviderRounds".into(), json!(limit));
             }
-
+            let failure = match result {
+                Ok(dim_agent_types::TurnOutcome::Cancelled { .. }) => {
+                    extra.insert("runOutcome".into(), json!("cancelled"));
+                    None
+                }
+                Ok(dim_agent_types::TurnOutcome::Failed { error }) | Err(error) => Some(error),
+                Ok(dim_agent_types::TurnOutcome::Completed { .. }) => None,
+            };
+            if let Some(error) = &failure {
+                projection.blocks.push(json!({
+                    "id": format!("{}-err", projection.message_id),
+                    "type": "error",
+                    "content": error,
+                    "status": "error",
+                    "timestamp": now_ms(),
+                }));
+            }
             finalize_turn(
                 &sessions,
                 &events,
                 &active_turns,
                 &run_records,
                 &sid,
-                &msg_id_clone,
+                &projection.message_id,
                 &req_id_clone,
                 &provider_id,
                 &model_id,
                 &session_title,
                 &prompt_for_title,
                 is_first_turn,
-                completed_blocks,
-                &final_status,
-                failure_error.as_deref(),
+                projection.blocks,
+                if failure.is_some() { "error" } else { "sent" },
+                failure.as_deref(),
                 turn_started_ms,
-                total_in,
-                total_out,
-                total_cached,
-                total_cache_write,
-                provider_rounds,
-                total_tool_calls,
-                llm_extra_meta.as_ref(),
+                projection.usage.prompt_tokens,
+                projection.usage.completion_tokens,
+                projection.usage.cached_tokens.unwrap_or(0),
+                projection.usage.cache_write_tokens.unwrap_or(0),
+                projection.rounds,
+                projection.calls,
+                Some(&extra),
             );
         });
 
@@ -2010,6 +877,12 @@ impl ChatService {
                 "readAt": Value::Null,
             }
         });
+        // Serialize admission with Dim's final drain. A late steer must not
+        // create an unread user message that no agent can consume.
+        let mut queue = t.steered_inputs.lock().map_err(|e| e.to_string())?;
+        let Some(inputs) = queue.as_mut().filter(|_| !t.cancel.is_cancelled()) else {
+            return Ok(json!({ "accepted": false, "message": Value::Null }));
+        };
         let msg = self.sessions.append_message(
             session_id,
             "user",
@@ -2019,14 +892,12 @@ impl ChatService {
         )?;
         let message_id = msg["id"].as_str().unwrap_or("").to_string();
 
-        if let Ok(mut q) = t.steered_inputs.lock() {
-            q.push(SteeredInputEntry {
-                text,
-                files,
-                message_id: message_id.clone(),
-                pending_input_id: pending_input_id.map(String::from),
-            });
-        }
+        inputs.push(SteeredInputEntry {
+            content: user_payload,
+            message_id,
+            pending_input_id: pending_input_id.map(String::from),
+        });
+        drop(queue);
 
         (self.events)(
             "sessions.messages.changed".into(),
@@ -2054,7 +925,13 @@ impl ChatService {
             .ok()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({ "text": raw }));
-        self.start_turn(start, session_id, &payload, Vec::new(), None, Some(&user))
+        self.start_turn(
+            start,
+            session_id,
+            &payload,
+            TurnOptions::default(),
+            Some(&user),
+        )
     }
 
     pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
@@ -2066,7 +943,7 @@ impl ChatService {
                     .get("submissionId")
                     .and_then(Value::as_str)
                     .map(String::from);
-                Some(self.send_message_with_options(sid, content, Vec::new(), sub_id))
+                Some(self.send_message_with_options(sid, content, Vec::new(), sub_id, None))
             }
             "chat.regenerate" | "chat.retryFromUserMessage" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
@@ -2429,7 +1306,13 @@ impl ChatService {
             disabled_tools.as_deref(),
         );
 
-        let sent = self.send_message(&sid, &json!(prompt), Vec::new())?;
+        let sent = self.send_message_with_options(
+            &sid,
+            &json!(prompt),
+            Vec::new(),
+            None,
+            input["maxTurns"].as_u64().filter(|&limit| limit > 0),
+        )?;
         let created_at = now_ms();
         let req_id = sent["requestId"].as_str().map(String::from);
         let msg_id = sent["messageId"].as_str().map(String::from);
@@ -3048,137 +1931,6 @@ fn finalize_turn(
             let _ = sessions.trigger_next_pending_queue_item(sid);
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn drain_and_mark_steered_inputs(
-    turn: &Arc<ActiveTurn>,
-    sessions: &Arc<SessionService>,
-    events: &CoreEventSink,
-    sid: &str,
-    req_id: &str,
-    provider_id: &str,
-    model_id: &str,
-    revision: &Arc<AtomicU64>,
-    supports_vision: bool,
-    ocr_extractor: Option<&OcrExtractorCallback>,
-    current_assistant_msg_id: &mut String,
-    completed_blocks: &mut Vec<Value>,
-    current_messages: &mut Vec<ChatMessageInput>,
-    preceding_assistant_text: Option<&str>,
-) -> bool {
-    let steered: Vec<SteeredInputEntry> = turn
-        .steered_inputs
-        .lock()
-        .map(|mut g| g.drain(..).collect())
-        .unwrap_or_default();
-    if steered.is_empty() {
-        return false;
-    }
-
-    if let Some(assistant_text) = preceding_assistant_text {
-        if !assistant_text.trim().is_empty() {
-            current_messages.push(ChatMessageInput::text("assistant", assistant_text));
-        }
-    }
-
-    let read_at = now_ms();
-    let mut updated_msgs = Vec::new();
-
-    // 1. Settle the pre-steer assistant message in-place so tool calls / text stay chronologically
-    //    above the steered user message.
-    let pre_steer_content =
-        serde_json::to_string(completed_blocks).unwrap_or_else(|_| "[]".into());
-    let pre_steer_meta = json!({
-        "provider": provider_id,
-        "model": model_id,
-        "providerId": provider_id,
-        "modelId": model_id,
-        "requestId": req_id,
-    });
-    let _ = sessions.update_message_content(
-        current_assistant_msg_id,
-        &pre_steer_content,
-        "sent",
-        Some(&pre_steer_meta),
-    );
-    if let Ok(Some(settled)) = sessions.get_message(current_assistant_msg_id) {
-        updated_msgs.push(settled);
-    }
-
-    // 2. Mark steered user message(s) read (unread -> read receipt) & append to LLM history.
-    for entry in steered {
-        let synthetic_row = json!({
-            "content": json!({
-                "text": entry.text,
-                "files": entry.files,
-            }).to_string()
-        });
-        if let Some(msg_input) =
-            build_user_history_message(&synthetic_row, supports_vision, ocr_extractor)
-        {
-            current_messages.push(msg_input);
-        } else if !entry.text.trim().is_empty() {
-            current_messages.push(ChatMessageInput::text("user", entry.text.clone()));
-        }
-
-        if !entry.message_id.is_empty() {
-            let read_meta = json!({
-                "inputReceipt": {
-                    "mode": "steer",
-                    "readAt": read_at,
-                }
-            });
-            if let Ok(Some(updated)) = sessions.update_message_metadata(&entry.message_id, &read_meta)
-            {
-                updated_msgs.push(updated);
-            }
-        }
-        if let Some(ref item_id) = entry.pending_input_id {
-            sessions.mark_pending_input_consumed(sid, item_id, Some(&entry.message_id));
-        }
-    }
-
-    // 3. Spawn a fresh pending assistant message chronologically AFTER the steered user message
-    //    so the LLM's response to the steer appears underneath it.
-    let next_meta = json!({
-        "provider": provider_id,
-        "model": model_id,
-        "providerId": provider_id,
-        "modelId": model_id,
-        "requestId": req_id,
-    });
-    if let Ok(next_assistant) =
-        sessions.append_message(sid, "assistant", "[]", "pending", &next_meta)
-    {
-        if let Some(new_id) = next_assistant.get("id").and_then(Value::as_str) {
-            *current_assistant_msg_id = new_id.to_string();
-            completed_blocks.clear();
-            updated_msgs.push(next_assistant);
-        }
-    }
-
-    if !updated_msgs.is_empty() {
-        (events)(
-            "sessions.messages.changed".into(),
-            json!({
-                "sessionId": sid,
-                "messages": updated_msgs,
-                "version": read_at,
-            }),
-        );
-    }
-    emit_stream_snapshot(
-        events,
-        req_id,
-        sid,
-        current_assistant_msg_id,
-        provider_id,
-        model_id,
-        revision,
-        Vec::new(),
-    );
-    true
 }
 
 struct AcpTapeRecord {
@@ -4385,6 +3137,41 @@ async fn await_acp_permission_decision(
     acp_decision
 }
 
+// Dim can drop a child future independently of the enclosing desktop run.
+// Remove only this waiter, including on failed persistence or a dropped future.
+struct InteractionGuard<'a> {
+    pending: &'a Mutex<HashMap<String, PendingInteractionEntry>>,
+    key: &'a str,
+}
+
+impl Drop for InteractionGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.remove(self.key);
+        }
+    }
+}
+
+async fn wait_for_interaction(
+    rx: oneshot::Receiver<ToolInteractionDecision>,
+    turn: &CancellationToken,
+    call: &CancellationToken,
+) -> ToolInteractionDecision {
+    tokio::select! {
+        biased;
+        _ = turn.cancelled() => None,
+        _ = call.cancelled() => None,
+        response = rx => response.ok(),
+    }
+    .unwrap_or(ToolInteractionDecision {
+        approved: false,
+        remember_for_session: false,
+        response_text: None,
+        answers: None,
+        cancelled: true,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn request_tool_approval(
     pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
@@ -4400,12 +3187,18 @@ async fn request_tool_approval(
     prior_blocks: &[Value],
     tc: &ToolCallPayload,
     cancel: &CancellationToken,
-) -> ToolInteractionDecision {
+    call_cancel: &CancellationToken,
+) -> Result<ToolInteractionDecision, String> {
     let (tx, rx) = oneshot::channel();
     let perm_req_id = format!("perm_{}", uuid::Uuid::new_v4().simple());
-    if let Ok(mut g) = pending.lock() {
+    let _guard = InteractionGuard {
+        pending,
+        key: &perm_req_id,
+    };
+    {
+        let mut g = pending.lock().map_err(|e| e.to_string())?;
         g.insert(
-            tc.id.clone(),
+            perm_req_id.clone(),
             PendingInteractionEntry {
                 session_id: session_id.to_string(),
                 tool_call_id: tc.id.clone(),
@@ -4449,7 +3242,7 @@ async fn request_tool_approval(
     }));
     // T13: Persist pending permission prompt durably before awaiting user input.
     let persisted_json = serde_json::to_string(&live_blocks).unwrap_or_else(|_| "[]".into());
-    let _ = sessions.update_message_content(message_id, &persisted_json, "pending", None);
+    sessions.update_message_content(message_id, &persisted_json, "pending", None)?;
     emit_stream_snapshot(
         events,
         request_id,
@@ -4461,27 +3254,7 @@ async fn request_tool_approval(
         live_blocks,
     );
 
-    tokio::select! {
-        _ = cancel.cancelled() => {
-            if let Ok(mut g) = pending.lock() {
-                g.remove(&tc.id);
-            }
-            ToolInteractionDecision {
-                approved: false,
-                remember_for_session: false,
-                response_text: None,
-                answers: None,
-                cancelled: true,
-            }
-        }
-        res = rx => res.unwrap_or(ToolInteractionDecision {
-            approved: false,
-            remember_for_session: false,
-            response_text: None,
-            answers: None,
-            cancelled: true,
-        }),
-    }
+    Ok(wait_for_interaction(rx, cancel, call_cancel).await)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4500,10 +3273,16 @@ async fn request_ask_user_interaction(
     tc: &ToolCallPayload,
     questions: &[Value],
     cancel: &CancellationToken,
-) -> ToolInteractionDecision {
+    call_cancel: &CancellationToken,
+) -> Result<ToolInteractionDecision, String> {
     let (tx, rx) = oneshot::channel();
     let req_key = format!("q_{}", uuid::Uuid::new_v4().simple());
-    if let Ok(mut g) = pending.lock() {
+    let _guard = InteractionGuard {
+        pending,
+        key: &req_key,
+    };
+    {
+        let mut g = pending.lock().map_err(|e| e.to_string())?;
         g.insert(
             req_key.clone(),
             PendingInteractionEntry {
@@ -4584,7 +3363,7 @@ async fn request_ask_user_interaction(
     }));
     // T13: Persist structured pending ask_user snapshot durably to SQLite BEFORE waiting for input!
     let persisted_json = serde_json::to_string(&live_blocks).unwrap_or_else(|_| "[]".into());
-    let _ = sessions.update_message_content(message_id, &persisted_json, "pending", None);
+    sessions.update_message_content(message_id, &persisted_json, "pending", None)?;
     emit_stream_snapshot(
         events,
         request_id,
@@ -4596,27 +3375,7 @@ async fn request_ask_user_interaction(
         live_blocks,
     );
 
-    tokio::select! {
-        _ = cancel.cancelled() => {
-            if let Ok(mut g) = pending.lock() {
-                g.remove(&req_key);
-            }
-            ToolInteractionDecision {
-                approved: false,
-                remember_for_session: false,
-                response_text: None,
-                answers: None,
-                cancelled: true,
-            }
-        }
-        res = rx => res.unwrap_or(ToolInteractionDecision {
-            approved: false,
-            remember_for_session: false,
-            response_text: None,
-            answers: None,
-            cancelled: true,
-        }),
-    }
+    Ok(wait_for_interaction(rx, cancel, call_cancel).await)
 }
 
 pub(crate) fn parse_ask_user_questions(raw_args: &str) -> Result<Vec<Value>, String> {
@@ -5445,6 +4204,11 @@ fn append_assistant_history_messages(row: &Value, out: &mut Vec<ChatMessageInput
             }
             "tool_call" => {
                 if let Some(tc) = blk.get("tool_call") {
+                    // Dim's delegated results are visible to the user. Only
+                    // the outer program belongs in the provider transcript.
+                    if tc["parentCallId"].is_string() {
+                        continue;
+                    }
                     let id = tc
                         .get("id")
                         .and_then(Value::as_str)

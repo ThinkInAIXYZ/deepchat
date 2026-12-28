@@ -986,6 +986,25 @@ impl SessionService {
         }))
     }
 
+    pub(crate) fn record_dim_progress(
+        &self,
+        message_id: &str,
+        run_id: &str,
+        facts: &[Value],
+    ) -> Result<(), String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let changed = conn.execute(
+                "UPDATE deepchat_messages SET metadata = json_set(metadata, '$.dimTimeline', json(?1))
+                 WHERE id = ?2 AND json_extract(metadata, '$.requestId') = ?3 AND status = 'pending'",
+                params![json!(facts).to_string(), message_id, run_id],
+            ).map_err(|e| e.to_string())?;
+            if changed != 1 {
+                return Err("The active Dim message was removed or replaced".into());
+            }
+            Ok(())
+        })
+    }
+
     pub fn update_message_metadata(
         &self,
         message_id: &str,

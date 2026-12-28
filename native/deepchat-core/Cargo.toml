@@ -13,6 +13,10 @@ chrono = { version = "0.4", features = ["serde"] }
 croner = "4"
 deepchat-infra = { path = "../deepchat-infra" }
 deepchat-storage = { path = "../deepchat-storage" }
+dim-agent-capabilities = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
+dim-agent-runtime = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
+dim-agent-types = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
+dim-codemode = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
 encoding_rs = "0.8"
 futures-util = "0.3"
 hmac = "0.12"
@@ -24,6 +28,8 @@ rand = "0.8"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "functions"] }
+rutis = "0.26.0"
+rutis-loader = "0.26.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

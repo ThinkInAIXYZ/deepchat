@@ -4135,3 +4135,7 @@ checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
 dependencies = [
  "zune-core",
 ]
+
+[[patch.unused]]
+name = "rquickjs-sys"
+version = "0.15.0"

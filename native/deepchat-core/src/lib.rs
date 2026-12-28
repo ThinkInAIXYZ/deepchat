@@ -2550,6 +2550,105 @@ rl.on('line', (line) => {
     }
 
     #[tokio::test]
+    async fn dim_detached_round_limit_and_duplicate_calls_do_not_repeat_effects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, events) = make_test_core(tmp.path());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = attempts.clone();
+        let app = axum::Router::new().route("/v1/chat/completions", post(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async {
+                ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], concat!(
+                    r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"same","type":"function","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
+                    "\n\ndata: [DONE]\n\n"
+                ))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id":"mock","apiType":"openai-compatible","apiKey":"test",
+                    "baseUrl":format!("http://{addr}/v1"),"enable":true,"custom":true
+                }),
+                None,
+            )
+            .unwrap();
+        core.chat.set_tool_lister(Arc::new(|_, _| {
+            vec![llm::ToolDefinition {
+                name: "probe".into(),
+                description: "One action".into(),
+                parameters: json!({"type":"object"}),
+            }]
+        }));
+        let effects = calls.clone();
+        core.chat.set_tool_executor(Arc::new(move |_, _, _, _| {
+            effects.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok("Done".into()) })
+        }));
+        for (limit, reason, requests, effects) in [
+            (1, "Maximum agent turns exceeded", 1, 1),
+            (3, "duplicate tool call ID", 3, 2),
+        ] {
+            let run = core
+                .handle_route(
+                    "sessions.runDetached",
+                    &json!({
+                        "prompt":"Run probe", "providerId":"mock","modelId":"test","maxTurns":limit,
+                    }),
+                    1,
+                )
+                .await
+                .unwrap();
+            let id = run["messageId"].as_str().unwrap();
+            let terminal = wait_for_chat_terminal(&events, id).await;
+            assert_eq!(terminal.0, "chat.stream.failed");
+            let row = core.sessions.get_message(id).unwrap().unwrap();
+            assert!(row["content"].as_str().unwrap().contains(reason), "{row}");
+            assert_eq!(attempts.load(Ordering::SeqCst), requests);
+            assert_eq!(calls.load(Ordering::SeqCst), effects);
+        }
+        // Lose the durable dispatch receipt just before an effect. The
+        // request may fail, but the host must never execute or retry the call.
+        schema::with_main_db(&core.storage, &core.main_db_handle, |db| {
+            db.execute_batch(
+                "CREATE TRIGGER reject_dispatch BEFORE UPDATE OF metadata ON deepchat_messages
+                 WHEN NEW.status = 'pending' AND NEW.metadata LIKE '%step/tool-call%'
+                 BEGIN SELECT RAISE(ABORT, 'dispatch receipt unavailable'); END;",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let run = core
+            .handle_route(
+                "sessions.runDetached",
+                &json!({
+                    "prompt":"Run probe","providerId":"mock","modelId":"test","maxTurns":2
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        let id = run["messageId"].as_str().unwrap();
+        let terminal = wait_for_chat_terminal(&events, id).await;
+        assert_eq!(terminal.0, "chat.stream.failed");
+        assert!(
+            terminal.1["error"]
+                .as_str()
+                .unwrap()
+                .contains("dispatch receipt unavailable")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
     async fn incomplete_provider_outputs_never_publish_tools_or_complete_summaries() {
         let tmp = tempfile::tempdir().unwrap();
         let (core, _) = make_test_core(tmp.path());
@@ -3169,10 +3268,15 @@ rl.on('line', (line) => {
                     }
                     let sse = if idx == 0 {
                         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tc_shot_1\",\"type\":\"function\",\"function\":{\"name\":\"mock_screenshot_tool\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+                    } else if idx == 2 {
+                        let args = json!({"title":"Screenshot", "code":"return await tools.call('mock_screenshot_tool', {})"});
+                        let call = json!({"index":0,"id":"outer","type":"function","function":{"name":"run_js","arguments":args.to_string()}});
+                        let chunk = json!({"choices":[{"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});
+                        return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")],format!("data: {chunk}\n\ndata: [DONE]\n\n"));
                     } else {
                         "data: {\"choices\":[{\"delta\":{\"content\":\"I see the screenshot clearly.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
                     };
-                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string())
                 }
             }),
         );
@@ -3266,6 +3370,31 @@ rl.on('line', (line) => {
             !assistant_raw.contains(fake_png_b64),
             "Persisted tool_call response must NOT dump raw base64 into SQLite/UI!"
         );
+
+        core.handle_route(
+            "sessions.setToolMode",
+            &json!({"sessionId":vsid,"override":"code"}),
+            1,
+        )
+        .await
+        .unwrap();
+        let run = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({"sessionId":vsid,"content":"Take another screenshot"}),
+                1,
+            )
+            .await
+            .unwrap();
+        let id = run["messageId"].as_str().unwrap();
+        assert_eq!(
+            wait_for_chat_terminal(&events, id).await.0,
+            "chat.stream.completed"
+        );
+        assert_eq!(call_count.load(Ordering::SeqCst), 4);
+        assert!(llm_bodies.lock().unwrap()[3].contains("data:image/png;base64,iVBORw0KGgo"));
+        let stored = core.sessions.get_message(id).unwrap().unwrap();
+        assert!(!stored["content"].as_str().unwrap().contains(fake_png_b64));
 
         core.shutdown_async().await;
     }
@@ -3960,12 +4089,16 @@ rl.on('line', (line) => {
         let tmp = tempfile::tempdir().unwrap();
         let (core, events) = make_test_core(tmp.path());
 
+        std::fs::write(tmp.path().join("probe.txt"), "nested-123").unwrap();
+        let agent_messages = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let captured = agent_messages.clone();
         let captured_tool_lists = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
         let cap_c = Arc::clone(&captured_tool_lists);
         let mock_app = axum::Router::new().route(
             "/v1/chat/completions",
             post(move |body: String| {
                 let c = Arc::clone(&cap_c);
+                let messages = captured.clone();
                 async move {
                     if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
                         let names: Vec<String> = parsed
@@ -3981,12 +4114,32 @@ rl.on('line', (line) => {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        if let Ok(mut g) = c.lock() {
-                            g.push(names);
+                        let code_mode = names == ["run_js"];
+                        c.lock().unwrap().push(names);
+                        let history = parsed["messages"].as_array().unwrap();
+                        *messages.lock().unwrap() = history.clone();
+                        if code_mode && history.last().unwrap()["role"] == "user" {
+                            let program = r#"
+                                let names = [], page;
+                                do {
+                                    page = await tools.list(page ? {cursor: page.nextCursor} : {});
+                                    names.push(...page.tools.map(t => t.name));
+                                } while (page.hasMore);
+                                const reads = await Promise.all(["probe.txt", "probe.txt"].map(
+                                    path => tools.call("read_file", {path})
+                                ));
+                                return {names, reads};
+                            "#;
+                            let args = json!({"title":"Inspect tools","code":program});
+                            let call = json!({"index":0,"id":"outer","type":"function",
+                                "function":{"name":"run_js","arguments":args.to_string()}});
+                            let chunk = json!({"choices":[{"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});
+                            return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                                format!("data: {chunk}\n\ndata: [DONE]\n\n"));
                         }
                     }
                     let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string())
                 }
             }),
         );
@@ -4052,7 +4205,7 @@ rl.on('line', (line) => {
         let sa = core
             .handle_route(
                 "sessions.create",
-                &json!({ "title": "Session A", "providerId": "openai", "modelId": "gpt-4o", "toolModeOverride": "minimal" }),
+                &json!({ "title": "Session A", "projectDir": tmp.path(), "providerId": "openai", "modelId": "gpt-4o", "toolModeOverride": "minimal" }),
                 1,
             )
             .await
@@ -4096,12 +4249,33 @@ rl.on('line', (line) => {
         .await
         .unwrap();
         let tools_code = send_and_capture_tools(sa.clone()).await;
-        assert!(tools_code.contains(&"exec".to_string()));
-        assert!(tools_code.contains(&"agent".to_string()));
-        assert!(tools_code.contains(&"branch".to_string()));
-        assert!(tools_code.contains(&"goal_update".to_string()));
-        assert!(tools_code.contains(&"member_approval_allow".to_string()));
-        assert!(tools_code.contains(&"member_approval_reject".to_string()));
+        assert_eq!(tools_code, ["run_js"]);
+        {
+            let history = agent_messages.lock().unwrap();
+            let results: Vec<_> = history.iter().filter(|m| m["role"] == "tool").collect();
+            assert_eq!(results.len(), 1, "{history:?}");
+            assert_eq!(results[0]["tool_call_id"], "outer");
+            let raw = results[0]["content"].as_str().unwrap();
+            let output: Value = serde_json::from_str(raw).expect(raw);
+            for name in [
+                "exec",
+                "agent",
+                "branch",
+                "goal_update",
+                "member_approval_allow",
+                "member_approval_reject",
+            ] {
+                assert!(
+                    output["names"].as_array().unwrap().contains(&json!(name)),
+                    "{output}"
+                );
+            }
+            assert_eq!(
+                output["reads"].to_string().matches("nested-123").count(),
+                2,
+                "{output}"
+            );
+        }
 
         // Restoring Session A to model default (null) reverts cleanly to Agent tool set
         core.handle_route(
@@ -4113,6 +4287,16 @@ rl.on('line', (line) => {
         .unwrap();
         let tools_default_again = send_and_capture_tools(sa.clone()).await;
         assert_eq!(tools_default_again, tools_agent);
+        // Delegated tools must not leak into history on subsequent submissions.
+        assert_eq!(
+            agent_messages
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .count(),
+            1
+        );
 
         // T02: Legacy `exec_stop` persisted directly in DB still disables `process` in LLM payload
         schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
@@ -4505,6 +4689,30 @@ rl.on('line', (line) => {
             let round2_str = reqs[2].to_string();
             assert!(round2_str.contains("Staging") && round2_str.contains("Metrics"));
         }
+
+        let message = core.sessions.get_message(&msg_id).unwrap().unwrap();
+        let metadata: Value = serde_json::from_str(message["metadata"].as_str().unwrap()).unwrap();
+        let facts = metadata["dimTimeline"].as_array().unwrap();
+        assert!(facts.windows(2).all(|pair| {
+            pair[0]["sequence"].as_u64().unwrap() < pair[1]["sequence"].as_u64().unwrap()
+        }));
+        let keys: Vec<_> = facts
+            .iter()
+            .map(|fact| fact["event"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys.first(), Some(&"deepchat/input-representation"));
+        assert_eq!(keys.last(), Some(&"turn/end"));
+        assert_eq!(keys.iter().filter(|key| **key == "model/call").count(), 3);
+        let tool = keys
+            .iter()
+            .position(|key| *key == "step/tool-call")
+            .unwrap();
+        let result = keys
+            .iter()
+            .position(|key| *key == "step/tool-result")
+            .unwrap();
+        assert!(tool < result && keys[result + 1..].contains(&"model/call"));
+        assert!(!metadata["dimTimeline"].to_string().contains("Staging"));
 
         // T04: Verify mcp.apps.prepareHtmlRender & readHtmlRenderSections return shell + appended section!
         let html_block_id = format!("{msg_id}-tc-0-1");
@@ -7265,10 +7473,18 @@ rl.on('line', (line) => {
                             { "index": 2, "id": "tc_shell_min", "type": "function", "function": { "name": "shell", "arguments": "{\"command\":\"echo hi\"}" } },
                             { "index": 3, "id": "tc_read_ok", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"sample.txt\"}" } }
                         ]),
-                        "SCENARIO_REENABLED" => json!([
-                            { "index": 0, "id": "tc_proc_ok", "type": "function", "function": { "name": "process", "arguments": "{\"action\":\"list\"}" } },
-                            { "index": 1, "id": "tc_read_ok_2", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"sample.txt\"}" } }
-                        ]),
+                        "SCENARIO_DELEGATED" => {
+                            let args = json!({"title":"Read and list", "code":r#"
+                                const results = [];
+                                for (const [name, args] of [["process", {action:"list"}], ["read_file", {path:"sample.txt"}]]) {
+                                    try { results.push((await tools.call(name, args)).content); }
+                                    catch { results.push("unavailable"); }
+                                }
+                                return results;
+                            "#});
+                            json!([{ "index": 0, "id": "tc_program", "type": "function",
+                                "function": { "name": "run_js", "arguments": args.to_string() } }])
+                        }
                         _ => json!([
                             { "index": 0, "id": "tc_model_min_proc", "type": "function", "function": { "name": "exec_stop", "arguments": "{\"action\":\"list\"}" } }
                         ]),
@@ -7471,8 +7687,30 @@ rl.on('line', (line) => {
             assert!(tool_msgs[3].1["content"].as_str().unwrap().contains("QA_FILE_3197"));
         }
 
-        // Re-enabling tools on `s_code` restores normal execution cleanly!
+        // The same program must respect disabled tools and see them again on a new run.
         exec_calls.lock().unwrap().clear();
+        let blocked = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s_code, "content": "SCENARIO_DELEGATED" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let blocked_id = blocked["messageId"].as_str().unwrap();
+        assert_eq!(
+            wait_for_chat_terminal(&events, blocked_id).await.0,
+            "chat.stream.completed"
+        );
+        assert!(exec_calls.lock().unwrap().is_empty());
+        {
+            let reqs = req_log.lock().unwrap();
+            let results = extract_tool_messages(reqs.last().unwrap());
+            assert_eq!(
+                results.last().unwrap().1,
+                json!(["unavailable", "unavailable"])
+            );
+        }
         core.handle_route(
             "sessions.updateDisabledAgentTools",
             &json!({ "sessionId": s_code, "disabledAgentTools": [] }),
@@ -7481,7 +7719,11 @@ rl.on('line', (line) => {
         .await
         .unwrap();
         let r4 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": s_code, "content": "SCENARIO_REENABLED" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s_code, "content": "SCENARIO_DELEGATED" }),
+                1,
+            )
             .await
             .unwrap();
         let m4 = r4["messageId"].as_str().unwrap().to_string();
@@ -7490,6 +7732,34 @@ rl.on('line', (line) => {
             exec_calls.lock().unwrap().clone(),
             vec!["process".to_string(), "read_file".to_string()]
         );
+
+        let msg4 = core.sessions.get_message(&m4).unwrap().unwrap();
+        let blocks: Vec<Value> = serde_json::from_str(msg4["content"].as_str().unwrap()).unwrap();
+        let calls: Vec<_> = blocks.iter().filter(|b| b["type"] == "tool_call").collect();
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|b| b["status"] == "success"));
+        assert_eq!(
+            calls
+                .iter()
+                .map(|b| b["id"].as_str().unwrap())
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            3
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|b| b["tool_call"]["parentCallId"] == "tc_program")
+                .count(),
+            2
+        );
+        assert!(calls.iter().any(|b| {
+            b["tool_call"]["name"] == "run_js"
+                && b["tool_call"]["response"]
+                    .as_str()
+                    .unwrap()
+                    .contains("QA_FILE_3197")
+        }));
 
         // Scenario (d): Switching model to one whose catalog `defaultToolMode` is `"minimal"` gates `exec_stop`!
         exec_calls.lock().unwrap().clear();
