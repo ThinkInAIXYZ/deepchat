@@ -5720,6 +5720,9 @@ impl BrowserService {
                     let _ = cdp.send_command("Page.bringToFront", json!({}), 2_000).await;
                 }
 
+                // Some Linux Chromium builds acknowledge a pure deltaX without scrolling.
+                // Use the native Shift+wheel gesture, never a second dispatch or DOM fallback.
+                let horizontal = cfg!(target_os = "linux") && dx != 0.0 && dy == 0.0;
                 let wheel_res = cdp
                     .send_command(
                         "Input.dispatchMouseEvent",
@@ -5727,8 +5730,9 @@ impl BrowserService {
                             "type": "mouseWheel",
                             "x": dispatch_x,
                             "y": dispatch_y,
-                            "deltaX": dx,
-                            "deltaY": dy
+                            "modifiers": if horizontal { 8 } else { 0 },
+                            "deltaX": if horizontal { 0.0 } else { dx },
+                            "deltaY": if horizontal { dx } else { dy }
                         }),
                         5_000,
                     )
