@@ -1,7 +1,18 @@
-import { effect, Scroll, signal, Text, token, View, WebView, type InputRef } from 'nsh'
+import {
+  cleanup,
+  computed,
+  effect,
+  Scroll,
+  signal,
+  Text,
+  token,
+  View,
+  WebView,
+  type InputRef
+} from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { currentWindow, windowState, type WindowRef } from 'nsh/desktop'
-import { coreStatus, createSessionClient, registerSandboxHtmlView } from '../../api'
+import { coreStatus, createSessionClient, registerSandboxHtmlView, SandboxServer } from '../../api'
 import { isActiveStreaming, stopActiveGeneration } from '../../stores/chatStreamStore'
 import {
   acpAuthChallenge,
@@ -398,15 +409,33 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     return token('muted-foreground')
   }
 
-  const voiceSandboxInfo = () => {
+  const voiceViewId = `composer-voice-${Math.random().toString(36).slice(2)}`
+  let recorderRegistered = false
+  const releaseRecorder = () => {
+    if (!recorderRegistered) return
+    recorderRegistered = false
+    try {
+      SandboxServer.unregisterView(voiceViewId)
+    } catch {
+      // The sandbox may have shut down with the window.
+    }
+  }
+  cleanup(releaseRecorder)
+  effect(() => {
+    if (!voice.recordingId()) releaseRecorder()
+  })
+  // Each registration replaces the token. Share one URL across all WebView bindings.
+  const voiceSandboxInfo = computed(() => {
     const recordingId = voice.recordingId()
     if (!recordingId) return null
-    return registerSandboxHtmlView(
-      'composer-voice-recorder',
+    const registered = registerSandboxHtmlView(
+      voiceViewId,
       voiceRecorderHtml(recordingId),
       "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'none'; frame-ancestors 'none'"
     )
-  }
+    recorderRegistered = Boolean(registered)
+    return registered
+  })
 
   const modelTriggerLabel = () => {
     if (!catalogLoaded()) return tr('common.loading')

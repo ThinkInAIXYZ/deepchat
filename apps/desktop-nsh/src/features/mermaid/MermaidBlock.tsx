@@ -125,7 +125,7 @@ export function InteractiveArtifactPreviewWindow() {
     }
   })
 
-  const sandboxInfo = () => {
+  const sandboxInfo = computed(() => {
     const html = interactivePreviewHtml()
     if (!interactivePreviewOpen() || !html) return null
     return registerSandboxHtmlView(
@@ -133,7 +133,7 @@ export function InteractiveArtifactPreviewWindow() {
       html,
       "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'none'; frame-ancestors 'none'"
     )
-  }
+  })
 
   return (
     <Window
