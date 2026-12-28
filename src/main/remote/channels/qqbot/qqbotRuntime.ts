@@ -1,6 +1,7 @@
 import { getSnapshotDeliverySegments } from '../../delivery/segments'
 import {
-  QQBOT_CONVERSATION_POLL_TIMEOUT_MS,
+  QQBOT_REPLY_DEADLINE_MS,
+  QQBOT_REPLY_WINDOW_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   buildQQBotEndpointKey,
   type RemoteDeliverySegment,
@@ -61,6 +62,7 @@ type QQBotSendContext = {
   target: QQBotTransportTarget
   nextMsgSeq: number
   sentCount: number
+  receivedAt: number
 }
 
 export class QQBotRuntime {
@@ -176,14 +178,16 @@ export class QQBotRuntime {
       return
     }
 
+    // QQ counts its reply window from here, so the wait in the queue is part of it.
+    const receivedAt = Date.now()
     const endpointKey = buildQQBotEndpointKey(parsed.chatType, parsed.chatId)
     if (parsed.command?.name === 'stop') {
-      await this.processInboundMessage(parsed, runId)
+      await this.processInboundMessage(parsed, runId, receivedAt)
       return
     }
 
     this.endpointOperations.enqueue(endpointKey, runId, async () => {
-      await this.processInboundMessage(parsed, runId)
+      await this.processInboundMessage(parsed, runId, receivedAt)
     })
   }
 
@@ -220,7 +224,11 @@ export class QQBotRuntime {
     }
   }
 
-  private async processInboundMessage(parsed: QQBotInboundMessage, runId: number): Promise<void> {
+  private async processInboundMessage(
+    parsed: QQBotInboundMessage,
+    runId: number,
+    receivedAt: number = Date.now()
+  ): Promise<void> {
     if (!this.isCurrentRun(runId)) {
       return
     }
@@ -230,9 +238,18 @@ export class QQBotRuntime {
       openId: parsed.chatId,
       msgId: parsed.messageId
     }
-    const sendContext = this.createSendContext(target, parsed.messageSeq)
+    const sendContext = this.createSendContext(target, parsed.messageSeq, receivedAt)
 
     try {
+      const waitedMs = Date.now() - receivedAt
+      if (waitedMs >= QQBOT_REPLY_DEADLINE_MS) {
+        // The agent could not deliver its answer anymore, so it does not start.
+        if (waitedMs < QQBOT_REPLY_WINDOW_MS) {
+          await this.sendText(sendContext, QQBOT_TIMEOUT_REPLY)
+        }
+        return
+      }
+
       const routed = await this.deps.router.handleMessage(parsed)
       if (!this.isCurrentRun(runId)) {
         return
@@ -300,7 +317,6 @@ export class QQBotRuntime {
     execution: RemoteConversationExecution,
     runId: number
   ): Promise<void> {
-    const startedAt = Date.now()
     const endpointKey = buildQQBotEndpointKey(message.chatType, message.chatId)
     this.clearToolBuffer(endpointKey)
     this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
@@ -313,7 +329,7 @@ export class QQBotRuntime {
 
       const sourceMessageId = this.getConversationSourceMessageId(message, execution, snapshot)
       const deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
-      const timedOut = Date.now() - startedAt >= QQBOT_CONVERSATION_POLL_TIMEOUT_MS
+      const timedOut = Date.now() - sendContext.receivedAt >= QQBOT_REPLY_DEADLINE_MS
       this.syncToolBuffer(endpointKey, sourceMessageId, deliverySegments, {
         flushTrailingBatch: snapshot.completed || timedOut
       })
@@ -658,11 +674,16 @@ export class QQBotRuntime {
     return fullText || text
   }
 
-  private createSendContext(target: QQBotTransportTarget, nextMsgSeq: number): QQBotSendContext {
+  private createSendContext(
+    target: QQBotTransportTarget,
+    nextMsgSeq: number,
+    receivedAt: number = Date.now()
+  ): QQBotSendContext {
     return {
       target,
       nextMsgSeq: Math.max(1, nextMsgSeq),
-      sentCount: 0
+      sentCount: 0,
+      receivedAt
     }
   }
 

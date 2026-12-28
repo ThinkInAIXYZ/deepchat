@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QQBotRuntime } from '@/remote/channels/qqbot/qqbotRuntime'
 import {
-  QQBOT_CONVERSATION_POLL_TIMEOUT_MS,
+  QQBOT_REPLY_DEADLINE_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   type QQBotInboundMessage,
   type QQBotTransportTarget,
@@ -365,7 +365,7 @@ describe('QQBotRuntime', () => {
     expect(client.sendC2CMessage).not.toHaveBeenCalled()
 
     await vi.advanceTimersByTimeAsync(
-      QQBOT_CONVERSATION_POLL_TIMEOUT_MS + TELEGRAM_STREAM_POLL_INTERVAL_MS * 2
+      QQBOT_REPLY_DEADLINE_MS + TELEGRAM_STREAM_POLL_INTERVAL_MS * 2
     )
     await deliveryPromise
 
@@ -563,5 +563,99 @@ describe('QQBotRuntime', () => {
     expect(client.sendC2CMessage).toHaveBeenCalledWith(
       createExpectedPayload(C2C_TARGET, 2, 'Final answer')
     )
+  })
+
+  describe('messages that wait in the queue', () => {
+    // Runs messages of one chat, all received at t=0, that take the given number of minutes.
+    const runQueue = async (minutes: number[]) => {
+      vi.useFakeTimers()
+      const { runtime, client, router } = createRuntime()
+      activateRuntime(runtime)
+      ;(runtime as any).deps.parser.parseDispatch = (message: QQBotInboundMessage) => message
+      const receivedAt = Date.now()
+      const replies: Array<{ msgId: string; minute: number; text: string }> = []
+      client.sendC2CMessage.mockImplementation(async (payload: any) => {
+        replies.push({
+          msgId: payload.msgId,
+          minute: Math.floor((Date.now() - receivedAt) / 60_000),
+          text: payload.content
+        })
+        return { id: `reply-${replies.length}` }
+      })
+      router.handleMessage.mockImplementation(async (message: QQBotInboundMessage) => {
+        const startedAt = Date.now()
+        const duration = minutes[message.messageSeq - 1] * 60_000
+        return {
+          replies: [],
+          conversation: {
+            sessionId: 'session-1',
+            eventId: `assistant-${message.messageSeq}`,
+            getSnapshot: async () => {
+              const completed = Date.now() - startedAt >= duration
+              return {
+                messageId: `assistant-${message.messageSeq}`,
+                text: '',
+                traceText: '',
+                deliverySegments: [],
+                statusText: '',
+                finalText: completed ? `Answer ${message.messageSeq}` : '',
+                completed,
+                pendingInteraction: null
+              }
+            }
+          }
+        }
+      })
+
+      for (const index of minutes.keys()) {
+        await (runtime as any).acceptDispatch(
+          createInboundMessage({ ...C2C_TARGET, msgId: `source-msg-${index + 1}` }, index + 1),
+          1
+        )
+      }
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000)
+      return { replies, router }
+    }
+
+    it('counts the wait against the reply window', async () => {
+      const { replies } = await runQueue([10, 52])
+
+      expect(replies).toEqual([
+        { msgId: 'source-msg-1', minute: 10, text: 'Answer 1' },
+        { msgId: 'source-msg-2', minute: 55, text: expect.stringContaining('timed out') }
+      ])
+    })
+
+    it('answers a message that waited but still fits the window', async () => {
+      const { replies } = await runQueue([10, 40])
+
+      expect(replies.at(-1)).toEqual({ msgId: 'source-msg-2', minute: 50, text: 'Answer 2' })
+    })
+
+    it('does not start a message whose time is up', async () => {
+      const { replies, router } = await runQueue([10, 52, 1])
+
+      expect(router.handleMessage).toHaveBeenCalledTimes(2)
+      expect(replies.at(-1)).toEqual({
+        msgId: 'source-msg-3',
+        minute: 55,
+        text: expect.stringContaining('timed out')
+      })
+    })
+
+    it('sends nothing once the window is closed', async () => {
+      vi.useFakeTimers()
+      const { runtime, client, router } = createRuntime()
+      activateRuntime(runtime)
+
+      await (runtime as any).processInboundMessage(
+        createInboundMessage(C2C_TARGET),
+        1,
+        Date.now() - 60 * 60_000
+      )
+
+      expect(router.handleMessage).not.toHaveBeenCalled()
+      expect(client.sendC2CMessage).not.toHaveBeenCalled()
+    })
   })
 })

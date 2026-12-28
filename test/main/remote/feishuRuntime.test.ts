@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { chunkFeishuText } from '@/remote/channels/feishu/feishuClient'
 import { FeishuRuntime } from '@/remote/channels/feishu/feishuRuntime'
 import {
   FEISHU_OUTBOUND_TEXT_LIMIT,
@@ -929,6 +930,48 @@ describe('FeishuRuntime', () => {
       }
     }
   )
+
+  it('does not repeat parts of an answer when a later part fails after the card has expired', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const harness = await createHarness({ enableStreamingCards: true })
+      const finalText = 'A'.repeat(FEISHU_OUTBOUND_TEXT_LIMIT) + 'B'.repeat(1_000)
+      const getSnapshot = longRun(20 * 60_000)
+      harness.router.handleMessage.mockResolvedValue({
+        replies: [],
+        conversation: {
+          sessionId: 'session-1',
+          eventId: 'msg-1',
+          getSnapshot: async () => {
+            const snapshot = await getSnapshot()
+            return { ...snapshot, finalText: snapshot.completed ? finalText : '' }
+          }
+        }
+      })
+      // The client splits a long text and fails at the first part that starts with a B.
+      const arrived: string[] = []
+      let failures = 1
+      harness.client.sendMarkdown.mockImplementation(async (_target: unknown, text: string) => {
+        for (const part of chunkFeishuText(text)) {
+          if (part.startsWith('B') && failures-- > 0) {
+            throw new Error('network')
+          }
+          arrived.push(part)
+        }
+        return 'om_part'
+      })
+
+      await harness.onMessage({ parsed: createParsedMessage({ messageId: 'om_long_parts' }) })
+      await vi.advanceTimersByTimeAsync(21 * 60_000)
+
+      expect(arrived.join('')).toBe(finalText)
+      expect(harness.client.sendText).not.toHaveBeenCalled()
+      await harness.runtime.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('sends the answer as a new message once the streaming card has expired', async () => {
     vi.useFakeTimers()

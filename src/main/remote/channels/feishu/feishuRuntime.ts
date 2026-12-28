@@ -514,6 +514,8 @@ export class FeishuRuntime {
   ): Promise<boolean> {
     const startedAt = Date.now()
     let cardState: FeishuStreamingCardDeliveryState | null = null
+    let answerAfterCard: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>> | null =
+      null
     const closeAndFinish = async (): Promise<boolean> => {
       try {
         cardState = await this.closeStreamingCardIfNeeded(cardState)
@@ -558,6 +560,11 @@ export class FeishuRuntime {
             return true
           }
 
+          if (cardState?.closed) {
+            answerAfterCard = snapshot
+            break
+          }
+
           const finalText = getFinalDeliveryText(snapshot)
           deliverySegments = appendTerminalDeliverySegment(
             deliverySegments,
@@ -565,11 +572,7 @@ export class FeishuRuntime {
             finalText
           )
           const completedText = this.buildStreamingCardText(deliverySegments) || finalText.trim()
-          if (cardState?.closed) {
-            if (finalText.trim()) {
-              await this.deps.client.sendMarkdown(target, optimizeMarkdownForFeishu(finalText))
-            }
-          } else if (completedText) {
+          if (completedText) {
             cardState = await this.syncStreamingCardText(target, cardState, completedText)
           }
           cardState = await this.closeStreamingCardIfNeeded(cardState)
@@ -598,7 +601,9 @@ export class FeishuRuntime {
         await sleep(TELEGRAM_STREAM_POLL_INTERVAL_MS)
       }
 
-      return await closeAndFinish()
+      if (!answerAfterCard) {
+        return await closeAndFinish()
+      }
     } catch (error) {
       console.warn('[FeishuRuntime] Streaming card delivery failed, falling back to markdown:', {
         chatId: target.chatId,
@@ -619,6 +624,29 @@ export class FeishuRuntime {
         }
       }
       return false
+    }
+
+    // Outside the fallback, which would send the parts that already arrived again.
+    await this.sendAnswerInParts(target, getFinalDeliveryText(answerAfterCard))
+    this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
+    await this.sendGeneratedImages(target, answerAfterCard)
+    return true
+  }
+
+  private async sendAnswerInParts(target: FeishuTransportTarget, text: string): Promise<void> {
+    if (!text.trim()) {
+      return
+    }
+
+    for (const part of chunkFeishuText(optimizeMarkdownForFeishu(text))) {
+      try {
+        await this.deps.client.sendMarkdown(target, part)
+      } catch (error) {
+        console.warn('[FeishuRuntime] Failed to send part of an answer, trying once more:', {
+          error: safeErrorMessage(error)
+        })
+        await this.deps.client.sendMarkdown(target, part)
+      }
     }
   }
 
