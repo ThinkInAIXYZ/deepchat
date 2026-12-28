@@ -2,12 +2,20 @@ import type { MCPServerConfig } from '@shared/types/mcp'
 import type { DimMcpServer } from '@/agent/dim/mcp'
 import { resolveMcpEnvironmentBinding } from './environmentBindings'
 
+export interface NativeMcpAuthorization {
+  header: string
+  lease?: string
+}
+
 interface ConfigurationOptions {
   selectedServerIds?: readonly string[] | null
   enabled: boolean
   servers: Record<string, MCPServerConfig>
   pluginOwns(serverName: string): boolean
-  authorization(serverName: string, config: MCPServerConfig): Promise<string | undefined>
+  authorization(
+    serverName: string,
+    config: MCPServerConfig
+  ): Promise<NativeMcpAuthorization | undefined>
   stdio(serverName: string, config: MCPServerConfig): Promise<DimMcpServer | null>
   includeRemote?: boolean
 }
@@ -51,11 +59,14 @@ export async function nativeMcpSessionConfiguration(options: ConfigurationOption
     const authKeys = Object.keys(headers).filter((key) => key.toLowerCase() === 'authorization')
     if (authKeys.length > 1)
       throw new Error('MCP configuration has duplicate Authorization headers')
-    if (!authKeys.length) {
-      const authorization = await options.authorization(name, config)
-      if (authorization) headers.Authorization = authorization
+    const authorization = authKeys.length ? undefined : await options.authorization(name, config)
+    if (authorization) headers.Authorization = authorization.header
+    servers[name] = {
+      type: config.type,
+      url: endpoint.toString(),
+      headers,
+      ...(authorization?.lease && { deepchatAuthLease: authorization.lease })
     }
-    servers[name] = { type: config.type, url: endpoint.toString(), headers }
   }
   return { servers, bridgeServerNames }
 }

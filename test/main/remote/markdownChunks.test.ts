@@ -47,6 +47,15 @@ describe.each([
     }
   })
 
+  it('does not cut an emoji in half', () => {
+    const text = `a${'😀'.repeat(200)}`
+    const chunks = chunkText(text, 150)
+
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.join('')).toBe(text)
+    expect(chunks.every((part) => part.isWellFormed())).toBe(true)
+  })
+
   it('keeps literal backticks at the end of a finished reply', () => {
     const open = '`'.repeat(4)
     const code = 'a'.repeat(4085)

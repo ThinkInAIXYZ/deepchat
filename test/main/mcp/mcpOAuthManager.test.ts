@@ -82,7 +82,7 @@ describe('McpOAuthManager', () => {
       authorization: { mode: 'interactive', scopes: ['read'] },
       ...serverIdentity
     }
-    await expect(manager.nativeAuthorization('native', config)).resolves.toBe(
+    expect((await manager.nativeAuthorization('native', config))?.header).toBe(
       'Bearer fresh-native-token'
     )
     expect(authMock).toHaveBeenCalledWith(provider, {
