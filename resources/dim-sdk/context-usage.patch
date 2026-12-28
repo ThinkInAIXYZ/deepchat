@@ -1,0 +1,764 @@
+diff --git a/crates/dim-agent-capabilities/src/context_policy.rs b/crates/dim-agent-capabilities/src/context_policy.rs
+index bd40d9e..c02c16c 100644
+--- a/crates/dim-agent-capabilities/src/context_policy.rs
++++ b/crates/dim-agent-capabilities/src/context_policy.rs
+@@ -266,7 +266,35 @@ pub(crate) struct Compacted {
+     pub request: Option<Result<Arc<ModelRequest>, HostError>>,
+ }
+
++#[derive(PartialEq)]
++struct AppendedKey {
++    provider_id: String,
++    model_id: String,
++    capability_snapshot: Option<ModelCapabilitySnapshot>,
++    config: Option<ModelConfig>,
++    startup: Option<ModelStartup>,
++    extensions: JsonObject,
++    system: Option<Arc<SystemPrompt>>,
++    tools: Option<Arc<Vec<ToolDefinition>>>,
++    compaction: Option<String>,
++    limits: [f64; 3],
++    counter: Option<String>,
++}
++
++pub(crate) struct AppendedBasis {
++    pub request_id: String,
++    key: AppendedKey,
++    local: f64,
++}
++
++#[derive(Default)]
++pub(crate) struct AppendedUsage {
++    pub call: Option<Arc<AppendedBasis>>,
++    pub sample: Option<(Arc<AppendedBasis>, f64)>,
++}
++
+ pub(crate) struct PreparedRequest {
++    pub appended: Option<Arc<AppendedBasis>>,
+     pub request: Arc<ModelRequest>,
+     pub estimate: Estimate,
+     pub model: Arc<dyn ContextModel>,
+@@ -1018,6 +1046,8 @@ impl ContextPolicy {
+         source: &ContextPrepareData,
+         usage: Option<&crate::context_usage::ContextUsage>,
+         rejected_parts: Option<&str>,
++        appended: &std::sync::Mutex<AppendedUsage>,
++        annotations: Option<&[&str]>,
+         cancel: CancellationToken,
+         cancelled: &(dyn Fn() -> String + Sync),
+     ) -> Result<PreparedRequest, HostError> {
+@@ -1112,12 +1142,20 @@ impl ContextPolicy {
+                 .map_err(crate::context_preparation::without_model_failure)?;
+             check_cancel(&cancel)?;
+             let evidence = usage
+-                .reference(source, source.through, &request, None, cancel.clone())
++                .reference(
++                    source,
++                    source.through,
++                    &request,
++                    model.as_ref(),
++                    annotations,
++                    None,
++                    cancel.clone(),
++                )
+                 .await?;
+             let ready = evidence.as_ref().and_then(|evidence| {
+                 Some((
+                     evidence.boundary.as_ref()?.id.clone(),
+-                    evidence.estimate(model.as_ref())?,
++                    evidence.estimate.clone(),
+                 ))
+             });
+             if let Some((boundary, estimate)) = ready
+@@ -1141,6 +1179,7 @@ impl ContextPolicy {
+                 if estimate.input < model.threshold_tokens() || numeric_regrowth == Some(false) {
+                     self.record_budget(source, boundary, &estimate, model.as_ref())?;
+                     return Ok(PreparedRequest {
++                        appended: None,
+                         request,
+                         estimate,
+                         model,
+@@ -1182,6 +1221,8 @@ impl ContextPolicy {
+                                 source,
+                                 prepared_through,
+                                 &view.prepared,
++                                model.as_ref(),
++                                annotations,
+                                 prepared_compaction.as_deref(),
+                                 cancel.clone(),
+                             )
+@@ -1193,10 +1234,53 @@ impl ContextPolicy {
+             }
+         };
+         let estimate = evidence
+-            .as_ref()
+-            .and_then(|evidence| evidence.estimate(model.as_ref()))
++            .map(|evidence| evidence.estimate)
+             .unwrap_or_else(|| Self::local_estimate(&view.prepared, model.as_ref()));
+-        self.record_budget(source, boundary, &estimate, model.as_ref())?;
++        let mut automatic = estimate.clone();
++        let basis = annotations.filter(|_| usage.is_none()).map(|annotations| {
++            let request = &view.prepared;
++            let metadata = request.metadata.as_ref();
++            let key = AppendedKey {
++                provider_id: request.provider_id.clone(),
++                model_id: request.model_id.clone(),
++                capability_snapshot: request.capability_snapshot.clone(),
++                config: request.config.clone(),
++                startup: metadata.and_then(|m| m.startup.clone()),
++                extensions: crate::context_usage::counting_extensions(request)
++                    .filter(|(key, _)| !annotations.contains(&key.as_str()))
++                    .map(|(name, value)| (name.clone(), value.clone()))
++                    .collect(),
++                system: request.system.clone(),
++                tools: request.tools.clone(),
++                compaction: prepared_compaction
++                    .or_else(|| streamed.compaction.as_ref().map(|event| event.id.clone())),
++                limits: [
++                    model.context_window(),
++                    model.output_tokens(),
++                    model.threshold_tokens(),
++                ],
++                counter: model
++                    .contribution_counter()
++                    .map(|c| c.algorithm().to_owned()),
++            };
++            if let Some((previous, prompt)) = &appended.lock().unwrap().sample
++                && previous.key == key
++                && *prompt >= previous.local
++            {
++                automatic = Estimate {
++                    input: estimate.input + (prompt - previous.local),
++                    source: BaselineSource::ProviderBaseline,
++                    baseline: Some(*prompt),
++                    delta: Some(estimate.input - previous.local),
++                };
++            }
++            Arc::new(AppendedBasis {
++                request_id: source.request_id.clone(),
++                key,
++                local: estimate.input,
++            })
++        });
++        self.record_budget(source, boundary, &automatic, model.as_ref())?;
+         let provider_budget = source.recovery.clone().or_else(|| {
+             (estimate.input > input_budget(model.as_ref())).then(|| ProviderOutputBudgetFacts {
+                 input_tokens: estimate.input,
+@@ -1215,21 +1299,15 @@ impl ContextPolicy {
+             view.rejected_input = Some(facts.input_tokens);
+         }
+         let recovery = provider_budget.is_some();
+-        if !recovery && estimate.input < model.threshold_tokens() {
+-            return Ok(PreparedRequest {
+-                request: view.prepared,
+-                estimate,
+-                model,
+-                recovered: false,
+-            });
+-        }
+-        if !recovery
+-            && !match numeric_regrowth {
+-                Some(regrown) => regrown,
+-                None => self.regrown(&view, model.as_ref()).await?,
+-            }
+-        {
++        let compact = recovery
++            || (automatic.input >= model.threshold_tokens()
++                && match numeric_regrowth {
++                    Some(regrown) => regrown,
++                    None => self.regrown(&view, model.as_ref()).await?,
++                });
++        if !compact {
+             return Ok(PreparedRequest {
++                appended: basis,
+                 request: view.prepared,
+                 estimate,
+                 model,
+@@ -1253,7 +1331,7 @@ impl ContextPolicy {
+                 step,
+                 &view,
+                 model.clone(),
+-                &estimate,
++                if recovery { &estimate } else { &automatic },
+                 cancel.clone(),
+                 cancelled,
+             )
+@@ -1287,6 +1365,7 @@ impl ContextPolicy {
+                     ));
+                 }
+                 Ok(PreparedRequest {
++                    appended: None,
+                     request,
+                     estimate: Estimate {
+                         input,
+@@ -1313,6 +1392,7 @@ impl ContextPolicy {
+                 ))
+             }
+             _ => Ok(PreparedRequest {
++                appended: basis,
+                 request: view.prepared.clone(),
+                 estimate,
+                 model,
+diff --git a/crates/dim-agent-capabilities/src/context_preparation.rs b/crates/dim-agent-capabilities/src/context_preparation.rs
+index 219c24c..d347554 100644
+--- a/crates/dim-agent-capabilities/src/context_preparation.rs
++++ b/crates/dim-agent-capabilities/src/context_preparation.rs
+@@ -1,5 +1,5 @@
+ use crate::{
+-    context_policy::ContextPolicy,
++    context_policy::{AppendedBasis, AppendedUsage, ContextPolicy},
+     history::HistoryRenderer,
+     host::*,
+     prompt_guide::{GuideEntries, GuideEntry, GuideScope},
+@@ -428,6 +428,7 @@ struct PreparedReference {
+ }
+
+ pub struct ContextPreparation {
++    appended: Mutex<AppendedUsage>,
+     state: Mutex<PreparationState>,
+     tasks: TaskTracker,
+     errors: Mutex<Vec<AgentError>>,
+@@ -702,20 +703,25 @@ impl ContextPreparation {
+     fn complete(
+         &self,
+         source: ContextPrepareData,
+-        result: std::result::Result<Arc<ModelRequest>, HostError>,
++        result: std::result::Result<(Arc<ModelRequest>, Option<Arc<AppendedBasis>>), HostError>,
+     ) -> dim_agent_runtime::Result<()> {
+         if result.is_err() {
+             self.references.lock().unwrap().remove(&source.request_id);
+         }
+         let kind = match result {
+-            Ok(request) => EventKind::ModelCall(ModelCallData {
+-                turn_id: source.turn_id,
+-                request_id: source.request_id,
+-                request,
+-                configuration: source.configuration,
+-                prompt: source.prompt,
+-                failure_chain: source.failure_chain,
+-            }),
++            Ok((request, basis)) => {
++                if let Some(basis) = basis {
++                    self.appended.lock().unwrap().call = Some(basis);
++                }
++                EventKind::ModelCall(ModelCallData {
++                    turn_id: source.turn_id,
++                    request_id: source.request_id,
++                    request,
++                    configuration: source.configuration,
++                    prompt: source.prompt,
++                    failure_chain: source.failure_chain,
++                })
++            }
+             Err(error) => EventKind::ModelOutputEnd(ModelOutputEndData {
+                 turn_id: source.turn_id,
+                 request_id: source.request_id,
+@@ -892,7 +898,7 @@ impl ContextPreparation {
+         source: ContextPrepareData,
+         cancel: CancellationToken,
+         generation: &CancellationToken,
+-    ) -> std::result::Result<Arc<ModelRequest>, HostError> {
++    ) -> std::result::Result<(Arc<ModelRequest>, Option<Arc<AppendedBasis>>), HostError> {
+         crate::context_policy::check_cancel(&cancel)?;
+         let request = self
+             .host
+@@ -923,6 +929,10 @@ impl ContextPreparation {
+             ));
+         }
+         let exact_prefix = request.messages.len() == source.request.messages.len();
++        let annotations =
++            self.host
++                .0
++                .usage_annotations(&source.request, &request, &self.identity.branch_id);
+         let cancelled = || {
+             let state = self.state.lock().unwrap();
+             if generation.is_cancelled() || state.closed {
+@@ -940,7 +950,7 @@ impl ContextPreparation {
+                 .unwrap_or_else(|| "Operation cancelled".to_owned())
+         };
+         let Some(policy) = &self.policy else {
+-            return Ok(request);
++            return Ok((request, None));
+         };
+         let rejected_parts = self
+             .state
+@@ -955,6 +965,7 @@ impl ContextPreparation {
+                     .is_some_and(|chain| chain.from_request_id == *id)
+             });
+         let crate::context_policy::PreparedRequest {
++            appended,
+             request,
+             estimate,
+             model,
+@@ -965,6 +976,8 @@ impl ContextPreparation {
+                 &source,
+                 exact_prefix.then_some(self.usage.as_ref()),
+                 rejected_parts.as_ref().map(|(_, parts)| parts.as_str()),
++                &self.appended,
++                annotations,
+                 cancel,
+                 &cancelled,
+             )
+@@ -978,7 +991,7 @@ impl ContextPreparation {
+                 recovered,
+             },
+         );
+-        Ok(request)
++        Ok((request, appended))
+     }
+ }
+
+@@ -1076,6 +1089,7 @@ impl DynPlugin for ContextPreparationPlugin {
+             });
+             ctx.provide_at(self.publisher.clone(), publisher)?;
+             let service = Arc::new(ContextPreparation {
++                appended: Mutex::default(),
+                 state: Mutex::new(PreparationState::default()),
+                 usage: ctx.require_at(&self.usage)?,
+                 references: Mutex::new(std::collections::HashMap::new()),
+@@ -1099,6 +1113,7 @@ impl DynPlugin for ContextPreparationPlugin {
+                 owner.tasks.close();
+                 owner.tasks.wait().await;
+                 owner.references.lock().unwrap().clear();
++                *owner.appended.lock().unwrap() = AppendedUsage::default();
+                 AgentError::aggregate(owner.errors.lock().unwrap().clone()).map_err(Into::into)
+             })?;
+             let owner = service.clone();
+@@ -1119,6 +1134,7 @@ impl DynPlugin for ContextPreparationPlugin {
+                         "turn/start",
+                         "turn/end",
+                         "step/model-output-end",
++                        "model/usage",
+                     ]
+                     .map(String::from)
+                     .to_vec(),
+@@ -1131,6 +1147,17 @@ impl DynPlugin for ContextPreparationPlugin {
+                         let failures = failures.clone();
+                         let lifecycle = lifecycle.clone();
+                         Box::pin(async move {
++                            if let EventKind::ModelUsage(data) = &event.kind {
++                                let mut appended = owner.appended.lock().unwrap();
++                                if let Some(call) = &appended.call
++                                    && call.request_id == data.request_id
++                                    && let Some(prompt) =
++                                        crate::context_usage::measured_prompt(&data.usage)
++                                {
++                                    appended.sample = Some((call.clone(), prompt));
++                                }
++                                return Ok(());
++                            }
+                             if let EventKind::ModelOutputEnd(data) = &event.kind {
+                                 owner.references.lock().unwrap().remove(&data.request_id);
+                                 return Ok(());
+@@ -1141,6 +1168,10 @@ impl DynPlugin for ContextPreparationPlugin {
+                             }
+                             if let EventKind::ContextCompaction(data) = &event.kind {
+                                 let mut state = owner.state.lock().unwrap();
++                                if matches!(data.outcome, ContextCompactionResult::Completed { .. })
++                                {
++                                    *owner.appended.lock().unwrap() = AppendedUsage::default();
++                                }
+                                 if state.compaction == data.start {
+                                     state.compaction = None;
+                                 }
+diff --git a/crates/dim-agent-capabilities/src/context_usage.rs b/crates/dim-agent-capabilities/src/context_usage.rs
+index f0bd219..bd754bf 100644
+--- a/crates/dim-agent-capabilities/src/context_usage.rs
++++ b/crates/dim-agent-capabilities/src/context_usage.rs
+@@ -31,6 +31,7 @@ mod legacy;
+ mod numeric;
+ mod sources;
+ use numeric::{Entry, Numeric, NumericResult, Summary};
++pub(crate) use sources::measured_prompt;
+ use uuid::Uuid;
+
+ #[derive(Clone)]
+@@ -44,8 +45,7 @@ pub(crate) struct Estimate {
+ #[derive(Clone)]
+ pub(crate) struct UsageEvidence {
+     base: sources::RequestBase,
+-    estimate: Estimate,
+-    limits: Limits,
++    pub estimate: Estimate,
+     pub boundary: Option<LastEntry>,
+ }
+
+@@ -80,34 +80,18 @@ impl PreparedEstimate {
+     }
+
+     pub(crate) fn estimate(&self, model: &dyn ContextModel) -> Option<Estimate> {
+-        (self.algorithm.is_some()
+-            && self.algorithm.as_deref()
+-                == model
+-                    .contribution_counter()
+-                    .map(|counter| counter.algorithm())
+-            && self.limits
+-                == (Limits {
+-                    window: model.context_window(),
+-                    output: model.output_tokens(),
+-                    threshold: model.threshold_tokens(),
+-                }))
+-        .then(|| self.estimate.clone())
++        counter_matches(model, self.algorithm.as_deref()?, &self.limits)
++            .then(|| self.estimate.clone())
+     }
+ }
+
+-impl UsageEvidence {
+-    pub(crate) fn estimate(&self, model: &dyn ContextModel) -> Option<Estimate> {
+-        (model
+-            .contribution_counter()
+-            .is_some_and(|counter| counter.algorithm() == self.base.algorithm)
+-            && self.limits
+-                == (Limits {
+-                    window: model.context_window(),
+-                    output: model.output_tokens(),
+-                    threshold: model.threshold_tokens(),
+-                }))
+-        .then(|| self.estimate.clone())
+-    }
++fn counter_matches(model: &dyn ContextModel, algorithm: &str, limits: &Limits) -> bool {
++    model
++        .contribution_counter()
++        .is_some_and(|counter| counter.algorithm() == algorithm)
++        && limits.window == model.context_window()
++        && limits.output == model.output_tokens()
++        && limits.threshold == model.threshold_tokens()
+ }
+
+ const RESULT: &str = "context-usage/recovered";
+@@ -377,7 +361,32 @@ fn fingerprint<T: Serialize>(value: &T) -> Result<String> {
+     Ok(format!("{:x}", hash.finalize()))
+ }
+
+-fn control_identity(request: &ModelRequest, algorithm: &str) -> Result<String> {
++fn own_extensions(request: &ModelRequest) -> Option<&JsonObject> {
++    request
++        .metadata
++        .as_ref()
++        .map(|m| &m.extensions)
++        .filter(|fields| !fields.is_empty())
++}
++
++pub(crate) fn counting_extensions(
++    request: &ModelRequest,
++) -> impl Iterator<Item = (&String, &serde_json::Value)> {
++    own_extensions(request)
++        .into_iter()
++        .flatten()
++        .filter(|(key, _)| key.as_str() != "requestId")
++}
++
++fn ordered_extensions(request: &ModelRequest) -> impl Iterator<Item = (&String, String)> {
++    counting_extensions(request).map(|(name, value)| (name, value.to_string()))
++}
++
++fn control_identity(
++    request: &ModelRequest,
++    extensions: Option<&JsonObject>,
++    algorithm: &str,
++) -> Result<String> {
+     fingerprint(&(
+         &request.provider_id,
+         &request.model_id,
+@@ -387,18 +396,18 @@ fn control_identity(request: &ModelRequest, algorithm: &str) -> Result<String> {
+             .metadata
+             .as_ref()
+             .and_then(|metadata| metadata.startup.as_ref()),
+-        request
+-            .metadata
+-            .as_ref()
+-            .map(|metadata| &metadata.extensions)
+-            .filter(|extensions| !extensions.is_empty()),
++        extensions,
+         algorithm,
+     ))
+ }
+
+-fn request_identity(request: &ModelRequest, algorithm: &str) -> Result<String> {
++fn request_identity(
++    request: &ModelRequest,
++    extensions: Option<&JsonObject>,
++    algorithm: &str,
++) -> Result<String> {
+     fingerprint(&(
+-        control_identity(request, algorithm)?,
++        control_identity(request, extensions, algorithm)?,
+         fingerprint(&(&request.system, &request.tools))?,
+     ))
+ }
+@@ -569,9 +578,20 @@ impl ContextUsage {
+         source: &ContextPrepareData,
+         through: u64,
+         request_value: &Arc<ModelRequest>,
++        prepared_model: &dyn ContextModel,
++        annotations: Option<&[&str]>,
+         compaction: Option<&str>,
+         cancel: CancellationToken,
+     ) -> std::result::Result<Option<UsageEvidence>, HostError> {
++        // A second preparation must not retain the preliminary request's association.
++        self.association
++            .lock()
++            .unwrap()
++            .prepared
++            .take_if(|prepared| prepared.request_id == source.request_id);
++        let Some(annotations) = annotations else {
++            return Ok(None);
++        };
+         let source_through = source.through;
+         if through > self.timeline.sequence() && through <= self.timeline.committed() {
+             tokio::select! {result=self.publication(through)=>result.map_err(|error|HostError::failed(error.to_string()))?,_=cancel.cancelled()=>return Err(HostError::Cancelled("Usage proof cancelled".into()))}
+@@ -676,6 +696,10 @@ impl ContextUsage {
+         let Some(Configuration::Ready { counter }) = &summary.configuration else {
+             return Ok(None);
+         };
++        // Only a compatible request can use or update the persistent baseline.
++        if !counter_matches(prepared_model, &counter.algorithm, &counter.limits) {
++            return Ok(None);
++        }
+         if compaction.is_some_and(|id| {
+             summary
+                 .compression
+@@ -705,15 +729,32 @@ impl ContextUsage {
+         else {
+             return Ok(None);
+         };
+-        if active_count != request_value.messages.len() as u64 {
++        if active_count != request_value.messages.len() as u64
++            || ordered_extensions(request_value)
++                .filter(|(key, _)| !annotations.contains(&key.as_str()))
++                .ne(ordered_extensions(&source.request))
++        {
+             return Ok(None);
+         }
+-        let identity = request_identity(request_value, &counter.algorithm)
++        let extensions = own_extensions(&source.request);
++        let identity = request_identity(request_value, extensions, &counter.algorithm)
+             .map_err(|error| HostError::failed(error.to_string()))?;
++        // A child can inherit a v5 calibration through its visible prefix. Keep
++        // the preparer's scope in the existing request fingerprint across restore.
++        let identity = if annotations.is_empty() {
++            identity
++        } else {
++            let session = request_value
++                .metadata
++                .as_ref()
++                .and_then(|m| m.session_id.as_ref());
++            fingerprint(&(identity, session, self.timeline.branch_id()))
++                .map_err(|error| HostError::failed(error.to_string()))?
++        };
+         let request_local = if identity == counter.request_identity {
+             None
+         } else {
+-            let actual_control = control_identity(request_value, &counter.algorithm)
++            let actual_control = control_identity(request_value, extensions, &counter.algorithm)
+                 .map_err(|error| HostError::failed(error.to_string()))?;
+             if counter.control_identity.as_deref() != Some(actual_control.as_str()) {
+                 return Ok(None);
+@@ -784,17 +825,9 @@ impl ContextUsage {
+         Ok(Some(UsageEvidence {
+             boundary: summary.last_entry.clone(),
+             estimate,
+-            limits: counter.limits.clone(),
+             base: sources::RequestBase {
+-                epoch: state.epoch.clone(),
+-                source: TimelinePosition {
+-                    branch_id: self.timeline.branch_id(),
+-                    sequence: through,
+-                },
+-                algorithm: counter.algorithm.clone(),
+-                current: state.current.clone(),
+-                legacy_result: state.legacy_result.clone(),
+-                initialized: state.initialized,
++                source: state.at(through),
++                state,
+             },
+         }))
+     }
+@@ -804,31 +837,20 @@ impl ContextUsage {
+         evidence: &UsageEvidence,
+         after: &TimelinePosition,
+     ) -> std::result::Result<Option<f64>, HostError> {
+-        let segments = self
+-            .timeline
+-            .segments(self.timeline.sequence())
+-            .map_err(|error| HostError::failed(error.to_string()))?;
+-        let key = |position: &TimelinePosition| -> std::result::Result<Key, HostError> {
+-            let branch = segments
+-                .iter()
+-                .position(|(branch, _)| *branch == position.branch_id)
+-                .ok_or_else(|| HostError::failed("Growth boundary is outside the branch chain"))?;
+-            Ok(Key {
+-                branch: branch as u32,
+-                sequence: position.sequence,
+-            })
+-        };
++        let state = &evidence.base.state;
+         Numeric::new(
+             self.timeline.clone(),
+             self.timeline.sequence(),
+-            evidence.base.epoch.clone(),
+-            evidence.base.legacy_result.clone(),
+-            evidence.base.initialized,
++            state.epoch.clone(),
++            state.legacy_result.clone(),
++            state.initialized,
+         )
+         .growth(
+-            evidence.base.current.as_ref(),
+-            key(after)?,
+-            key(&evidence.base.source)?,
++            state.current.as_ref(),
++            state
++                .key(after)
++                .map_err(|error| HostError::failed(error.to_string()))?,
++            evidence.base.source,
+         )
+         .await
+         .map_err(|error| HostError::failed(error.to_string()))
+@@ -1223,6 +1245,8 @@ impl DynPlugin for ContextUsagePlugin {
+                         })
+                     },
+                 )?;
++                // Freeze the recovery boundary before activation can race the first request.
++                let initial = owner.timeline.sequence();
+                 let task = owner.clone();
+                 owner.tasks.spawn(async move {
+                     let started = tokio::select! {
+@@ -1233,7 +1257,7 @@ impl DynPlugin for ContextUsagePlugin {
+                         return;
+                     }
+                     let result = tokio::select! {
+-                        result = AssertUnwindSafe(task.run()).catch_unwind() => result
++                        result = AssertUnwindSafe(task.run(initial)).catch_unwind() => result
+                             .map_err(|panic| fault(crate::host::panic_message(panic)))
+                             .and_then(|result| result),
+                         _ = task.cancel.cancelled() => return,
+diff --git a/crates/dim-agent-capabilities/src/context_usage/sources.rs b/crates/dim-agent-capabilities/src/context_usage/sources.rs
+index 44c3d91..758b5f4 100644
+--- a/crates/dim-agent-capabilities/src/context_usage/sources.rs
++++ b/crates/dim-agent-capabilities/src/context_usage/sources.rs
+@@ -7,12 +7,8 @@ use serde_json::Value;
+
+ #[derive(Clone)]
+ pub(super) struct RequestBase {
+-    pub epoch: String,
+-    pub source: TimelinePosition,
+-    pub algorithm: String,
+-    pub current: Option<NumericResult>,
+-    pub legacy_result: Option<String>,
+-    pub initialized: Key,
++    pub state: Arc<State>,
++    pub source: Key,
+ }
+
+ fn decode<T: DeserializeOwned>(value: QueryValue) -> Result<T> {
+@@ -36,7 +32,7 @@ fn elements(value: QueryValue) -> Result<Vec<QueryValue>> {
+     Ok(values)
+ }
+
+-fn measured_prompt(usage: &Usage) -> Option<f64> {
++pub(crate) fn measured_prompt(usage: &Usage) -> Option<f64> {
+     (usage.prompt_tokens.is_finite()
+         && usage.prompt_tokens > 0.
+         && usage.prompt_tokens
+@@ -69,8 +65,7 @@ fn message(
+ }
+
+ impl ContextUsage {
+-    pub(super) async fn run(&self) -> Result<()> {
+-        let initial = self.timeline.sequence();
++    pub(super) async fn run(&self, initial: u64) -> Result<()> {
+         let mut machine = self.restore(initial).await?;
+         self.association
+             .lock()
+@@ -137,13 +132,12 @@ impl ContextUsage {
+     }
+
+     async fn restore(&self, through: u64) -> Result<Machine> {
+-        let branches: Vec<_> = self
++        let (branches, cuts): (Vec<_>, Vec<_>) = self
+             .timeline
+             .ancestors()
+             .into_iter()
+-            .map(|(branch, _)| branch)
+-            .chain(std::iter::once(self.timeline.branch_id()))
+-            .collect();
++            .chain(std::iter::once((self.timeline.branch_id(), through)))
++            .unzip();
+         let saved = self
+             .newest(request(
+                 TimelineQueryScope::Chain,
+@@ -183,12 +177,7 @@ impl ContextUsage {
+                     .as_ref()
+                     .is_some_and(String::is_empty)
+                 || saved.source_through >= position.sequence
+-                || saved.source_through
+-                    > if saved_branch + 1 == branches.len() {
+-                        through
+-                    } else {
+-                        self.timeline.segments(through)?[saved_branch].1
+-                    }
++                || saved.source_through > cuts[saved_branch]
+                 || saved.state.initialized > saved.state.at(saved.source_through)
+                 || saved
+                     .state
+@@ -230,8 +219,11 @@ impl ContextUsage {
+                     .and_then(|point| point.totals.configuration.as_mut())
+                 {
+                     if counter.control_identity.is_none() {
+-                        counter.control_identity =
+-                            Some(control_identity(&request, &counter.algorithm)?);
++                        counter.control_identity = Some(control_identity(
++                            &request,
++                            own_extensions(&request),
++                            &counter.algorithm,
++                        )?);
+                     }
+                     if counter.configured_tools.is_none() {
+                         counter.configured_tools = Some(self.configured_tools(id, through).await?);
+@@ -482,7 +474,8 @@ impl ContextUsage {
+                 }
+                 let empty = counter.fixed(None, None);
+                 machine.empty = (empty, counter.estimate(empty));
+-                let identity = request_identity(&request, counter.algorithm())?;
++                let identity =
++                    request_identity(&request, own_extensions(&request), counter.algorithm())?;
+                 let previous = machine.state.summary().configuration;
+                 let fixed = match previous {
+                     Some(Configuration::Ready { counter: previous })
+@@ -500,7 +493,11 @@ impl ContextUsage {
+                     counter: Box::new(CounterConfiguration {
+                         event_id: id,
+                         request_identity: identity,
+-                        control_identity: Some(control_identity(&request, counter.algorithm())?),
++                        control_identity: Some(control_identity(
++                            &request,
++                            own_extensions(&request),
++                            counter.algorithm(),
++                        )?),
+                         configured_tools: Some(request.tools.is_some()),
+                         algorithm: counter.algorithm().into(),
+                         fixed,
+diff --git a/crates/dim-agent-capabilities/src/host.rs b/crates/dim-agent-capabilities/src/host.rs
+index aada6e8..7747c6f 100644
+--- a/crates/dim-agent-capabilities/src/host.rs
++++ b/crates/dim-agent-capabilities/src/host.rs
+@@ -164,6 +164,17 @@ pub struct ContextSource {
+     pub through: u64,
+ }
+ pub trait PrepareContext: Send + Sync + 'static {
++    /// Extra bookkeeping keys added by this preparer, for usage matching only.
++    /// Return None if the provenance of the annotations cannot be established.
++    fn usage_annotations(
++        &self,
++        _source: &ModelRequest,
++        _prepared: &ModelRequest,
++        _branch: &str,
++    ) -> Option<&'static [&'static str]> {
++        Some(&[])
++    }
++
+     fn prepare(
+         &self,
+         request: Arc<ModelRequest>,

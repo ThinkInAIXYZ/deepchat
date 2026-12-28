@@ -14,12 +14,60 @@ references through that same host when a connection is opened. Every SDK
 extension is enumerated and hashed in the provenance lock; all other tracked
 source must match the pinned revision.
 
+The alpha.23 assembly backports [Dim #3353](https://github.com/arcships/dim/pull/3353)
+(merge `b5e8baea7eeb95d3cac8862754cd37f12716a281`) for context usage and
+zero-cut branch recovery. Preparation applies `resources/dim-sdk/context-usage.patch`
+after counter rebuild, stream retry and both overflow patches. The native lock
+and manifest cover the patch and its five resulting sources. Preparation verifies the
+intermediate overflow hashes of `context_policy.rs`, `context_preparation.rs`
+and `host.rs` before applying the usage patch. This port keeps store format 44 and
+`context-usage/v5`.
+
+The merged code already captured the usage recovery boundary before starting
+the worker (Dim `6b3119426c5d816547b8f6a9354101725bd0a758`). On alpha.23 we
+capture it as soon as the synchronous subscription is installed. This lets
+the v5 worker count events delivered during startup, even when the first
+request is already waiting for its estimate.
+
+A branch keeps one in-memory usage sample for host-appended messages. A matching
+sample can raise the automatic compaction estimate. Physical admission still uses
+the local count. The recording stamp (`requestId`) is ignored for matching only.
+DeepChat adds a local `PrepareContext` hook to the pinned SDK. The desktop
+preparer uses it to identify its own branch stamp, context message count
+and receipts solely for usage matching. It verifies the session and
+branch and declines calibration if the original request already supplied any
+of these fields. Other preparers get no such exclusions by default. All
+messages still count, and the original annotations stay on the recorded
+request for media handling, audits and inspection.
+
+Without appends, desktop requests can reuse the ordinary persistent baseline.
+The existing v5 request fingerprint includes the session and branch for these
+requests so that a copied prefix cannot calibrate a new conversation.
+
+This port enforces the matching rule in Dim #3353 before associating an
+ordinary request with a usage report. Even with only a recording stamp, the
+resolved counter algorithm, context window, output limit and compaction
+threshold must match the stored configuration. Otherwise the request uses its
+local count and its report cannot replace the previous calibration.
+
+Consider removing this patch only after pinning a published Dim release that
+covers both the fixes in Dim #3353 and the capability described in Dim issue 3400.
+For requests with and without appends, usage matching must safely exclude the
+host's own bookkeeping while preserving audit records and checking other
+extensions. Verify branch isolation, store round trips and effective counter
+and limit compatibility before reusing estimates or accepting reports. Include
+provider-output replay and the separate compaction budget where supported.
+After removal, the appended case in `autoCompactionIntegration.test.ts` must
+still pass under `pnpm run smoke:dim`. It exercises both ordinary requests
+and changing receipts.
+
 The assembly applies `native/dim-patches/stream-retry.patch` after input cancellation.
 `sourcePatches` verifies that patch and its five outputs at this step.
 The overflow patches also touch `model_provider.rs`, `model_provider/recovery.rs`
 and `output.rs`. Their final hashes are recorded in `extensionPatches`.
 Removing either layer requires revisiting the overlapping hunks and removing
-the corresponding upgrade hashes from `overflowOnly`.
+the corresponding upgrade hashes from `previousOutputs`. Rebase the usage
+patch and update its input hashes when changing the overflow layers.
 
 `resources/dim-sdk/context-overflow.patch` adapts [Dim #3350](https://github.com/arcships/dim/pull/3350)
 (MIT, core `0396c0096e`, tests `ba6c165857`) after stream retry.

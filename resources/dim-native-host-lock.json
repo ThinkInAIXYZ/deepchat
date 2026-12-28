@@ -101,8 +101,16 @@
       "sha256": "0b2935ace7207d3ac317275240e8d464d5c1eb349f8d0abb5d5bd725eb62610f"
     },
     {
+      "path": "resources/dim-sdk/context-usage.patch",
+      "sha256": "f904cafb4de8f7d45aae0b07af8fb05b6d715eb77fcef527ec78e0f049b4d564"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/context_usage.rs",
+      "sha256": "fa569ee9284c887c524d212e1507f484240791e48a7fb71e1233b887fedd1924"
+    },
+    {
       "path": "crates/dim-agent-capabilities/src/context_usage/sources.rs",
-      "sha256": "702cf65c63776d0fae594cd4b69304b421aa6963a6f5be81eee1e83904a108e6"
+      "sha256": "013d2befc3db4e76f9c4a03d7000a7de9d6c0a4042b428e2f936bb8ed8ee4f34"
     },
     {
       "path": "crates/dim-app-server/src/cli.rs",
@@ -130,15 +138,15 @@
     },
     {
       "path": "crates/dim-agent-capabilities/src/context_policy.rs",
-      "sha256": "afee751afb3f727eae23f6356a6f190b980ead91b158a002824090b8d0f23ea2"
+      "sha256": "8f7b0233dd4c8d7168178fe6a4c8b05d3dcba988048e324500d41bc635436c80"
     },
     {
       "path": "crates/dim-agent-capabilities/src/context_preparation.rs",
-      "sha256": "f8a9fa906844585d33133ea25e74bfabae0eb2865c7e7c97f6592e75eff0c6fc"
+      "sha256": "7e4f3fae2357c3f6f87e03082ef7ec1974420f3e3dd44c15fdbb5d42af7fd096"
     },
     {
       "path": "crates/dim-agent-capabilities/src/host.rs",
-      "sha256": "c6950b4eccb8ecabb769d61a7b046b124b9f17f96c01b473e20da76cea856ec4"
+      "sha256": "4bf4284f188f5d9ed5bcd0a1b587d01733b3ebf6a900a33512dd62f6652b19d6"
     },
     {
       "path": "crates/dim-agent-capabilities/src/model_provider.rs",

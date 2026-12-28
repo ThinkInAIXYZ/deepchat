@@ -216,10 +216,30 @@ const usageExpected = usageOriginal
     '(Some(Configuration::Unavailable { .. } | Configuration::Unsupported { .. }), Ok(_)) => {'
   )
   .replace(usageChange, '')
-const usageCurrent = await readFile(path.join(directory, usageFile), 'utf8')
-if (usageCurrent !== usageOriginal && usageCurrent !== usageExpected)
-  throw new Error('Pinned native context usage has unexpected changes')
-if (usageCurrent !== usageExpected) await writeFile(path.join(directory, usageFile), usageExpected)
+// Dim #3353 layers on the existing counter rebuild fix. Reconstruct it from
+// pinned inputs, never from a developer's potentially edited working copy.
+const usagePatch = 'resources/dim-sdk/context-usage.patch'
+const usageFiles = ['crates/dim-agent-capabilities/src/context_usage.rs', usageFile]
+// These three overflow outputs become inputs to the usage patch. The manifest
+// records only their final hashes, once each.
+const usageInputs = new Map([
+  [
+    'crates/dim-agent-capabilities/src/context_policy.rs',
+    'afee751afb3f727eae23f6356a6f190b980ead91b158a002824090b8d0f23ea2'
+  ],
+  [
+    'crates/dim-agent-capabilities/src/context_preparation.rs',
+    'f8a9fa906844585d33133ea25e74bfabae0eb2865c7e7c97f6592e75eff0c6fc'
+  ],
+  [
+    'crates/dim-agent-capabilities/src/host.rs',
+    'c6950b4eccb8ecabb769d61a7b046b124b9f17f96c01b473e20da76cea856ec4'
+  ]
+])
+const usageBytes = await readFile(path.join(root, usagePatch))
+if (nativeLock.extensionPatches.find((entry) => entry.path === usagePatch)?.sha256 !== digest(usageBytes))
+  throw new Error(`Native usage patch digest mismatch: ${usagePatch}`)
+const usagePatches = [{ path: usagePatch, sha256: digest(usageBytes) }]
 const historyFile = 'crates/dim-agent-capabilities/src/history.rs'
 const historyOriginal = git(['show', `HEAD:${historyFile}`]) + '\n'
 const historyBefore = '            EventKind::ModelStart(data) => {'
@@ -535,7 +555,7 @@ git([
   `:!${promptFile}`,
   `:!${historyFile}`,
   `:!${googleOptionsFile}`,
-  `:!${usageFile}`,
+  ...usageFiles.map((file) => `:!${file}`),
   `:!${waitFile}`,
   ...overflowFiles.map((file) => `:!${file}`),
   `:!${inputQueueFile}`,
@@ -1050,9 +1070,21 @@ for (const [before, after] of [
     throw new Error('Native agent loop applied-input cancel seam changed')
   agentLoopExpected = agentLoopExpected.replace(before, after)
 }
-// The three overlapping files can also come from the overflow-only checkout.
-// Accept those exact outputs on upgrade, never use them as patch inputs.
-const overflowOnly = new Map([
+// Accept exact overflow-only and usage-only outputs on upgrade. Never use
+// working tree files as inputs to the patch chain.
+const previousOutputs = new Map([
+  [
+    'crates/dim-agent-capabilities/src/context_policy.rs',
+    '2c425ae6db9d0ca91014e9f14d6089a212fcab4215dbbe5f7474c5ad711223b8'
+  ],
+  [
+    'crates/dim-agent-capabilities/src/context_preparation.rs',
+    '8fec29c044b6201973b9681fc6c86a312f037710e132b2ec04682534dddc8db4'
+  ],
+  [
+    'crates/dim-agent-capabilities/src/host.rs',
+    '0a922d81ec5229ea51d27ff93f82bed2a1424ef62523d1e5dc03e5001e07e971'
+  ],
   [
     'crates/dim-agent-capabilities/src/model_provider.rs',
     '8f819646b97c18e92409b6acbb5478ad72a80bfa8be51f02ec75f85b622df86d'
@@ -1073,12 +1105,12 @@ try {
   const sourceFiles = new Map(
     sourcePatches.flatMap((patch) => patch.files.map((file) => [file.path, file.sha256]))
   )
-  for (const file of new Set([...overflowFiles, ...sourceFiles.keys()])) {
+  for (const file of new Set([...usageFiles, ...overflowFiles, ...sourceFiles.keys()])) {
     const original = git(['show', `HEAD:${file}`]) + '\n'
-    const base = file === agentLoopFile ? agentLoopExpected : original
+    const base = file === agentLoopFile ? agentLoopExpected : file === usageFile ? usageExpected : original
     await mkdir(path.dirname(path.join(stage, file)), { recursive: true })
     await writeFile(path.join(stage, file), base)
-    sources.set(file, new Set([digest(original), digest(base), overflowOnly.get(file)]))
+    sources.set(file, new Set([digest(original), digest(base), previousOutputs.get(file)]))
   }
 
   // Verify the stream retry layer before applying #3350 and #3363 over it.
@@ -1100,11 +1132,22 @@ try {
   }
   git([...apply, path.join(root, 'resources/dim-sdk/summary-overflow.patch')], stage)
 
+  for (const [file, expected] of usageInputs) {
+    if (digest(await readFile(path.join(stage, file))) !== expected)
+      throw new Error(`Native usage patch input mismatch: ${file}`)
+    sources.get(file).add(expected)
+  }
+  git([...apply, '-'], stage, usageBytes)
+
   const pending = []
   for (const [file, accepted] of sources) {
     const patched = await readFile(path.join(stage, file))
     const sha256 = digest(patched)
-    if (overflowFiles.includes(file)) {
+    if (usageFiles.includes(file)) {
+      if (nativeLock.extensionPatches.find((entry) => entry.path === file)?.sha256 !== sha256)
+        throw new Error(`Native usage patch digest mismatch: ${file}`)
+      usagePatches.push({ path: file, sha256 })
+    } else if (overflowFiles.includes(file)) {
       if (nativeLock.extensionPatches.find((entry) => entry.path === file)?.sha256 !== sha256)
         throw new Error(`Native overflow patch content mismatch: ${file}`)
       overflowPatches.push({ path: file, sha256 })
@@ -1277,7 +1320,7 @@ export const nativeSource = {
     { path: promptFile, sha256: digest(promptExpected) },
     { path: historyFile, sha256: digest(historyExpected) },
     { path: googleOptionsFile, sha256: digest(googleOptionsExpected) },
-    { path: usageFile, sha256: digest(usageExpected) },
+    ...usagePatches,
     { path: cliFile, sha256: digest(cliExpected) },
     ...endpointPatches,
     { path: waitFile, sha256: digest(waitExpected) },

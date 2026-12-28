@@ -102,6 +102,7 @@ await writeFile(
     'Backports Dim #3350 (0396c0096e) for provider context overflow recovery. MIT, Copyright (c) 2026 arcships.\n' +
     'Backports Dim #3363 (64d151566c) for summary overflow recovery. MIT, Copyright (c) 2026 arcships.\n' +
     'Retries a stream cut in place only before this request committed any output.\n' +
+    'Backports Dim #3353 for prepared context estimates and branch usage recovery.\n' +
     'DeepChat adds configuration, auxiliary-model, context and credential-reference plugins.\n' +
     'Execution implementations are supplied by dim. DeepChat additions: Apache-2.0.\n'
 )
