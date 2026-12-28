@@ -1,3 +1,5 @@
+import { getIndentWidth, isClosingFence, parseCodeFence, type CodeFence } from '../markdownChunks'
+
 const PLACEHOLDER_PREFIX = '⁣CB⁣'
 const INLINE_PLACEHOLDER_PREFIX = '⁣CI⁣'
 const LINK_URL_PLACEHOLDER_PREFIX = '⁣LU⁣'
@@ -69,28 +71,6 @@ const formatMarkdownTableAsText = (rows: string[][]): string => {
   return [formatRow(normalizedRows[0] ?? []), separator, ...normalizedRows.slice(1).map(formatRow)]
     .filter(Boolean)
     .join('\n')
-}
-
-type CodeFence = { indent: string; marker: string; info: string }
-
-const parseCodeFence = (line: string): CodeFence | null => {
-  const [, indent = '', marker = '', info = ''] = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/) ?? []
-  return marker && !(marker.startsWith('`') && info.includes('`')) ? { indent, marker, info } : null
-}
-
-// Width of leading whitespace in columns, with a tab stop every four columns.
-const getIndentWidth = (indent: string): number =>
-  Array.from(indent).reduce((width, char) => width + (char === '\t' ? 4 - (width % 4) : 1), 0)
-
-// Indented four or more columns past the opening fence, a fence is code, not the end of the block.
-const isClosingFence = (line: string, open: CodeFence): boolean => {
-  const fence = parseCodeFence(line)
-  return (
-    fence !== null &&
-    fence.marker.startsWith(open.marker) &&
-    !fence.info.trim() &&
-    getIndentWidth(fence.indent) - getIndentWidth(open.indent) < 4
-  )
 }
 
 const convertMarkdownTablesToCodeBlocks = (text: string): string => {

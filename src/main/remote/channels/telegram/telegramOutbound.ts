@@ -1,5 +1,6 @@
 import type { AssistantMessageBlock } from '@shared/types/agent-interface'
 import { TELEGRAM_OUTBOUND_TEXT_LIMIT } from '../../types'
+import { chunkMarkdownText } from '../markdownChunks'
 
 const EMPTY_TELEGRAM_TEXT = '(No text output)'
 
@@ -76,36 +77,5 @@ export const buildTelegramFinalText = (blocks: AssistantMessageBlock[]): string 
 export const chunkTelegramText = (
   text: string,
   limit: number = TELEGRAM_OUTBOUND_TEXT_LIMIT
-): string[] => {
-  const normalized = text?.trim() || EMPTY_TELEGRAM_TEXT
-  if (normalized.length <= limit) {
-    return [normalized]
-  }
-
-  const chunks: string[] = []
-  let remaining = normalized
-
-  while (remaining.length > limit) {
-    const window = remaining.slice(0, limit)
-    const splitIndex = Math.max(
-      window.lastIndexOf('\n\n'),
-      window.lastIndexOf('\n'),
-      window.lastIndexOf(' ')
-    )
-    const nextIndex = splitIndex > Math.floor(limit * 0.55) ? splitIndex : limit
-    const chunk = remaining.slice(0, nextIndex).trim()
-    if (!chunk) {
-      chunks.push(remaining.slice(0, limit))
-      remaining = remaining.slice(limit).trim()
-      continue
-    }
-    chunks.push(chunk)
-    remaining = remaining.slice(nextIndex).trim()
-  }
-
-  if (remaining) {
-    chunks.push(remaining)
-  }
-
-  return chunks
-}
+): string[] =>
+  chunkMarkdownText(text?.trim() || EMPTY_TELEGRAM_TEXT, limit, { splitAtSpaces: true })
