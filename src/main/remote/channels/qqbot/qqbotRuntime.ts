@@ -22,7 +22,8 @@ import { QQBotParser } from './qqbotParser'
 
 const QQBOT_INBOUND_DEDUP_LIMIT = 500
 const QQBOT_INBOUND_DEDUP_TTL_MS = 10 * 60 * 1000
-const QQBOT_MAX_PASSIVE_REPLIES = 5
+// QQ refuses every further reply to the same message.
+const QQBOT_MAX_PASSIVE_REPLIES = { c2c: 4, group: 5 }
 const QQBOT_INTERNAL_ERROR_REPLY = 'An internal error occurred while processing your request.'
 const QQBOT_TIMEOUT_REPLY = 'The current conversation timed out before finishing. Please try again.'
 
@@ -589,7 +590,7 @@ export class QQBotRuntime {
       }
 
       const reservedSlots = options.reserveTerminalSlot ? 1 : 0
-      if (sendContext.sentCount + reservedSlots >= QQBOT_MAX_PASSIVE_REPLIES) {
+      if (sendContext.sentCount + reservedSlots >= this.getReplyLimit(sendContext)) {
         retainedBatches.push(batch, ...state.pendingProcessSegments.slice(index + 1))
         state.pendingProcessSegments = retainedBatches
         return didFlushProcessOutput
@@ -687,9 +688,13 @@ export class QQBotRuntime {
     }
   }
 
+  private getReplyLimit(sendContext: QQBotSendContext): number {
+    return QQBOT_MAX_PASSIVE_REPLIES[sendContext.target.chatType]
+  }
+
   private async sendText(sendContext: QQBotSendContext, text: string): Promise<string | null> {
     const normalized = text.trim()
-    if (!normalized || sendContext.sentCount >= QQBOT_MAX_PASSIVE_REPLIES) {
+    if (!normalized || sendContext.sentCount >= this.getReplyLimit(sendContext)) {
       return null
     }
 
@@ -721,7 +726,7 @@ export class QQBotRuntime {
     snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
   ): Promise<void> {
     for (const asset of snapshot.generatedImages ?? []) {
-      if (sendContext.sentCount >= QQBOT_MAX_PASSIVE_REPLIES) {
+      if (sendContext.sentCount >= this.getReplyLimit(sendContext)) {
         return
       }
 
