@@ -88,6 +88,7 @@ await writeFile(
     'Re-exports AgentIndex and typed Agent/session ownership owners; exposes ProviderService activity.\n' +
     'Adds cold-import admission to the native Session file ownership writer.\n' +
     'Exposes native MCP resource initialization and per-Session title model preference.\n' +
+    'Reports rejected desktop MCP authorization leases without retrying requests.\n' +
     'Adds per-connection fetch injection to the native Jev configuration.\n' +
     'Adds an optional native provider connection preparation and recovery host.\n' +
     'Preserves cmd.exe command-string quoting in native process spawning.\n' +
