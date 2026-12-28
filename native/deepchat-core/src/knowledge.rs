@@ -256,6 +256,16 @@ impl KnowledgeService {
                 "totalChunks": total_chunks,
             }),
         };
+        // Empty documents have no embedding task that could transition them out of the queue.
+        if chunks.is_empty() {
+            file_record.status = "error".into();
+            file_record.metadata["errorReason"] = json!(
+                "No indexable text found. Check the file format or run OCR on scans, then retry."
+            );
+            store.upsert_file(&file_record)?;
+            self.emit_file_updated(&file_record);
+            return Ok(json!({ "data": format_file_message(&file_record) }));
+        }
         store.upsert_file(&file_record)?;
         self.emit_file_updated(&file_record);
         self.emit_file_progress(file_id, 0, 0, total_chunks);
@@ -670,7 +680,11 @@ pub fn split_text_chunks(text: &str, chunk_size: usize, overlap: usize) -> Vec<S
         let end = (start + chunk_size).min(chars.len());
         let slice: String = chars[start..end].iter().collect();
         let trimmed = slice.trim();
-        if !trimmed.is_empty() {
+        // Ignore markup-only chunks without stripping meaningful characters from paths and code.
+        if trimmed
+            .chars()
+            .any(|ch| !ch.is_whitespace() && !matches!(ch, '#' | '\\' | '\u{feff}'))
+        {
             out.push(trimmed.to_string());
         }
         if end >= chars.len() {
@@ -679,4 +693,120 @@ pub fn split_text_chunks(text: &str, chunk_size: usize, overlap: usize) -> Vec<S
         start += step;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn two_page_pdf(text: &str) -> String {
+        let stream = format!("BT /F1 12 Tf 50 100 Td ({text}) Tj ET\n");
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut xref = String::from("xref\n0 7\n0000000000 65535 f \n");
+        for (i, obj) in [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 300 300] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            &format!("<< /Length {} >>\nstream\n{stream}endstream",stream.len()),
+        ].iter().enumerate() {
+            xref.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.push_str(&format!("{} 0 obj\n{obj}\nendobj\n",i+1));
+        }
+        format!(
+            "{pdf}{xref}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            pdf.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn empty_imports_report_errors_before_queueing_and_can_be_reindexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, events) = crate::tests::make_test_core(dir.path());
+        let kb = json!({"knowledgeBaseId":"kb"});
+        let pdf = dir.path().join("blank.pdf");
+        let mut pdf_id = Value::Null;
+        for (name, content) in [
+            ("blank.pdf", two_page_pdf("")),
+            ("space.txt", "  \n\t ".into()),
+            ("markup.md", "#\n\\".into()),
+            ("empty.txt", String::new()),
+            ("paused.pdf", two_page_pdf("  ")),
+        ] {
+            if name == "paused.pdf" {
+                core.handle_route("knowledge.pauseAllRunningTasks", &kb, 1)
+                    .await
+                    .unwrap();
+            }
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            let input = json!({"knowledgeBaseId":"kb","filePath":path});
+            let add = core
+                .handle_route("knowledge.addFile", &input, 1)
+                .await
+                .unwrap();
+            let file = &add["result"]["data"];
+            assert_eq!(file["status"], "error", "{add}");
+            assert_eq!(file["metadata"]["totalChunks"], 0);
+            assert!(
+                file["metadata"]["errorReason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("OCR")
+            );
+            if path == pdf {
+                pdf_id = file["id"].clone();
+            }
+            let listed = core
+                .handle_route("knowledge.listFiles", &kb, 1)
+                .await
+                .unwrap();
+            assert!(listed["files"].as_array().unwrap().contains(file));
+            let log = events.lock().unwrap();
+            let updates: Vec<_> = log
+                .iter()
+                .filter(|(event, v)| event == "knowledge.file.updated" && v["id"] == file["id"])
+                .collect();
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0].1["status"], "error");
+            assert_eq!(updates[0].1["metadata"], file["metadata"]);
+            assert!(
+                !log.iter()
+                    .any(|(event, _)| event == "knowledge.file.progress")
+            );
+            assert!(core.knowledge.active_tasks.lock().unwrap().is_empty());
+        }
+        core.handle_route("knowledge.resumeAllPausedTasks", &kb, 1)
+            .await
+            .unwrap();
+        std::fs::write(&pdf, two_page_pdf("Searchable DeepChat")).unwrap();
+        let retry = core
+            .handle_route(
+                "knowledge.reAddFile",
+                &json!({"knowledgeBaseId":"kb","fileId":pdf_id}),
+                1,
+            )
+            .await
+            .unwrap();
+        let file = &retry["result"]["data"];
+        assert_eq!(file["status"], "completed");
+        assert_eq!(file["id"], pdf_id);
+        assert_eq!(file["metadata"]["totalChunks"], 1);
+        assert!(file["metadata"]["errorReason"].is_null());
+        let listed = core
+            .handle_route("knowledge.listFiles", &kb, 1)
+            .await
+            .unwrap();
+        assert!(listed["files"].as_array().unwrap().contains(file));
+        let result = core
+            .handle_route(
+                "knowledge.similarityQuery",
+                &json!({"knowledgeBaseId":"kb","query":"Searchable DeepChat"}),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["results"][0]["content"], "Searchable DeepChat");
+    }
 }
