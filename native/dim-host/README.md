@@ -22,6 +22,12 @@ the patch and its four resulting sources. Remove this layer when the pinned
 release includes the fix and passes the host compaction and store round-trip
 checks. This port keeps store format 44 and `context-usage/v5`.
 
+The merged code already captured the usage recovery boundary before starting
+the worker (Dim `6b3119426c5d816547b8f6a9354101725bd0a758`). On alpha.23 we
+capture it as soon as the synchronous subscription is installed. This lets
+the v5 worker count events delivered during startup, even when the first
+request is already waiting for its estimate.
+
 A branch keeps one in-memory usage sample for host-appended messages. A matching
 sample can raise the automatic compaction estimate. Physical admission still uses
 the local count. The recording stamp (`requestId`) is ignored for matching only.

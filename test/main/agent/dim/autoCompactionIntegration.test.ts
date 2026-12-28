@@ -101,6 +101,7 @@ function imageBlock(data: string) {
 }
 
 it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
+  ['recording', 80],
   ['appended', 80],
   ['text', 50],
   ['text', 80],
@@ -115,7 +116,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   'applies the %s compaction trigger and respects the next setting of %i',
   async (mode, nextPercent) => {
     const appended = mode === 'appended'
-    const vision = mode !== 'text' && !appended
+    const recording = mode === 'recording'
+    const vision = mode !== 'text' && !appended && !recording
     let roots: string[] = []
     const returnsImage = mode === 'screenshot' || mode === 'short'
     const toolLimit = returnsImage ? 1 : mode === 'budget' ? 3 : 0
@@ -139,7 +141,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       if (vision && main) mainBodies.push(body.messages ?? [])
       const max = body.max_tokens ?? body.max_completion_tokens ?? 0
       const bytes = Buffer.byteLength(raw, 'utf8')
-      const usage = appended && main ? 49_000 : Math.max(1, Math.ceil(bytes / 4))
+      const usage = (appended || recording) && main ? 49_000 : Math.max(1, Math.ceil(bytes / 4))
       requests.push({ kind: summary ? 'summary' : title ? 'title' : 'main', status: 0, usage, max })
       const tooManyImages =
         returnsImage &&
@@ -261,7 +263,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           ...(process.platform === 'win32' ? ['node.exe'] : ['bin', 'node'])
         ),
         nativePlugins: true,
-        contextBridge: true,
+        contextBridge: !recording,
         gateway
       })
       let client = await supervisor.start()
@@ -320,6 +322,20 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
 
       // 80 leaves the native 70k/4k threshold untouched.
       await configure()
+      if (recording) {
+        // Only requestId changes during preparation. Do not prime usage with a context read.
+        await send('first')
+        await send('second')
+        const events = await readEvents(client, ref)
+        const budgets = events.filter((event) => event.name === 'budget').map((event) => event.data)
+        expect(budgets).toMatchObject([
+          { baselineSource: 'full_estimate' },
+          { baselineSource: 'provider_baseline', baselinePromptTokens: 49_000 }
+        ])
+        expect(budgets[1]?.request_id).not.toBe(budgets[0]?.request_id)
+        expect(requests.filter((request) => request.kind === 'main')).toHaveLength(2)
+        return
+      }
       expect(await context()).toMatchObject({
         contextWindow: 70_000,
         outputTokens: 4_000,

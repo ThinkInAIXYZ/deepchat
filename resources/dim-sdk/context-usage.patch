@@ -303,7 +303,7 @@ index 5c2ccb0..6e27cd1 100644
                                      state.compaction = None;
                                  }
 diff --git a/crates/dim-agent-capabilities/src/context_usage.rs b/crates/dim-agent-capabilities/src/context_usage.rs
-index f0bd219..7d9b6e3 100644
+index f0bd219..87d03e7 100644
 --- a/crates/dim-agent-capabilities/src/context_usage.rs
 +++ b/crates/dim-agent-capabilities/src/context_usage.rs
 @@ -31,6 +31,7 @@ mod legacy;
@@ -455,8 +455,26 @@ index f0bd219..7d9b6e3 100644
          )
          .await
          .map_err(|error| HostError::failed(error.to_string()))
+@@ -1223,6 +1235,8 @@ impl DynPlugin for ContextUsagePlugin {
+                         })
+                     },
+                 )?;
++                // Freeze the recovery boundary before activation can race the first request.
++                let initial = owner.timeline.sequence();
+                 let task = owner.clone();
+                 owner.tasks.spawn(async move {
+                     let started = tokio::select! {
+@@ -1233,7 +1247,7 @@ impl DynPlugin for ContextUsagePlugin {
+                         return;
+                     }
+                     let result = tokio::select! {
+-                        result = AssertUnwindSafe(task.run()).catch_unwind() => result
++                        result = AssertUnwindSafe(task.run(initial)).catch_unwind() => result
+                             .map_err(|panic| fault(crate::host::panic_message(panic)))
+                             .and_then(|result| result),
+                         _ = task.cancel.cancelled() => return,
 diff --git a/crates/dim-agent-capabilities/src/context_usage/sources.rs b/crates/dim-agent-capabilities/src/context_usage/sources.rs
-index 44c3d91..c22c52b 100644
+index 44c3d91..0593879 100644
 --- a/crates/dim-agent-capabilities/src/context_usage/sources.rs
 +++ b/crates/dim-agent-capabilities/src/context_usage/sources.rs
 @@ -7,12 +7,9 @@ use serde_json::Value;
@@ -483,7 +501,17 @@ index 44c3d91..c22c52b 100644
      (usage.prompt_tokens.is_finite()
          && usage.prompt_tokens > 0.
          && usage.prompt_tokens
-@@ -137,13 +134,12 @@ impl ContextUsage {
+@@ -69,8 +66,7 @@ fn message(
+ }
+
+ impl ContextUsage {
+-    pub(super) async fn run(&self) -> Result<()> {
+-        let initial = self.timeline.sequence();
++    pub(super) async fn run(&self, initial: u64) -> Result<()> {
+         let mut machine = self.restore(initial).await?;
+         self.association
+             .lock()
+@@ -137,13 +133,12 @@ impl ContextUsage {
      }
 
      async fn restore(&self, through: u64) -> Result<Machine> {
@@ -500,7 +528,7 @@ index 44c3d91..c22c52b 100644
          let saved = self
              .newest(request(
                  TimelineQueryScope::Chain,
-@@ -183,12 +179,7 @@ impl ContextUsage {
+@@ -183,12 +178,7 @@ impl ContextUsage {
                      .as_ref()
                      .is_some_and(String::is_empty)
                  || saved.source_through >= position.sequence
@@ -514,7 +542,7 @@ index 44c3d91..c22c52b 100644
                  || saved.state.initialized > saved.state.at(saved.source_through)
                  || saved
                      .state
-@@ -230,8 +221,11 @@ impl ContextUsage {
+@@ -230,8 +220,11 @@ impl ContextUsage {
                      .and_then(|point| point.totals.configuration.as_mut())
                  {
                      if counter.control_identity.is_none() {
@@ -528,7 +556,7 @@ index 44c3d91..c22c52b 100644
                      }
                      if counter.configured_tools.is_none() {
                          counter.configured_tools = Some(self.configured_tools(id, through).await?);
-@@ -482,7 +476,8 @@ impl ContextUsage {
+@@ -482,7 +475,8 @@ impl ContextUsage {
                  }
                  let empty = counter.fixed(None, None);
                  machine.empty = (empty, counter.estimate(empty));
@@ -538,7 +566,7 @@ index 44c3d91..c22c52b 100644
                  let previous = machine.state.summary().configuration;
                  let fixed = match previous {
                      Some(Configuration::Ready { counter: previous })
-@@ -500,7 +495,11 @@ impl ContextUsage {
+@@ -500,7 +494,11 @@ impl ContextUsage {
                      counter: Box::new(CounterConfiguration {
                          event_id: id,
                          request_identity: identity,

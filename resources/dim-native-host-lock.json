@@ -74,15 +74,15 @@
     },
     {
       "path": "resources/dim-sdk/context-usage.patch",
-      "sha256": "b08c82190da5101e2575a6b12758fe1e87498b8fde9130c844c14244a3acae6e"
+      "sha256": "2549e1efb40f0f7894a07b1e4b84556a96f06ef4cd3a3b363bb68599f47c1ea6"
     },
     {
       "path": "crates/dim-agent-capabilities/src/context_usage/sources.rs",
-      "sha256": "c6b52e45e184dbc9856c454db4bab6aeaf41f6110b915bc81f11dad0ea84148f"
+      "sha256": "05c2363392634b523e21f734b0ecce027538e36f0ead63f6417f48eeccd0c96e"
     },
     {
       "path": "crates/dim-agent-capabilities/src/context_usage.rs",
-      "sha256": "98d5a51766c5802b347b2736e29f1c3c989b9854fd6a5795ccd888ab61429124"
+      "sha256": "4b078b5aa052d6ffcd7111e6414d67da02fcd08236d2c0f2aaf3ac8f05c3bf0b"
     },
     {
       "path": "crates/dim-agent-capabilities/src/context_policy.rs",
