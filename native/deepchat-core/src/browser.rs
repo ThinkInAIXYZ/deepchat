@@ -8092,6 +8092,11 @@ fn inspect_cookie_snapshot(db_path: &Path) -> Result<CookieSnapshotScan, String>
     })
 }
 
+// Concurrent Chrome startups compete for CPU and CDP readiness on small CI runners.
+// Serialize only live browser fixtures, keeping multi-session scenarios concurrent within a test.
+#[cfg(test)]
+pub(crate) static LIVE_CHROME_TEST: AsyncMutex<()> = AsyncMutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8647,6 +8652,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_chrome_b01_type_verification_all_controls() {
+        let _chrome = LIVE_CHROME_TEST.lock().await;
         if BrowserService::detect_chromium_binary().is_none() {
             return;
         }
@@ -8808,6 +8814,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_chrome_b02_b03_popup_handoff_busy_wait_and_clean_destroy() {
+        let _chrome = LIVE_CHROME_TEST.lock().await;
         if BrowserService::detect_chromium_binary().is_none() {
             return;
         }
@@ -8966,6 +8973,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_chrome_b04_slow_reload_and_goback_final_title_done() {
+        let _chrome = LIVE_CHROME_TEST.lock().await;
         if BrowserService::detect_chromium_binary().is_none() {
             return;
         }
@@ -9289,6 +9297,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_chrome_b06_scroll_boundaries_horizontal_and_nested_container() {
+        let _chrome = LIVE_CHROME_TEST.lock().await;
         if BrowserService::detect_chromium_binary().is_none() {
             return;
         }
@@ -9719,6 +9728,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn live_chrome_b07_cookie_import_cold_start_warm_multisession_replay_and_failure() {
+        let _chrome = LIVE_CHROME_TEST.lock().await;
         if BrowserService::detect_chromium_binary().is_none() {
             return;
         }
@@ -9938,6 +9948,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_chrome_b08_drop_and_shutdown_reap_owned_chrome_process() {
+        let _chrome = LIVE_CHROME_TEST.lock().await;
         if BrowserService::detect_chromium_binary().is_none() {
             return;
         }
@@ -10090,6 +10101,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_chrome_b09_delayed_popup_wait_generation_mismatch_nested_and_isolation() {
+        let _chrome = LIVE_CHROME_TEST.lock().await;
         if BrowserService::detect_chromium_binary().is_none() {
             return;
         }
@@ -10566,6 +10578,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_chrome_b10_coordinate_targeted_multi_column_scroll_and_bounds() {
+        let _chrome = LIVE_CHROME_TEST.lock().await;
         if BrowserService::detect_chromium_binary().is_none() {
             return;
         }

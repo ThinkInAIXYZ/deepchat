@@ -2394,6 +2394,7 @@ rl.on('line', (line) => {
     async fn browser_use_tools_advertised_session_scoped_and_live_cdp_end_to_end() {
         use axum::routing::get;
 
+        let _chrome = crate::browser::LIVE_CHROME_TEST.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let (core, events) = make_test_core(tmp.path());
 
