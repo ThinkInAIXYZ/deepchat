@@ -3398,8 +3398,15 @@ impl BrowserService {
             }
         }
 
-        // Wait up to 10s for DevToolsActivePort to appear and /json/version to respond
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // Cold Chrome launches on shared Linux runners can outlast the desktop budget.
+        // Keep polling for a live CDP endpoint; never retry an action or skip a control.
+        let startup_secs =
+            if cfg!(all(test, target_os = "linux")) && std::env::var_os("CI").is_some() {
+                30
+            } else {
+                10
+            };
+        let deadline = Instant::now() + Duration::from_secs(startup_secs);
         let mut discovered_port: Option<u16> = None;
         while Instant::now() < deadline {
             if let Ok(raw) = std::fs::read_to_string(&port_file) {
@@ -3416,8 +3423,20 @@ impl BrowserService {
         }
 
         let Some(port) = discovered_port else {
+            let exit = self
+                .child
+                .lock()
+                .ok()
+                .and_then(|mut child| child.as_mut()?.try_wait().ok().flatten());
+            let reason = match exit {
+                Some(status) => format!("browser exited with {status}"),
+                None if !port_file.exists() => "DevToolsActivePort was not created".into(),
+                None => "DevToolsActivePort exists but /json/version is unavailable".into(),
+            };
             self.kill_child_process();
-            return Err("External Chromium browser started but DevTools CDP port did not become ready within 10s".into());
+            return Err(format!(
+                "External Chromium browser CDP port did not become ready within {startup_secs}s ({reason})"
+            ));
         };
 
         if let Ok(mut rt) = self.shared.runtime.lock() {
