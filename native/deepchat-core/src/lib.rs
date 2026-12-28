@@ -1952,7 +1952,7 @@ mod tests {
         );
         let old_task = tokio::spawn(async move { axum::serve(old, old_app).await.unwrap() });
         let mut entries = Vec::new();
-        for name in ["live", "slow"] {
+        for name in ["live", "slow", "overlap"] {
             core.mcp.save_server_config(name, json!({
                 "type":"http","baseUrl":old_url,"source":"modelscope","sourceId":name,"enabled":true
             })).unwrap();
@@ -1964,8 +1964,22 @@ mod tests {
             get(move || {
                 let entries = entries.clone();
                 async move {
-                    Json(json!({"code":200,"success":true,
-                "data":{"mcp_server_list":entries,"total_count":2}}))
+                    Json(json!({
+                        "code": 200, "success": true,
+                        "data": {"total_count": entries.len(), "mcp_server_list": entries}
+                    }))
+                }
+            }),
+        );
+        let replacement_started = Arc::new(Notify::new());
+        let marker = replacement_started.clone();
+        let catalog = catalog.route(
+            "/mcp",
+            post(move || {
+                let marker = marker.clone();
+                async move {
+                    marker.notify_one();
+                    std::future::pending::<()>().await
                 }
             }),
         );
@@ -1991,19 +2005,50 @@ mod tests {
             .call_tool_for_chat(None, "old_tool", &json!({}))
             .await
             .unwrap();
-        let mcp = core.mcp.clone();
-        let late = tokio::spawn(async move { mcp.start_server("slow").await });
-        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
-            .await
-            .unwrap();
+        let mut late = Vec::new();
+        for name in ["slow", "overlap"] {
+            let mcp = core.mcp.clone();
+            late.push(tokio::spawn(async move { mcp.start_server(name).await }));
+            tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+                .await
+                .unwrap();
+        }
         let sync = core
             .providers
             .sync_modelscope_mcp_servers(&json!({"providerId":"modelscope"}))
             .await
             .unwrap();
-        assert_eq!(sync["result"]["updatedCount"], 2);
-        resume.notify_one();
-        assert!(late.await.unwrap().is_err());
+        assert_eq!(sync["result"]["updatedCount"], 3);
+        let mcp = core.mcp.clone();
+        let replacement = tokio::spawn(async move { mcp.start_server("overlap").await });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            replacement_started.notified(),
+        )
+        .await
+        .unwrap();
+        resume.notify_waiters();
+        for start in late {
+            assert!(start.await.unwrap().is_err());
+        }
+        let configs = core.mcp.list_server_configs().unwrap();
+        for (name, connection, lifecycle) in [
+            ("slow", "stopped", "stopped"),
+            ("overlap", "starting", "connecting"),
+        ] {
+            let status = core
+                .handle_route(
+                    "mcp.getServerDiagnostics",
+                    &json!({"serverId": configs[name]["serverId"]}),
+                    1,
+                )
+                .await
+                .unwrap();
+            assert_eq!(status["diagnostics"]["connectionState"], connection);
+            assert_eq!(status["diagnostics"]["lifecycleStatus"], lifecycle);
+        }
+        replacement.abort();
+        let _ = replacement.await;
         assert!(!advertised());
         assert!(
             core.mcp

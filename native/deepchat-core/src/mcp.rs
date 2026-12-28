@@ -1314,6 +1314,7 @@ impl McpService {
     /// For `http`/`sse`, attempts Streamable HTTP first and ONLY falls back to legacy SSE
     /// on explicit old-protocol signals (404 / 405) — NEVER on 401/403/5xx/timeout!
     pub async fn start_server(&self, name: &str) -> Result<Value, String> {
+        let mut running = self.running.lock().await;
         let configs = self.list_server_configs()?;
         let (effective_name, cfg) = if let Some(c) = configs.get(name).cloned() {
             (name.to_string(), c)
@@ -1362,14 +1363,31 @@ impl McpService {
                 .to_string(),
         };
 
-        // Stop any existing instance first
-        let _ = self.stop_server(&effective_name).await;
-
+        // Capture the configuration and detach its previous instance together.
+        // A sync that rotates the identity must never lose its replacement here.
+        let check_identity = || -> Result<(), String> {
+            if cfg["source"] == "modelscope" {
+                let current = self.list_server_configs()?.remove(&effective_name);
+                if !current.is_some_and(|c| {
+                    c["serverId"] == cfg["serverId"] && c["baseUrl"] == cfg["baseUrl"]
+                }) {
+                    return Err("ModelScope MCP server changed during startup".into());
+                }
+            }
+            Ok(())
+        };
+        if let Some(previous) = running.remove(&effective_name) {
+            drop(running);
+            self.finish_server_stop(&effective_name, previous).await;
+            running = self.running.lock().await;
+            check_identity()?;
+        }
         self.record_diag(&effective_name, |d| {
             d.connection_state = "starting".into();
             d.lifecycle_status = "connecting".into();
             d.last_error = None;
         });
+        drop(running);
         self.emit_server_status(&effective_name, "connecting", false, Some("manual"), None, None);
 
         let server_type = cfg.get("type").and_then(Value::as_str).unwrap_or("stdio");
@@ -1380,6 +1398,10 @@ impl McpService {
             other => Err(format!("Unsupported MCP server type: {other}")),
         };
 
+        // Check the identity before recording either success or failure. A retired
+        // handshake must not overwrite diagnostics for a replacement startup.
+        let mut running = self.running.lock().await;
+        check_identity()?;
         let state = match start_res {
             Ok(s) => s,
             Err(err) => {
@@ -1395,6 +1417,7 @@ impl McpService {
                     d.lifecycle_status = lc.into();
                     d.last_error = Some(redact_sensitive_text(&err));
                 });
+                drop(running);
                 self.emit_server_status(
                     &effective_name,
                     lc,
@@ -1424,21 +1447,7 @@ impl McpService {
         };
         let proto = state.protocol_version.clone();
         let impl_info = state.server_impl.clone();
-        {
-            let mut running = self.running.lock().await;
-            if cfg["source"] == "modelscope" {
-                // The HTTP handshake ran without the registry lock. A sync may have
-                // retired this identity while we were negotiating tools.
-                let current = self.list_server_configs()?.remove(&effective_name);
-                if !current.is_some_and(|c| {
-                    c["serverId"] == cfg["serverId"] && c["baseUrl"] == cfg["baseUrl"]
-                }) {
-                    return Err("ModelScope MCP server changed during startup".into());
-                }
-            }
-            running.insert(effective_name.clone(), state);
-        }
-
+        running.insert(effective_name.clone(), state);
         self.record_diag(&effective_name, |d| {
             d.connection_state = "running".into();
             d.lifecycle_status = "connected".into();
@@ -1447,6 +1456,7 @@ impl McpService {
             d.protocol_version = proto;
             d.server_impl = impl_info;
         });
+        drop(running);
         self.emit_server_status_with_availability(
             &effective_name,
             "connected",
@@ -2624,6 +2634,10 @@ impl McpService {
         let retired = persist()?;
         let mut stopped = Vec::new();
         for (name, id) in retired {
+            // Clear name-keyed state at rotation, never on a late handshake return.
+            if let Ok(mut diagnostics) = self.diagnostics.lock() {
+                diagnostics.remove(&name);
+            }
             if let Some(id) = id {
                 self.invalidate_bindings_for_server(&id);
             }
