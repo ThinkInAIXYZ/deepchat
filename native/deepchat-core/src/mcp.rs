@@ -2798,8 +2798,14 @@ impl McpService {
         if !is_allowed_oauth_url(url) {
             return None;
         }
-        let resp = self
-            .http_client(timeout_secs)
+        let builder = self.ctx.get().map_or_else(
+            || reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs)),
+            |ctx| ctx.http_client_builder(timeout_secs),
+        );
+        let resp = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()?
             .get(url)
             .header("Accept", "application/json")
             .send()
@@ -2968,8 +2974,6 @@ impl McpService {
                     format!("{origin}/.well-known/oauth-authorization-server{path}"),
                     format!("{origin}/.well-known/openid-configuration{path}"),
                     format!("{origin}{path}/.well-known/openid-configuration"),
-                    format!("{origin}/.well-known/oauth-authorization-server"),
-                    format!("{origin}/.well-known/openid-configuration"),
                 ]
             } else {
                 vec![
@@ -2985,14 +2989,24 @@ impl McpService {
         };
 
         if let Some(ref iss) = discovered_issuer {
+            if !is_allowed_oauth_url(iss) {
+                return Err("Invalid MCP authorization server issuer".into());
+            }
             push_as_candidates(iss);
+        } else {
+            push_as_candidates(&base_origin);
         }
-        push_as_candidates(&base_origin);
 
         for cand in &as_candidates {
             let Some(doc) = self.fetch_json_if_ok(cand, 8).await else {
                 continue;
             };
+            if discovered_issuer
+                .as_deref()
+                .is_some_and(|expected| doc.get("issuer").and_then(Value::as_str) != Some(expected))
+            {
+                continue;
+            }
             let Some(auth_ep) = doc
                 .get("authorization_endpoint")
                 .and_then(Value::as_str)
@@ -3020,8 +3034,7 @@ impl McpService {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(String::from)
-                .or(discovered_issuer.clone());
+                .map(String::from);
 
             return Ok(DiscoveredOAuthMetadata {
                 issuer,
@@ -9194,6 +9207,32 @@ mod tests {
         assert_eq!(configs["hypepaper"]["type"], "http");
         assert!(configs["hypepaper"].get("customHeaders").is_none());
 
+        let mut stock = configs["loopling"].clone();
+        stock["descriptions"] = json!(OLD_LOOPLING_DESCRIPTION);
+        stock["enabled"] = json!(true);
+        mcp.save_server_config("loopling", stock.clone()).unwrap();
+        mcp.seed_builtin_external_presets();
+        let updated = mcp
+            .list_server_configs()
+            .unwrap()
+            .remove("loopling")
+            .unwrap();
+        assert_eq!(updated["descriptions"], configs["loopling"]["descriptions"]);
+        assert_eq!(updated["enabled"], true);
+        for (key, value) in [
+            ("baseUrl", "https://other.example/mcp"),
+            ("descriptions", "Custom"),
+        ] {
+            let mut custom = stock.clone();
+            custom[key] = json!(value);
+            mcp.save_server_config("loopling", custom.clone()).unwrap();
+            mcp.seed_builtin_external_presets();
+            assert_eq!(
+                mcp.list_server_configs().unwrap()["loopling"]["descriptions"],
+                custom["descriptions"]
+            );
+        }
+
         // Removing an external preset records it in removedBuiltInServers so re-seeding skips it
         mcp.handle_route("mcp.removeServer", &json!({ "serverName": "postey" }))
             .await
@@ -9483,6 +9522,15 @@ mod tests {
         let origin_as = origin.clone();
         let app = Router::new()
             .route(
+                "/.well-known/oauth-authorization-server",
+                get(|| async {
+                    axum::Json(json!({
+                        "authorization_endpoint": "https://example.org/auth",
+                        "token_endpoint": "https://example.org/token"
+                    }))
+                }),
+            )
+            .route(
                 "/.well-known/oauth-protected-resource/mcp/login",
                 get(move || {
                     let origin = origin_prm.clone();
@@ -9591,6 +9639,19 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        for issuer in [
+            origin.clone(),
+            format!("{origin}/offline"),
+            format!("{origin}/oauth/"),
+        ] {
+            let cfg = json!({"authorization":{"authorizationServerIssuer":issuer}});
+            assert!(
+                mcp.discover_mcp_oauth_metadata(&format!("{origin}/mcp/login"), &cfg)
+                    .await
+                    .is_err()
+            );
+        }
 
         // Remote server with ONLY baseUrl (no issuer / no clientId — just like FeedMCP/loopling/HypePaper)
         let saved = mcp

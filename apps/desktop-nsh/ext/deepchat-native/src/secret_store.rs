@@ -490,6 +490,20 @@ fn load_or_create_master_key_with_store<S: MasterKeyStore>(
     store: &S,
 ) -> Result<([u8; 32], String), String> {
     let key_file = user_data.join(MASTER_KEY_FALLBACK_FILE);
+    let os_marker = user_data.join(".nsh-master-key.os");
+    let use_os_key = |key: [u8; 32]| -> Result<([u8; 32], String), String> {
+        // Persist ownership before retiring the fallback, even before the first DB open.
+        if !os_marker.try_exists().map_err(|e| e.to_string())? {
+            fs::create_dir_all(user_data).map_err(|e| e.to_string())?;
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&os_marker)
+                .map_err(|e| format!("failed recording profile key backend: {e}"))?;
+        }
+        Ok((key, store.backend_name().to_string()))
+    };
     let fallback_exists = key_file
         .try_exists()
         .map_err(|e| format!("failed checking fallback master key file: {e}"))?;
@@ -502,8 +516,9 @@ fn load_or_create_master_key_with_store<S: MasterKeyStore>(
         let fallback_key = read_fallback_master_key(&key_file)?;
         match store.read(user_data) {
             Ok(Some(existing_key)) if existing_key == fallback_key => {
+                let selected = use_os_key(fallback_key)?;
                 let _ = fs::remove_file(&key_file);
-                return Ok((fallback_key, store.backend_name().to_string()));
+                return Ok(selected);
             }
             Ok(Some(_other_key)) => {
                 // Keep using this profile's fallback key and never overwrite the other keychain key.
@@ -513,8 +528,9 @@ fn load_or_create_master_key_with_store<S: MasterKeyStore>(
                 if store.write_if_absent(user_data, &fallback_key).is_ok()
                     && matches!(store.read(user_data), Ok(Some(verified)) if verified == fallback_key)
                 {
+                    let selected = use_os_key(fallback_key)?;
                     let _ = fs::remove_file(&key_file);
-                    return Ok((fallback_key, store.backend_name().to_string()));
+                    return Ok(selected);
                 }
                 return Ok((fallback_key, "nsh-keyring".to_string()));
             }
@@ -526,19 +542,28 @@ fn load_or_create_master_key_with_store<S: MasterKeyStore>(
 
     // 2. No fallback key exists on disk: perform a read-only OS store lookup before creating.
     match store.read(user_data) {
-        Ok(Some(existing_key)) => Ok((existing_key, store.backend_name().to_string())),
+        Ok(Some(existing_key)) => use_os_key(existing_key),
         Err(MasterKeyStoreError::Corrupt(err)) => Err(err),
+        _ if os_marker.try_exists().map_err(|e| e.to_string())?
+            || deepchat_core::schema::is_legacy_json_migration_completed(user_data)
+            || inspect_migration_status(user_data)?.migrated_blob_count > 0 =>
+        {
+            Err(
+                "The OS master key for this profile is unavailable. Unlock the keychain and retry."
+                    .into(),
+            )
+        }
         Ok(None) => {
             let mut fresh = [0u8; 32];
             rand::thread_rng().fill_bytes(&mut fresh);
             match store.write_if_absent(user_data, &fresh) {
                 Ok(()) => {
                     if let Ok(Some(verified)) = store.read(user_data) {
-                        return Ok((verified, store.backend_name().to_string()));
+                        return use_os_key(verified);
                     }
                 }
                 Err(MasterKeyStoreError::AlreadyExists) => match store.read(user_data) {
-                    Ok(Some(existing)) => return Ok((existing, store.backend_name().to_string())),
+                    Ok(Some(existing)) => return use_os_key(existing),
                     Ok(None) => {}
                     Err(MasterKeyStoreError::Corrupt(err)) => return Err(err),
                     Err(MasterKeyStoreError::Unavailable(err)) => {
@@ -1372,6 +1397,19 @@ mod tests {
 
     fn make_electron_v10_blob(plaintext: &str, passphrase: &str, iterations: u32) -> String {
         make_test_electron_v10_blob(plaintext, passphrase, iterations)
+    }
+
+    #[test]
+    fn os_profile_does_not_rotate_its_key_during_an_outage() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MockMasterKeyStore::new(true, Some([17; 32]));
+        let load = || load_or_create_master_key_with_store(dir.path(), &store);
+        assert_eq!(load().unwrap().0, [17; 32]);
+        store.state.lock().unwrap().available = false;
+        assert!(load().unwrap_err().contains("retry"));
+        assert!(!dir.path().join(MASTER_KEY_FALLBACK_FILE).exists());
+        store.state.lock().unwrap().available = true;
+        assert_eq!(load().unwrap().0, [17; 32]);
     }
 
     #[test]

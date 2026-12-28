@@ -4996,7 +4996,7 @@ fn format_recalled_memory_prompt(
 
     if let Some(p) = persona_clean {
         let sec = format!("## Self-Model\n<context-data kind=\"memory\">\n{p}\n</context-data>");
-        if estimate_recall_tokens(&sec) <= budget {
+        if estimate_recall_tokens(&format!("{READONLY_NOTICE}\n\n{sec}")) <= budget {
             memory_sections.push(sec);
         }
     }
@@ -5017,8 +5017,8 @@ fn format_recalled_memory_prompt(
                 candidate_lines.join("\n")
             );
             let combined = format!("{base_text}\n\n{candidate_section}");
-            if estimate_recall_tokens(&combined) > budget && !lines.is_empty() {
-                break;
+            if estimate_recall_tokens(&combined) > budget {
+                continue;
             }
             lines.push(line);
         }
@@ -5086,6 +5086,16 @@ mod tests {
         assert!(formatted.contains("Always show SQL"));
 
         assert!(format_recalled_memory_prompt(None, &[], &[], 1200).is_none());
+        let huge = "长".repeat(2000);
+        let bounded = format_recalled_memory_prompt(
+            Some(&huge),
+            &[huge.clone(), "short match".into()],
+            &[],
+            1200,
+        )
+        .unwrap();
+        assert!(bounded.contains("short match"));
+        assert!(estimate_recall_tokens(&bounded) <= 1200);
     }
 
     #[test]

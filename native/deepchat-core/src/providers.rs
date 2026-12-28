@@ -8357,6 +8357,13 @@ fn read_import_source_providers(
     }
 }
 
+fn same_http_origin(left: &str, right: &str) -> bool {
+    match (Url::parse(left.trim()), Url::parse(right.trim())) {
+        (Ok(a), Ok(b)) => matches!(a.scheme(), "http" | "https") && a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
 fn import_custom_fingerprint(base_url: &str, api_key: &str) -> String {
     let u = normalize_import_url(base_url);
     let k = api_key.trim();
@@ -9288,6 +9295,11 @@ impl ProviderCatalogService {
                             .and_then(|e| e.extra.as_object().cloned())
                             .unwrap_or_default();
                         extra_map.remove("apiKey");
+                        if existing_rec
+                            .is_some_and(|old| !same_http_origin(&old.base_url, &plan.base_url))
+                        {
+                            extra_map.remove("customHeaders");
+                        }
                         extra_map.insert("id".into(), json!(plan.target_provider_id));
                         extra_map.insert("name".into(), json!(plan.name));
                         extra_map.insert("apiType".into(), json!(plan.api_type));
@@ -9921,6 +9933,9 @@ impl ProviderCatalogService {
                     || {
                         by_name.get(&server_name).and_then(|cfg| {
                             if !is_plugin_owned_mcp_entry(cfg)
+                                && cfg.get("sourceId").is_none_or(|id| {
+                                    id.is_null() || id.as_str().is_some_and(|s| s.trim().is_empty())
+                                })
                                 && cfg
                                     .get("source")
                                     .and_then(Value::as_str)
@@ -9989,10 +10004,22 @@ impl ProviderCatalogService {
                         continue;
                     }
 
-                    // Merge remote-managed fields while strictly preserving all user customizations
-                    // (`enabled`, `disable`, `env`, `customHeaders`, `icons`, `serverId`, etc.).
                     let mut merged = existing_cfg.clone();
                     if let Some(m) = merged.as_object_mut() {
+                        // OAuth tokens are keyed by serverId. A different origin must opt in again.
+                        if !same_http_origin(prev_url, &base_url) {
+                            for key in [
+                                "customHeaders",
+                                "headers",
+                                "authorization",
+                                "serverId",
+                                "apiKey",
+                            ] {
+                                m.remove(key);
+                            }
+                            m.insert("env".into(), json!({}));
+                            m.insert("enabled".into(), json!(false));
+                        }
                         m.insert("baseUrl".into(), json!(base_url));
                         m.insert("descriptions".into(), json!(description));
                         m.insert("type".into(), json!(remote_type));
@@ -11762,6 +11789,38 @@ mod tests {
             .filter(|p| p.id.starts_with("alma_my-gw"))
             .count();
         assert_eq!(custom_gw_count, 1);
+
+        // Resolve the same provider by ID and then by name, both with a different origin.
+        for source_id in ["openai", "alias"] {
+            let pid = "openai";
+            let selection = format!("hermes:{source_id}");
+            fs::write(iso_home.path().join(".hermes/config.yaml"), format!(
+                "llm:\n  providers:\n    - id: {source_id}\n      name: OpenAI\n      type: openai\n      apiKey: sk-qa-key-12345\n      baseUrl: https://new.example/v1\n",
+            )).unwrap();
+            with_main_db(&reloaded.storage, &reloaded.main_db_handle, |conn| {
+                conn.execute(
+                    "UPDATE providers SET base_url = 'https://previous.example/v1',
+                     provider_json = json_set(provider_json, '$.customHeaders', json_object('X-Test', 'old'))
+                     WHERE id = ?1", params![pid],
+                ).unwrap();
+                Ok(())
+            }).unwrap();
+            let scan = reloaded.scan_provider_imports(&scan_input).unwrap();
+            reloaded
+                .apply_provider_imports(&json!({
+                    "sessionId": scan["sessionId"],
+                    "selections": [{"sourceId": "hermes", "providerIds": [selection]}],
+                }))
+                .unwrap();
+            let row = reloaded
+                .list_providers_raw()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.id == pid)
+                .unwrap();
+            assert_eq!(row.base_url, "https://new.example/v1", "{source_id}");
+            assert!(row.custom_headers.is_empty(), "{pid}");
+        }
     }
 
     #[tokio::test]
@@ -12179,6 +12238,36 @@ mod tests {
                 .iter()
                 .any(|(n, _)| n == "mcp.config.changed")
         );
+
+        // A name collision must not rebind the configured identity. Moving the
+        // original identity to a new origin requires fresh authorization.
+        for (remote_id, updates) in [("unrelated", 0), ("ms-srv-1", 1)] {
+            *pages_state.lock().unwrap() = vec![vec![json!({
+                "id": remote_id, "name": "ms-fetch", "description": "Moved",
+                "operational_urls": [{"id":"new","url":"https://changed.example.org/mcp"}]
+            })]];
+            let res = svc
+                .sync_modelscope_mcp_servers(&json!({"providerId":"modelscope"}))
+                .await
+                .unwrap();
+            assert_eq!(res["result"]["updatedCount"], updates);
+        }
+        with_main_db(&svc.storage, &svc.main_db_handle, |conn| {
+            let raw: String = conn
+                .query_row(
+                    "SELECT config_json FROM mcp_servers WHERE name = 'ms-fetch'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let cfg: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(cfg["enabled"], false);
+            assert_eq!(cfg["env"], json!({}));
+            assert!(cfg.get("customHeaders").is_none());
+            assert_ne!(cfg["serverId"], original_server_id);
+            Ok(())
+        })
+        .unwrap();
 
         // 5. Empty remote list -> clean 0 changes.
         *pages_state.lock().unwrap() = vec![];

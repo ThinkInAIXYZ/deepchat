@@ -205,6 +205,12 @@ impl CoreRuntimeContext {
 
     /// Builds a `reqwest::Client` honoring the active DeepChat proxy settings (`system` / `none` / `custom`).
     pub fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+        self.http_client_builder(timeout_secs)
+            .build()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn http_client_builder(&self, timeout_secs: u64) -> reqwest::ClientBuilder {
         let cfg = self.proxy_settings();
         let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
         match cfg.mode.as_str() {
@@ -223,7 +229,7 @@ impl CoreRuntimeContext {
                 // "system": reqwest respects HTTP_PROXY / HTTPS_PROXY / ALL_PROXY env vars
             }
         }
-        builder.build().unwrap_or_default()
+        builder
     }
 
     /// Resolves a bundled asset path (e.g. `model-db/providers.json`, `skills`, `acp-registry/registry.json`,
