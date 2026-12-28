@@ -11,6 +11,7 @@ import {
   HEABSY_BASE_URL,
   HOPBASE_BASE_URL,
   HOPSCOTCH_BASE_URL,
+  BULLMODEL_BASE_URL,
   KUNAVO_BASE_URL,
   RUAPI_BASE_URL,
   SCENEPOND_BASE_URL,
@@ -858,6 +859,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: HOPSCOTCH_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'bullmodel',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: BULLMODEL_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
