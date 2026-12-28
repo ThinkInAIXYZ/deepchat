@@ -2190,7 +2190,7 @@ impl BrowserShared {
             if conn
                 .send_command("Target.closeTarget", json!({ "targetId": target_id }), 2_000)
                 .await
-                .is_ok()
+                .is_ok_and(|result| result["success"] != false)
             {
                 closed_via_cdp = true;
             }
@@ -3525,6 +3525,7 @@ impl BrowserService {
                         .by_session
                         .values()
                         .flat_map(|st| st.owned_targets.iter().cloned())
+                        .chain(reg.ownership.destroyed_targets.keys().cloned())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -4431,6 +4432,7 @@ impl BrowserService {
         }
         sess.settle_nav_waiter(None, None, NavOutcome::Aborted);
 
+        let debug_port = self.shared.debug_port();
         let old_cdp = sess.cdp.lock().ok().and_then(|mut slot| slot.take());
         // Close EVERY owned target (children + parent) via browser CDP Target.closeTarget
         // (with fallback to page CDP / HTTP /json/close/<id>).
@@ -4446,7 +4448,7 @@ impl BrowserService {
                 if bcdp
                     .send_command("Target.closeTarget", json!({ "targetId": target_id }), 2_000)
                     .await
-                    .is_ok()
+                    .is_ok_and(|result| result["success"] != false)
                 {
                     closed = true;
                 }
@@ -4461,7 +4463,7 @@ impl BrowserService {
                                 2_000,
                             )
                             .await
-                            .is_ok()
+                            .is_ok_and(|result| result["success"] != false)
                     {
                         closed = true;
                     }
@@ -4476,6 +4478,33 @@ impl BrowserService {
             cdp.close();
         }
 
+        // Target.closeTarget acknowledges the request before Chrome removes the page.
+        // Check only this session's IDs, never URLs shared with other sessions.
+        let confirmed = match debug_port {
+            Some(port) if !targets_to_close.is_empty() => {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .unwrap_or_default();
+                let url = format!("http://127.0.0.1:{port}/json/list");
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        if let Ok(response) = client.get(&url).send().await
+                            && let Ok(pages) = response.json::<Vec<Value>>().await
+                            && !pages.iter().any(|page| {
+                                targets_to_close.iter().any(|id| page["id"] == id.as_str())
+                            })
+                        {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                })
+                .await
+                .is_ok()
+            }
+            _ => true,
+        };
         self.shared.emit_status_changed(session_id, "closed", None);
 
         // If no sessions remain, cleanly stop owned Chrome process (never kill external user browser).
@@ -4487,9 +4516,11 @@ impl BrowserService {
             .map(|reg| reg.sessions.is_empty())
             .unwrap_or(false);
         if empty {
+            let owned = self.child.lock().is_ok_and(|child| child.is_some());
             self.kill_child_process();
+            return confirmed || owned;
         }
-        true
+        confirmed
     }
 
     async fn reconcile_pending_popups(&self, sess: &Arc<BrowserSession>) {
@@ -8973,8 +9004,7 @@ mod tests {
             assert_eq!(eval_a["value"], "/child", "delay={delay_ms}");
 
             // B03: Destroy session A -> ALL targets (/parent + /child) must be closed while B survives!
-            assert!(browser.destroy_session(&sid).await);
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(browser.destroy_session(&sid).await, "delay={delay_ms}");
 
             let targets: Vec<Value> = http_client
                 .get(format!("http://127.0.0.1:{debug_port}/json/list"))
