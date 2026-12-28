@@ -560,7 +560,7 @@ pub struct McpService {
     pending_decisions: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     memory_tokens: Mutex<HashMap<String, String>>,
     // Only rejected or expired grants enter the map. Concurrent callers share one refresh.
-    oauth_refreshes: Mutex<HashMap<String, Arc<AsyncMutex<bool>>>>,
+    oauth_refreshes: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Result<(), String>>>>>,
     memory_credentials: Mutex<HashMap<String, String>>,
     auth_states: Mutex<HashMap<String, String>>,
     auth_errors: Mutex<HashMap<String, String>>,
@@ -5200,6 +5200,14 @@ impl McpService {
 
     pub fn load_server_token(&self, server_id: &str) -> Option<String> {
         let grant = self.server_grant(server_id)?;
+        if grant["requiresSignIn"] == true
+            || grant["rejected"] == true
+            || grant["expiresAt"]
+                .as_i64()
+                .is_some_and(|expiry| expiry <= now_ms())
+        {
+            return None;
+        }
         Self::access_token(&grant).map(str::to_owned)
     }
 
@@ -5216,9 +5224,52 @@ impl McpService {
         let Some(id) = lease.filter(|_| status == 401) else {
             return;
         };
-        if let Ok(mut pending) = self.oauth_refreshes.lock() {
-            if self.server_grant(key).is_some_and(|g| g["grantId"] == id) {
-                pending.entry(id.into()).or_default();
+        let Ok(mut pending) = self.oauth_refreshes.lock() else {
+            return;
+        };
+        let Some(mut grant) = self.server_grant(key).filter(|g| g["grantId"] == id) else {
+            return;
+        };
+        grant["rejected"] = json!(true);
+        let _ = self.store_token(key, &grant.to_string());
+        pending.entry(id.into()).or_default();
+    }
+
+    async fn renew_remote_grant(&self, key: &str, grant: &Value) -> Result<(), String> {
+        let updated = self.refresh_oauth_grant(grant.clone()).await;
+        // A sign-out or replacement while the endpoint was in flight wins.
+        let mut pending = self
+            .oauth_refreshes
+            .lock()
+            .map_err(|_| "OAuth state unavailable")?;
+        if !self
+            .server_grant(key)
+            .is_some_and(|g| g["grantId"] == grant["grantId"])
+        {
+            return Err("MCP authorization changed during refresh".into());
+        }
+        let id = grant["grantId"].as_str().ok_or("Missing OAuth grant ID")?;
+        match updated {
+            Ok(Some(mut next)) => {
+                next["rejected"] = json!(false);
+                self.store_token(key, &next.to_string())?;
+                pending.remove(id);
+                Ok(())
+            }
+            Ok(None) => {
+                let msg = "MCP authorization requires sign-in";
+                self.set_auth_error_state(key, msg);
+                self.store_token(
+                    key,
+                    &json!({"grantId":id,"requiresSignIn":true}).to_string(),
+                )?;
+                pending.remove(id);
+                Err(msg.into())
+            }
+            Err(err) => {
+                // Existing waiters keep the completed cell. A later call can retry.
+                pending.insert(id.into(), Arc::default());
+                Err(err)
             }
         }
     }
@@ -5240,14 +5291,30 @@ impl McpService {
                 .oauth_refreshes
                 .lock()
                 .map_err(|_| "OAuth state unavailable")?;
-            let Some(grant) = self.server_grant(key) else {
+            let Some(mut grant) = self.server_grant(key) else {
                 return Ok(None);
             };
+            if grant["requiresSignIn"] == true {
+                return Err("MCP authorization requires sign-in".into());
+            }
             if grant["baseUrl"].as_str().is_some_and(|url| url != base) {
                 return Err("MCP authorization does not match this server".into());
             }
+            // Older interactive records have no lease or trusted refresh endpoint.
+            // Give them a stable ID, but never infer where to send a refresh token.
+            if grant["grantId"].as_str().is_none()
+                && ["expiresAt", "refreshToken", "tokenType", "updatedAt"]
+                    .iter()
+                    .any(|k| grant.get(*k).is_some())
+            {
+                grant["grantId"] = json!(uuid::Uuid::new_v4().to_string());
+                grant["baseUrl"] = json!(base);
+                self.store_token(key, &grant.to_string())?;
+            }
             let refresh = grant["grantId"].as_str().and_then(|id| {
-                if grant["expiresAt"].as_i64().is_some_and(|at| at <= now_ms()) {
+                if grant["rejected"] == true
+                    || grant["expiresAt"].as_i64().is_some_and(|at| at <= now_ms())
+                {
                     pending.entry(id.into()).or_default();
                 }
                 pending.get(id).cloned()
@@ -5255,39 +5322,15 @@ impl McpService {
             (grant, refresh)
         };
         if let Some(refresh) = refresh {
-            let mut denied = refresh.lock().await;
-            let latest = self
+            refresh
+                .get_or_init(|| self.renew_remote_grant(key, &grant))
+                .await
+                .clone()?;
+            grant = self
                 .server_grant(key)
                 .ok_or("MCP authorization was revoked")?;
-            if latest["grantId"] != grant["grantId"] {
-                grant = latest;
-            } else {
-                if *denied {
-                    return Err("MCP authorization requires sign-in".into());
-                }
-                let updated = self.refresh_oauth_grant(grant.clone()).await;
-                // Logout or a new login while the token endpoint was in flight wins.
-                let mut pending = self
-                    .oauth_refreshes
-                    .lock()
-                    .map_err(|_| "OAuth state unavailable")?;
-                if !self
-                    .server_grant(key)
-                    .is_some_and(|g| g["grantId"] == grant["grantId"])
-                {
-                    return Err("MCP authorization changed during refresh".into());
-                }
-                let Some(updated) = updated? else {
-                    let msg = "MCP authorization requires sign-in";
-                    *denied = true;
-                    self.set_auth_error_state(key, msg);
-                    return Err(msg.into());
-                };
-                self.store_token(key, &updated.to_string())?;
-                if let Some(id) = grant["grantId"].as_str() {
-                    pending.remove(id);
-                }
-                grant = updated;
+            if grant["requiresSignIn"] == true || grant["rejected"] == true {
+                return Err("MCP authorization requires sign-in".into());
             }
         }
         if grant["baseUrl"].as_str().is_some_and(|url| url != base) {
@@ -5300,7 +5343,10 @@ impl McpService {
 
     async fn refresh_oauth_grant(&self, mut grant: Value) -> Result<Option<Value>, String> {
         let missing = "MCP authorization requires sign-in";
-        if grant["refreshToken"].as_str().is_none() {
+        if ["refreshToken", "clientId", "tokenEndpoint"]
+            .iter()
+            .any(|k| grant[*k].as_str().is_none_or(|s| s.trim().is_empty()))
+        {
             return Ok(None);
         }
         let endpoint = grant["tokenEndpoint"]
@@ -9862,6 +9908,9 @@ mod tests {
                         assert!(form.contains("grant_type=refresh_token"));
                         refreshes.fetch_add(1, Ordering::SeqCst);
                         tokio::time::sleep(Duration::from_millis(20)).await;
+                        if form.contains("refresh_token=transient") {
+                            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                        }
                         if form.contains("refresh_token=expired") {
                             return (
                                 StatusCode::BAD_REQUEST,
@@ -9955,7 +10004,57 @@ mod tests {
         let (result, ()) = tokio::join!(call(), logout);
         assert!(result.is_err());
         assert!(mcp.load_server_token("a").is_none());
+
+        grant["grantId"] = json!("retry");
+        grant["refreshToken"] = json!("transient");
+        mcp.save_server_oauth_tokens("a", &grant).unwrap();
+        let (x, y, z) = tokio::join!(call(), call(), call());
+        for result in [x, y, z] {
+            assert!(result.unwrap_err().contains("503"));
+        }
+        assert_eq!(refreshes.load(Ordering::SeqCst), 4);
+        assert!(call().await.unwrap_err().contains("503"));
+        assert_eq!(refreshes.load(Ordering::SeqCst), 5);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn legacy_mcp_login_requires_sign_in_on_expiry_or_rejection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_db, _handle, mcp) = build_test_mcp(tmp.path());
+        let base = "https://example.org/mcp";
+        for expired in [true, false] {
+            let grant = json!({"accessToken":"legacy","refreshToken":"old","expiresAt": if expired {1} else {now_ms()+60_000}});
+            mcp.save_server_oauth_tokens("a", &grant).unwrap();
+            let mut headers = HashMap::new();
+            if !expired {
+                let id = mcp
+                    .authorize_remote("a", base, &mut headers)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(headers.remove("Authorization").unwrap(), "Bearer legacy");
+                mcp.note_oauth_rejection("a", Some(&id), 401);
+            }
+            for _ in 0..2 {
+                assert!(
+                    mcp.authorize_remote("a", base, &mut headers)
+                        .await
+                        .unwrap_err()
+                        .contains("sign-in")
+                );
+                assert!(headers.is_empty());
+            }
+            assert!(mcp.load_server_token("a").is_none());
+            headers.insert("authorization".into(), "Bearer static".into());
+            assert!(
+                mcp.authorize_remote("a", base, &mut headers)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(headers["authorization"], "Bearer static");
+        }
     }
 
     #[tokio::test]
