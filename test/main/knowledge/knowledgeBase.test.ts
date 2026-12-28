@@ -10,7 +10,12 @@ import type {
 import { KnowledgeTaskQueue } from '@/knowledge/taskQueue'
 
 function createStore(
-  options: { content?: string; chunkSize?: number; chunkOverlap?: number } = {}
+  options: {
+    content?: string
+    chunkSize?: number
+    chunkOverlap?: number
+    pdfTextCoverage?: { hasEmbeddedText: boolean }
+  } = {}
 ) {
   const files = new Map<string, KnowledgeFileMessage>()
   const saveFile = async (file: KnowledgeFileMessage) => {
@@ -42,7 +47,8 @@ function createStore(
     prepareFileCompletely: async () => ({
       name: 'notes.md',
       content: options.content ?? 'A short note.',
-      metadata: { fileSize: 13 }
+      metadata: { fileSize: 13 },
+      pdfTextCoverage: options.pdfTextCoverage
     })
   }
   const store = new KnowledgeBase(
@@ -97,6 +103,32 @@ describe('KnowledgeBase file processing', () => {
       expect(finalProgress.completed).toBe(finalProgress.total - 1)
     } finally {
       partial.taskQueue.destroy()
+    }
+  })
+
+  it.each([
+    { name: 'is empty', content: '' },
+    { name: 'has only whitespace', content: ' \n\t\n' },
+    { name: 'has only characters that are not indexed', content: '#\n\\' },
+    {
+      name: 'is a scanned PDF',
+      content: '\n\n--- Page Separator ---\n\n',
+      pdfTextCoverage: { hasEmbeddedText: false }
+    }
+  ])('reports a file as failed when it $name', async ({ name: _name, ...options }) => {
+    const empty = createStore(options)
+    try {
+      const { database, events, store } = empty
+      const { data: file } = await store.addFile('/tmp/notes.md')
+
+      await vi.waitFor(() => expect(events.publishFileUpdated).toHaveBeenCalled())
+      const saved = await store.queryFile(file!.id)
+      expect(saved?.status).toBe('error')
+      expect(saved?.metadata.errorReason).toBeTruthy()
+      expect(events.publishFileUpdated).toHaveBeenLastCalledWith(saved)
+      expect(database.insertChunks).not.toHaveBeenCalled()
+    } finally {
+      empty.taskQueue.destroy()
     }
   })
 

@@ -123,7 +123,17 @@ export class KnowledgeBase {
         totalChunks: 0
       }
 
-      if (fileInfo.content === undefined || fileInfo.content.length === 0) {
+      const chunker = new RecursiveCharacterTextSplitter({
+        chunkSize: this.config.chunkSize,
+        chunkOverlap: this.config.chunkOverlap,
+        separators: this.config.separators
+      })
+      // The content of a scanned PDF is not empty: it has a separator between the pages
+      const hasText = fileInfo.pdfTextCoverage?.hasEmbeddedText !== false
+      const chunks = hasText ? await chunker.splitText(sanitizeText(fileInfo.content ?? '')) : []
+
+      // Without chunks there is no task that would end the processing of the file
+      if (chunks.length === 0) {
         fileMessage.status = 'error'
         fileMessage.metadata.errorReason =
           '无法读取文件或文件内容为空，请检查文件是否损坏或格式是否受支持'
@@ -133,13 +143,6 @@ export class KnowledgeBase {
         this.events.publishFileUpdated(fileMessage)
         return
       }
-
-      const chunker = new RecursiveCharacterTextSplitter({
-        chunkSize: this.config.chunkSize,
-        chunkOverlap: this.config.chunkOverlap,
-        separators: this.config.separators
-      })
-      const chunks = await chunker.splitText(sanitizeText(fileInfo.content))
 
       fileMessage.metadata.totalChunks = chunks.length
       await this.enqueueFileTask(fileMessage.id, async () => this.database.updateFile(fileMessage))
