@@ -1,6 +1,7 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
 import { getMarkdownCodeFence } from './markdownFence'
+import { PDF_PAGE_SEPARATOR } from '@/utils/strings'
 import type { Result as PdfParseResult } from 'pdf-parse-new'
 import {
   PDF_LOW_TEXT_PAGE_SAMPLE_LIMIT,
@@ -210,7 +211,7 @@ export class PdfFileAdapter extends BaseFileAdapter {
       const pdfData = await this.loadPdfData()
       if (pdfData) {
         if (pdfData.pageContents && pdfData.pageContents.length > 0) {
-          this.fileContent = pdfData.pageContents.join('\n\n--- Page Separator ---\n\n')
+          this.fileContent = pdfData.pageContents.join(PDF_PAGE_SEPARATOR)
         } else {
           this.fileContent = pdfData.text
         }

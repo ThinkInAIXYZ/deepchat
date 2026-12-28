@@ -70,7 +70,6 @@ export interface KnowledgeFilePort {
     name: string
     content?: string
     metadata: { fileSize: number }
-    pdfTextCoverage?: { hasEmbeddedText: boolean }
   }>
   validateFileForKnowledgeBase(filePath: string): Promise<FileValidationResult>
   getSupportedExtensions(): string[]

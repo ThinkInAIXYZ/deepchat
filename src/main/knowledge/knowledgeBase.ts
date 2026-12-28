@@ -11,7 +11,7 @@ import type {
 } from '@shared/types/knowledge'
 import { nanoid } from 'nanoid'
 import { RecursiveCharacterTextSplitter } from '@/lib/textsplitters'
-import { sanitizeText } from '@/utils/strings'
+import { PDF_PAGE_SEPARATOR, sanitizeText } from '@/utils/strings'
 import { getMetric, normalizeDistance } from '@/utils/vector'
 import type {
   KnowledgeDatabasePort,
@@ -128,9 +128,10 @@ export class KnowledgeBase {
         chunkOverlap: this.config.chunkOverlap,
         separators: this.config.separators
       })
-      // The content of a scanned PDF is not empty: it has a separator between the pages
-      const hasText = fileInfo.pdfTextCoverage?.hasEmbeddedText !== false
-      const chunks = hasText ? await chunker.splitText(sanitizeText(fileInfo.content ?? '')) : []
+      const content = fileInfo.content ?? ''
+      // A PDF without usable text still has the separators between its pages
+      const hasText = sanitizeText(content.replaceAll(PDF_PAGE_SEPARATOR, '')).length > 0
+      const chunks = hasText ? await chunker.splitText(sanitizeText(content)) : []
 
       // Without chunks there is no task that would end the processing of the file
       if (chunks.length === 0) {

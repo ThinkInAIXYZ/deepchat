@@ -8,14 +8,10 @@ import type {
   KnowledgeFilePort
 } from '@/knowledge/ports'
 import { KnowledgeTaskQueue } from '@/knowledge/taskQueue'
+import { PDF_PAGE_SEPARATOR } from '@/utils/strings'
 
 function createStore(
-  options: {
-    content?: string
-    chunkSize?: number
-    chunkOverlap?: number
-    pdfTextCoverage?: { hasEmbeddedText: boolean }
-  } = {}
+  options: { content?: string; chunkSize?: number; chunkOverlap?: number } = {}
 ) {
   const files = new Map<string, KnowledgeFileMessage>()
   const saveFile = async (file: KnowledgeFileMessage) => {
@@ -47,8 +43,7 @@ function createStore(
     prepareFileCompletely: async () => ({
       name: 'notes.md',
       content: options.content ?? 'A short note.',
-      metadata: { fileSize: 13 },
-      pdfTextCoverage: options.pdfTextCoverage
+      metadata: { fileSize: 13 }
     })
   }
   const store = new KnowledgeBase(
@@ -110,10 +105,10 @@ describe('KnowledgeBase file processing', () => {
     { name: 'is empty', content: '' },
     { name: 'has only whitespace', content: ' \n\t\n' },
     { name: 'has only characters that are not indexed', content: '#\n\\' },
+    { name: 'is a scanned PDF', content: PDF_PAGE_SEPARATOR.repeat(2) },
     {
-      name: 'is a scanned PDF',
-      content: '\n\n--- Page Separator ---\n\n',
-      pdfTextCoverage: { hasEmbeddedText: false }
+      name: 'is a PDF with only characters that are not indexed',
+      content: ['#', '', ' \\ '].join(PDF_PAGE_SEPARATOR)
     }
   ])('reports a file as failed when it $name', async ({ name: _name, ...options }) => {
     const empty = createStore(options)
@@ -129,6 +124,22 @@ describe('KnowledgeBase file processing', () => {
       expect(database.insertChunks).not.toHaveBeenCalled()
     } finally {
       empty.taskQueue.destroy()
+    }
+  })
+
+  it('keeps the page separators of a PDF that has text', async () => {
+    const content = ['First', '', 'Last'].join(PDF_PAGE_SEPARATOR)
+    const pdf = createStore({ content })
+    try {
+      await pdf.store.addFile('/tmp/notes.md')
+
+      await vi.waitFor(() =>
+        expect(pdf.database.insertChunks).toHaveBeenCalledWith([
+          expect.objectContaining({ content })
+        ])
+      )
+    } finally {
+      pdf.taskQueue.destroy()
     }
   })
 
