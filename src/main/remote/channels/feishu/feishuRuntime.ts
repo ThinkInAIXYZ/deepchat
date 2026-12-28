@@ -627,26 +627,61 @@ export class FeishuRuntime {
     }
 
     // Outside the fallback, which would send the parts that already arrived again.
-    await this.sendAnswerInParts(target, getFinalDeliveryText(answerAfterCard))
+    await this.sendAnswerInParts(target, getFinalDeliveryText(answerAfterCard), runId)
+    if (!this.isCurrentRun(runId)) {
+      return true
+    }
     this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
     await this.sendGeneratedImages(target, answerAfterCard)
     return true
   }
 
-  private async sendAnswerInParts(target: FeishuTransportTarget, text: string): Promise<void> {
+  // A part that does not arrive must not take the rest of the answer with it.
+  private async sendAnswerInParts(
+    target: FeishuTransportTarget,
+    text: string,
+    runId: number
+  ): Promise<void> {
     if (!text.trim()) {
       return
     }
 
-    for (const part of chunkFeishuText(optimizeMarkdownForFeishu(text))) {
-      try {
-        await this.deps.client.sendMarkdown(target, part)
-      } catch (error) {
-        console.warn('[FeishuRuntime] Failed to send part of an answer, trying once more:', {
-          error: safeErrorMessage(error)
-        })
-        await this.deps.client.sendMarkdown(target, part)
+    const parts = chunkFeishuText(optimizeMarkdownForFeishu(text))
+    const missing: number[] = []
+    for (const [index, part] of parts.entries()) {
+      let messageId: string | null = null
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        if (!this.isCurrentRun(runId)) {
+          return
+        }
+        try {
+          messageId = await this.deps.client.sendMarkdown(target, part)
+          break
+        } catch (error) {
+          console.warn('[FeishuRuntime] Failed to send part of an answer:', {
+            part: index + 1,
+            attempt,
+            error: safeErrorMessage(error)
+          })
+        }
       }
+      if (!messageId) {
+        missing.push(index + 1)
+      }
+    }
+
+    if (missing.length === 0 || !this.isCurrentRun(runId)) {
+      return
+    }
+    try {
+      await this.deps.client.sendText(
+        target,
+        `Part ${missing.join(', ')} of ${parts.length} of this answer may be missing here. The full answer is in DeepChat.`
+      )
+    } catch (error) {
+      console.warn('[FeishuRuntime] Failed to report missing parts of an answer:', {
+        error: safeErrorMessage(error)
+      })
     }
   }
 

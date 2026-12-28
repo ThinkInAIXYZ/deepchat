@@ -973,6 +973,81 @@ describe('FeishuRuntime', () => {
     }
   })
 
+  describe('answer in parts after the card has expired', () => {
+    const parts = ['A', 'B', 'C'].map((letter) => letter.repeat(FEISHU_OUTBOUND_TEXT_LIMIT))
+
+    const setup = async () => {
+      const harness = await createHarness({ enableStreamingCards: true })
+      const sendImage = vi.fn().mockResolvedValue('om_image')
+      Object.assign(harness.client, { sendImage })
+      const getSnapshot = longRun(20 * 60_000)
+      harness.router.handleMessage.mockResolvedValue({
+        replies: [],
+        conversation: {
+          sessionId: 'session-1',
+          eventId: 'msg-1',
+          getSnapshot: async () => {
+            const snapshot = await getSnapshot()
+            return {
+              ...snapshot,
+              finalText: snapshot.completed ? parts.join('') : '',
+              generatedImages: snapshot.completed ? [{ path: '/tmp/chart.png' }] : []
+            }
+          }
+        }
+      })
+      await harness.onMessage({ parsed: createParsedMessage({ messageId: 'om_long_missing' }) })
+      return { harness, sendImage }
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it.each(['fails twice', 'is not confirmed'])(
+      'sends the rest and names the part that %s',
+      async (outcome) => {
+        const { harness, sendImage } = await setup()
+        const arrived: string[] = []
+        harness.client.sendMarkdown.mockImplementation(async (_target: unknown, text: string) => {
+          if (text.startsWith('B')) {
+            if (outcome === 'fails twice') throw new Error('network')
+            return null
+          }
+          arrived.push(text)
+          return 'om_part'
+        })
+
+        await vi.advanceTimersByTimeAsync(21 * 60_000)
+
+        expect(arrived).toEqual([parts[0], parts[2]])
+        expect(harness.client.sendMarkdown).toHaveBeenCalledTimes(outcome === 'fails twice' ? 4 : 3)
+        expect(harness.client.sendText).toHaveBeenCalledOnce()
+        expect(harness.client.sendText.mock.calls[0][1]).toContain('Part 2 of 3')
+        expect(sendImage).toHaveBeenCalledOnce()
+        await harness.runtime.stop()
+      }
+    )
+
+    it('sends nothing more once the runtime has stopped', async () => {
+      const { harness, sendImage } = await setup()
+      harness.client.sendMarkdown.mockImplementation(async () => {
+        await harness.runtime.stop()
+        throw new Error('network')
+      })
+
+      await vi.advanceTimersByTimeAsync(21 * 60_000)
+
+      expect(harness.client.sendMarkdown).toHaveBeenCalledOnce()
+      expect(harness.client.sendText).not.toHaveBeenCalled()
+      expect(sendImage).not.toHaveBeenCalled()
+    })
+  })
+
   it('sends the answer as a new message once the streaming card has expired', async () => {
     vi.useFakeTimers()
 
