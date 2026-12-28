@@ -94,6 +94,7 @@ export interface DimProductGatewayOptions {
   context?(request: DimProductContextRequest, signal: AbortSignal): Promise<DimProductContextReply>
   compaction?(rootSessionId: string, signal: AbortSignal): number | null
   mediaInput?(request: DimMediaFrameRequest, signal: AbortSignal): Promise<JsonValue>
+  mcpAuthRejected?(lease: string): void
   mcp?(sessionId: string, signal: AbortSignal): Promise<Record<string, DimMcpServer>>
   titleModel?(sessionId: string, signal: AbortSignal): Promise<DimModelId | null>
   toolReview?(request: DimToolReviewRequest, signal: AbortSignal): Promise<DimToolReviewDecision>
@@ -356,6 +357,13 @@ export class DimProductGateway {
       )
       signal.throwIfAborted()
       return { decision }
+    }
+    if (request.kind === 'mcp_auth_rejected') {
+      if (typeof request.lease !== 'string' || !/^[0-9a-f-]{36}$/.test(request.lease))
+        throw new Error('Invalid MCP authorization lease')
+      signal.throwIfAborted()
+      this.options.mcpAuthRejected?.(request.lease)
+      return null
     }
     if (request.kind === 'mcp') {
       if (

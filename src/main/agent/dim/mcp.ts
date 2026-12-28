@@ -15,6 +15,7 @@ export type DimMcpServer =
       type: 'http' | 'sse'
       url: string
       headers: Record<string, string>
+      deepchatAuthLease?: string
     }
 
 interface McpOptions {

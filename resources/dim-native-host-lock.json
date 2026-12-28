@@ -37,6 +37,20 @@
           "sha256": "8a56205e7b79904f7406a4b85e90a3c03cf64901c12be07797da6f83b2658cb4"
         }
       ]
+    },
+    {
+      "path": "native/dim-patches/mcp-auth-rejection.patch",
+      "sha256": "00988d6bf43c75fc57f74ded1dc2a8e4b71b738b0cb36d59af26f60f7a875f56",
+      "files": [
+        {
+          "path": "crates/dim-app-server/src/mcp/server.rs",
+          "sha256": "a6c4e8df130ef5d818c0b07344b1b36c40b8a6bea15e4a967de308ee734363f9"
+        },
+        {
+          "path": "crates/dim-app-server/src/mcp/server/sse.rs",
+          "sha256": "8542ecdb477b74d238c4035f1292cc44393e7c13e936471f1e980c5035313173"
+        }
+      ]
     }
   ],
   "extensionPatches": [

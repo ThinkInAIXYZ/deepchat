@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, randomBytes, randomUUID } from 'node:crypto'
 import logger from '@shared/logger'
 import {
   auth,
@@ -9,7 +9,8 @@ import {
   validateAuthorizationResponseIssuer,
   type AuthorizationServerMetadata,
   type OAuthClientProvider,
-  type OAuthServerInfo
+  type OAuthServerInfo,
+  type StoredOAuthTokens
 } from '@modelcontextprotocol/client'
 import type {
   MCPServerConfig,
@@ -39,6 +40,7 @@ import {
   type McpOAuthCredentialEntry
 } from './oauthCredentialStore'
 import { DeepChatMcpOAuthProvider } from './mcpOAuthProvider'
+import type { NativeMcpAuthorization } from './nativeSessionConfiguration'
 import type { McpSettings } from './settings'
 import { McpEnterpriseIdentityManager } from './enterpriseIdentityManager'
 
@@ -277,10 +279,22 @@ export class McpOAuthManager {
   private readonly settings?: McpSettings
   private readonly statuses = new Map<string, McpServerAuthStatus>()
   private readonly pendingFlows = new Map<string, PendingMcpOAuthFlow>()
-  private readonly inflightNativeAuthorizations = new Map<string, Promise<string | undefined>>()
+  private readonly inflightNativeAuthorizations = new Map<
+    string,
+    Promise<NativeMcpAuthorization | undefined>
+  >()
   private readonly nativeAuthGenerations = new Map<string, number>()
   private readonly forcedNativeRefreshes = new Set<string>()
-  private readonly verifiedNativeTokens = new Map<string, { key: string; updatedAt: number }>()
+  private readonly verifiedNativeTokens = new Map<
+    string,
+    {
+      key: string
+      updatedAt: number
+      tokens: WeakRef<StoredOAuthTokens>
+      lease: string
+      rejected: boolean
+    }
+  >()
   private readonly enterpriseIdentity: McpEnterpriseIdentityManager | null
 
   constructor(
@@ -439,10 +453,19 @@ export class McpOAuthManager {
     return provider
   }
 
+  rejectNativeAuthorization(lease: string): void {
+    for (const verified of this.verifiedNativeTokens.values()) {
+      if (verified.lease === lease) {
+        verified.rejected = true
+        return
+      }
+    }
+  }
+
   async nativeAuthorization(
     serverName: string,
     config: MCPServerConfig
-  ): Promise<string | undefined> {
+  ): Promise<NativeMcpAuthorization | undefined> {
     const generation = this.getNativeAuthGeneration(config.serverId)
     const inflightKey = config.serverId
       ? [
@@ -474,7 +497,7 @@ export class McpOAuthManager {
     serverName: string,
     config: MCPServerConfig,
     generation: number
-  ): Promise<string | undefined> {
+  ): Promise<NativeMcpAuthorization | undefined> {
     const mode = getAuthorizationMode(config)
     const forceRefresh = Boolean(
       mode === 'interactive' && config.serverId && this.forcedNativeRefreshes.has(config.serverId)
@@ -486,7 +509,9 @@ export class McpOAuthManager {
         const found = this.findInteractiveCredential(serverName, config, binding)
         if (
           found &&
+          !verified.rejected &&
           found.key === verified.key &&
+          found.entry.tokens === verified.tokens.deref() &&
           found.entry.updatedAt === verified.updatedAt &&
           isInteractiveTokenFresh(found.entry)
         ) {
@@ -494,9 +519,8 @@ export class McpOAuthManager {
           if (/[\r\n]/.test(token)) {
             throw new Error('MCP authorization did not produce a usable access token')
           }
-          return `Bearer ${token}`
+          return { header: `Bearer ${token}`, lease: verified.lease }
         }
-        this.verifiedNativeTokens.delete(binding.serverId)
       }
     }
 
@@ -506,7 +530,14 @@ export class McpOAuthManager {
     if (mode === 'interactive') {
       const entry =
         provider instanceof DeepChatMcpOAuthProvider ? provider.getCredentialEntry() : undefined
+      // A late refusal belongs only to the exported grant, even if a replacement
+      // was saved under the same key in the same millisecond.
+      const verified = config.serverId ? this.verifiedNativeTokens.get(config.serverId) : undefined
       const needsRefresh =
+        (verified?.rejected &&
+          provider instanceof DeepChatMcpOAuthProvider &&
+          provider.getCredentialKey() === verified.key &&
+          verified.tokens.deref() === entry?.tokens) ||
         (config.serverId ? this.forcedNativeRefreshes.has(config.serverId) : false) ||
         !isInteractiveTokenFresh(entry)
       // Only refresh when forced by an auth error, expiry is unknown, or within the skew window; SDK auth() rotates on every call.
@@ -525,6 +556,7 @@ export class McpOAuthManager {
     const tokens = await provider.tokens()
     if (!tokens?.access_token || /[\r\n]/.test(tokens.access_token))
       throw new Error('MCP authorization did not produce a usable access token')
+    const header = `Bearer ${tokens.access_token}`
     if (
       mode === 'interactive' &&
       config.serverId &&
@@ -538,15 +570,25 @@ export class McpOAuthManager {
         provider instanceof DeepChatMcpOAuthProvider
       ) {
         const currentEntry = provider.getCredentialEntry()
-        if (currentEntry && isInteractiveTokenFresh(currentEntry)) {
+        if (currentEntry?.tokens === tokens && isInteractiveTokenFresh(currentEntry)) {
+          const key = provider.getCredentialKey()
+          const previous = this.verifiedNativeTokens.get(config.serverId)
+          const lease =
+            !didRefresh && previous?.key === key && previous.tokens.deref() === tokens
+              ? previous.lease
+              : randomUUID()
           this.verifiedNativeTokens.set(config.serverId, {
-            key: provider.getCredentialKey(),
-            updatedAt: currentEntry.updatedAt
+            key,
+            updatedAt: currentEntry.updatedAt,
+            tokens: new WeakRef(tokens),
+            lease,
+            rejected: false
           })
+          return { header, lease }
         }
       }
     }
-    return `Bearer ${tokens.access_token}`
+    return { header }
   }
 
   handleConnectionError(

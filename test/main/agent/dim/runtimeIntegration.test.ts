@@ -346,6 +346,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
     const toolFlushWaiters = new Map<string, () => void>()
     let mcpEnabled = false
     let mcpToken = 'native-mcp-first'
+    const childLease = randomUUID()
+    const rejectedLeases: string[] = []
+    let refusedToolCalls = 0
     let nextMcpCall = false
     const mcpCalls: string[] = []
     const fixture = createServer(async (req, res) => {
@@ -386,6 +389,12 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
             ]
           }
         if (body.method === 'tools/call') {
+          if (mcpCalls.length === 3) {
+            refusedToolCalls++
+            res.writeHead(401, { 'WWW-Authenticate': 'Bearer' })
+            res.end()
+            return
+          }
           mcpCalls.push(req.headers.authorization!)
           result = { content: [{ type: 'text', text: 'native MCP result' }] }
         }
@@ -476,7 +485,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
                 }
               }
             ]
-          } else if (childToolPhase === 2) {
+          } else if (childToolPhase === 2 || childToolPhase === 3) {
             const tool = body.tools.find((item: { function: { description?: string } }) =>
               item.function.description?.includes('Native MCP migration fixture')
             )
@@ -630,6 +639,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         toolReviews.push(request)
         return toolReviewDecision
       },
+      mcpAuthRejected: (lease) => rejectedLeases.push(lease),
       mcp: async (id, signal) => {
         const scope = await new DimScopes({ database: grants.data, host }).owner(id, signal)
         scope.assertCurrent()
@@ -638,6 +648,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
               fixture: {
                 type: 'http',
                 url: `http://127.0.0.1:${(fixture.address() as { port: number }).port}/native-mcp`,
+                deepchatAuthLease: childLease,
                 headers: { Authorization: `Bearer ${mcpToken}` }
               }
             }
@@ -2615,6 +2626,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
           .toBe('native child approved by policy')
         await expect.poll(() => mcpCalls.length, { timeout: 10_000 }).toBe(3)
         expect(mcpCalls.at(-1)).toBe('Bearer native-mcp-rotated')
+        await expect.poll(() => rejectedLeases, { timeout: 10_000 }).toEqual([childLease])
         mcpEnabled = false
         await vi.waitFor(
           async () => {
@@ -2628,6 +2640,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
           },
           { timeout: 15_000, interval: 100 }
         )
+        expect(refusedToolCalls).toBe(1)
         const memberUsage = () => new DimSessionControls(host).call('context', child.ref)
         expect(await memberUsage()).toMatchObject({ thresholdTokens: 63_488 })
         triggerPercent = 80
