@@ -1663,11 +1663,9 @@ impl NativeLlmEngine {
         for call in &tool_calls {
             on_chunk(LlmStreamChunk::ToolCall(call.clone()));
         }
-        let finish_reason = if tool_calls.is_empty() {
-            "complete".to_string()
-        } else {
-            "tool_use".to_string()
-        };
+        if !tool_calls.is_empty() {
+            finish_reason = "tool_use".into();
+        }
         on_chunk(LlmStreamChunk::Finish(finish_reason.clone()));
         Ok(LlmCompletionResult {
             text,
@@ -1842,7 +1840,6 @@ impl NativeLlmEngine {
                         .unwrap_or_else(|| "{}".into());
                     if !name.is_empty() {
                         let tc = ToolCallPayload { id, name, arguments: args };
-                        on_chunk(LlmStreamChunk::ToolCall(tc.clone()));
                         tool_calls.push(tc);
                     }
                 }
@@ -1859,13 +1856,11 @@ impl NativeLlmEngine {
             .get("stopReason")
             .and_then(Value::as_str)
             .map(map_finish_reason)
-            .unwrap_or_else(|| {
-                if tool_calls.is_empty() {
-                    "complete".into()
-                } else {
-                    "tool_use".into()
-                }
-            });
+            .unwrap_or_default();
+        validate_stream(&finish_reason, &tool_calls)?;
+        for call in &tool_calls {
+            on_chunk(LlmStreamChunk::ToolCall(call.clone()));
+        }
         on_chunk(LlmStreamChunk::Usage(usage.clone()));
         on_chunk(LlmStreamChunk::Finish(finish_reason.clone()));
         let elapsed = started.elapsed().as_millis() as u64;
@@ -2519,7 +2514,7 @@ fn provider_error_body(body: &str) -> String {
 }
 
 fn stream_frame(data: &str, reason: &mut String) -> Option<Value> {
-    if data.is_empty() || reason == "error" {
+    if data.is_empty() || matches!(reason.as_str(), "error" | "content_filter" | "incomplete") {
         return None;
     }
     match serde_json::from_str::<Value>(data) {
@@ -2540,6 +2535,8 @@ fn validate_stream(reason: &str, calls: &[ToolCallPayload]) -> Result<(), String
     match reason {
         "" => return Err("Provider stream ended without a terminal event".into()),
         "error" => return Err("Provider stream returned an error or invalid frame".into()),
+        "content_filter" => return Err("Provider filtered the response".into()),
+        "incomplete" => return Err("Provider returned an unsuccessful completion reason".into()),
         "max_tokens" if !calls.is_empty() => return Err("Provider truncated a tool call".into()),
         _ => {}
     }
@@ -2554,10 +2551,14 @@ fn validate_stream(reason: &str, calls: &[ToolCallPayload]) -> Result<(), String
 
 fn map_finish_reason(raw: &str) -> String {
     match raw {
-        "tool_calls" | "tool_use" => "tool_use".into(),
-        "length" | "max_tokens" => "max_tokens".into(),
+        "stop" | "end_turn" | "stop_sequence" | "complete" | "completed" => "complete".into(),
+        "tool_calls" | "function_call" | "tool_use" => "tool_use".into(),
+        "length" | "max_tokens" | "max_output_tokens" => "max_tokens".into(),
+        "content_filter" | "content_filtered" | "guardrail_intervened" | "refusal" => {
+            "content_filter".into()
+        }
         "error" => "error".into(),
-        _ => "complete".into(),
+        _ => "incomplete".into(),
     }
 }
 
@@ -2757,11 +2758,26 @@ fn process_openai_responses_line<F: FnMut(LlmStreamChunk)>(
                 }
             }
         }
+        "response.refusal.delta" | "response.refusal.done" => {
+            *finish_reason = "content_filter".into()
+        }
         "response.completed" | "response.incomplete" => {
-            *finish_reason = if ev_type == "response.incomplete" {
-                "max_tokens"
-            } else {
+            let status = val.pointer("/response/status").and_then(Value::as_str);
+            *finish_reason = if ev_type == "response.incomplete" || status == Some("incomplete") {
+                match val
+                    .pointer("/response/incomplete_details/reason")
+                    .and_then(Value::as_str)
+                {
+                    Some("content_filter") => "content_filter",
+                    Some("max_output_tokens") | None => "max_tokens",
+                    _ => "incomplete",
+                }
+            } else if matches!(status, None | Some("completed"))
+                && val["response"]["error"].is_null()
+            {
                 "complete"
+            } else {
+                "error"
             }
             .into();
             if let Some(u) = val.pointer("/response/usage") {
@@ -2779,11 +2795,6 @@ fn process_openai_responses_line<F: FnMut(LlmStreamChunk)>(
                     cache_write_tokens: None,
                 };
                 on_chunk(LlmStreamChunk::Usage(usage.clone()));
-            }
-            if let Some(st) = val.pointer("/response/status").and_then(Value::as_str) {
-                if st == "incomplete" {
-                    *finish_reason = "max_tokens".into();
-                }
             }
         }
         _ => {}
@@ -3156,6 +3167,18 @@ mod tests {
                     "{protocol}"
                 );
             }
+        }
+        for reason in [
+            "content_filter",
+            "content_filtered",
+            "refusal",
+            "pause_turn",
+            "unknown",
+        ] {
+            assert!(
+                validate_stream(&map_finish_reason(reason), &[]).is_err(),
+                "{reason}"
+            );
         }
         let partial = ToolCallPayload {
             id: "1".into(),

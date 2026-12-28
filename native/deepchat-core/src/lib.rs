@@ -2553,6 +2553,10 @@ rl.on('line', (line) => {
                     use axum::response::IntoResponse;
                     let mut log = calls.lock().unwrap();
                     let summary = body.contains("Transcript fragment:");
+                    let filter = summary
+                        && !log
+                            .iter()
+                            .any(|b: &String| b.contains("Transcript fragment:"));
                     let first = !log.iter().any(|b: &String| b.contains("OVERLIMIT"));
                     let overflow = body.contains("OVERLIMIT") && first;
                     let truncated = serde_json::from_str::<Value>(&body).unwrap()["messages"]
@@ -2569,13 +2573,18 @@ rl.on('line', (line) => {
                         )
                             .into_response();
                     }
-                    let content = if summary {
+                    let content = if filter {
+                        "partial recap"
+                    } else if summary {
                         "verified-summary"
                     } else {
                         "answer"
                     };
                     let terminal = if truncated { "" } else { "data: [DONE]\n\n" };
-                    let data = json!({"choices":[{"delta":{"content":content}}]});
+                    let mut data = json!({"choices":[{"delta":{"content":content}}]});
+                    if filter {
+                        data["choices"][0]["finish_reason"] = json!("content_filter");
+                    }
                     (
                         [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
                         format!("data: {data}\n\n{terminal}"),
@@ -2633,17 +2642,28 @@ rl.on('line', (line) => {
         }
         send("LATEST").await;
         assert!(requests.lock().unwrap()[0].contains("LATEST"));
+        assert!(
+            core.handle_route("sessions.compact", &json!({"sessionId":sid}), 1)
+                .await
+                .is_err()
+        );
+        send("AFTER-FILTER").await;
+        {
+            let log = requests.lock().unwrap();
+            assert!(log[2].contains("question-0!") && !log[2].contains("partial recap"));
+        }
         let compact = core
             .handle_route("sessions.compact", &json!({"sessionId":sid}), 1)
             .await
             .unwrap();
-        assert_eq!(compact["state"]["cursorOrderSeq"], 202);
+        assert_eq!(compact["state"]["cursorOrderSeq"], 204);
         for i in 100..105 {
             pair(i);
         }
         send("OVERLIMIT").await;
         {
             let log = requests.lock().unwrap();
+            let log = &log[2..];
             assert_eq!(log.len(), 5);
             assert!(log[1].contains("question-0!") && log[1].contains("LATEST"));
             assert!(log[2].contains("verified-summary") && !log[2].contains("question-0!"));
