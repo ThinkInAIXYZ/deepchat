@@ -2776,7 +2776,7 @@
       "backgroundColor": "Couleur d'arrière-plan",
       "builtIn": "Intégré",
       "chatModel": "Modèle de chat par défaut",
-      "compactionDescription": "Ces valeurs ne s'appliquent qu'aux futures sessions DeepChat.",
+      "compactionDescription": "80 correspond au réglage système. Les autres valeurs déclenchent à ce pourcentage du budget d'entrée effectif (fenêtre de contexte moins la réserve de sortie). Le système peut compresser plus tôt. Les modifications s'appliquent aux conversations ouvertes avant leur prochain message.",
       "compactionEnabled": "Activer la compaction automatique",
       "compactionRetainPairs": "Conserver les dernières paires",
       "compactionThreshold": "Seuil de déclenchement",

@@ -2776,7 +2776,7 @@
       "backgroundColor": "Màu nền",
       "builtIn": "Tích hợp sẵn",
       "chatModel": "Mô hình trò chuyện mặc định",
-      "compactionDescription": "Các giá trị mặc định này chỉ ảnh hưởng đến các phiên DeepChat trong tương lai.",
+      "compactionDescription": "80 là mặc định của hệ thống. Các giá trị khác kích hoạt ở tỷ lệ đó của ngân sách đầu vào hiệu dụng (cửa sổ ngữ cảnh trừ phần dự trữ đầu ra). Hệ thống vẫn có thể nén sớm hơn. Thay đổi áp dụng cho các cuộc trò chuyện đang mở trước tin nhắn tiếp theo.",
       "compactionEnabled": "Bật tự động nén",
       "compactionRetainPairs": "Giữ lại các cặp gần đây",
       "compactionThreshold": "Ngưỡng kích hoạt",

@@ -2776,7 +2776,7 @@
       "backgroundColor": "Background color",
       "builtIn": "Built-in",
       "chatModel": "Default Chat Model",
-      "compactionDescription": "These defaults only affect future DeepChat sessions.",
+      "compactionDescription": "80 uses the system default. Other values trigger at that share of the effective input budget (context window minus output reserve). The system may still compact earlier. Changes apply to open chats before their next message.",
       "compactionEnabled": "Enable auto compaction",
       "compactionRetainPairs": "Retain recent pairs",
       "compactionThreshold": "Trigger threshold",

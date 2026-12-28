@@ -275,7 +275,7 @@
     "outputLimitsCommandHint": "Foreground preview for exec and skill scripts.",
     "compactionTitle": "Auto Compaction",
     "compactionEnabled": "Enable auto compaction",
-    "compactionDescription": "These defaults only affect future DeepChat sessions.",
+    "compactionDescription": "80 uses the system default. Other values trigger at that share of the effective input budget (context window minus output reserve). The system may still compact earlier. Changes apply to open chats before their next message.",
     "memoryTitle": "Long-term Memory",
     "memoryEnabled": "Enable long-term memory",
     "memoryDescription": "Let this agent remember durable facts across sessions and evolve a self-model. Off by default for privacy.",

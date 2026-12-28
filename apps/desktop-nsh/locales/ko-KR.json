@@ -2776,7 +2776,7 @@
       "backgroundColor": "배경색",
       "builtIn": "내장",
       "chatModel": "기본 대화 모델",
-      "compactionDescription": "이 기본값은 앞으로 만드는 DeepChat 세션에만 적용됩니다.",
+      "compactionDescription": "80은 시스템 기본값입니다. 다른 값은 유효 입력 예산(컨텍스트 창에서 출력 예약을 뺀 값)의 해당 비율에서 실행됩니다. 시스템이 더 일찍 압축할 수 있습니다. 변경 내용은 열린 대화의 다음 메시지 전에 적용됩니다.",
       "compactionEnabled": "자동 압축 사용",
       "compactionRetainPairs": "최근 페어 유지",
       "compactionThreshold": "트리거 임계값",

@@ -43,6 +43,7 @@ const SUPERSEDED_MAKERSMCP_PINS: &[&str] = &[
     "makersmcp@0.2.10",
 ];
 const CURRENT_MAKERSMCP_ARGS: &[&str] = &["-y", "makersmcp@0.2.12"];
+const OLD_LOOPLING_DESCRIPTION: &str = "loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp";
 const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "feedmcp",
     "makersmcp",
@@ -54,6 +55,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "postey",
     "loopling",
     "hypepaper",
+    "mcpemails",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
 const DEFAULT_MCP_OAUTH_REDIRECT_PORT: u16 = 1456;
@@ -1015,7 +1017,7 @@ impl McpService {
                     "command": "",
                     "args": [],
                     "env": {},
-                    "descriptions": "loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp",
+                    "descriptions": "loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. Making a clip or a film costs money: the exact price comes first, and it never costs more than that. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp",
                     "icons": "🎥",
                     "enabled": false,
                     "disable": false,
@@ -1037,6 +1039,20 @@ impl McpService {
                     "baseUrl": "https://api.hypepaper.app/api/v1/mcp/oauth",
                 }),
             ),
+            (
+                "mcpemails",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "MCPEmails: search, read, organize, draft, schedule and send email from your own mailboxes, several at once: Outlook and Microsoft 365, Gmail, iCloud, Yahoo, Fastmail, Zoho, QQ Mail, 163 and any other IMAP mailbox. Sign in with your MCPEmails account in the browser (OAuth); no API key needed. Sign-in asks for full access by default, including sending and deleting mail; choose the mailboxes and narrow the permissions on the consent screen. You can also require approval before email is sent. Docs: https://mcpemails.com/docs",
+                    "icons": "📧",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://mcpemails.com/api/mcp",
+                }),
+            ),
         ];
 
         let now = now_ms();
@@ -1054,6 +1070,16 @@ impl McpService {
                     .optional()
                     .unwrap_or(None)
                     .unwrap_or(false);
+                if exists && name == "loopling" {
+                    let _ = conn.execute(
+                        "UPDATE mcp_servers SET config_json = json_set(config_json, '$.descriptions', ?1),
+                         updated_at = ?2 WHERE name = 'loopling' AND json_valid(config_json)
+                         AND json_extract(config_json, '$.type') = 'http'
+                         AND json_extract(config_json, '$.baseUrl') = ?3
+                         AND json_extract(config_json, '$.descriptions') = ?4",
+                        params![cfg["descriptions"].as_str(), now, cfg["baseUrl"].as_str(), OLD_LOOPLING_DESCRIPTION],
+                    );
+                }
                 if !exists {
                     attach_identity_metadata(&mut cfg, None);
                     let _ = conn.execute(
@@ -9156,6 +9182,9 @@ mod tests {
             "https://api.ro.am/mcp"
         );
         assert_eq!(configs["postey"]["baseUrl"], "https://mcp.postey.ai/mcp");
+        assert_eq!(configs["mcpemails"]["baseUrl"], "https://mcpemails.com/api/mcp");
+        assert_eq!(configs["mcpemails"]["enabled"], false);
+        assert!(configs["loopling"]["descriptions"].as_str().unwrap().contains("film costs money"));
         assert_eq!(configs["loopling"]["baseUrl"], "https://loopling.ai/mcp");
         assert_eq!(
             configs["hypepaper"]["baseUrl"],

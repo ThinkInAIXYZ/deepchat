@@ -2776,7 +2776,7 @@
       "backgroundColor": "Hintergrundfarbe",
       "builtIn": "Integriert",
       "chatModel": "Standard-Chatmodell",
-      "compactionDescription": "Diese Einstellungen wirken sich nur auf später neu erstellte DeepChat-Sitzungen aus.",
+      "compactionDescription": "80 steht für den Systemstandard. Andere Werte lösen bei diesem Anteil des effektiven Eingabebudgets aus (Kontextfenster minus Ausgabereserve). Das System kann früher komprimieren. Änderungen gelten für geöffnete Unterhaltungen vor der nächsten Nachricht.",
       "compactionEnabled": "Automatische Komprimierung aktivieren",
       "compactionRetainPairs": "Neueste Nachrichtenpaare behalten",
       "compactionThreshold": "Auslöseschwelle",

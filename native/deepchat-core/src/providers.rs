@@ -105,6 +105,8 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "xindu",
     "scenepond",
     "droprouter",
+    "voight",
+    "sidehop",
     "cysuo",
     "assetfeed",
     "atlara",
@@ -179,6 +181,8 @@ const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
     "xindu",
     "scenepond",
     "droprouter",
+    "voight",
+    "sidehop",
     "cysuo",
     "genmagic",
     "uncensoredlabs",
@@ -212,6 +216,8 @@ const DEFAULT_BASE_URL_FALLBACKS: &[(&str, &str)] = &[
     ("xindu", "https://xindu.xyz/v1"),
     ("scenepond", "https://open.scenepond.ai/v1"),
     ("droprouter", "https://droprouter.com/v1"),
+    ("voight", "https://gateway.voight.xyz/v1"),
+    ("sidehop", "https://api.sidehop.com/v1"),
     ("assetfeed", "https://api.assetfeed.com/api/v1/models"),
     ("tokenflux", TOKENFLUX_DEFAULT_BASE_URL),
 ];
@@ -240,6 +246,8 @@ const GENERATE_TEXT_CHECK_PROVIDERS: &[(&str, &str)] = &[
     ("inferencenet", "deepseek-v4.1-flash-1017"),
     ("bf16", "deepseek/deepseek-v4.1-flash-uncensored"),
     ("droprouter", "deepseek-v4.1-flash"),
+    ("voight", "z-ai/glm-5.3-flash"),
+    ("sidehop", "gpt-oss-20b"),
     ("uncensoredlabs", "deepseek-v4.1-flash-fast"),
     ("standardcompute", "StandardCompute"),
     ("runcrate", "deepseek-ai/DeepSeek-V4.1-Flash"),
@@ -492,6 +500,8 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
     preset("xindu", "Xindu", "openai-completions", "https://xindu.xyz/v1", "https://xindu.xyz", "https://xindu.xyz/console/token", "https://xindu.xyz", "https://xindu.xyz/pricing", "https://xindu.xyz/v1"),
     preset("scenepond", "Scenepond", "openai-completions", "https://open.scenepond.ai/v1", "https://open.scenepond.ai", "https://open.scenepond.ai/keys", "https://open.scenepond.ai/docs", "https://open.scenepond.ai/models", "https://open.scenepond.ai/v1"),
     preset("droprouter", "DropRouter", "openai-completions", "https://droprouter.com/v1", "https://droprouter.com", "https://droprouter.com/#api-keys", "https://droprouter.com/docs", "https://droprouter.com/models", "https://droprouter.com/v1"),
+    preset("voight", "Voight", "openai-completions", "https://gateway.voight.xyz/v1", "https://voight.xyz", "https://dashboard.voight.xyz/keys", "https://docs.voight.xyz/gateway/quickstart", "https://voight.xyz/models", "https://gateway.voight.xyz/v1"),
+    preset("sidehop", "Sidehop", "openai-completions", "https://api.sidehop.com/v1", "https://sidehop.com", "https://sidehop.com/dashboard/keys/", "https://sidehop.com/docs/", "https://sidehop.com/models/", "https://api.sidehop.com/v1"),
     preset("cysuo", "Cysuo", "openai-completions", "https://api.cysuo.com/v1", "https://cysuo.com", "https://cysuo.com/docs/userguide/apikey", "https://cysuo.com/docs/api-reference/guide", "https://cysuo.com/model-market", "https://api.cysuo.com/v1"),
     preset("assetfeed", "AssetFeed", "openai-completions", "https://api.assetfeed.com/api/v1/models", "https://assetfeed.com", "https://assetfeed.com/api-keys", "https://assetfeed.com/models/embeddings/api", "https://assetfeed.com/models", "https://api.assetfeed.com/api/v1/models"),
     preset("atlara", "Atlara", "openai-completions", "https://api.atlara.ai/v1", "https://atlara.ai", "https://cloud.atlara.ai", "https://cloud.atlara.ai/docs", "https://api.atlara.ai/v1/model-catalogue", "https://api.atlara.ai/v1"),
@@ -10763,13 +10773,13 @@ mod tests {
     }
 
     #[test]
-    fn synced_builtin_presets_have_137_active_and_exclude_defunct() {
+    fn synced_builtin_presets_have_139_active_and_exclude_defunct() {
         let tmp = tempfile::tempdir().unwrap();
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 137);
-        assert_eq!(providers.len(), 137);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 139);
+        assert_eq!(providers.len(), 139);
 
         let mut seen = HashSet::new();
         for p in &providers {
@@ -10851,11 +10861,11 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 83);
-        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 63);
-        assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 33);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 85);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 65);
+        assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
-        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 20);
+        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 22);
     }
 
     #[test]
@@ -11035,7 +11045,10 @@ mod tests {
                     let ok_auth = headers.get("authorization").and_then(|v| v.to_str().ok())
                         == Some("Bearer dr-secret");
                     let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
-                    if ok_auth && parsed["model"] == "deepseek-v4.1-flash" {
+                    if ok_auth && matches!(
+                        parsed["model"].as_str(),
+                        Some("deepseek-v4.1-flash" | "z-ai/glm-5.3-flash" | "gpt-oss-20b")
+                    ) {
                         (StatusCode::OK, r#"{"choices":[{"message":{"content":"hi"}}]}"#)
                     } else {
                         (StatusCode::UNAUTHORIZED, r#"{"error":{"message":"bad auth or model"}}"#)
@@ -11072,8 +11085,10 @@ mod tests {
             custom_headers: HashMap::new(),
             extra: json!({}),
         };
-        let dr_check = svc.test_connection_for_provider(&droprouter).await.unwrap();
-        assert_eq!(dr_check["isOk"], true);
+        for id in ["droprouter", "voight", "sidehop"] {
+            let provider = ProviderRecord { id: id.into(), ..droprouter.clone() };
+            assert_eq!(svc.test_connection_for_provider(&provider).await.unwrap()["isOk"], true, "{id}");
+        }
 
         let ppio = ProviderRecord {
             id: "ppio".into(),

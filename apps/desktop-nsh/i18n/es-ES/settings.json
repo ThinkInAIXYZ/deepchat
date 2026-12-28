@@ -275,7 +275,7 @@
     "outputLimitsCommandHint": "Vista previa en primer plano para exec y scripts de habilidades.",
     "compactionTitle": "Compactación automática",
     "compactionEnabled": "Habilitar compactación automática",
-    "compactionDescription": "Estos valores predeterminados solo afectan a las futuras sesiones de DeepChat.",
+    "compactionDescription": "80 usa el valor predeterminado del sistema. Otros valores se activan con ese porcentaje del presupuesto de entrada efectivo (ventana de contexto menos la reserva de salida). El sistema aún puede compactar antes. Los cambios se aplican a las conversaciones abiertas antes de su próximo mensaje.",
     "compactionThreshold": "Umbral de activación",
     "compactionRetainPairs": "Conservar pares recientes",
     "deleteConfirm": "¿Eliminar el Agent “{name}”? Sus sesiones anteriores volverán automáticamente al DeepChat integrado.",

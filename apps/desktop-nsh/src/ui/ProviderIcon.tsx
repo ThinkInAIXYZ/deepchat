@@ -42,6 +42,8 @@ import demonrouteColorIcon from '../../assets/llm-icons/demonroute.svg'
 import dimcodeColorIcon from '../../assets/llm-icons/dimcode.svg'
 import dory2MetalIcon from '../../assets/llm-icons/dory2-metal.svg'
 import doubaoColorIcon from '../../assets/llm-icons/doubao-color.svg'
+import voightIcon from '../../assets/llm-icons/voight.svg'
+import sidehopIcon from '../../assets/llm-icons/sidehop.svg'
 import droprouterIcon from '../../assets/llm-icons/droprouter.svg'
 import fireworksColorIcon from '../../assets/llm-icons/fireworks-color.svg'
 import fluenceIcon from '../../assets/llm-icons/fluence.svg'
@@ -352,6 +354,8 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   magpie: { src: magpieIcon },
   infer: { src: inferIcon, mono: true },
   scenepond: { src: scenepondIcon, mono: true },
+  sidehop: { src: sidehopIcon },
+  voight: { src: voightIcon, mono: true },
   droprouter: { src: droprouterIcon, mono: true }
 }
 
@@ -362,7 +366,8 @@ const STRICT_PREFIX_ICON_KEYS = new Set([
   'beatapi',
   'ainestra',
   'scenepond',
-  'droprouter'
+  'droprouter',
+  'voight'
 ])
 
 function resolveIconForSource(source?: string | null): ProviderIconEntry | undefined {

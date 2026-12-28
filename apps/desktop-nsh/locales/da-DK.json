@@ -2776,7 +2776,7 @@
       "backgroundColor": "Baggrundsfarve",
       "builtIn": "Indbygget",
       "chatModel": "Standard chatmodel",
-      "compactionDescription": "Disse standarder påvirker kun fremtidige DeepChat-sessioner.",
+      "compactionDescription": "80 er systemstandarden. Andre værdier udløser ved den andel af det effektive inputbudget (kontekstvindue minus outputreserve). Systemet kan stadig komprimere tidligere. Ændringer gælder åbne samtaler før deres næste besked.",
       "compactionEnabled": "Aktivér automatisk komprimering",
       "compactionRetainPairs": "Behold seneste par",
       "compactionThreshold": "Udløsningstærskel",

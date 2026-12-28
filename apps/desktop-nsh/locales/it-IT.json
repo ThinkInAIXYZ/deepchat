@@ -2776,7 +2776,7 @@
       "backgroundColor": "Colore sfondo",
       "builtIn": "Integrato",
       "chatModel": "Modello conversazione predefinito",
-      "compactionDescription": "Queste impostazioni influenzano solo le nuove sessioni DeepChat create in futuro.",
+      "compactionDescription": "80 usa il valore predefinito del sistema. Gli altri valori scattano a quella percentuale del budget di input effettivo (finestra di contesto meno la riserva di output). Il sistema può comunque comprimere prima. Le modifiche si applicano alle conversazioni aperte prima del messaggio successivo.",
       "compactionEnabled": "Attiva compressione automatica",
       "compactionRetainPairs": "Mantieni coppie messaggi recenti",
       "compactionThreshold": "Soglia di attivazione",

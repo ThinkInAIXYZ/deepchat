@@ -2776,7 +2776,7 @@
       "backgroundColor": "背景色",
       "builtIn": "内蔵",
       "chatModel": "既定の会話モデル",
-      "compactionDescription": "これらの既定値は、今後作成する DeepChat セッションにのみ適用されます。",
+      "compactionDescription": "80 はシステム既定値です。それ以外の値は、有効な入力予算（コンテキストウィンドウから出力予約を差し引いたもの）に対する割合で発動します。システムがさらに早く圧縮する場合があります。変更は開いている会話の次回送信前に反映されます。",
       "compactionEnabled": "自動圧縮を有効にする",
       "compactionRetainPairs": "保持する直近ペア数",
       "compactionThreshold": "発動しきい値",

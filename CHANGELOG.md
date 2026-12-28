@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.1-beta.9 (2026-12-27)
+- Added DropRouter as a built-in OpenAI-compatible provider with API-key authentication and chat-only model discovery; it is disabled by default.
+- Added the optional HypePaper MCP preset for searching machine learning papers, code, and citations with browser sign-in. It is listed but disabled by default.
+- Fixed `deepchat://start` links so ordinary words such as `one`, `only`, and `phone` are preserved while inline event-handler filtering remains active.
+- Translated Brazilian Portuguese chat, ACP agent, tool, sidebar, device sync, and cloud backup text.
+- 新增 DropRouter 内置 OpenAI 兼容服务商，支持 API Key 认证与聊天模型发现；默认禁用。
+- MCP 中心新增可选的 HypePaper 预设，用于检索机器学习论文、代码和引用，支持浏览器登录；默认列出但保持禁用。
+- 修复 `deepchat://start` 链接，保留 `one`、`only`、`phone` 等普通词语，同时继续过滤内联事件处理器。
+- 翻译巴西葡萄牙语的聊天、ACP Agent、工具、侧边栏、设备同步和云备份文本。
+
 ## v1.2.1-beta.8 (2026-12-26)
 - Added Scenepond as a built-in OpenAI-compatible provider with API-key authentication and model discovery.
 - Added the optional loopling MCP preset for AI video clips and short films with browser sign-in. It is listed but disabled by default.

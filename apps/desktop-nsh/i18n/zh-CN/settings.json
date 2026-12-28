@@ -275,7 +275,7 @@
     "outputLimitsCommandHint": "exec 与技能脚本的前台输出预览上限。",
     "compactionTitle": "自动压缩",
     "compactionEnabled": "启用自动压缩",
-    "compactionDescription": "这些设置只影响后续新建的 DeepChat 会话。",
+    "compactionDescription": "80 表示系统默认。其他数值按有效输入额度（上下文窗口扣除输出预留）的百分比触发；系统仍可能提前压缩。修改会在已打开的会话下一次发送前生效。",
     "memoryTitle": "长期记忆",
     "memoryEnabled": "启用长期记忆",
     "memoryDescription": "让该助手跨会话记住稳定的事实，并演化出自我模型。出于隐私考虑默认关闭。",

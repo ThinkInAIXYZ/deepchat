@@ -275,7 +275,7 @@
     "outputLimitsCommandHint": "Pratinjau latar depan untuk exec dan skrip keterampilan.",
     "compactionTitle": "kompresi otomatis",
     "compactionEnabled": "Aktifkan kompresi otomatis",
-    "compactionDescription": "Pengaturan ini hanya memengaruhi sesi DeepChat berikutnya yang baru dibuat.",
+    "compactionDescription": "80 adalah default sistem. Nilai lain memicu pada persentase anggaran input efektif tersebut (jendela konteks dikurangi cadangan output). Sistem tetap dapat memampatkan lebih awal. Perubahan berlaku pada percakapan terbuka sebelum pesan berikutnya.",
     "compactionThreshold": "ambang batas pemicu",
     "compactionRetainPairs": "Simpan pesan terbaru",
     "deleteConfirm": "Apakah Anda yakin ingin menghapus Agent \"{name}\"? Riwayat sesinya secara otomatis kembali ke DeepChat bawaan.",

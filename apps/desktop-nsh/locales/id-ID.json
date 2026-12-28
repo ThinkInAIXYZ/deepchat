@@ -2776,7 +2776,7 @@
       "backgroundColor": "warna latar belakang",
       "builtIn": "Bawaan",
       "chatModel": "Model dialog default",
-      "compactionDescription": "Pengaturan ini hanya memengaruhi sesi DeepChat berikutnya yang baru dibuat.",
+      "compactionDescription": "80 adalah default sistem. Nilai lain memicu pada persentase anggaran input efektif tersebut (jendela konteks dikurangi cadangan output). Sistem tetap dapat memampatkan lebih awal. Perubahan berlaku pada percakapan terbuka sebelum pesan berikutnya.",
       "compactionEnabled": "Aktifkan kompresi otomatis",
       "compactionRetainPairs": "Simpan pesan terbaru",
       "compactionThreshold": "ambang batas pemicu",

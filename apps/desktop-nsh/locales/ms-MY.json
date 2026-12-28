@@ -2776,7 +2776,7 @@
       "backgroundColor": "warna latar belakang",
       "builtIn": "terbina dalam",
       "chatModel": "Model dialog lalai",
-      "compactionDescription": "Tetapan ini hanya mempengaruhi sesi DeepChat yang baru dibuat berikutnya.",
+      "compactionDescription": "80 ialah lalai sistem. Nilai lain mencetus pada peratusan belanjawan input berkesan itu (tetingkap konteks tolak rizab output). Sistem masih boleh memampat lebih awal. Perubahan digunakan pada perbualan terbuka sebelum mesej seterusnya.",
       "compactionEnabled": "Dayakan pemampatan automatik",
       "compactionRetainPairs": "Simpan mesej terbaharu",
       "compactionThreshold": "ambang pencetus",

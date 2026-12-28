@@ -2776,7 +2776,7 @@
       "backgroundColor": "Cor de fundo",
       "builtIn": "Integrado",
       "chatModel": "Modelo de chat padrão",
-      "compactionDescription": "Esses padrões afetam apenas futuras sessões do DeepChat.",
+      "compactionDescription": "80 usa o padrão do sistema. Outros valores disparam nessa porcentagem do orçamento de entrada efetivo (janela de contexto menos a reserva de saída). O sistema ainda pode compactar antes. As alterações valem para conversas abertas antes da próxima mensagem.",
       "compactionEnabled": "Ativar compactação automática",
       "compactionRetainPairs": "Manter pares recentes",
       "compactionThreshold": "Limite de ativação",

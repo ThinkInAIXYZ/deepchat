@@ -2776,7 +2776,7 @@
       "backgroundColor": "Arka plan rengi",
       "builtIn": "Yerleşik",
       "chatModel": "Varsayılan Sohbet Modeli",
-      "compactionDescription": "Bu varsayılanlar yalnızca gelecekteki DeepChat oturumlarını etkiler.",
+      "compactionDescription": "80 sistem varsayılanıdır. Diğer değerler, etkin giriş bütçesinin (bağlam penceresi eksi çıktı rezervi) bu yüzdesinde tetiklenir. Sistem yine de daha erken sıkıştırabilir. Değişiklikler açık sohbetlerde bir sonraki mesajdan önce uygulanır.",
       "compactionEnabled": "Otomatik sıkıştırmayı etkinleştir",
       "compactionRetainPairs": "Son çiftleri koru",
       "compactionThreshold": "Tetik eşiği",

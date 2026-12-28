@@ -2776,7 +2776,7 @@
       "backgroundColor": "背景色",
       "builtIn": "內建",
       "chatModel": "預設對話模型",
-      "compactionDescription": "這些預設值只會影響之後新建立的 DeepChat 會話。",
+      "compactionDescription": "80 代表系統預設。其他數值會按有效輸入額度（上下文視窗扣除輸出預留）的百分比觸發；系統仍可能提前壓縮。修改會在已開啟的會話下一次傳送前生效。",
       "compactionEnabled": "啟用自動壓縮",
       "compactionRetainPairs": "保留最近訊息對",
       "compactionThreshold": "觸發門檻",
