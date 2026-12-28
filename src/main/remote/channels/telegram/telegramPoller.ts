@@ -263,7 +263,9 @@ export class TelegramPoller {
 
     let routed: Awaited<ReturnType<RemoteCommandRouter['handleMessage']>>
     try {
-      routed = await this.deps.router.handleMessage(messageForRouting)
+      routed = await this.deps.router.handleMessage(messageForRouting, () =>
+        this.isCurrentRun(runId)
+      )
     } catch (error) {
       if (callbackAcknowledger) {
         await callbackAcknowledger.answer()

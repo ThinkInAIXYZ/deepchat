@@ -487,7 +487,10 @@ export class RemoteConversationRunner {
 
     const session = await this.deps.projection.getSession(binding.sessionId)
     if (!session) {
-      this.bindingStore.clearBinding(endpointKey)
+      // The chat may have been bound to another session during the lookup.
+      if (this.bindingStore.getBinding(endpointKey)?.sessionId === binding.sessionId) {
+        this.bindingStore.clearBinding(endpointKey)
+      }
       return null
     }
 
@@ -746,9 +749,10 @@ export class RemoteConversationRunner {
     return (await this.getCurrentSession(endpointKey))?.status === 'generating'
   }
 
-  async stop(endpointKey: string): Promise<boolean> {
+  async stop(endpointKey: string, isCurrent: () => boolean = () => true): Promise<boolean> {
     const session = await this.getCurrentSession(endpointKey)
-    if (!session) {
+    // After a disconnect the chat may already belong to a new connection with its own turn.
+    if (!session || !isCurrent()) {
       return false
     }
 
@@ -758,7 +762,10 @@ export class RemoteConversationRunner {
     }
 
     await this.deps.turn.cancelGeneration(session.id)
-    this.bindingStore.clearActiveEvent(endpointKey)
+    // A new turn may have started in this chat while the old one was being cancelled.
+    if (this.bindingStore.getActiveEvent(endpointKey) === activeEventId) {
+      this.bindingStore.clearActiveEvent(endpointKey)
+    }
     return true
   }
 

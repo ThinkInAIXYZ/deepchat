@@ -317,6 +317,62 @@ describe('TelegramPoller', () => {
       }
     })
 
+    it('leaves the new turn alone when /stop is still looking up its session', async () => {
+      const { client, sent } = setup()
+      let binding = { sessionId: 'old', updatedAt: 1 }
+      let activeEvent: string | null = 'old-answer'
+      const lookup = createDeferred<void>()
+      const getSession = vi.fn(async (id: string) => {
+        await lookup.promise
+        return { id, status: 'generating' }
+      })
+      const cancelGeneration = vi.fn()
+      const bindingStore = {
+        ...createBindingStore(),
+        getEndpointKey: vi.fn(() => 'telegram:100:0'),
+        getBinding: vi.fn(() => binding),
+        getActiveEvent: vi.fn(() => activeEvent),
+        clearActiveEvent: vi.fn(() => (activeEvent = null))
+      }
+      const runner = new RemoteConversationRunner(
+        {
+          turn: { cancelGeneration },
+          projection: { getSession, getMessages: async () => [] }
+        } as any,
+        bindingStore as any
+      )
+      const router = new RemoteCommandRouter({
+        runner,
+        bindingStore,
+        authGuard: { ensureAuthorized: () => ({ ok: true }) }
+      } as any)
+      const handleMessage = vi.spyOn(router, 'handleMessage')
+      const poller = new TelegramPoller({
+        client: client as any,
+        parser: new TelegramParser(),
+        router,
+        bindingStore: bindingStore as any
+      })
+      client.getUpdates
+        .mockResolvedValueOnce([update(1, 100, '/stop')])
+        .mockImplementation(createBlockingUpdates())
+
+      await poller.start()
+      await vi.waitFor(() => expect(getSession).toHaveBeenCalled())
+      await poller.stop()
+
+      // The chat reconnects and starts an answer in another session.
+      binding = { sessionId: 'new', updatedAt: 2 }
+      activeEvent = 'new-answer'
+      lookup.resolve()
+      await handleMessage.mock.results[0].value
+
+      expect(getSession).toHaveBeenLastCalledWith('new')
+      expect(cancelGeneration).not.toHaveBeenCalled()
+      expect(activeEvent).toBe('new-answer')
+      expect(sent()).toEqual([])
+    })
+
     it('waits for an attachment before it stops the message, but not in other chats', async () => {
       vi.useFakeTimers()
       const { client, generating, handled, poller } = setup()
