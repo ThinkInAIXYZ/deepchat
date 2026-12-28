@@ -62,13 +62,19 @@ const formatQuestionBatch = (batch: DimQuestion[]): string =>
     )
     .join('\n\n')
 
+/** Labels that a reply names. An exact label wins over labels that differ only in case. */
+const matchLabels = (line: string, options: QuestionOption[]): string[] => {
+  const labels = options.map((option) => option.label)
+  const exact = labels.find((label) => label.trim() === line)
+  if (exact !== undefined) return [exact]
+  return labels.filter(
+    (label) => label.trim().localeCompare(line, undefined, { sensitivity: 'accent' }) === 0
+  )
+}
+
 const parseQuestionLine = (line: string, question: DimQuestion): DimQuestionAnswer | null => {
   const { id: questionId, options } = question
-  const label = options.find(
-    (option) => option.label.localeCompare(line, undefined, { sensitivity: 'accent' }) === 0
-  )?.label
-  if (label) return { questionId, selected: [label] }
-
+  // The chat shows the options with numbers, so a number comes before a label that is a number.
   if (/^\d+$/.test(line) || (question.multiSelect && /^\d+(\s*[,，、]\s*\d+)+$/.test(line))) {
     const picked = line
       .split(/[,，、]/)
@@ -78,18 +84,25 @@ const parseQuestionLine = (line: string, question: DimQuestion): DimQuestionAnsw
     }
   }
 
+  const labels = matchLabels(line, options)
+  if (labels.length > 1) return null
+  if (labels.length === 1) return { questionId, selected: labels }
+
   return question.allowCustom ? { questionId, selected: [], custom: line } : null
 }
+
+const splitQuestionBatchReply = (text: string): string[] =>
+  text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
 
 /** The agent takes the answers together, so a reply that does not cover every question is dropped. */
 export function parseQuestionBatchReply(
   text: string,
   batch: DimQuestion[]
 ): ToolInteractionResponse | null {
-  const lines = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
+  const lines = splitQuestionBatchReply(text)
   if (lines.length !== batch.length) return null
 
   const answers: DimQuestionAnswer[] = []
@@ -103,6 +116,23 @@ export function parseQuestionBatchReply(
     optionLabel: answers.map((answer) => answer.custom ?? answer.selected.join(', ')).join(' / '),
     answers
   }
+}
+
+/** Tells the user why a reply to a batch was not taken. */
+export function questionBatchRetryHint(text: string, batch: DimQuestion[]): string {
+  const lines = splitQuestionBatchReply(text)
+  const ambiguous =
+    lines.length === batch.length
+      ? lines.flatMap((line, index) =>
+          !parseQuestionLine(line, batch[index]) &&
+          matchLabels(line, batch[index].options).length > 1
+            ? [
+                `"${line}" fits more than one option of question ${index + 1}. Use its number instead.`
+              ]
+            : []
+        )
+      : []
+  return [...ambiguous, QUESTION_BATCH_REPLY_HINT].join('\n')
 }
 
 type RemotePendingInteractionWithOrder = RemotePendingInteraction & {

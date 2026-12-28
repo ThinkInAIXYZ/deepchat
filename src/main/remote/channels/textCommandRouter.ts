@@ -1,7 +1,7 @@
 import {
   parsePermissionReply,
   parseQuestionBatchReply,
-  QUESTION_BATCH_REPLY_HINT
+  questionBatchRetryHint
 } from '../conversation/interaction'
 import type { SessionWithState, ToolInteractionResponse } from '@shared/types/agent-interface'
 import type { RemoteConversationExecution, RemoteConversationRunner } from '../conversation/runner'
@@ -218,7 +218,7 @@ export abstract class TextCommandRouter<Deps extends { runner: RemoteConversatio
     const response = this.resolvePendingTextResponse(text, interaction)
     if (!response) {
       return {
-        replies: [this.formatPendingTextReplyHint(interaction)]
+        replies: [this.formatPendingTextReplyHint(interaction, text)]
       }
     }
 
@@ -344,13 +344,16 @@ export abstract class TextCommandRouter<Deps extends { runner: RemoteConversatio
     return 'Reply with your answer in a new message.'
   }
 
-  protected formatPendingTextReplyHint(interaction: RemotePendingInteraction): string {
+  protected formatPendingTextReplyHint(
+    interaction: RemotePendingInteraction,
+    text: string
+  ): string {
     if (interaction.type === 'permission') {
       return 'Use /pending to review the current request and its reply code.'
     }
 
     if (interaction.question?.batch) {
-      return QUESTION_BATCH_REPLY_HINT
+      return questionBatchRetryHint(text, interaction.question.batch)
     }
 
     if (interaction.question?.multiple) {

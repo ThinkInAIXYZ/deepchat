@@ -304,7 +304,7 @@ export class DiscordRuntime {
         if (!this.isCurrentRun(runId)) {
           return
         }
-        await this.deps.client.sendMessage(target.channelId, reply)
+        await this.sendChunkedText(target, reply)
       }
 
       if (routed.conversation) {
@@ -366,6 +366,12 @@ export class DiscordRuntime {
     await this.safeRespondToInteraction(message, replies)
   }
 
+  private async sendChunkedText(target: DiscordTransportTarget, text: string): Promise<void> {
+    for (const chunk of chunkDiscordText(text)) {
+      await this.deps.client.sendMessage(target.channelId, chunk)
+    }
+  }
+
   private async safeRespondToInteraction(
     message: DiscordInboundMessage,
     replies: string[]
@@ -374,7 +380,7 @@ export class DiscordRuntime {
       return
     }
 
-    const [firstReply, ...restReplies] = replies
+    const [firstReply, ...restReplies] = replies.flatMap((reply) => chunkDiscordText(reply))
     await this.deps.client.editOriginalInteractionResponse(
       message.applicationId,
       message.interactionToken,
@@ -429,8 +435,8 @@ export class DiscordRuntime {
             )
           }
 
-          await this.deps.client.sendMessage(
-            target.channelId,
+          await this.sendChunkedText(
+            target,
             buildFeishuPendingInteractionText(snapshot.pendingInteraction)
           )
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
