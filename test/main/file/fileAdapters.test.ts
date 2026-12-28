@@ -724,37 +724,15 @@ describe('file adapters', () => {
         )
       })
 
-      it('keeps the cells of a row that starts after the first column in place', async () => {
-        const after = (columns: number, change = '') =>
-          `<w:trPr><w:gridBefore w:val="${columns}"/><w:wBefore w:w="900" w:type="dxa"/>${change}</w:trPr>`
-        const merged = (value: string) => cell(text(value), '<w:vMerge w:val="restart"/>')
+      it('leaves the tables as paragraphs when a row starts after the first column', async () => {
         const adapter = await makeDocx(
           table(
             ['Day', 'Name', 'Amount'].map((value) => cell(text(value))),
-            [after(1), merged('Alice'), cell(text('5'))],
-            [cell(text('Tue')), cell('<w:p/>', '<w:vMerge/>'), cell(text('6'))],
-            [after(2), cell(text('7'))],
-            [
-              after(
-                1,
-                '<w:trPrChange w:id="1"><w:trPr><w:gridBefore w:val="2"/></w:trPr></w:trPrChange>'
-              ),
-              cell(text('Bob')),
-              cell(text('8'))
-            ]
+            ['<w:trPr><w:gridBefore w:val="1"/></w:trPr>', cell(text('Alice')), cell(text('5'))]
           )
         )
 
-        expect(await adapter.getContent()).toBe(
-          [
-            '| Day | Name | Amount |',
-            '| --- | --- | --- |',
-            '|  | Alice | 5 |',
-            '| Tue |  | 6 |',
-            '|  |  | 7 |',
-            '|  | Bob | 8 |'
-          ].join('\n')
-        )
+        expect(await adapter.getContent()).toBe('Day\n\nName\n\nAmount\n\nAlice\n\n5')
       })
 
       it.each(['-1', '0', 'x'])('keeps the text of a cell with the width %s', async (width) => {

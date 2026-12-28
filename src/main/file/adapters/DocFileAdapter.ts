@@ -1,8 +1,8 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
+import { unzip } from 'fflate'
 import TurndownService from 'turndown'
 import { getMarkdownCodeFence } from './markdownFence'
-import { fillSkippedTableCells } from './wordTableGrid'
 
 // Word allows no more columns. The widths come from the file, so broken ones must not create a huge
 // table
@@ -13,6 +13,7 @@ export class DocFileAdapter extends BaseFileAdapter {
   private maxFileSize: number
   private htmlContent: string | undefined
   private documentError: string | undefined
+  private hasShiftedRows = false
   private turndownService: TurndownService
 
   constructor(filePath: string, maxFileSize: number) {
@@ -45,7 +46,7 @@ export class DocFileAdapter extends BaseFileAdapter {
     this.turndownService.addRule('table', {
       filter: 'table',
       replacement: (content, node) => {
-        const rows = this.tableRows(node as HTMLElement, cellText)
+        const rows = this.hasShiftedRows ? undefined : this.tableRows(node as HTMLElement, cellText)
         const width = rows?.reduce((max, row) => Math.max(max, row.length), 0) ?? 0
         // One column is a text box, and a table around another one is page layout
         if (!rows || width < 2 || (node as HTMLElement).querySelector('table')) {
@@ -100,7 +101,8 @@ export class DocFileAdapter extends BaseFileAdapter {
     if (!this.htmlContent) {
       const stats = await fs.stat(this.filePath)
       if (stats.size <= this.maxFileSize) {
-        const buffer = await fillSkippedTableCells(await fs.readFile(this.filePath))
+        const buffer = await fs.readFile(this.filePath)
+        this.hasShiftedRows = await hasShiftedRows(buffer)
         type MammothApi = typeof import('mammoth')
         const mammothModule = (await import('mammoth')) as MammothApi & { default?: MammothApi }
         const mammoth = mammothModule.default ?? mammothModule
@@ -185,6 +187,23 @@ ${fence}
   async getThumbnail(): Promise<string | undefined> {
     return ''
   }
+}
+
+// A row can start after the first column of its table, but mammoth leaves out how many columns it
+// skips. The HTML doesn't show which values are in the wrong column, so such a document keeps its
+// tables as paragraphs
+async function hasShiftedRows(docx: Buffer): Promise<boolean> {
+  return new Promise((resolve) => {
+    unzip(docx, { filter: ({ name }) => name.endsWith('.xml') }, (error, files) =>
+      // Leave it to mammoth to report a file that can't be read
+      resolve(
+        !error &&
+          Object.values(files).some((data) =>
+            Buffer.from(data.buffer, data.byteOffset, data.byteLength).includes('gridBefore')
+          )
+      )
+    )
+  })
 }
 
 function escapeHtml(value: string): string {
