@@ -729,12 +729,14 @@ export class FeishuRuntime {
     segments: RemoteDeliverySegment[],
     isStreaming = false
   ): Promise<FeishuRemoteDeliveryState> {
+    const runId = this.runId
     return await syncChunkedDeliverySegments({
       bindingStore: this.deps.bindingStore,
       endpointKey,
       state,
       segments,
       isStreaming,
+      isStillCurrent: () => this.isCurrentRun(runId),
       chunkText: (text) => chunkFeishuText(optimizeMarkdownForFeishu(text)),
       sendChunk: async (chunk) => (await this.deps.client.sendMarkdown(target, chunk)) ?? null,
       updateChunk: (messageId, chunk) => this.deps.client.updateMarkdown(messageId, chunk),
