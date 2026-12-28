@@ -101,7 +101,7 @@ jobs:
     name: nsh-package-macos(${{ matrix.arch }})
     needs: preflight
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
