@@ -1414,24 +1414,30 @@ pub fn extract_odt(path: &Path) -> Result<String, String> {
     let mut lines = Vec::<String>::new();
     let mut paragraphs = Vec::<usize>::new();
     let layout = Regex::new(r"\s+").unwrap();
+    let is_block = |name: &str| {
+        matches!(name.rsplit(':').next(), Some("p" | "h" | "annotation"))
+            || matches!(
+                name,
+                "svg:title" | "svg:desc" | "dc:creator" | "dc:date" | "meta:creator-initials"
+            )
+    };
+    let mut in_body = true;
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(XmlEvent::Start(e))
-                if matches!(
-                    local_name(e.name().as_ref()).as_str(),
-                    "p" | "h" | "title" | "desc"
-                ) =>
-            {
-                // Reserve anchored paragraphs in document order without breaking the outer sentence.
+            Ok(XmlEvent::Start(e)) if e.name().as_ref() == "office:document-content" => {
+                in_body = false
+            }
+            Ok(XmlEvent::Start(e)) if e.name().as_ref() == "office:body" => in_body = true,
+            Ok(XmlEvent::End(e)) if e.name().as_ref() == "office:body" => break,
+            Ok(XmlEvent::Eof) => break,
+            Err(e) => return Err(format!("invalid ODT content: {e}")),
+            _ if !in_body => {}
+            Ok(XmlEvent::Start(e)) if is_block(e.name().as_ref()) => {
+                // Reserve the surrounding sentence before any anchored text or annotation metadata.
                 paragraphs.push(lines.len());
                 lines.push(String::new());
             }
-            Ok(XmlEvent::End(e))
-                if matches!(
-                    local_name(e.name().as_ref()).as_str(),
-                    "p" | "h" | "title" | "desc"
-                ) =>
-            {
+            Ok(XmlEvent::End(e)) if is_block(e.name().as_ref()) => {
                 paragraphs.pop();
             }
             Ok(XmlEvent::Start(e) | XmlEvent::Empty(e)) => {
@@ -1483,8 +1489,6 @@ pub fn extract_odt(path: &Path) -> Result<String, String> {
                     lines[index].push_str(e.as_ref());
                 }
             }
-            Ok(XmlEvent::Eof) => break,
-            Err(e) => return Err(format!("invalid ODT content: {e}")),
             _ => {}
         }
         buf.clear();
@@ -4123,24 +4127,76 @@ mod tests {
         assert!(utf32_doc.text.is_empty());
     }
 
-    #[test]
-    fn odt_preserves_explicit_indents_after_leading_breaks() {
+    fn odt_text(xml: &str) -> String {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("indent.odt");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
             .unwrap();
-        zip.write_all(br#"<office:body>
+        zip.write_all(xml.as_bytes()).unwrap();
+        zip.finish().unwrap();
+        extract_document(&path).unwrap().text
+    }
+
+    #[test]
+    fn odt_keeps_annotations_out_of_sentences_in_document_order() {
+        let text = odt_text(
+            r#"<office:document-content>
+            <office:styles><text:p>Hidden</text:p></office:styles>
+            <office:body><office:text>
+                <text:h>Summary</text:h>
+                <text:p>Revenue was <text:span>not</text:span><text:s/>down<office:annotation><dc:creator>Ada</dc:creator><text:p>Check this</text:p></office:annotation> in <text:span>March</text:span>.</text:p>
+                <text:list>
+                  <text:list-item><text:p>First risk</text:p></text:list-item>
+                  <text:list-item><text:p>Second risk</text:p></text:list-item>
+                </text:list>
+                <text:h>Costs</text:h>
+                <table:table><table:table-row>
+                  <table:table-cell><text:p>Desk</text:p></table:table-cell>
+                  <table:table-cell><text:p>40</text:p></table:table-cell>
+                </table:table-row></table:table>
+                <text:p>Closing note</text:p>
+            </office:text></office:body>
+        </office:document-content>"#,
+        );
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "Summary",
+                "Revenue was not down in March.",
+                "Ada",
+                "Check this",
+                "First risk",
+                "Second risk",
+                "Costs",
+                "Desk",
+                "40",
+                "Closing note"
+            ]
+        );
+    }
+
+    #[test]
+    fn odt_preserves_explicit_indents_after_leading_breaks() {
+        let text = odt_text(
+            r#"<office:body>
             <text:p><text:line-break/>
               first</text:p>
             <text:p><text:span><text:line-break/> <text:line-break/> </text:span> <text:s text:c="2"/>second<text:line-break/> third</text:p>
             <text:p><text:line-break/><text:tab/>A &amp; B</text:p>
-        </office:body>"#).unwrap();
-        zip.finish().unwrap();
+            <text:p>On <text:date>Monday</text:date>.</text:p>
+            <text:p>Desk <text:s text:c="3"/>40<text:s/><text:span> EUR</text:span><text:s text:c="2"/></text:p>
+            <text:p>a<text:s text:c="0"/>b<text:s text:c="x"/>c</text:p>
+            <text:p>a<text:s text:c="999999999999"/>b</text:p>
+        </office:body>"#,
+        );
         assert_eq!(
-            extract_odt(&path).unwrap(),
-            "first\n  second\n third\n\tA & B"
+            text,
+            format!(
+                "first\n  second\n third\n\tA & B\nOn Monday.\nDesk    40  EUR\nab c\na{}b",
+                " ".repeat(1000)
+            )
         );
     }
 
