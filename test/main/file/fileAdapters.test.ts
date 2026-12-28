@@ -297,10 +297,35 @@ describe('file adapters', () => {
         'Revenue was not down',
         'First',
         'second',
-        'Desk',
-        '40',
+        'Desk\t40',
         'Grouped',
         'Closing'
+      ])
+    })
+
+    it('keeps the cells of a table row on one line, also when one is empty', async () => {
+      const cell = (paragraphs: string[], attributes = '') =>
+        `<a:tc${attributes}><a:txBody>${paragraphs.map((text) => `<a:p>${text}</a:p>`).join('')}</a:txBody></a:tc>`
+      const table = (...rows: string[][]) =>
+        `<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tblGrid/>${rows
+          .map((cells) => `<a:tr h="1">${cells.join('')}</a:tr>`)
+          .join('')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+      const body =
+        table(
+          [cell([run('Item')], ' gridSpan="2"'), cell([''], ' hMerge="1"'), cell([run('Note')])],
+          [cell([run('Tea')]), cell([run('2 EUR')]), cell([run('hot') + '<a:br/>' + run('now')])],
+          [cell([run('Cake')]), cell(['']), cell([run('fresh'), run('da\tily')])]
+        ) + table([cell([run('Tip'), run('Drink water')])], [cell([run('Rest')])])
+      const adapter = await read({ 'ppt/slides/slide1.xml': slide(body) })
+
+      expect((await adapter.getContent())?.split('\n')).toEqual([
+        'Slide 1:',
+        'Item\t\tNote',
+        'Tea\t2 EUR\thot now',
+        'Cake\t\tfresh da ily',
+        'Tip',
+        'Drink water',
+        'Rest'
       ])
     })
   })
@@ -511,9 +536,54 @@ describe('file adapters', () => {
       'First risk',
       'Second risk',
       'Costs',
-      'Desk',
-      '40',
+      'Desk\t40',
       'Closing note'
+    ])
+  })
+
+  it('keeps the cells of an OpenDocument table row on one line', async () => {
+    const cell = (...paragraphs: string[]) =>
+      `<table:table-cell>${paragraphs.map((text) => `<text:p>${text}</text:p>`).join('')}</table:table-cell>`
+    const table = (...rows: string[]) =>
+      `<table:table><table:table-column table:number-columns-repeated="3"/>${rows.join('')}</table:table>`
+    const row = (...cells: string[]) => `<table:table-row>${cells.join('\n')}</table:table-row>`
+    const body = [
+      table(
+        `<table:table-header-rows>${row(cell('Item'), '<table:covered-table-cell/>', cell('Note'))}</table:table-header-rows>`,
+        row(cell('Tea'), cell('2 EUR'), cell('hot<text:line-break/>now')),
+        row(cell('Cake'), cell(''), cell('fresh', 'da<text:tab/>ily')),
+        row(cell(''), cell(''), cell(''))
+      ),
+      table(row(cell('Tip', 'Drink water'))),
+      table(
+        row(
+          cell('Side'),
+          `<table:table-cell>${table(row(cell('a'), cell('b')))}</table:table-cell>`
+        )
+      ),
+      `<text:p>Boxed<draw:text-box>${table(row(cell('c'), cell('d')))}</draw:text-box></text:p>`
+    ].join('')
+    const archive = Buffer.from(
+      zipSync({
+        'content.xml': strToU8(
+          `<office:document-content xmlns:office="o" xmlns:text="t" xmlns:table="b" xmlns:draw="d"><office:body><office:text>${body}</office:text></office:body></office:document-content>`
+        )
+      })
+    )
+    const filePath = await createTempFile('table.odt', archive)
+
+    const content = await new OpenDocumentFileAdapter(filePath, 1024 * 1024).getContent()
+
+    expect(content?.split('\n')).toEqual([
+      'Item\t\tNote',
+      'Tea\t2 EUR\thot now',
+      'Cake\t\tfresh da ily',
+      'Tip',
+      'Drink water',
+      'Side',
+      'a\tb',
+      'Boxed',
+      'c\td'
     ])
   })
 
