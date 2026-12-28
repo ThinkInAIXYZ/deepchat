@@ -1476,7 +1476,13 @@ pub fn extract_odt(path: &Path) -> Result<String, String> {
         matches!(name.rsplit(':').next(), Some("p" | "h" | "annotation"))
             || matches!(
                 name,
-                "svg:title" | "svg:desc" | "dc:creator" | "dc:date" | "meta:creator-initials"
+                "table:title"
+                    | "table:desc"
+                    | "svg:title"
+                    | "svg:desc"
+                    | "dc:creator"
+                    | "dc:date"
+                    | "meta:creator-initials"
             )
     };
     let mut in_body = true;
@@ -4252,6 +4258,26 @@ mod tests {
             odt_text(&odf.replace("2", "999999999999999999999")),
             "Title\nTea\n4"
         );
+    }
+
+    #[test]
+    fn empty_word_tables_do_not_consume_the_document_budget() {
+        let blank = "<w:tbl><w:tr><w:tc/><w:tc><w:p><w:t>  </w:t></w:p></w:tc></w:tr></w:tbl>";
+        assert_eq!(docx_text(blank, &HashMap::new()).unwrap(), "");
+        let row = r#"<w:tr><w:tc><w:tcPr><w:gridSpan w:val="63"/></w:tcPr><w:p/></w:tc></w:tr>"#;
+        let xml = format!(
+            "<w:tbl>{}</w:tbl><w:p><w:t>FINAL</w:t></w:p>",
+            row.repeat(2700)
+        );
+        assert_eq!(docx_text(&xml, &HashMap::new()).unwrap(), "FINAL");
+    }
+
+    #[test]
+    fn odt_table_keeps_title_description_and_spaces() {
+        let xml = r#"<table:table><table:title>Prices</table:title><table:desc>Per cup</table:desc>
+            <table:table-row><table:table-cell><text:p>a<text:s text:c="3"/>b</text:p></table:table-cell>
+            <table:table-cell><text:p><text:s text:c="2"/>c</text:p></table:table-cell></table:table-row></table:table>"#;
+        assert_eq!(odt_text(xml), "Prices\nPer cup\na   b\t  c");
     }
 
     fn odt_text(xml: &str) -> String {

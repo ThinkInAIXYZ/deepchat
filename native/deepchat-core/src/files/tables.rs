@@ -129,6 +129,14 @@ impl Tables {
 
 impl Table {
     fn markdown(&self, lines: &[String]) -> Option<String> {
+        let has_text = self.rows.iter().flat_map(|r| &r.cells).any(|cell| {
+            lines
+                .get(cell.start..cell.end)
+                .is_some_and(|parts| parts.iter().any(|p| !p.trim().is_empty()))
+        });
+        if !has_text {
+            return None;
+        }
         let width = self
             .rows
             .iter()

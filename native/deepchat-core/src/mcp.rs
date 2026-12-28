@@ -43,6 +43,7 @@ const SUPERSEDED_MAKERSMCP_PINS: &[&str] = &[
     "makersmcp@0.2.10",
 ];
 const CURRENT_MAKERSMCP_ARGS: &[&str] = &["-y", "makersmcp@0.2.12"];
+const OLD_MARTLLM_DESCRIPTION: &str = "MCPEmails: search, read, organize, draft, schedule and send email from your own mailboxes, several at once: Outlook and Microsoft 365, Gmail, iCloud, Yahoo, Fastmail, Zoho, QQ Mail, 163 and any other IMAP mailbox. Sign in with your MCPEmails account in the browser (OAuth); no API key needed. Sign-in asks for full access by default, including sending and deleting mail; choose the mailboxes and narrow the permissions on the consent screen. You can also require approval before email is sent. Docs: https://martllm.com/docs";
 const OLD_LOOPLING_DESCRIPTION: &str = "loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp";
 const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "feedmcp",
@@ -1081,7 +1082,7 @@ impl McpService {
                     "command": "",
                     "args": [],
                     "env": {},
-                    "descriptions": "MCPEmails: search, read, organize, draft, schedule and send email from your own mailboxes, several at once: Outlook and Microsoft 365, Gmail, iCloud, Yahoo, Fastmail, Zoho, QQ Mail, 163 and any other IMAP mailbox. Sign in with your MCPEmails account in the browser (OAuth); no API key needed. Sign-in asks for full access by default, including sending and deleting mail; choose the mailboxes and narrow the permissions on the consent screen. You can also require approval before email is sent. Docs: https://martllm.com/docs",
+                    "descriptions": "MartLLM MCP: make videos, pictures, music and speech with many AI models from one account. Sign in with your MartLLM account in the browser (OAuth); no API key needed. Making media uses your prepaid MartLLM balance: the quote tool shows the price before a job starts, and a job that fails costs nothing. Docs: https://martllm.com/docs/mcp?ref=agent:deepchat",
                     "icons": "🎬",
                     "enabled": false,
                     "disable": false,
@@ -1106,14 +1107,19 @@ impl McpService {
                     .optional()
                     .unwrap_or(None)
                     .unwrap_or(false);
-                if exists && name == "loopling" {
+                let previous_description = match name {
+                    "loopling" => Some(OLD_LOOPLING_DESCRIPTION),
+                    "martllm" => Some(OLD_MARTLLM_DESCRIPTION),
+                    _ => None,
+                };
+                if exists && let Some(previous) = previous_description {
                     let _ = conn.execute(
                         "UPDATE mcp_servers SET config_json = json_set(config_json, '$.descriptions', ?1),
-                         updated_at = ?2 WHERE name = 'loopling' AND json_valid(config_json)
+                         updated_at = ?2 WHERE name = ?5 AND json_valid(config_json)
                          AND json_extract(config_json, '$.type') = 'http'
                          AND json_extract(config_json, '$.baseUrl') = ?3
                          AND json_extract(config_json, '$.descriptions') = ?4",
-                        params![cfg["descriptions"].as_str(), now, cfg["baseUrl"].as_str(), OLD_LOOPLING_DESCRIPTION],
+                        params![cfg["descriptions"].as_str(), now, cfg["baseUrl"].as_str(), previous, name],
                     );
                 }
                 if !exists {
@@ -9581,6 +9587,28 @@ mod tests {
         );
         assert_eq!(configs["martllm"]["type"], "http");
         assert_eq!(configs["martllm"]["enabled"], false);
+        let description = configs["martllm"]["descriptions"].as_str().unwrap();
+        assert!(description.starts_with("MartLLM MCP:"));
+        assert!(description.contains("prepaid MartLLM balance"));
+        assert!(description.contains("https://martllm.com/docs/mcp?ref=agent:deepchat"));
+        assert!(!description.contains("MCPEmails"));
+        let mut media = configs["martllm"].clone();
+        media["enabled"] = json!(true);
+        for (before, expected) in [
+            (OLD_MARTLLM_DESCRIPTION, description),
+            ("My own preset", "My own preset"),
+        ] {
+            media["descriptions"] = json!(before);
+            mcp.save_server_config("martllm", media.clone()).unwrap();
+            mcp.seed_builtin_external_presets();
+            let updated = mcp
+                .list_server_configs()
+                .unwrap()
+                .remove("martllm")
+                .unwrap();
+            assert_eq!(updated["descriptions"], expected);
+            assert_eq!(updated["enabled"], true);
+        }
         assert!(configs["loopling"]["descriptions"].as_str().unwrap().contains("film costs money"));
         assert_eq!(configs["loopling"]["baseUrl"], "https://loopling.ai/mcp");
         assert_eq!(
