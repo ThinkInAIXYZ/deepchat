@@ -245,7 +245,7 @@ const syncChunkedDeliverySegment = async <MessageId extends string | number | nu
       messageIds.push((messageId ?? null) as MessageId)
       return
     }
-    if (messageId) {
+    if (messageId !== null && messageId !== undefined && messageId !== '') {
       messageIds.push(messageId)
     }
   }

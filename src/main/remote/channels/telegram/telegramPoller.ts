@@ -477,7 +477,8 @@ export class TelegramPoller {
           messageId,
           text: chunk,
           replyMarkup: null
-        })
+        }),
+      keepEmptyMessageId: true
     })
   }
 
