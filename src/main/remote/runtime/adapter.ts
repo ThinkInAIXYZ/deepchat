@@ -35,6 +35,7 @@ export abstract class ChannelAdapter extends EventEmitter implements IChannelAda
   private disconnectPromise: Promise<void> | null = null
   private connectionController: AbortController | null = null
   private connectedState = false
+  private retired = false
   private statusSnapshot: ChannelStatusSnapshot = {
     connected: false,
     state: 'stopped',
@@ -58,7 +59,7 @@ export abstract class ChannelAdapter extends EventEmitter implements IChannelAda
   }
 
   get connected(): boolean {
-    return this.connectedState
+    return this.connectedState && !this.retired
   }
 
   async connect(): Promise<void> {
@@ -134,6 +135,17 @@ export abstract class ChannelAdapter extends EventEmitter implements IChannelAda
     })
 
     return await this.disconnectPromise
+  }
+
+  /**
+   * Disconnects without waiting for the runtime queue, which can be busy with another channel.
+   * A retired adapter is not used again, so turning the channel on creates a new one.
+   */
+  retire(): void {
+    this.retired = true
+    void this.disconnect().catch((error) => {
+      this.emitLog('warn', 'Failed to disconnect a retired channel.', { error })
+    })
   }
 
   getStatusSnapshot(): ChannelStatusSnapshot {
