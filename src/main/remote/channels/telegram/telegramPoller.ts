@@ -390,7 +390,12 @@ export class TelegramPoller {
     }
 
     try {
-      await this.deliverConversation(target, routed.conversation, runId)
+      await this.endpointOperations.deliver(
+        this.deps.bindingStore.getEndpointKey(target),
+        runId,
+        routed.conversation,
+        async (execution) => await this.deliverConversation(target, execution, runId)
+      )
     } finally {
       if (reactionMessage) {
         await this.clearIncomingReaction(reactionMessage.chatId, reactionMessage.messageId)

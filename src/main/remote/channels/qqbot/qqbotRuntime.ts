@@ -274,7 +274,12 @@ export class QQBotRuntime {
       return
     }
 
-    await this.deliverConversation(message, sendContext, routed.conversation, runId)
+    await this.endpointOperations.deliver(
+      buildQQBotEndpointKey(message.chatType, message.chatId),
+      runId,
+      routed.conversation,
+      async (execution) => await this.deliverConversation(message, sendContext, execution, runId)
+    )
   }
 
   private async deliverConversation(

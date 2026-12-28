@@ -1,3 +1,5 @@
+import type { RemoteConversationExecution } from '../conversation/runner'
+
 const START_POLL_INTERVAL_MS = 100
 
 const sleep = async (ms: number): Promise<void> => {
@@ -85,6 +87,34 @@ export class EndpointOperationQueue {
     for (const operation of waiting) {
       operation.stops.push(next)
     }
+  }
+
+  /**
+   * Delivers a turn. When it stops at a request that the chat does not answer in time, the rest is
+   * delivered later, as an operation of its own, so that the endpoint can take the answer meanwhile.
+   */
+  async deliver(
+    endpointKey: string,
+    runId: number,
+    execution: RemoteConversationExecution,
+    deliver: (execution: RemoteConversationExecution) => Promise<void>
+  ): Promise<void> {
+    await deliver(execution)
+
+    const reportError = (error: unknown): void => {
+      console.warn('[EndpointOperationQueue] Failed to deliver the rest of a turn:', error)
+    }
+    void execution
+      .continueWithoutReply?.(() => this.isCurrentRun(runId))
+      .then((rest) => {
+        if (rest) {
+          this.enqueue(endpointKey, runId, async (markStarted) => {
+            markStarted()
+            await this.deliver(endpointKey, runId, rest, deliver).catch(reportError)
+          })
+        }
+      })
+      .catch(reportError)
   }
 
   clear(): void {

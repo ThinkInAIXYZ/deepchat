@@ -329,7 +329,12 @@ export class WeixinIlinkRuntime {
       return
     }
 
-    await this.deliverConversation(message, sendContext, routed.conversation, runId)
+    await this.endpointOperations.deliver(
+      buildWeixinIlinkEndpointKey(message.accountId, message.userId),
+      runId,
+      routed.conversation,
+      async (execution) => await this.deliverConversation(message, sendContext, execution, runId)
+    )
   }
 
   private async deliverConversation(

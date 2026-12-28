@@ -250,7 +250,12 @@ export class DiscordRuntime {
       }
 
       if (routed.conversation) {
-        await this.deliverConversation(target, routed.conversation, runId)
+        await this.endpointOperations.deliver(
+          buildDiscordEndpointKey(target.chatType, target.channelId),
+          runId,
+          routed.conversation,
+          async (execution) => await this.deliverConversation(target, execution, runId)
+        )
       }
     } catch (error) {
       const diagnostics = {
