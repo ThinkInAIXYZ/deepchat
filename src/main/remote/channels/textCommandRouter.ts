@@ -4,7 +4,12 @@ import {
   questionBatchRetryHint
 } from '../conversation/interaction'
 import type { SessionWithState, ToolInteractionResponse } from '@shared/types/agent-interface'
-import type { RemoteConversationExecution, RemoteConversationRunner } from '../conversation/runner'
+import type {
+  RemoteConversationExecution,
+  RemoteConversationInput,
+  RemoteConversationRunner
+} from '../conversation/runner'
+import { buildPendingInteractionText } from './pendingInteractionText'
 import type {
   RemoteEndpointBindingMeta,
   RemotePendingInteraction,
@@ -18,8 +23,171 @@ export interface TextCommandResult {
   conversation?: RemoteConversationExecution
 }
 
+const PENDING_ALLOWED_COMMANDS = new Set(['start', 'help', 'status', 'open', 'pending'])
+
 export abstract class TextCommandRouter<Deps extends { runner: RemoteConversationRunner }> {
   constructor(protected readonly deps: Deps) {}
+
+  protected async routeAuthorizedMessage<
+    TResult extends TextCommandResult = TextCommandResult
+  >(options: {
+    command: string | undefined
+    message: {
+      command: TelegramCommandPayload | null
+      text: string
+      messageId: string
+    }
+    endpointKey: string
+    bindingMeta: RemoteEndpointBindingMeta
+    attachments?: RemoteConversationInput['attachments']
+    beforePendingCheck?: () => TResult | null
+    buildPendingPrompt?: (interaction: RemotePendingInteraction) => TResult
+    buildStatusReply: () => Promise<string>
+    beforeConversationSend?: () => TResult | null
+  }): Promise<TResult> {
+    try {
+      const preCheck = options.beforePendingCheck?.()
+      if (preCheck) {
+        return preCheck
+      }
+
+      const pendingInteraction = await this.deps.runner.getPendingInteraction(options.endpointKey)
+      if (pendingInteraction) {
+        if (!options.command) {
+          return (await this.handlePendingTextResponse(
+            options.endpointKey,
+            options.message.text,
+            pendingInteraction
+          )) as TResult
+        }
+
+        if (options.command === 'pending') {
+          return (
+            options.buildPendingPrompt?.(pendingInteraction) ??
+            ({
+              replies: [buildPendingInteractionText(pendingInteraction)]
+            } as TResult)
+          )
+        }
+
+        if (!PENDING_ALLOWED_COMMANDS.has(options.command)) {
+          return {
+            replies: [this.formatPendingCommandBlockedMessage(pendingInteraction)]
+          } as TResult
+        }
+      }
+
+      const sessionResult = this.handleSessionCommand(
+        options.command,
+        options.message,
+        options.endpointKey,
+        options.bindingMeta
+      )
+      if (sessionResult) {
+        return (await sessionResult) as TResult
+      }
+
+      if (options.command === 'status') {
+        return {
+          replies: [await options.buildStatusReply()]
+        } as TResult
+      }
+
+      const beforeSend = options.beforeConversationSend?.()
+      if (beforeSend) {
+        return beforeSend
+      }
+
+      const attachments = options.attachments ?? []
+      const result: TextCommandResult = {
+        replies: [],
+        conversation:
+          attachments.length > 0
+            ? await this.deps.runner.sendInput(
+                options.endpointKey,
+                {
+                  text: options.message.text,
+                  attachments,
+                  sourceMessageId: options.message.messageId
+                },
+                options.bindingMeta
+              )
+            : await this.deps.runner.sendText(
+                options.endpointKey,
+                options.message.text,
+                options.bindingMeta
+              )
+      }
+      return result as TResult
+    } catch (error) {
+      return {
+        replies: [error instanceof Error ? error.message : String(error)]
+      } as TResult
+    }
+  }
+
+  protected async formatStatusReport(
+    endpointKey: string,
+    options: {
+      title: string
+      runtimeState: string
+      lastError: string | null
+      includeDefaultWorkdir?: boolean
+      beforeDefaultAgentLines?: string[]
+      afterWaitingLines: string[]
+    }
+  ): Promise<string> {
+    const status = await this.deps.runner.getStatus(endpointKey)
+    const defaultAgentId = await this.deps.runner.getDefaultAgentId()
+    const defaultWorkdir =
+      options.includeDefaultWorkdir === false
+        ? null
+        : await this.deps.runner.getDefaultWorkdir(endpointKey)
+
+    return [
+      options.title,
+      `Runtime: ${options.runtimeState}`,
+      ...(options.beforeDefaultAgentLines ?? []),
+      `Default agent: ${defaultAgentId}`,
+      ...(options.includeDefaultWorkdir === false
+        ? []
+        : [`Default workdir: ${defaultWorkdir?.trim() || 'none'}`]),
+      `Current session: ${status.session ? this.formatSessionLabel(status.session) : 'none'}`,
+      `Current agent: ${status.session?.agentId ?? 'none'}`,
+      `Current model: ${status.session?.modelId ?? 'none'}`,
+      `Current workdir: ${status.session?.projectDir?.trim() || 'none'}`,
+      `Generating: ${status.isGenerating ? 'yes' : 'no'}`,
+      `Waiting: ${status.pendingInteraction ? this.formatPendingStatus(status.pendingInteraction) : 'none'}`,
+      ...options.afterWaitingLines,
+      `Last error: ${options.lastError ?? 'none'}`
+    ].join('\n')
+  }
+
+  protected formatStandardStartMessage(
+    channelName: string,
+    authorized: boolean,
+    unauthorizedPrompt: string
+  ): string {
+    if (authorized) {
+      return [
+        `DeepChat ${channelName} Remote is ready.`,
+        'Send any message to continue the bound session, or /help for commands.'
+      ].join('\n')
+    }
+
+    return [`DeepChat ${channelName} Remote is online.`, unauthorizedPrompt].join('\n')
+  }
+
+  protected formatStandardHelpMessage(
+    channelName: string,
+    commands: ReadonlyArray<{ command: string; description: string }>
+  ): string {
+    return [
+      `DeepChat ${channelName} Remote commands:`,
+      ...commands.map((item) => `/${item.command} - ${item.description}`),
+      'Plain text sends to the current bound session unless a tool interaction is waiting.'
+    ].join('\n')
+  }
 
   protected handleSessionCommand(
     command: string | undefined,

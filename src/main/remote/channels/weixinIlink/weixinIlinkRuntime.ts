@@ -1,4 +1,4 @@
-import { buildFeishuPendingInteractionText } from '../feishu/feishuInteractionPrompt'
+import { createDeliveryState } from '../../delivery/segments'
 import {
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   buildWeixinIlinkEndpointKey,
@@ -6,7 +6,10 @@ import {
   type WeixinIlinkInboundMessage,
   type WeixinIlinkRuntimeStatusSnapshot
 } from '../../types'
+import { deliverGeneratedImages, loadRemoteDeliveryState } from '../deliverySync'
 import { EndpointOperationQueue } from '../endpointOperationQueue'
+import { InboundMessageDeduplicator } from '../inboundDeduplicator'
+import { buildPendingInteractionText } from '../pendingInteractionText'
 import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import type { RemoteConversationExecution } from '../../conversation/runner'
 import type { WeixinIlinkCommandRouteResult } from './commandRouter'
@@ -20,8 +23,6 @@ import {
 import { WeixinIlinkParser } from './weixinIlinkParser'
 
 const WEIXIN_SESSION_EXPIRED_ERRCODE = -14
-const WEIXIN_INBOUND_DEDUP_LIMIT = 500
-const WEIXIN_INBOUND_DEDUP_TTL_MS = 10 * 60 * 1000
 const WEIXIN_INTERNAL_ERROR_REPLY = 'An internal error occurred while processing your request.'
 
 const sleep = async (ms: number): Promise<void> => {
@@ -45,10 +46,6 @@ type WeixinIlinkRuntimeDeps = {
   onFatalError?: (message: string) => void
 }
 
-type WeixinIlinkProcessedInboundEntry = {
-  receivedAt: number
-}
-
 type WeixinIlinkSendContext = {
   userId: string
   contextToken: string | null
@@ -65,7 +62,7 @@ export class WeixinIlinkRuntime {
   private runId = 0
   private started = false
   private stopRequested = false
-  private readonly processedInboundByMessage = new Map<string, WeixinIlinkProcessedInboundEntry>()
+  private readonly inboundDeduplicator = new InboundMessageDeduplicator()
   private readonly endpointOperations = new EndpointOperationQueue((runId) =>
     this.isCurrentRun(runId)
   )
@@ -117,7 +114,7 @@ export class WeixinIlinkRuntime {
     this.started = false
     this.runId += 1
     this.endpointOperations.clear()
-    this.processedInboundByMessage.clear()
+    this.inboundDeduplicator.clear()
     this.setStatus({
       state: 'stopped',
       lastError: null
@@ -247,11 +244,8 @@ export class WeixinIlinkRuntime {
   }
 
   private rememberInboundMessage(message: WeixinIlinkInboundMessage): boolean {
-    const now = Date.now()
-    this.pruneProcessedInbound(now)
-
     const messageKey = `${message.accountId}:${message.userId}:${message.messageId}`
-    if (this.processedInboundByMessage.has(messageKey)) {
+    if (this.inboundDeduplicator.remember(messageKey)) {
       this.logInfo('Dropped duplicate inbound Weixin iLink message.', {
         accountId: message.accountId,
         userId: message.userId,
@@ -261,28 +255,7 @@ export class WeixinIlinkRuntime {
       return true
     }
 
-    this.processedInboundByMessage.set(messageKey, {
-      receivedAt: now
-    })
-
-    while (this.processedInboundByMessage.size > WEIXIN_INBOUND_DEDUP_LIMIT) {
-      const oldestKey = this.processedInboundByMessage.keys().next().value
-      if (!oldestKey) {
-        break
-      }
-      this.processedInboundByMessage.delete(oldestKey)
-    }
-
     return false
-  }
-
-  private pruneProcessedInbound(now: number): void {
-    for (const [messageKey, entry] of this.processedInboundByMessage.entries()) {
-      if (now - entry.receivedAt <= WEIXIN_INBOUND_DEDUP_TTL_MS) {
-        break
-      }
-      this.processedInboundByMessage.delete(messageKey)
-    }
   }
 
   private async processInboundMessage(
@@ -383,7 +356,7 @@ export class WeixinIlinkRuntime {
       let deliverySegments = this.getSnapshotDeliverySegments(snapshot, sourceMessageId)
 
       if (sourceMessageId) {
-        deliveryState = deliveryState ?? this.createDeliveryState(sourceMessageId)
+        deliveryState = deliveryState ?? createDeliveryState(sourceMessageId)
       }
 
       if (snapshot.completed) {
@@ -397,7 +370,7 @@ export class WeixinIlinkRuntime {
         if (snapshot.pendingInteraction) {
           await this.sendText(
             sendContext,
-            buildFeishuPendingInteractionText(snapshot.pendingInteraction),
+            buildPendingInteractionText(snapshot.pendingInteraction),
             'pending'
           )
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
@@ -436,30 +409,10 @@ export class WeixinIlinkRuntime {
     }
   }
 
-  private createDeliveryState(sourceMessageId: string): WeixinIlinkRemoteDeliveryState {
-    return {
-      sourceMessageId,
-      segments: []
-    }
-  }
-
   private getStoredDeliveryState(endpointKey: string): WeixinIlinkRemoteDeliveryState | null {
-    const state = this.deps.bindingStore.getRemoteDeliveryState(endpointKey)
-    if (!state) {
-      return null
-    }
-
-    return {
-      sourceMessageId: state.sourceMessageId,
-      segments: state.segments.map((segment) => ({
-        key: segment.key,
-        kind: segment.kind,
-        messageIds: segment.messageIds.map((messageId) =>
-          messageId === null ? null : String(messageId)
-        ),
-        lastText: segment.lastText
-      }))
-    }
+    return loadRemoteDeliveryState(this.deps.bindingStore, endpointKey, (messageIds) =>
+      messageIds.map((messageId) => (messageId === null ? null : String(messageId)))
+    )
   }
 
   private async prepareDeliveryStateForSource(
@@ -553,27 +506,24 @@ export class WeixinIlinkRuntime {
     sendContext: WeixinIlinkSendContext,
     snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
   ): Promise<void> {
-    for (const asset of snapshot.generatedImages ?? []) {
-      try {
-        await this.deps.client.sendImageMessage({
+    await deliverGeneratedImages(
+      snapshot.generatedImages,
+      (asset) =>
+        this.deps.client.sendImageMessage({
           toUserId: sendContext.userId,
           contextToken: sendContext.contextToken,
           imagePath: asset.path,
           mimeType: asset.mimeType
-        })
-      } catch (error) {
+        }),
+      (message) => this.sendText(sendContext, message, 'image-fallback'),
+      (asset, error) => {
         this.logInfo('Failed to send Weixin iLink generated image; using local copy fallback.', {
           accountId: this.deps.accountId,
           path: asset.path,
           error: error instanceof Error ? error.message : String(error)
         })
-        await this.sendText(
-          sendContext,
-          '[Image] Delivery failed - see local copy in the app.',
-          'image-fallback'
-        )
       }
-    }
+    )
   }
 
   private async syncDeliverySegments(

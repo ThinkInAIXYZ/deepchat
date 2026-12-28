@@ -1,5 +1,6 @@
-import { REMOTE_PAIR_CODE_MAX_FAILURES, type DiscordInboundMessage } from '../../types'
+import type { DiscordInboundMessage } from '../../types'
 import { RemoteBindingStore } from '../../binding/store'
+import { validatePairCode } from '../pairCode'
 
 export type DiscordAuthResult =
   | {
@@ -41,26 +42,14 @@ export class DiscordAuthGuard {
   }
 
   pair(message: DiscordInboundMessage, rawCode: string): string {
-    const normalizedCode = rawCode.trim()
-    if (!/^\d{6}$/.test(normalizedCode)) {
-      return 'Usage: /pair <6-digit-code>'
-    }
-
-    const pairing = this.bindingStore.getDiscordPairingState()
-    if (!pairing.code || !pairing.expiresAt || pairing.expiresAt <= Date.now()) {
-      this.bindingStore.clearPairCode('discord')
-      return 'Pairing code is missing or expired. Generate a new code from DeepChat Remote settings.'
-    }
-
-    if (pairing.code !== normalizedCode) {
-      const result = this.bindingStore.recordPairCodeFailure(
-        'discord',
-        REMOTE_PAIR_CODE_MAX_FAILURES
-      )
-      if (result.exhausted) {
-        return 'Too many invalid pairing attempts. The current pairing code has expired. Generate a new code from DeepChat Remote settings.'
-      }
-      return 'Pairing code is invalid.'
+    const error = validatePairCode(
+      this.bindingStore,
+      'discord',
+      this.bindingStore.getDiscordPairingState(),
+      rawCode
+    )
+    if (error) {
+      return error
     }
 
     this.bindingStore.addDiscordPairedChannel(message.chatId)
