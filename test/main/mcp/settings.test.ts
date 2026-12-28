@@ -391,6 +391,23 @@ describe('McpSettings', () => {
     expect(servers.mcpemails.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled MartLLM preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.martllm).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://api.martllm.com/mcp/connect',
+      enabled: false
+    })
+    expect(servers.martllm.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled Claude-Mem preset with pinned npx stdio arguments', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
