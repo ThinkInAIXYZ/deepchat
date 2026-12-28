@@ -5600,8 +5600,16 @@ impl BrowserService {
                 // and capture window + hit scrollable containers BEFORE dispatching the wheel event.
                 // Default (x, y) to viewport center when omitted.
                 let scroll_token = format!("dcscroll-{}", uuid::Uuid::new_v4());
-                let before_expr =
-                    build_scroll_before_probe_js(&scroll_token, requested_x, requested_y);
+                let before_expr = build_scroll_before_probe_js(
+                    &scroll_token,
+                    requested_x,
+                    requested_y,
+                    if cfg!(target_os = "linux") && dy == 0.0 {
+                        dx
+                    } else {
+                        0.0
+                    },
+                );
                 let (fallback_vw, fallback_vh) = sess
                     .state
                     .lock()
@@ -5720,9 +5728,6 @@ impl BrowserService {
                     let _ = cdp.send_command("Page.bringToFront", json!({}), 2_000).await;
                 }
 
-                // Some Linux Chromium builds acknowledge a pure deltaX without scrolling.
-                // Use the native Shift+wheel gesture, never a second dispatch or DOM fallback.
-                let horizontal = cfg!(target_os = "linux") && dx != 0.0 && dy == 0.0;
                 let wheel_res = cdp
                     .send_command(
                         "Input.dispatchMouseEvent",
@@ -5730,9 +5735,8 @@ impl BrowserService {
                             "type": "mouseWheel",
                             "x": dispatch_x,
                             "y": dispatch_y,
-                            "modifiers": if horizontal { 8 } else { 0 },
-                            "deltaX": if horizontal { 0.0 } else { dx },
-                            "deltaY": if horizontal { dx } else { dy }
+                            "deltaX": dx,
+                            "deltaY": dy
                         }),
                         5_000,
                     )
@@ -7366,6 +7370,7 @@ fn build_scroll_before_probe_js(
     token: &str,
     requested_x: Option<f64>,
     requested_y: Option<f64>,
+    horizontal_dx: f64,
 ) -> String {
     let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
     let req_x = requested_x
@@ -7511,13 +7516,25 @@ fn build_scroll_before_probe_js(
   }}
 
   const beforeWindow = readWindowMetrics();
-  globalThis.__dcScrollProbe = {{
+  const probe = globalThis.__dcScrollProbe = {{
     token: TOKEN,
     beforeWindow,
     containers,
     readWindowMetrics,
     readContainerMetrics
   }};
+
+  // Linux Chromium can deliver a wheel without applying the horizontal delta.
+  // Observe one event on the main thread, including cancellation by page handlers.
+  const dx = {horizontal_dx};
+  if (dx && !containers.length && beforeWindow.maxScrollX > 0) {{
+    const target = deepElementFromPoint(probeX, probeY);
+    window.addEventListener('wheel', (e) => {{
+      if (e.isTrusted && e.deltaX === dx && !e.deltaY && e.target === target) {{
+        probe.horizontalWheel = e;
+      }}
+    }}, {{ capture: true, once: true, passive: false, signal: AbortSignal.timeout(5000) }});
+  }}
 
   return JSON.stringify({{
     outOfBounds: false,
@@ -7617,6 +7634,23 @@ fn build_scroll_after_probe_js(token: &str) -> String {
     await nextStep(45);
   }}
 
+  const wheel = probe.horizontalWheel;
+  if (wheel && settled && !wheel.defaultPrevented && wheel.target.isConnected &&
+      globalThis.__dcScrollProbe === probe && !containerSnaps.length &&
+      afterWindow.scrollX === probe.beforeWindow.scrollX &&
+      afterWindow.scrollY === probe.beforeWindow.scrollY &&
+      afterWindow.maxScrollX === probe.beforeWindow.maxScrollX) {{
+    const root = document.scrollingElement;
+    const style = root && getComputedStyle(root);
+    if (style && style.direction === 'ltr' && !['hidden', 'clip'].includes(style.overflowX)) {{
+      // Absolute offset, never a second wheel or an additive retry.
+      const left = Math.min(afterWindow.maxScrollX, Math.max(0, afterWindow.scrollX + wheel.deltaX));
+      if (left !== afterWindow.scrollX) {{
+        window.scrollTo({{ left, behavior: 'instant' }});
+        afterWindow = probe.readWindowMetrics();
+      }}
+    }}
+  }}
   try {{ delete globalThis.__dcScrollProbe; }} catch (_) {{}}
 
   return JSON.stringify({{
@@ -9498,6 +9532,27 @@ mod tests {
         assert_eq!(past_right["scrolled"], false);
         assert_eq!(past_right["atRight"], true);
         assert_eq!(past_right["deltaAppliedX"], 0);
+
+        // A cancelled wheel must not move the viewport, even with room to scroll.
+        browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": sid,
+                    "expression": "window.addEventListener('wheel', e => e.preventDefault(), {once:true, passive:false}); true"
+                }),
+            )
+            .await
+            .unwrap();
+        let cancelled = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaX": -350 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cancelled["moved"], false, "{cancelled}");
+        assert_eq!(cancelled["atRight"], true);
 
         // 4. Nested scrollable div container (window.scrollY stays 0!)
         browser
