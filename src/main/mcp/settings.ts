@@ -671,6 +671,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://healthvietnam.com/mcp'
+    },
+    supabird: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'SupaBird MCP: find post ideas and draft, schedule and publish posts to X, LinkedIn, Threads, Bluesky and more from your own accounts. Sign in with your SupaBird account in the browser (OAuth); no API key needed. On the consent screen you can allow drafts only, or ask before publishing; full access is preselected. SupaBird is a paid app with a free trial, and some actions use credits. Docs: https://github.com/Farid18baku/supabird-mcp',
+      icons: '🐦',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.supabird.io/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
