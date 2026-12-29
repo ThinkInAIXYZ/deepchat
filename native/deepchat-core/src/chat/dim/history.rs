@@ -3,6 +3,7 @@
 use super::*;
 use crate::files::{detect_mime_type, extract_document};
 use crate::sessions::ConversationHistory;
+use capabilities::prompt::{self, PromptConfigure, PromptSourceAdoption, sources};
 use runtime::StoredEvent;
 use rusqlite::{OptionalExtension, params};
 use types::{ContentBlock, ToolCall, ToolResult};
@@ -39,7 +40,7 @@ impl TaskInput {
             Self::Wakeup { id } => {
                 block::element("dim-scheduler", &[("kind", "wakeup")], &block::text(id))
             }
-            Self::Job { job, run, name } => block::element(
+            Self::Job { job, run, name, .. } => block::element(
                 "dim-scheduler",
                 &[("kind", "scheduled-run"), ("job", job), ("run", run)],
                 &block::text(name),
@@ -56,17 +57,38 @@ impl Host {
     pub(super) async fn open(&self, id: &str, p: &Product) -> Result<runtime::Session, String> {
         let config = p.config(id);
         let model = config.model.clone();
+        // Prompt state is recovered from the timeline independently of
+        // SessionConfig. Adopt only the session source, including its removal.
+        // A scheduled instruction applies to this run without changing the chat.
+        let body = match &p.task_input {
+            Some(TaskInput::Job {
+                instruction: Some(text),
+                ..
+            }) => text.clone(),
+            _ => config.system_prompt.clone(),
+        };
+        let scope = types::PromptScope::Branch {
+            timeline: types::ROOT_BRANCH_ID.into(),
+        };
         let session = self.restore(id, p, config).await?;
         let prompt = session
             .line(types::ROOT_BRANCH_ID)
-            .and_then(|line| line.service::<capabilities::prompt::Prompt>())
+            .and_then(|line| line.service::<prompt::Prompt>())
             .map_err(|e| e.to_string())?;
-        capabilities::prompt::initial_completion(&prompt)
+        prompt::initial_completion(&prompt)
             .await
             .map_err(|e| e.to_string())?;
         prompt
-            .configure(capabilities::prompt::PromptConfigure {
+            .configure(PromptConfigure {
                 model: Some(model),
+                sources: vec![PromptSourceAdoption {
+                    target: runtime::PromptSourceTarget {
+                        source: sources::SESSION.into(),
+                        scope: scope.clone(),
+                    },
+                    entry: sources::session_entry(body, scope),
+                    version: None,
+                }],
                 ..Default::default()
             })
             .await
@@ -480,12 +502,9 @@ fn import(
                     import_input(
                         &mut push,
                         InputMessageData {
-                            submission_id: Some(
-                                task_input
-                                    .as_ref()
-                                    .map(TaskInput::submission_id)
-                                    .unwrap_or_else(|| id.into()),
-                            ),
+                            // Imported events point at the destination row for
+                            // retention cuts. The marker carries task provenance.
+                            submission_id: Some(id.into()),
                             blocks: task_input.iter().map(TaskInput::marker).collect(),
                             user: Some(types::UserInput { content }),
                             ..Default::default()

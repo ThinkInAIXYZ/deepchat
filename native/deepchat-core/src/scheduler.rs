@@ -1063,6 +1063,8 @@ impl CronSchedulerService {
         let sys_instruction = job_opt
             .as_ref()
             .and_then(|j| j.get("taskSystemInstruction").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(String::from);
         let session_mode = job_opt
             .as_ref()
@@ -1107,22 +1109,11 @@ impl CronSchedulerService {
             session["id"].as_str().unwrap_or("").to_string()
         };
 
-        if let Some(ref sys_prompt) = sys_instruction {
-            if !sys_prompt.trim().is_empty() {
-                let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let _ = conn.execute(
-                        "UPDATE deepchat_sessions SET system_prompt = ?1 WHERE id = ?2",
-                        params![sys_prompt, sid],
-                    );
-                    Ok(())
-                });
-            }
-        }
-
         let source = TaskInput::Job {
             job: job_id.into(),
             run: run_id.clone(),
             name: job_name.clone(),
+            instruction: sys_instruction,
         };
         // Execute via real ChatService when a provider/model & Tokio runtime are active
         let can_run_live = !provider_id.is_empty()

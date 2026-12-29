@@ -3356,6 +3356,12 @@ impl SessionService {
         content: &Value,
         mode: &str,
     ) -> Result<Value, String> {
+        // Serialize the check and insert with clear. Release before calling
+        // listeners or resuming the queue, which may admit a turn.
+        let starts = self.turn_start.lock().map_err(|e| e.to_string())?;
+        if starts.contains(session_id) {
+            return Err("Session history is being cleared".into());
+        }
         let payload = normalize_pending_payload(content);
         let existing = self.load_pending_input_rows(session_id)?;
         let active_queue_count = existing
@@ -3404,6 +3410,7 @@ impl SessionService {
                 "updatedAt": now,
             }))
         })?;
+        drop(starts);
         self.emit_pending_inputs_changed(session_id);
 
         // Race guard: if the previous turn finished just before `queuePendingInput` arrived and

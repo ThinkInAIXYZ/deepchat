@@ -416,6 +416,71 @@ async fn code_mode_steer_splits_history_and_usage_at_consumption() {
 }
 
 #[tokio::test]
+async fn code_mode_keeps_the_panel_and_sends_only_the_paired_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    std::fs::write(tmp.path().join("note.txt"), "other-output").unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        let mut log = log.lock().unwrap();
+        log.push(body["messages"].to_string());
+        if log.len() == 1 {
+            let js = json!({"title":"Show panel","code":r#"
+                const card = await tools.call('html_render', {
+                  title: 'Status', html: '<!doctype html><html><body>panel-source-only</body></html>'
+                })
+                const note = await tools.call('read_file', {path:'note.txt'})
+                return [card.content, note.content]
+            "#});
+            return reply(json!({"tool_calls":[call(0,"panel-call","run_js",js)]}), 12, 7);
+        }
+        if log.len() == 2 {
+            let js = json!({"title":"Update panel","code":
+                "return await tools.call('html_render_section',{panelId:'missing',sectionId:'intro',html:'<p>failed-source-only</p>'})"
+            });
+            return reply(json!({"tool_calls":[call(0,"failed-call","run_js",js)]}), 14, 8);
+        }
+        reply(json!({"content":"Done"}), 22, 2)
+    }).await;
+    let sid = session(&core, "Panel");
+    core.handle_route(
+        "sessions.setToolMode",
+        &json!({"sessionId":sid,"override":"code"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let answer = send(&core, &sid, "Show status and read note").await;
+    assert_eq!(answer["status"], "sent");
+    assert!(
+        answer["content"]
+            .as_str()
+            .unwrap()
+            .contains("panel-source-only")
+    );
+    assert!(
+        answer["content"]
+            .as_str()
+            .unwrap()
+            .contains("failed-source-only")
+    );
+    core.shutdown_async().await;
+    let log = requests.lock().unwrap();
+    assert_eq!(log.len(), 3);
+    for messages in &log[1..] {
+        assert!(!messages.contains("panel-source-only"));
+        assert!(messages.contains("html_render succeeded"));
+        assert!(messages.contains("other-output"));
+        assert_eq!(messages.matches("panel-call").count(), 2);
+    }
+    assert_eq!(log[2].matches("failed-call").count(), 2);
+    assert!(!log[2].contains("failed-source-only"));
+    assert!(log[2].contains("No panel"));
+    assert!(log[2].contains("Some child calls may have completed"));
+}
+
+#[tokio::test]
 async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());
@@ -635,6 +700,81 @@ async fn idle_prompt_updates_survive_restart_without_creating_operator_messages(
 }
 
 #[tokio::test]
+async fn saved_prompts_follow_edits_and_scheduled_instructions_are_turn_local() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        let text = body["messages"].to_string();
+        log.lock()
+            .unwrap()
+            .push(["prompt-first", "prompt-revised", "prompt-job"].map(|s| text.contains(s)));
+        reply(json!({"content":"Done"}), 5, 2)
+    })
+    .await;
+    let sid = session(&core, "Prompt");
+    core.handle_route(
+        "config.updateDeepChatAgent",
+        &json!({"agentId":"deepchat","updates":{"config":{
+            "defaultModelPreset":{"providerId":"openai","modelId":"gpt-4o"}
+        }}}),
+        1,
+    )
+    .await
+    .unwrap();
+    let settings = |prompt: &str| json!({"sessionId":sid,"settings":{"systemPrompt":prompt}});
+    for prompt in ["prompt-first", "prompt-revised"] {
+        core.handle_route("sessions.updateGenerationSettings", &settings(prompt), 1)
+            .await
+            .unwrap();
+        assert_eq!(send(&core, &sid, "Check").await["status"], "sent");
+    }
+    let job = core
+        .handle_route(
+            "cronJobs.upsert",
+            &json!({
+                "name":"Probe","agentId":"deepchat","taskPrompt":"Check job",
+                "taskSystemInstruction":"prompt-job","sessionMode":"reuse_session",
+                "reuseSessionId":sid,"enabled":true,"cronExpr":"0 0 1 1 *","timezone":"UTC"
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let run = json!({"id":job["job"]["id"]});
+    core.sessions.register_active_run("busy", &sid);
+    let blocked = core.handle_route("cronJobs.runNow", &run, 1).await.unwrap();
+    core.sessions.finish_active_run("busy");
+    assert_eq!(blocked["run"]["error"], "Scheduled session is busy");
+    let saved = || {
+        core.sessions.get_session(&sid).unwrap().unwrap()["generationSettings"]["systemPrompt"]
+            .clone()
+    };
+    assert_eq!(saved(), "prompt-revised");
+    let started = core.handle_route("cronJobs.runNow", &run, 1).await.unwrap();
+    assert_eq!(started["run"]["sessionId"], sid);
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    assert_eq!(saved(), "prompt-revised");
+    assert_eq!(send(&core, &sid, "Continue").await["status"], "sent");
+    core.handle_route("sessions.updateGenerationSettings", &settings(""), 1)
+        .await
+        .unwrap();
+    assert_eq!(send(&core, &sid, "Cleared").await["status"], "sent");
+    core.shutdown_async().await;
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [
+            [true, false, false],
+            [false, true, false],
+            [false, false, true],
+            [false, true, false],
+            [false, false, false],
+        ]
+    );
+}
+
+#[tokio::test]
 async fn wakeup_keeps_its_origin_without_impersonating_an_operator() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());
@@ -776,13 +916,20 @@ async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repe
         // environment and rule blocks alongside the summary.
         let answer = "Previous result. ".repeat(48);
         for i in 0..8 {
+            // Imported scheduled rows need the same retention boundaries as
+            // operator history even though their task IDs differ from row IDs.
+            let meta = if overflow {
+                json!({"wakeupId":format!("wake-{i}")})
+            } else {
+                json!({})
+            };
             core.sessions
                 .append_message(
                     &sid,
                     "user",
                     &json!({"text":format!("old-{i}")}).to_string(),
                     "sent",
-                    &json!({}),
+                    &meta,
                 )
                 .unwrap();
             core.sessions
@@ -1287,14 +1434,25 @@ async fn clearing_an_inflight_turn_waits_for_settlement_and_starts_clean() {
         let input = json!({"sessionId":sid, "messageId":rows[0]["id"], "text":"New text"});
         assert!(core.handle_route(route, &input, 1).await.is_err());
     }
+    // Keep cancellation in progress while the desktop races a queued send.
+    core.sessions.register_active_run("settling", &sid);
     let clear = json!({"sessionId":sid});
-    tokio::time::timeout(
-        Duration::from_secs(8),
-        core.handle_route("sessions.clearMessages", &clear, 1),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let clearing = core.handle_route("sessions.clearMessages", &clear, 1);
+    tokio::pin!(clearing);
+    assert!(futures_util::poll!(clearing.as_mut()).is_pending());
+    let queued = core
+        .handle_route(
+            "sessions.queuePendingInput",
+            &json!({"sessionId":sid,"content":{"text":"Must not be acknowledged then lost"}}),
+            1,
+        )
+        .await;
+    core.sessions.finish_active_run("settling");
+    assert!(queued.is_err(), "Queued an input during clear: {queued:?}");
+    tokio::time::timeout(Duration::from_secs(8), clearing)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!core.sessions.is_session_run_active(&sid));
     assert!(core.sessions.list_messages(&sid, -1).unwrap().is_empty());
     let reply = send(&core, &sid, "Fresh question").await;

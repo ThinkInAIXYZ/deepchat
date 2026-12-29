@@ -140,6 +140,7 @@ pub(crate) enum TaskInput {
         job: String,
         run: String,
         name: String,
+        instruction: Option<String>,
     },
     Imported {
         submission: String,
@@ -164,7 +165,7 @@ impl TaskInput {
             Self::Imported { .. } | Self::Report { .. } => json!({}),
             Self::Delegation { id, seq } => json!({"delegationId": id, "turnSeq": seq}),
             Self::Wakeup { id } => json!({"wakeupId": id}),
-            Self::Job { job, run, name } => {
+            Self::Job { job, run, name, .. } => {
                 json!({"cronJobId": job, "cronRunId": run, "cronJobName": name})
             }
         };
@@ -185,6 +186,7 @@ impl TaskInput {
                 job: job.into(),
                 run: run.into(),
                 name: meta["cronJobName"].as_str().unwrap_or("").into(),
+                instruction: None,
             });
         }
         // Electron marks scheduler deliveries without always retaining the job ID.

@@ -86,7 +86,7 @@ impl Window {
 // A distinct algorithm ID prevents reuse of samples that counted panel markup.
 impl ContextCounter for Window {
     fn algorithm(&self) -> &str {
-        "deepchat/window-facts/panel-receipts/v1"
+        "deepchat/window-facts/panel-receipts/v2"
     }
     fn fixed(
         &self,
@@ -97,11 +97,11 @@ impl ContextCounter for Window {
     }
     fn message(&self, message: &types::Message) -> ContextContribution {
         self.counter()
-            .message(without_panel_calls(message).as_ref())
+            .message(without_panel_source(message).as_ref())
     }
     fn message_parts(&self, message: &types::Message) -> (ContextContribution, u64) {
         self.counter()
-            .message_parts(without_panel_calls(message).as_ref())
+            .message_parts(without_panel_source(message).as_ref())
     }
     fn replays_provider_output(&self) -> bool {
         self.counter().replays_provider_output()
@@ -591,8 +591,6 @@ fn classify(error: String) -> HostError {
     }
 }
 
-// Keep the product's structured refusal format on both transports. Only
-// adapt the wire copy. The original tool error stays on the Dim timeline.
 fn parts(message: &types::Message) -> &[MessagePart] {
     match &message.content {
         MessageContent::Parts(parts) => parts,
@@ -609,22 +607,91 @@ fn panel_call(part: &MessagePart) -> Option<(&str, &str)> {
     None
 }
 
-// Keep the original parts and provider replay data on Dim's timeline only.
-// The paired tool result carries the panel identity needed for the next step.
-pub(super) fn without_panel_calls(message: &types::Message) -> Cow<'_, types::Message> {
-    if message.role != Role::Assistant || !parts(message).iter().any(|p| panel_call(p).is_some()) {
+// Code Mode includes a numbered source line after the program.js location.
+// Retain the diagnostic, stack frames and side-effect warning.
+fn program_diagnostic(text: &str) -> Option<String> {
+    if !text.starts_with("Code Mode program failed:") || !text.contains("(program.js:") {
+        return None;
+    }
+    let (error, excerpt) = text.split_once("\n  ")?;
+    let (number, rest) = excerpt.split_once(" | ")?;
+    number.parse::<usize>().ok()?;
+    let tail = rest.find('\n').map_or("", |i| &rest[i..]);
+    Some(format!("{error}{tail}"))
+}
+
+// Keep original parts and provider replay data on Dim's timeline. The wire,
+// token counter and compaction transcript all use the same projection.
+pub(super) fn without_panel_source(message: &types::Message) -> Cow<'_, types::Message> {
+    if !matches!(message.role, Role::Assistant | Role::ToolResult) {
         return Cow::Borrowed(message);
     }
-    let kept = parts(message)
-        .iter()
-        .filter(|p| panel_call(p).is_none())
-        .cloned()
-        .collect();
-    Cow::Owned(types::Message {
-        role: Role::Assistant,
-        content: MessageContent::Parts(kept),
-        response_output: None,
-    })
+    let parts = parts(message);
+    let mut kept: Option<Vec<MessagePart>> = None;
+    for (index, part) in parts.iter().enumerate() {
+        let replacement = match part {
+            // A desktop receipt replaces the direct call and result.
+            p if panel_call(p).is_some() => None,
+            // One Code Mode call can also return unrelated work. Retain
+            // its identity and result, omitting only the document-bearing code.
+            MessagePart::ToolUse {
+                id,
+                name,
+                input,
+                start_time,
+                ..
+            } if matches!(name.as_str(), RUN_JS_TOOL | "codemode")
+                && input
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .is_some_and(|code| code.contains("html_render")) =>
+            {
+                let mut args: types::JsonObject = input
+                    .iter()
+                    .filter(|(k, _)| *k != "code")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                args.insert(
+                    "code".into(),
+                    json!("/* Panel source retained by the desktop. */"),
+                );
+                Some(MessagePart::ToolUse {
+                    id: id.clone(),
+                    name: name.clone(),
+                    input: args,
+                    provider_metadata: None,
+                    start_time: start_time.clone(),
+                })
+            }
+            MessagePart::ToolResult {
+                content: ToolContent::Text(text),
+                is_error: Some(true),
+                tool_use_id,
+                structured_content,
+            } if let Some(diagnostic) = program_diagnostic(text) => Some(MessagePart::ToolResult {
+                tool_use_id: tool_use_id.clone(),
+                content: ToolContent::Text(diagnostic),
+                structured_content: structured_content.clone(),
+                is_error: Some(true),
+            }),
+            _ => {
+                if let Some(kept) = &mut kept {
+                    kept.push(part.clone());
+                }
+                continue;
+            }
+        };
+        kept.get_or_insert_with(|| parts[..index].to_vec())
+            .extend(replacement);
+    }
+    match kept {
+        None => Cow::Borrowed(message),
+        Some(parts) => Cow::Owned(types::Message {
+            role: message.role,
+            content: MessageContent::Parts(parts),
+            response_output: None,
+        }),
+    }
 }
 
 // Bind by ID within a model step. An event can arrive between a call and
@@ -642,17 +709,17 @@ fn panel_receipts(request: &ModelRequest) -> Option<ModelRequest> {
         }
         if message.role == Role::Assistant {
             pending.clear();
-            if let Cow::Owned(kept) = without_panel_calls(message) {
-                if !changed {
-                    messages.extend_from_slice(&request.messages[..index]);
-                    changed = true;
-                }
-                pending.extend(parts(message).iter().filter_map(panel_call));
-                if !parts(&kept).is_empty() {
-                    messages.push(Arc::new(kept));
-                }
-                continue;
+        }
+        if let Cow::Owned(kept) = without_panel_source(message) {
+            if !changed {
+                messages.extend_from_slice(&request.messages[..index]);
+                changed = true;
             }
+            pending.extend(parts(message).iter().filter_map(panel_call));
+            if !parts(&kept).is_empty() {
+                messages.push(Arc::new(kept));
+            }
+            continue;
         }
         // Dim projects a single result per ToolResult message.
         if message.role == Role::ToolResult
@@ -687,6 +754,7 @@ fn panel_receipts(request: &ModelRequest) -> Option<ModelRequest> {
     })
 }
 
+// Adapt the wire copy for both transports. The original tool error stays on the timeline.
 fn encode_tool_errors(request: &mut Arc<ModelRequest>, product: &Product) {
     for index in 0..request.messages.len() {
         let message = &request.messages[index];
