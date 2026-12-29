@@ -3287,7 +3287,8 @@ fn parse_plugin_hooks(
                 let pattern = matcher.as_str().ok_or("Invalid hook matcher")?;
                 if pattern.trim().is_empty()
                     || pattern.len() > 256
-                    || regex::Regex::new(pattern).is_err()
+                    || (!(event == "SubagentStart" && pattern == "*")
+                        && regex::Regex::new(pattern).is_err())
                 {
                     return Err("Invalid hook matcher".into());
                 }

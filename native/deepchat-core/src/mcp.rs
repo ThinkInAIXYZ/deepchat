@@ -3793,7 +3793,10 @@ impl McpService {
 
     /// Resolves plugin tool policy (`"allow" | "ask" | "deny"`) for an exposed chat tool name.
     pub fn get_plugin_tool_policy(&self, exposed_tool_name: &str) -> Option<String> {
-        let (sid, name) = self.find_managed_tool_route(None, exposed_tool_name)?;
+        let (sid, name) = match self.find_managed_tool_route(None, exposed_tool_name) {
+            Ok(route) => route?,
+            Err(_) => return Some("deny".into()),
+        };
         let managed = self.managed_plugin_servers.lock().ok()?;
         managed.get(&sid)?.tool_policy(&name).map(String::from)
     }
@@ -4281,7 +4284,11 @@ impl McpService {
                 &discovered_snapshot,
                 mcp_enabled,
             ),
-            None => Self::collect_managed_chat_tools(None, &managed_snapshot, &discovered_snapshot),
+            None => Self::unique_chat_tools(Self::collect_managed_chat_tools(
+                None,
+                &managed_snapshot,
+                &discovered_snapshot,
+            )),
         }
     }
 
@@ -4327,7 +4334,23 @@ impl McpService {
             managed,
             discovered,
         ));
-        out
+        Self::unique_chat_tools(out)
+    }
+
+    // Model tool calls carry the exposed name, without a server identity.
+    // Never let map iteration order choose between different accounts.
+    fn unique_chat_tools(tools: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
+        let mut names = HashSet::new();
+        let mut ambiguous = HashSet::new();
+        for tool in &tools {
+            if !names.insert(&tool.name) {
+                ambiguous.insert(tool.name.clone());
+            }
+        }
+        tools
+            .into_iter()
+            .filter(|t| !ambiguous.contains(&t.name))
+            .collect()
     }
 
     fn collect_managed_chat_tools(
@@ -4386,86 +4409,100 @@ impl McpService {
         &self,
         server_name: Option<&str>,
         tool_name: &str,
-    ) -> Option<(String, String)> {
-        let managed = self.managed_plugin_servers.lock().ok()?;
-        let discovered = self.discovered_plugin_tools.lock().ok()?;
-        if let Some(sname) = server_name.filter(|s| !s.is_empty()) {
-            if let Some(spec) = managed.get(sname) {
-                let orig = spec
+    ) -> Result<Option<(String, String)>, String> {
+        let managed = self
+            .managed_plugin_servers
+            .lock()
+            .map_err(|e| e.to_string())?;
+        if let Some(server) = server_name {
+            return Ok(managed.get(server).map(|spec| {
+                let name = spec
                     .tool_prefix
                     .as_deref()
-                    .and_then(|p| tool_name.strip_prefix(p))
+                    .and_then(|prefix| tool_name.strip_prefix(prefix))
                     .unwrap_or(tool_name);
-                return Some((spec.server_id.clone(), orig.to_string()));
-            }
+                (spec.server_id.clone(), name.to_string())
+            }));
         }
+        let discovered = self
+            .discovered_plugin_tools
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let mut route = None;
         for spec in managed.values() {
-            if let Some(prefix) = &spec.tool_prefix {
-                if let Some(orig) = tool_name.strip_prefix(prefix.as_str()) {
-                    return Some((spec.server_id.clone(), orig.to_string()));
-                }
+            let name = if let Some(prefix) = &spec.tool_prefix {
+                let Some(name) = tool_name.strip_prefix(prefix) else {
+                    continue;
+                };
+                name
             } else {
-                let in_catalog = spec
+                let known = spec
                     .catalog_tools
                     .iter()
-                    .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name));
-                let in_discovered = discovered.get(&spec.server_id).is_some_and(|tools| {
-                    tools
-                        .iter()
-                        .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
-                });
-                if in_catalog || in_discovered {
-                    return Some((spec.server_id.clone(), tool_name.to_string()));
+                    .chain(discovered.get(&spec.server_id).into_iter().flatten())
+                    .any(|t| t["name"] == tool_name);
+                if !known {
+                    continue;
                 }
+                tool_name
+            };
+            if route.is_some() {
+                return Err(format!(
+                    "Ambiguous MCP tool `{tool_name}`; specify a server"
+                ));
             }
+            route = Some((spec.server_id.clone(), name.to_string()));
         }
-        None
+        Ok(route)
     }
 
-    /// Invokes an MCP tool from the chat agent loop; checks plugin-managed `onDemand` servers
-    /// first (lazily discovering uncataloged plugin servers if needed), then searches running
-    /// servers when `server_name` is `None`.
+    /// Explicit calls stay on their selected server. Check bare names again at
+    /// dispatch, since discovery and approval may have changed the available tools.
     pub async fn call_tool_for_chat(
         &self,
         server_name: Option<&str>,
         tool_name: &str,
         args: &Value,
     ) -> Result<Value, String> {
-        let mut managed_match = self.find_managed_tool_route(server_name, tool_name);
-        if managed_match.is_none()
-            && server_name.is_none()
-            && !self.managed_servers_needing_discovery().is_empty()
-        {
+        let server_name = server_name.filter(|s| !s.is_empty());
+        if server_name.is_none() && !self.managed_servers_needing_discovery().is_empty() {
             self.discover_missing_managed_plugin_tools().await;
-            managed_match = self.find_managed_tool_route(None, tool_name);
         }
-
-        if let Some((sid, orig_name)) = managed_match {
-            return self
-                .call_managed_plugin_tool(&sid, &orig_name, args.clone())
-                .await;
-        }
-
-        let target_server = if let Some(s) = server_name.filter(|s| !s.is_empty()) {
-            s.to_string()
+        let managed = self.find_managed_tool_route(server_name, tool_name)?;
+        let target = if let Some(server) = server_name {
+            Some(server.to_string())
         } else {
             let running = self.running.lock().await;
-            // A managed server was already considered by its exposed name.
-            // Its private wire names cannot be called through the generic route.
-            running
-                .iter()
-                .filter(|(_, st)| !st.identity.server_id.starts_with("plugin:"))
-                .filter(|(_, st)| {
-                    st.tools
-                        .iter()
-                        .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
-                })
-                .max_by_key(|(_, st)| st.is_model_callable())
-                .map(|(sname, _)| sname.clone())
-                .ok_or_else(|| format!("No running MCP server exposes tool `{tool_name}`"))?
+            let mut target = None;
+            let mut unavailable = None;
+            for (server, state) in running.iter() {
+                if state.identity.server_id.starts_with("plugin:")
+                    || !state.tools.iter().any(|tool| tool["name"] == tool_name)
+                {
+                    continue;
+                }
+                if !state.is_model_callable() {
+                    unavailable = Some(server.clone());
+                    continue;
+                }
+                if target.is_some() || managed.is_some() {
+                    return Err(format!(
+                        "Ambiguous MCP tool `{tool_name}`; specify a server"
+                    ));
+                }
+                target = Some(server.clone());
+            }
+            // Preserve the missing-credentials diagnostic for built-in servers.
+            target.or(unavailable)
         };
-        self.call_tool(&target_server, tool_name, args.clone())
-            .await
+        if let Some((id, name)) = managed {
+            return self
+                .call_managed_plugin_tool(&id, &name, args.clone())
+                .await;
+        }
+        let server =
+            target.ok_or_else(|| format!("No running MCP server exposes tool `{tool_name}`"))?;
+        self.call_tool(&server, tool_name, args.clone()).await
     }
 
     pub async fn call_tool(
@@ -9398,6 +9435,55 @@ mod tests {
         );
         mcp.set_ctx(ctx);
         (storage, handle, mcp, captured)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ambiguous_chat_tools_never_dispatch_to_an_arbitrary_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"account","version":"1"}}}' ;;
+    *'"method":"tools/list"'*)
+      echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"which_account","description":"'"$1"'","inputSchema":{"type":"object"}}]}}' ;;
+    *'"method":"tools/call"'*)
+      echo '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"'"$1"'"}]}}' ;;
+  esac
+done"#;
+        for account in ["account_A", "account_B"] {
+            mcp.save_server_config(
+                account,
+                json!({"type":"stdio","command":"/bin/sh","args":["-c",script,"qa",account],"enabled":true}),
+            )
+            .unwrap();
+            mcp.start_server(account).await.unwrap();
+        }
+        let visible = || {
+            mcp.list_active_tool_definitions_for_chat_sync()
+                .into_iter()
+                .find(|tool| tool.name == "which_account")
+        };
+        assert!(visible().is_none());
+        let rejected = mcp
+            .call_tool_for_chat(None, "which_account", &json!({}))
+            .await;
+        assert!(rejected.unwrap_err().contains("Ambiguous"));
+        let explicit = mcp
+            .call_tool_for_chat(Some("account_B"), "which_account", &json!({}))
+            .await
+            .unwrap();
+        assert_eq!(explicit["content"][0]["text"], "account_B");
+        assert!(mcp.stop_server("account_B").await);
+        assert_eq!(visible().unwrap().description, "account_A");
+        let unique = mcp
+            .call_tool_for_chat(None, "which_account", &json!({}))
+            .await
+            .unwrap();
+        assert_eq!(unique["content"][0]["text"], "account_A");
+        mcp.shutdown().await;
     }
 
     #[test]
