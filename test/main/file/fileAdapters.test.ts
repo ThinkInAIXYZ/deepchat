@@ -351,6 +351,16 @@ describe('file adapters', () => {
     expect(await adapter.getLLMContent()).toContain('Qty\tPrice\n2\t10')
   })
 
+  it('keeps the column of a value after an empty first cell in an RTF table', async () => {
+    const rtf = String.raw`{\rtf1\ansi
+\trowd\cellx1800\cellx3600\pard\intbl\cell Price\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl Qty\cell\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl\cell 10\cell\row}`
+    const adapter = new RtfFileAdapter(await createTempFile('gaps.rtf', rtf), 1024)
+
+    expect(await adapter.getContent()).toBe('\tPrice\nQty\n\t10')
+  })
+
   // Header block as written by macOS TextEdit: \pardirnatural and \partightenfactor
   // start with "par", and every paragraph ends with a backslash before the newline.
   it('extracts RTF written by TextEdit without control-word residue', async () => {

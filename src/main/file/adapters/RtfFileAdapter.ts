@@ -30,6 +30,10 @@ export class RtfFileAdapter extends TextFileAdapter {
 // Control word at the scan position: any length of name and parameter (sticky, no slicing)
 const CONTROL_WORD = /\\([a-zA-Z]+)(-?\d+)? ?/y
 
+// Marks the end of a table cell until the whitespace cleanup is done, so that an empty first
+// cell keeps its column. A Unicode noncharacter, never document text.
+const CELL_END = '\uFDD0'
+
 // Destination groups whose text is formatting metadata, not document content
 const SKIPPED_DESTINATIONS = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict'])
 
@@ -195,9 +199,12 @@ function stripRtfToText(content: string): string {
         if (word[1] === 'par' || word[1] === 'line' || word[1] === 'row') {
           flush()
           out += '\n'
-        } else if (word[1] === 'tab' || word[1] === 'cell') {
+        } else if (word[1] === 'tab') {
           flush()
           out += '\t'
+        } else if (word[1] === 'cell') {
+          flush()
+          out += CELL_END
         } else if (word[1] === 'u' && word[2] !== undefined) {
           const value = Number.parseInt(word[2], 10)
           flush()
@@ -268,8 +275,9 @@ function stripRtfToText(content: string): string {
 
   flush()
   return out
-    .replace(/[ \t]+\n/g, '\n')
+    .replace(/[ \t\uFDD0]+(?=\n|$)/g, '')
     .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+    .replaceAll(CELL_END, '\t')
 }
