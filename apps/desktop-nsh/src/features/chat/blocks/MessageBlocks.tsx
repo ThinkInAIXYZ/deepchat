@@ -2133,7 +2133,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                     size="sm"
                     label={tr('common.save')}
                     loading={editSaving()}
-                    disabled={!editDraft().trim()}
+                    disabled={!editDraft().trim() && !props.message.hasAttachments}
                     onPress={() => {
                       editSaving.set(true)
                       void editAndResubmitUserMessage(

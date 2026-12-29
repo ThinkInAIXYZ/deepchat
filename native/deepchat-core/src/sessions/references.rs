@@ -576,7 +576,7 @@ mod tests {
             .unwrap();
         let mut kept = b.clone();
         kept["title"] = json!("Changed");
-        let edit = json!({"sessionId":caller,"messageId":message["id"],"text":"Edited","inlineItems":[skill,kept,file]});
+        let edit = json!({"sessionId":caller,"messageId":message["id"],"text":"","inlineItems":[skill,kept,file]});
         let saved = core
             .handle_route("sessions.editUserMessage", &edit, 1)
             .await
@@ -585,6 +585,7 @@ mod tests {
             serde_json::from_str(saved["message"]["content"].as_str().unwrap()).unwrap();
         assert_eq!(stored["inlineItems"], json!([skill, b, file]));
         assert_eq!(stored["files"], payload["files"]);
+        assert_eq!(stored["text"], "");
         let read = |item: &Value| {
             svc.read_session(
                 &caller,

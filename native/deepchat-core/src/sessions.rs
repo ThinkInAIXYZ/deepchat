@@ -2221,6 +2221,11 @@ impl SessionService {
                     if !parsed.is_object() {
                         parsed = json!({});
                     }
+                    if text.trim().is_empty()
+                        && parsed["files"].as_array().is_none_or(Vec::is_empty)
+                    {
+                        return Err("A message needs text or an attachment".into());
+                    }
                     parsed["text"] = json!(text);
                     if let Some(items) = inline_items {
                         parsed["inlineItems"] =

@@ -167,6 +167,7 @@ export interface ChatMessageItem {
   variantGroupId?: string
   /** Editable text excludes the attachment labels rendered as content blocks. */
   userText?: string
+  hasAttachments?: boolean
   inlineItems?: UserMessageInlineItem[]
   inputReceipt?: {
     mode: 'steer'
@@ -1361,6 +1362,7 @@ export function mapPersistedMessageRecord(
 
   let blocks: ChatMessageBlock[] = []
   let userText: string | undefined
+  let hasAttachments = false
   let inlineItems: UserMessageInlineItem[] | undefined
   try {
     const parsed = typeof raw.content === 'string' ? JSON.parse(raw.content) : raw.content
@@ -1534,6 +1536,7 @@ export function mapPersistedMessageRecord(
         inlineItems?: UserMessageInlineItem[]
       }
       userText = userPayload.text
+      hasAttachments = Boolean(userPayload.files?.length)
       if (Array.isArray(userPayload.inlineItems) && userPayload.inlineItems.length > 0) {
         inlineItems = userPayload.inlineItems
       }
@@ -1610,6 +1613,7 @@ export function mapPersistedMessageRecord(
     traceCount: typeof raw.traceCount === 'number' ? raw.traceCount : undefined,
     variantGroupId,
     userText,
+    hasAttachments,
     inlineItems,
     inputReceipt,
     blocks
@@ -2424,6 +2428,7 @@ export async function sendChatMessage(
             orderSeq: baseSeq,
             createdAt: now,
             userText: trimmed,
+            hasAttachments: attachments.length > 0,
             inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined,
             blocks: [
               ...(trimmed
@@ -2576,7 +2581,7 @@ export async function editAndResubmitUserMessage(
   inlineItems: UserMessageInlineItem[]
 ): Promise<boolean> {
   const trimmed = nextText.trim()
-  if (!trimmed || coreStatus().state !== 'ready') return false
+  if (coreStatus().state !== 'ready') return false
   try {
     await createSessionClient().editUserMessage(
       sessionId,
