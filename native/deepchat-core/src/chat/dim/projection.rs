@@ -508,8 +508,8 @@ impl Product {
         Ok(())
     }
 
-    // Dim registers the question before publishing the tool batch. A claimed
-    // question has no separate tool-start event.
+    // Dim claims top-level questions before publishing the batch. Code Mode
+    // publishes nested calls first and signals attention when the waiter exists.
     fn question(
         self: &Arc<Self>,
         state: &mut Projection,
@@ -538,6 +538,7 @@ impl Product {
         let question = Question {
             batch: questions,
             methods: methods.clone(),
+            attention: self.code_mode.then(|| self.attention.subscribe()),
             // Remote deliveries must end with this question, even on a desktop answer.
             cancel: self.turn.cancel.child_token().drop_guard(),
             params: json!({
@@ -700,6 +701,7 @@ impl Product {
                 .lock()
                 .unwrap()
                 .remove(&format!("q-{}-{id}", self.turn.request_id));
+            self.attention.send_replace(());
             if let Some(action) = state
                 .blocks
                 .iter_mut()
@@ -819,6 +821,7 @@ impl Product {
 pub(in crate::chat) struct Question {
     pub(in crate::chat) batch: Vec<Value>,
     methods: Arc<SessionMethods>,
+    attention: Option<tokio::sync::watch::Receiver<()>>,
     pub(in crate::chat) cancel: tokio_util::sync::DropGuard,
     params: Value,
 }
@@ -849,9 +852,6 @@ impl Question {
         key: &str,
         decision: ToolInteractionDecision,
     ) -> Result<bool, String> {
-        if self.cancel.token().is_cancelled() {
-            return Ok(false);
-        }
         let mut params = self.params.clone();
         if decision.approved {
             params["answers"] = decision.answers.unwrap_or_else(|| {
@@ -869,34 +869,52 @@ impl Question {
         } else {
             params["declined"] = json!(true);
         }
-        let accepted = match session_method(
-            &self.methods,
-            "session.question.respond",
-            params,
-            self.cancel.token().clone(),
-        )
-        .await
-        {
-            Ok(_) => true,
-            Err(e)
-                if e.data
-                    .as_ref()
-                    .is_some_and(|d| d.app_error == "question_not_pending") =>
-            {
-                false
-            }
-            Err(e) => return Err(e.message),
+        let current = |entries: &HashMap<String, PendingInteractionEntry>| {
+            entries
+                .get(key)
+                .and_then(PendingInteractionEntry::question)
+                .is_some_and(|q| Arc::ptr_eq(q, self))
         };
-        // A rejected answer leaves the Dim waiter and the desktop action intact.
+        let mut attention = self.attention.clone();
+        loop {
+            // Observe changes even if Dim registers during the method call.
+            if let Some(rx) = &mut attention {
+                rx.mark_unchanged();
+            }
+            if self.cancel.token().is_cancelled() || !current(&pending.lock().unwrap()) {
+                return Ok(false);
+            }
+            match session_method(
+                &self.methods,
+                "session.question.respond",
+                params.clone(),
+                self.cancel.token().clone(),
+            )
+            .await
+            {
+                Ok(_) => break,
+                Err(e)
+                    if e.data
+                        .as_ref()
+                        .is_some_and(|d| d.app_error == "question_not_pending") =>
+                {
+                    let Some(rx) = &mut attention else {
+                        return Ok(false);
+                    };
+                    tokio::select! {
+                        _ = self.cancel.token().cancelled() => return Ok(false),
+                        changed = rx.changed() => if changed.is_err() { return Ok(false) },
+                    }
+                }
+                // Invalid answers leave the Dim waiter and desktop action intact.
+                Err(e) => return Err(e.message),
+            }
+        }
         let mut pending = pending.lock().unwrap();
-        if pending
-            .get(key)
-            .and_then(PendingInteractionEntry::question)
-            .is_some_and(|q| Arc::ptr_eq(q, self))
-        {
+        if current(&pending) {
             pending.remove(key);
         }
-        Ok(accepted)
+        Ok(true)
     }
 }
 

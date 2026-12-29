@@ -501,6 +501,7 @@ impl ChatService {
                 .unwrap_or("full_access")
                 .into(),
             pending_interactions: self.pending_interactions.clone(),
+            attention: Default::default(),
             remembered_tools: self.remembered_tools_by_session.clone(),
             tool_executor: self.tool_executor.read().unwrap().clone(),
             tool_lister: self.tool_lister.read().unwrap().clone(),

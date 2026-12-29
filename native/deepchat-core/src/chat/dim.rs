@@ -246,7 +246,7 @@ impl Runtime {
                     Ok(Box::new(DefaultPrepareModelPlugin::new(names)?))
                 }),
             );
-        DeepChatPlugin::install(&mut builder, catalog);
+        DeepChatPlugin::install(&mut builder, catalog, root).map_err(|e| e.to_string())?;
         capabilities::prompt::sources::install(&mut builder);
         defaults::install_with_prompt_capability_no_branch(
             &mut builder,
@@ -349,6 +349,7 @@ pub(super) struct Product {
     pub project_dir: Option<String>,
     pub permission_mode: String,
     pub pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
+    pub attention: tokio::sync::watch::Sender<()>,
     pub remembered_tools: Arc<Mutex<HashMap<String, HashSet<String>>>>,
     pub tool_executor: Option<ToolExecutorCallback>,
     pub tool_lister: Option<ToolListerCallback>,
@@ -466,8 +467,19 @@ struct DeepChatPlugin {
 }
 
 impl DeepChatPlugin {
-    fn install(builder: &mut AgentBuilder, catalog: Arc<provider::Catalog>) {
+    fn install(
+        builder: &mut AgentBuilder,
+        catalog: Arc<provider::Catalog>,
+        root: &Ctx,
+    ) -> rutis::Result<()> {
         runtime::names::register::<Bridge>(builder.catalog_mut(), Some(runtime::SESSION_GROUP));
+        let registry = catalog.registry.clone();
+        root.on::<session_broadcast::AttentionChanged>(move |event, _| {
+            if let Ok(product) = registry.current(&event.session_id) {
+                product.attention.send_replace(());
+            }
+            async { Ok(None) }
+        })?;
         let events = catalog.registry.clone();
         builder.require_feature(
             Feature::new("DeepChat")
@@ -496,6 +508,7 @@ impl DeepChatPlugin {
                     }))
                 }),
         );
+        Ok(())
     }
 }
 
@@ -901,6 +914,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .retain(|_, p| p.session_id != product.sid || p.acp);
+        product.attention.send_replace(());
         if result.is_err()
             && let Some(session) = host.agent.get_session(&id)
         {

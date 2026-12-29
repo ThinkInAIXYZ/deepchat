@@ -807,6 +807,84 @@ async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
     }
 }
 
+fn code_mode_question() -> Response {
+    let script = json!({
+        "title":"Check",
+        "code":"return await tools.call('ask_user',{questions:[{question:'Continue?',options:[{label:'Yes'},{label:'No'}]}]})"
+    });
+    reply(
+        json!({"tool_calls":[call(0,"choice","run_js",script)]}),
+        10,
+        3,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn early_code_mode_answers_resume_the_same_question_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    provider(&core, |body, _| {
+        let messages = body["messages"].as_array().unwrap();
+        if messages.iter().any(|m| m["role"] == "tool") {
+            reply(json!({"content":"Done"}), 14, 2)
+        } else {
+            code_mode_question()
+        }
+    })
+    .await;
+    // Hold admission after the nested call is published but before Dim can register it.
+    let (admit, gate) = std::sync::mpsc::channel();
+    let gate = Mutex::new(gate);
+    core.chat.set_tool_policy_checker(Arc::new(move |name| {
+        if name == "ask_user" {
+            tokio::task::block_in_place(|| {
+                gate.lock().unwrap().recv_timeout(Duration::from_secs(5))
+            })
+            .unwrap();
+        }
+        None
+    }));
+    let sid = session(&core, "Early answer");
+    core.handle_route(
+        "sessions.setToolMode",
+        &json!({"sessionId":sid,"override":"code"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let sent = core.chat.send_message(&sid, &json!("Ask"), vec![]).unwrap();
+    let mid = sent["messageId"].as_str().unwrap();
+    wait_until(|| {
+        message_blocks(&core, mid)
+            .iter()
+            .any(|b| b["action_type"] == "question_request")
+    })
+    .await;
+    let row = core.sessions.get_message(mid).unwrap().unwrap();
+    let input = json!({
+        "sessionId":sid, "messageId":mid, "toolCallId":pending_question_id(&row),
+        "response":{"kind":"question_option","optionLabel":"Yes"}
+    });
+    let answer = || core.handle_route("chat.respondToolInteraction", &input, 1);
+    let mut both = std::pin::pin!(async { tokio::join!(answer(), answer()) });
+    let early = tokio::time::timeout(Duration::from_millis(50), &mut both).await;
+    admit.send(()).unwrap();
+    assert!(early.is_err(), "Dim has not admitted the question yet");
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), both)
+        .await
+        .unwrap();
+    assert_ne!(
+        first.unwrap()["resumed"].as_bool().unwrap(),
+        second.unwrap()["resumed"].as_bool().unwrap(),
+    );
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    assert_eq!(
+        core.sessions.get_message(mid).unwrap().unwrap()["status"],
+        "sent"
+    );
+    core.shutdown_async().await;
+}
+
 #[tokio::test]
 async fn stopping_a_report_defers_late_siblings_until_explicit_input() {
     let tmp = tempfile::tempdir().unwrap();
@@ -815,14 +893,10 @@ async fn stopping_a_report_defers_late_siblings_until_explicit_input() {
     let log = requests.clone();
     provider(&core, move |body, _| {
         let messages = body["messages"].as_array().unwrap();
-        let ask = || reply(json!({"tool_calls":[call(0,"choice","run_js",json!({
-            "title":"Check",
-            "code":"return await tools.call('ask_user',{questions:[{question:'Continue?',options:[{label:'Yes'},{label:'No'}]}]})"
-        }))]}),10,3);
         if messages.iter().any(|m| m["content"] == "Child check") {
             return if messages.iter().any(|m| m["role"] == "tool") {
                 reply(json!({"content":"Sibling result"}),11,3)
-            } else { ask() };
+            } else { code_mode_question() };
         }
         let mut log = log.lock().unwrap();
         log.push(body["messages"].to_string());
