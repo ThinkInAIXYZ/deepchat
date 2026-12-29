@@ -1,5 +1,6 @@
 use crate::acp::{AcpDraftPrepareResult, AcpService};
 use crate::chat::TaskInput;
+use crate::config::resolved_agent_config;
 use crate::files::{export_session, extract_message_display_text};
 use crate::llm::{ChatMessageInput, NativeLlmEngine};
 use crate::providers::{ModelCapabilities, ProviderCatalogService};
@@ -368,7 +369,9 @@ impl SessionService {
             provider_id,
             model_id,
             is_draft,
-            |_, _| Ok(()),
+            |conn, id, provider| {
+                apply_session_assignment(conn, id, agent_id, provider, &Value::Null)
+            },
         )
     }
 
@@ -381,7 +384,7 @@ impl SessionService {
         provider_id: &str,
         model_id: &str,
         is_draft: bool,
-        populate: impl FnOnce(&Connection, &str) -> Result<(), String>,
+        populate: impl FnOnce(&Connection, &str, &str) -> Result<(), String>,
     ) -> Result<Value, String> {
         let id = format!("sess-{}", uuid::Uuid::new_v4());
         let now = now_ms();
@@ -410,7 +413,7 @@ impl SessionService {
                 &json!({ "agentId": agent_id, "providerId": eff_pid, "modelId": eff_mid }),
                 now,
             );
-            populate(&conn, &id)?;
+            populate(&conn, &id, &eff_pid)?;
             conn.commit().map_err(|e| e.to_string())
         })?;
         let session = self
@@ -467,27 +470,13 @@ impl SessionService {
             }
         }
         let found = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            // 1. Agent config defaultModelPreset
-            if let Ok(Some(cfg_str)) = conn
-                .query_row(
-                    "SELECT config_json FROM agents WHERE id = ?1",
-                    params![agent_id],
-                    |r| r.get::<_, Option<String>>(0),
-                )
-                .optional()
-                .map(|o| o.flatten())
-            {
-                if let Ok(cfg) = serde_json::from_str::<Value>(&cfg_str) {
-                    if let Some(preset) = cfg.get("defaultModelPreset") {
-                        let p = preset.get("providerId").and_then(Value::as_str).unwrap_or("");
-                        let m = preset.get("modelId").and_then(Value::as_str).unwrap_or("");
-                        if !p.is_empty() && !m.is_empty() {
-                            return Ok(Some((p.to_string(), m.to_string())));
-                        }
-                    }
+            let cfg = resolved_agent_config(conn, agent_id)?;
+            for preset in [&cfg["defaultModelPreset"], &cfg["defaultModel"]] {
+                if let Some((p, m)) = model_pair(preset) {
+                    return Ok(Some((p.to_owned(), m.to_owned())));
                 }
             }
-            // 2. First enabled model from an enabled provider
+            // First enabled model from an enabled provider
             let row: Option<(String, String)> = conn
                 .query_row(
                     "SELECT ms.provider_id, ms.model_id
@@ -2731,12 +2720,6 @@ impl SessionService {
         let raw_pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
         let raw_mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
         let (provider_id, model_id) = self.resolve_default_model_pair(agent_id, raw_pid, raw_mid);
-        let perm_mode = normalize_permission_mode(
-            input
-                .get("permissionMode")
-                .and_then(Value::as_str)
-                .unwrap_or("full_access"),
-        );
         let mut active_skills: Vec<String> = input
             .get("activeSkills")
             .and_then(Value::as_array)
@@ -2759,20 +2742,11 @@ impl SessionService {
                 }
             }
         }
-        let raw_disabled_tools: Vec<String> = input
-            .get("disabledAgentTools")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
-            .unwrap_or_default();
-        let disabled_tools = crate::tools::canonicalize_disabled_tool_names(&raw_disabled_tools);
         let orch_policy = normalize_orchestration_policy(
             input
                 .get("orchestrationPolicy")
                 .and_then(Value::as_str)
                 .unwrap_or("explicit"),
-        );
-        let tool_mode_override = normalize_tool_mode_override(
-            input.get("toolModeOverride").and_then(Value::as_str),
         );
         let title = input
             .get("title")
@@ -2783,80 +2757,42 @@ impl SessionService {
 
         let now = now_ms();
         let skills_json = serde_json::to_string(&active_skills).unwrap_or_else(|_| "[]".into());
-        let disabled_json = serde_json::to_string(&disabled_tools).unwrap_or_else(|_| "[]".into());
 
-        let session_id = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+        let session_id = self.database(|db| {
+            let conn = db.unchecked_transaction().map_err(|e| e.to_string())?;
             let sid = if let Some(did) = draft_id {
-                let exists: bool = conn
-                    .query_row(
-                        "SELECT 1 FROM new_sessions WHERE id = ?1",
-                        params![did],
-                        |_| Ok(true),
-                    )
-                    .optional()
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false);
-                if exists {
-                    conn.execute(
-                        "UPDATE new_sessions
-                         SET agent_id = ?1, title = ?2, project_dir = COALESCE(?3, project_dir),
-                             is_draft = 0, active_skills = ?4, disabled_agent_tools = ?5,
-                             orchestration_policy = ?6, tool_mode_override = ?7,
-                             updated_at = ?8, revision = revision + 1
-                         WHERE id = ?9",
-                        params![
-                            agent_id,
-                            title,
-                            project_dir,
-                            skills_json,
-                            disabled_json,
-                            orch_policy,
-                            tool_mode_override,
-                            now,
-                            did,
-                        ],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    did.to_string()
-                } else {
-                    let new_id = format!("sess-{}", uuid::Uuid::new_v4());
-                    conn.execute(
-                        "INSERT INTO new_sessions (id, agent_id, title, project_dir, is_pinned, is_draft, active_skills, disabled_agent_tools, orchestration_policy, tool_mode_override, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6, ?7, ?8, ?9, ?9)",
-                        params![new_id, agent_id, title, project_dir, skills_json, disabled_json, orch_policy, tool_mode_override, now],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    new_id
+                let changed = conn.execute(
+                    "UPDATE new_sessions
+                     SET title=?1, project_dir=COALESCE(?2, project_dir), is_draft=0,
+                         active_skills=?3, orchestration_policy=?4, updated_at=?5, revision=revision+1
+                     WHERE id=?6 AND agent_id=?7 AND is_draft=1
+                       AND NOT EXISTS (SELECT 1 FROM deepchat_messages WHERE session_id=?6)",
+                    params![title, project_dir, skills_json, orch_policy, now, did, agent_id],
+                ).map_err(|e| e.to_string())?;
+                if changed != 1 {
+                    return Err("Draft is no longer available for this agent".into());
                 }
+                did.to_owned()
             } else {
                 let new_id = format!("sess-{}", uuid::Uuid::new_v4());
                 conn.execute(
-                    "INSERT INTO new_sessions (id, agent_id, title, project_dir, is_pinned, is_draft, active_skills, disabled_agent_tools, orchestration_policy, tool_mode_override, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6, ?7, ?8, ?9, ?9)",
-                    params![new_id, agent_id, title, project_dir, skills_json, disabled_json, orch_policy, tool_mode_override, now],
-                )
-                .map_err(|e| e.to_string())?;
+                    "INSERT INTO new_sessions (id, agent_id, title, project_dir, is_pinned, is_draft, active_skills, orchestration_policy, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6, ?7, ?7)",
+                    params![new_id, agent_id, title, project_dir, skills_json, orch_policy, now],
+                ).map_err(|e| e.to_string())?;
                 new_id
             };
-
             conn.execute(
                 "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
-                 VALUES (?1, ?2, ?3, ?4)
+                 VALUES (?1, ?2, ?3, 'full_access')
                  ON CONFLICT(id) DO UPDATE SET
                    provider_id = CASE WHEN excluded.provider_id != '' THEN excluded.provider_id ELSE deepchat_sessions.provider_id END,
-                   model_id = CASE WHEN excluded.model_id != '' THEN excluded.model_id ELSE deepchat_sessions.model_id END,
-                   permission_mode = excluded.permission_mode",
-                params![sid, provider_id, model_id, perm_mode],
-            )
-            .map_err(|e| e.to_string())?;
-
-            if let Some(gs) = input.get("generationSettings").filter(|v| v.is_object()) {
-                apply_generation_settings_patch(conn, &sid, gs)?;
-            }
-
+                   model_id = CASE WHEN excluded.model_id != '' THEN excluded.model_id ELSE deepchat_sessions.model_id END",
+                params![sid, provider_id, model_id],
+            ).map_err(|e| e.to_string())?;
+            apply_session_assignment(&conn, &sid, agent_id, &provider_id, input)?;
             append_tape_entry(
-                conn,
+                &conn,
                 &sid,
                 "event",
                 Some("session.created"),
@@ -2865,6 +2801,7 @@ impl SessionService {
                 &json!({ "agentId": agent_id, "providerId": provider_id, "modelId": model_id }),
                 now,
             );
+            conn.commit().map_err(|e|e.to_string())?;
             Ok(sid)
         })?;
 
@@ -3286,43 +3223,8 @@ impl SessionService {
             src["providerId"].as_str().unwrap_or(""),
             src["modelId"].as_str().unwrap_or(""),
             false,
-            |conn, new_id| {
-                let normalized_tmode = normalize_tool_mode_override(
-                    src.get("toolModeOverride").and_then(Value::as_str),
-                );
-                conn.execute(
-                    "UPDATE new_sessions
-                     SET active_skills = (SELECT active_skills FROM new_sessions WHERE id = ?1),
-                         disabled_agent_tools = (SELECT disabled_agent_tools FROM new_sessions WHERE id = ?1),
-                         orchestration_policy = (SELECT orchestration_policy FROM new_sessions WHERE id = ?1),
-                         tool_mode_override = ?3
-                     WHERE id = ?2",
-                    params![src_id, new_id, normalized_tmode],
-                ).map_err(|e| e.to_string())?;
-                conn.execute(
-                    "UPDATE deepchat_sessions
-                     SET system_prompt = (SELECT system_prompt FROM deepchat_sessions WHERE id = ?1),
-                         temperature = (SELECT temperature FROM deepchat_sessions WHERE id = ?1),
-                         top_p = (SELECT top_p FROM deepchat_sessions WHERE id = ?1),
-                         context_length = (SELECT context_length FROM deepchat_sessions WHERE id = ?1),
-                         max_tokens = (SELECT max_tokens FROM deepchat_sessions WHERE id = ?1),
-                         timeout_ms = (SELECT timeout_ms FROM deepchat_sessions WHERE id = ?1),
-                         thinking_budget = (SELECT thinking_budget FROM deepchat_sessions WHERE id = ?1),
-                         reasoning_effort = (SELECT reasoning_effort FROM deepchat_sessions WHERE id = ?1),
-                         reasoning_visibility = (SELECT reasoning_visibility FROM deepchat_sessions WHERE id = ?1),
-                         verbosity = (SELECT verbosity FROM deepchat_sessions WHERE id = ?1),
-                         image_generation_options_json = (SELECT image_generation_options_json FROM deepchat_sessions WHERE id = ?1),
-                         video_generation_options_json = (SELECT video_generation_options_json FROM deepchat_sessions WHERE id = ?1)
-                     WHERE id = ?2
-                       AND EXISTS (SELECT 1 FROM deepchat_sessions WHERE id = ?1)",
-                    params![src_id, new_id],
-                ).map_err(|e| e.to_string())?;
-                if let Some(pm) = src.get("permissionMode").and_then(Value::as_str) {
-                    conn.execute(
-                        "UPDATE deepchat_sessions SET permission_mode = ?1 WHERE id = ?2",
-                        params![pm, new_id],
-                    ).map_err(|e| e.to_string())?;
-                }
+            |conn, new_id, _| {
+                copy_session_settings(conn, src_id, new_id)?;
                 let mut rows = Self::read_messages(conn, src_id, i64::MIN, -1, true)?;
                 if let Some(target) = target_msg_id {
                     let index = rows.iter().position(|row| row["id"] == target).ok_or("Fork target not found in source session")?;
@@ -7066,6 +6968,7 @@ impl SessionService {
                         params![now, did, parent_session_id],
                         |r| r.get::<_, i64>(0),
                     ).optional().map_err(|e| e.to_string())?.ok_or("Delegation is busy")?;
+                    apply_delegation_limits(&tx, parent_session_id, &child_sid, false)?;
                     queue_delegation_turn(&tx, did, seq, prompt, now)?;
                     tx.commit().map_err(|e| e.to_string())?;
                     Ok(seq)
@@ -7160,6 +7063,7 @@ impl SessionService {
                         params![child_sid, provider_id, model_id, perm_mode],
                     )
                     .map_err(|e| e.to_string())?;
+                    apply_delegation_limits(&tx, parent_session_id, &child_sid, true)?;
                     tx.execute(
                         "INSERT INTO live_delegations
                          (delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id, title, status, last_turn_seq, created_at, updated_at, revision)
@@ -9561,11 +9465,193 @@ fn load_live_delegation_turns(conn: &Connection, delegation_id: &str) -> Result<
     .map_err(|e| e.to_string())
 }
 
+fn copy_session_settings(conn: &Connection, source: &str, destination: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE new_sessions SET (active_skills, disabled_agent_tools, orchestration_policy, tool_mode_override) =
+            (SELECT active_skills, disabled_agent_tools, orchestration_policy, tool_mode_override
+             FROM new_sessions WHERE id = ?1) WHERE id = ?2",
+        params![source, destination],
+    ).map_err(|e| e.to_string())?;
+    // Copy stored overrides only. Derived context and output limits belong to the selected model.
+    conn.execute(
+        "UPDATE deepchat_sessions SET (permission_mode, system_prompt, temperature, top_p, context_length,
+            max_tokens, timeout_ms, thinking_budget, reasoning_effort, reasoning_visibility, verbosity,
+            force_interleaved_thinking_compat, image_generation_options_json, video_generation_options_json) =
+            (SELECT permission_mode, system_prompt, temperature, top_p, context_length, max_tokens, timeout_ms,
+             thinking_budget, reasoning_effort, reasoning_visibility, verbosity, force_interleaved_thinking_compat,
+             image_generation_options_json, video_generation_options_json FROM deepchat_sessions WHERE id = ?1)
+         WHERE id = ?2 AND EXISTS (SELECT 1 FROM deepchat_sessions WHERE id = ?1)",
+        params![source, destination],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// Refresh the limits even for a restored child. A follow-up must not regain
+// actions the parent or the target agent no longer permits.
+fn apply_delegation_limits(
+    conn: &Connection,
+    parent_id: &str,
+    child_id: &str,
+    first: bool,
+) -> Result<(), String> {
+    let parent =
+        load_session_row(conn, parent_id, "idle", None)?.ok_or("Missing parent session")?;
+    let child = load_session_row(conn, child_id, "idle", None)?.ok_or("Missing child session")?;
+    if child["parentSessionId"] != parent_id || child["sessionKind"] != "subagent" {
+        return Err("Delegation child does not belong to this parent".into());
+    }
+    let target = child["agentId"].as_str().ok_or("Missing child agent")?;
+    let current = parent["agentId"].as_str().ok_or("Missing parent agent")?;
+    let cfg = if target != current {
+        let enabled: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND enabled=1 AND agent_type='deepchat')",
+            params![target], |r| r.get(0),
+        ).map_err(|e| e.to_string())?;
+        if !enabled {
+            return Err("Subagent target is unavailable".into());
+        }
+        resolved_agent_config(conn, target)?
+    } else {
+        Value::Null
+    };
+    if first {
+        copy_session_settings(conn, parent_id, child_id)?;
+        if let Some(preset) = cfg.get("defaultModelPreset").filter(|v| !v.is_null()) {
+            let (pid, mid) = model_pair(preset).ok_or("Invalid subagent model preset")?;
+            let enabled: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM providers p JOIN model_status ms ON ms.provider_id=p.id
+                 WHERE p.id=?1 AND ms.model_id=?2 AND p.enabled=1 AND ms.enabled=1)",
+                params![pid, mid], |r| r.get(0),
+            ).map_err(|e| e.to_string())?;
+            if !enabled {
+                return Err("Subagent default model is unavailable".into());
+            }
+            if child["providerId"] != pid || child["modelId"] != mid {
+                // Model-specific limits are resolved from the target model.
+                conn.execute(
+                    "UPDATE deepchat_sessions SET provider_id=?1, model_id=?2, temperature=NULL,
+                     top_p=NULL, context_length=NULL, max_tokens=NULL, timeout_ms=NULL,
+                     thinking_budget=NULL, reasoning_effort=NULL, reasoning_visibility=NULL,
+                     verbosity=NULL, force_interleaved_thinking_compat=NULL,
+                     image_generation_options_json=NULL, video_generation_options_json=NULL
+                     WHERE id=?3",
+                    params![pid, mid, child_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(prompt) = cfg["systemPrompt"].as_str() {
+            conn.execute(
+                "UPDATE deepchat_sessions SET system_prompt=?1 WHERE id=?2",
+                params![prompt, child_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    let inputs = [&parent, &child, &cfg];
+    let raw = inputs
+        .iter()
+        .filter_map(|source| source["disabledAgentTools"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let tools = crate::tools::canonicalize_disabled_tool_names(&raw);
+    let mode = inputs
+        .iter()
+        .filter_map(|source| source["permissionMode"].as_str())
+        .min_by_key(|mode| match *mode {
+            "full_access" => 2,
+            "auto_approve" => 1,
+            _ => 0,
+        })
+        .unwrap_or("default");
+    let mode = normalize_permission_mode(mode);
+    conn.execute(
+        "UPDATE deepchat_sessions SET permission_mode=?1 WHERE id=?2",
+        params![mode, child_id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE new_sessions SET disabled_agent_tools=?1, project_dir=?2 WHERE id=?3",
+        params![
+            json!(tools).to_string(),
+            parent["projectDir"].as_str(),
+            child_id
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn model_pair(preset: &Value) -> Option<(&str, &str)> {
+    let provider = preset["providerId"].as_str()?.trim();
+    let model = preset["modelId"].as_str()?.trim();
+    (!provider.is_empty() && !model.is_empty()).then_some((provider, model))
+}
+
+// Resolve once at creation. An explicit empty list or cleared prompt overrides the agent.
+fn apply_session_assignment(
+    conn: &Connection,
+    sid: &str,
+    agent_id: &str,
+    provider_id: &str,
+    input: &Value,
+) -> Result<(), String> {
+    let cfg = if provider_id == "acp" {
+        Value::Null
+    } else {
+        resolved_agent_config(conn, agent_id)?
+    };
+    let disabled = input["disabledAgentTools"]
+        .as_array()
+        .or_else(|| cfg["disabledAgentTools"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let tools = crate::tools::canonicalize_disabled_tool_names(&disabled);
+    let permission = normalize_permission_mode(
+        input["permissionMode"]
+            .as_str()
+            .or_else(|| cfg["permissionMode"].as_str())
+            .unwrap_or("full_access"),
+    );
+    let mode = normalize_tool_mode_override(
+        input
+            .get("toolModeOverride")
+            .unwrap_or(&cfg["defaultToolMode"])
+            .as_str(),
+    );
+    let workspace = input
+        .get("projectDir")
+        .unwrap_or(&cfg["defaultProjectPath"])
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    conn.execute(
+        "UPDATE new_sessions SET disabled_agent_tools=?1, tool_mode_override=?2,
+                project_dir=COALESCE(project_dir, ?3) WHERE id=?4",
+        params![json!(tools).to_string(), mode, workspace, sid],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE deepchat_sessions SET permission_mode=?1, system_prompt=?2 WHERE id=?3",
+        params![permission, cfg["systemPrompt"].as_str(), sid],
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(gs) = input.get("generationSettings").filter(|v| v.is_object()) {
+        apply_generation_settings_patch(conn, sid, gs)?;
+    }
+    Ok(())
+}
+
 fn normalize_permission_mode(mode: &str) -> &'static str {
     match mode {
-        "default" => "default",
+        "full_access" => "full_access",
         "auto_approve" => "auto_approve",
-        _ => "full_access",
+        _ => "default",
     }
 }
 
@@ -9595,12 +9681,7 @@ fn agent_config_disables_subagents(cfg_raw: Option<&str>) -> bool {
 }
 
 fn extract_image_model_pair_from_value(val: &Value) -> Option<(String, String)> {
-    let pid = val.get("providerId").and_then(Value::as_str)?.trim();
-    let mid = val.get("modelId").and_then(Value::as_str)?.trim();
-    if pid.is_empty() || mid.is_empty() {
-        return None;
-    }
-    Some((pid.to_string(), mid.to_string()))
+    model_pair(val).map(|(provider, model)| (provider.to_owned(), model.to_owned()))
 }
 
 fn extract_image_model_pair_from_json_str(raw: &str) -> Option<(String, String)> {
@@ -10091,6 +10172,93 @@ fn build_usage_dashboard_calendar(
 mod tests {
     use super::*;
     use crate::schema::open_main_db_handle;
+
+    #[tokio::test]
+    async fn session_defaults_and_delegations_respect_agent_authority() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(tmp.path());
+        let svc = &core.sessions;
+        let ordinary = svc
+            .create_session("deepchat", "Default", None, "openai", "model", false)
+            .unwrap();
+        assert_eq!(
+            ordinary["disabledAgentTools"],
+            json!(["html_render", "html_render_section", "schedule"])
+        );
+        svc.database(|db|{
+            db.execute("UPDATE agents SET config_json=?1 WHERE id='deepchat'",
+                params![json!({"systemPrompt":"Parent","defaultToolMode":"code",
+                       "permissionMode":"auto_approve","disabledAgentTools":["apply_patch"]}).to_string()]).unwrap();
+            db.execute("INSERT INTO agents (id,agent_type,source,name,enabled,protected,config_json,created_at,updated_at)
+                   VALUES ('helper','deepchat','manual','Helper',1,0,?1,1,1)",
+                params![json!({"systemPrompt":"Helper","permissionMode":"default",
+                       "disabledAgentTools":["exec_stop"]}).to_string()]).unwrap();
+            Ok(())
+        }).unwrap();
+        let parent = svc
+            .handle_sessions_create(
+                &json!({"agentId":"deepchat","providerId":"openai","modelId":"model"}),
+                1,
+            )
+            .unwrap()["session"]
+            .clone();
+        let sid = parent["id"].as_str().unwrap();
+        assert_eq!(parent["permissionMode"], "auto_approve");
+        assert_eq!(parent["toolModeOverride"], "code");
+        assert_eq!(parent["generationSettings"]["systemPrompt"], "Parent");
+        assert_eq!(parent["disabledAgentTools"], json!(["edit", "write"]));
+        let draft = svc
+            .create_session("deepchat", "Draft", None, "openai", "model", true)
+            .unwrap();
+        let input = json!({
+            "draftSessionId": draft["id"], "disabledAgentTools": [],
+            "toolModeOverride": null, "permissionMode": "default",
+            "generationSettings": { "systemPrompt": "" }
+        });
+        let created = svc.handle_sessions_create(&input, 1).unwrap()["session"].clone();
+        assert_eq!(created["id"], draft["id"]);
+        assert_eq!(created["disabledAgentTools"], json!([]));
+        assert!(created["toolModeOverride"].is_null());
+        assert_eq!(created["generationSettings"]["systemPrompt"], "");
+        assert_eq!(created["permissionMode"], "default");
+        assert!(svc.handle_sessions_create(&input, 1).is_err());
+
+        svc.set_chat_trigger(Arc::new(|_, _, _| Ok(json!({}))));
+        let spawn = |target: &str| {
+            svc.execute_agent_delegation_tool(
+                sid,
+                &json!({
+                   "targetAgentId":target,"prompt":"Check"
+                }),
+            )
+        };
+        assert!(spawn("missing").is_err());
+        for (target, prompt, permission, disabled) in [
+            (
+                "deepchat",
+                "Parent",
+                "auto_approve",
+                json!(["edit", "write"]),
+            ),
+            (
+                "helper",
+                "Helper",
+                "default",
+                json!(["edit", "process", "write"]),
+            ),
+        ] {
+            let result = spawn(target).unwrap();
+            let child = svc
+                .get_session(result["childSessionId"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(child["generationSettings"]["systemPrompt"], prompt);
+            assert_eq!(child["permissionMode"], permission);
+            assert_eq!(child["disabledAgentTools"], disabled);
+            assert_eq!(child["toolModeOverride"], "code");
+        }
+        core.shutdown_async().await;
+    }
 
     #[test]
     fn stored_blocks_preserve_legacy_rows_and_empty_dim_projections() {

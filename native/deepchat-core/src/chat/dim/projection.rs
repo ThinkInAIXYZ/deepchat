@@ -431,7 +431,7 @@ impl Product {
                             .unwrap()
                             .entry(p.sid.clone())
                             .or_default()
-                            .insert(tool_approval_remember_key(&tc.name, &tc.arguments));
+                            .insert(p.approval_key(&tc.name, &tc.arguments));
                     }
                 });
                 persist = true;

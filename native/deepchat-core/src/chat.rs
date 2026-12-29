@@ -3375,27 +3375,6 @@ fn summarize_tool_dispatch_metadata(tool_name: &str, raw_args: &str) -> String {
     }
 }
 
-fn load_session_disabled_tool_set(
-    sessions: &Arc<SessionService>,
-    session_id: &str,
-) -> HashSet<String> {
-    let raw: Vec<String> = sessions
-        .get_session(session_id)
-        .ok()
-        .flatten()
-        .and_then(|s| s.get("disabledAgentTools").and_then(Value::as_array).cloned())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    crate::tools::canonicalize_disabled_tool_names(&raw)
-        .into_iter()
-        .collect()
-}
-
 /// B05: Separates transport success (`Ok(String)`) from structured operational failure
 /// (`ok: false` or `isError: true`) while preserving the full structured JSON payload for the LLM
 /// and emitting a redacted, non-secret failure summary for Trace Inspector.

@@ -528,6 +528,13 @@ async fn code_mode_keeps_the_panel_and_sends_only_the_paired_result() {
     }).await;
     let sid = session(&core, "Panel");
     core.handle_route(
+        "sessions.updateDisabledAgentTools",
+        &json!({"sessionId":sid,"disabledAgentTools":[]}),
+        1,
+    )
+    .await
+    .unwrap();
+    core.handle_route(
         "sessions.setToolMode",
         &json!({"sessionId":sid,"override":"code"}),
         1,
@@ -583,6 +590,15 @@ async fn code_mode_keeps_the_panel_and_sends_only_the_paired_result() {
     assert!(log[3].contains("Some child calls may have completed"));
 }
 
+fn pending_question_id(row: &Value) -> Value {
+    let blocks: Vec<Value> = serde_json::from_str(row["content"].as_str().unwrap()).unwrap();
+    blocks
+        .iter()
+        .find(|b| b["action_type"] == "question_request" && b["status"] == "pending")
+        .unwrap()["extra"]["toolCallId"]
+        .clone()
+}
+
 #[tokio::test]
 async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
     let tmp = tempfile::tempdir().unwrap();
@@ -601,7 +617,10 @@ async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
                     "id":"fruit","question":"Pick one","options":[{"label":"Plum"},{"label":"Lime"}]
                 }]});
                 reply(
-                    json!({"tool_calls":[call(0,"fruit","ask_user",args)]}),
+                    json!({"tool_calls":[call(0,"fruit","run_js",json!({
+                        "title":"Pick a fruit",
+                        "code":format!("return await tools.call('ask_user',{args})")
+                    }))]}),
                     12,
                     5,
                 )
@@ -673,7 +692,7 @@ async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
         .handle_route(
             "chat.respondToolInteraction",
             &json!({
-                "sessionId":child,"messageId":rows()[1]["id"],"toolCallId":"fruit",
+                "sessionId":child,"messageId":rows()[1]["id"],"toolCallId":pending_question_id(&rows()[1]),
                 "response":{"kind":"question_option","optionLabel":"Plum"}
             }),
             1,
@@ -788,8 +807,10 @@ async fn stopping_a_report_defers_late_siblings_until_explicit_input() {
     let log = requests.clone();
     provider(&core, move |body, _| {
         let messages = body["messages"].as_array().unwrap();
-        let ask = || reply(json!({"tool_calls":[call(0,"choice","ask_user",
-            json!({"questions":[{"question":"Continue?","options":["Yes","No"]}]}))]}),10,3);
+        let ask = || reply(json!({"tool_calls":[call(0,"choice","run_js",json!({
+            "title":"Check",
+            "code":"return await tools.call('ask_user',{questions:[{question:'Continue?',options:[{label:'Yes'},{label:'No'}]}]})"
+        }))]}),10,3);
         if messages.iter().any(|m| m["content"] == "Child check") {
             return if messages.iter().any(|m| m["role"] == "tool") {
                 reply(json!({"content":"Sibling result"}),11,3)
@@ -842,8 +863,9 @@ async fn stopping_a_report_defers_late_siblings_until_explicit_input() {
     for (i, job) in jobs.iter().enumerate() {
         let child = job["childSessionId"].as_str().unwrap();
         wait_until(|| waiting(child)).await;
+        let row = rows(child).pop().unwrap();
         let response = core.handle_route("chat.respondToolInteraction",&json!({
-            "sessionId":child, "messageId":rows(child).last().unwrap()["id"], "toolCallId":"choice",
+            "sessionId":child, "messageId":row["id"], "toolCallId":pending_question_id(&row),
             "response":{"kind":"question_option","optionLabel":"Yes"}
         }),1).await.unwrap();
         assert_eq!(response["resumed"], true);

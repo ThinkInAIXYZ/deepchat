@@ -1138,49 +1138,7 @@ impl ConfigWorkspaceService {
     fn resolve_deepchat_agent_config(&self, input: &Value) -> Result<Value, String> {
         let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let raw: Option<String> = conn
-                .query_row(
-                    "SELECT config_json FROM agents WHERE id = ?1",
-                    params![agent_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?
-                .flatten();
-            let mut cfg = raw
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .unwrap_or_else(|| json!({}));
-            if let Some(m) = cfg.as_object_mut() {
-                for key in [
-                    "autoCompactionEnabled",
-                    "autoCompactionTriggerThreshold",
-                    "autoCompactionRetainRecentPairs",
-                ] {
-                    if !m.contains_key(key) {
-                        if let Some(value) = get_app_setting(conn, key) {
-                            m.insert(key.into(), value);
-                        }
-                    }
-                }
-                if !m.contains_key("defaultModel") {
-                    if let Some(dm) = get_app_setting(conn, "defaultModel")
-                        .or_else(|| get_app_setting(conn, "preferredModel"))
-                    {
-                        m.insert("defaultModel".into(), dm);
-                    }
-                }
-                if !m.contains_key("defaultProjectPath") {
-                    if let Some(dp) = get_app_setting(conn, "defaultProjectPath") {
-                        m.insert("defaultProjectPath".into(), dp);
-                    }
-                }
-                if !m.contains_key("systemPrompt") {
-                    if let Some(sp) = get_app_setting(conn, "default_system_prompt") {
-                        m.insert("systemPrompt".into(), sp);
-                    }
-                }
-            }
-            Ok(json!({ "config": cfg }))
+            Ok(json!({ "config": resolved_agent_config(conn, agent_id)? }))
         })
     }
 
@@ -2955,6 +2913,63 @@ fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
+}
+
+pub(crate) fn resolved_agent_config(
+    conn: &rusqlite::Connection,
+    agent_id: &str,
+) -> Result<Value, String> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT config_json FROM agents WHERE id = ?1",
+            params![agent_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let mut cfg = raw
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let Some(m) = cfg.as_object_mut() {
+        // Match DEFAULT_DISABLED_AGENT_TOOLS, including the legacy schedule alias.
+        if !m.get("disabledAgentTools").is_some_and(Value::is_array) {
+            m.insert(
+                "disabledAgentTools".into(),
+                json!(["schedule", "html_render", "html_render_section"]),
+            );
+        }
+        for key in [
+            "autoCompactionEnabled",
+            "autoCompactionTriggerThreshold",
+            "autoCompactionRetainRecentPairs",
+        ] {
+            if !m.contains_key(key) {
+                if let Some(value) = get_app_setting(conn, key) {
+                    m.insert(key.into(), value);
+                }
+            }
+        }
+        if !m.contains_key("defaultModel") {
+            if let Some(dm) = get_app_setting(conn, "defaultModel")
+                .or_else(|| get_app_setting(conn, "preferredModel"))
+            {
+                m.insert("defaultModel".into(), dm);
+            }
+        }
+        if !m.contains_key("defaultProjectPath") {
+            if let Some(dp) = get_app_setting(conn, "defaultProjectPath") {
+                m.insert("defaultProjectPath".into(), dp);
+            }
+        }
+        if !m.contains_key("systemPrompt") {
+            if let Some(sp) = get_app_setting(conn, "default_system_prompt") {
+                m.insert("systemPrompt".into(), sp);
+            }
+        }
+    }
+    Ok(cfg)
 }
 
 pub(crate) fn normalize_platform() -> &'static str {

@@ -137,6 +137,16 @@ impl ToolDriver for Bridge {
 }
 
 impl Product {
+    pub(super) fn approval_key(&self, name: &str, args: &str) -> String {
+        json!([
+            self.project_dir,
+            self.agent_id,
+            self.permission_mode,
+            tool_approval_remember_key(name, args)
+        ])
+        .to_string()
+    }
+
     pub(super) fn advice(&self, request: AdviceRequest) -> AdviceReply {
         let call = request.call;
         let name = crate::tools::canonicalize_tool_name(&call.name);
@@ -155,7 +165,7 @@ impl Product {
             };
         }
         let args = json!(call.input).to_string();
-        let key = tool_approval_remember_key(&name, &args);
+        let key = self.approval_key(&name, &args);
         let remembered = self
             .remembered_tools
             .lock()
@@ -210,8 +220,32 @@ pub(super) fn payload(call: &ToolCall) -> ToolCallPayload {
 }
 
 impl Product {
+    fn disabled_tools(&self) -> Option<HashSet<String>> {
+        let mut disabled = HashSet::new();
+        for id in [Some(&self.sid), self.parent.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let session = self.sessions.get_session(id).ok()??;
+            if session["permissionMode"] == "default" && self.permission_mode != "default" {
+                // A less permissive policy needs a new approval binding.
+                return None;
+            }
+            disabled.extend(
+                session["disabledAgentTools"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from),
+            );
+        }
+        Some(disabled)
+    }
+
     pub(super) fn code_enabled(&self) -> bool {
-        let disabled = load_session_disabled_tool_set(&self.sessions, &self.sid);
+        let Some(disabled) = self.disabled_tools() else {
+            return false;
+        };
         self.sessions.resolve_effective_tool_mode(&self.sid).0 == "code"
             && !crate::tools::is_tool_disabled(RUN_JS_TOOL, &disabled)
             && !crate::tools::is_tool_disabled("codemode", &disabled)
@@ -224,7 +258,9 @@ impl Product {
         if (mode == "code") != self.code_mode {
             return Vec::new();
         }
-        let disabled = load_session_disabled_tool_set(&self.sessions, &self.sid);
+        let Some(disabled) = self.disabled_tools() else {
+            return Vec::new();
+        };
         let orchestration = self
             .sessions
             .is_orchestration_allowed(&self.sid, mode)

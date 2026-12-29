@@ -4554,6 +4554,7 @@ rl.on('line', (line) => {
                 "sessions.create",
                 &json!({
                     "title": "Full E2E",
+                    "disabledAgentTools": [],
                     "projectDir": ws_dir.to_string_lossy(),
                     "providerId": "openai",
                     "modelId": "gpt-4o",
@@ -7977,7 +7978,10 @@ rl.on('line', (line) => {
                         return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string());
                     }
                     let _ = c.fetch_add(1, Ordering::SeqCst);
-                    let args = serde_json::to_string(&json!({ "path": "approved.txt", "content": "ok-t10" })).unwrap();
+                    let args = json!({
+                        "title":"Write file",
+                        "code":"return await tools.call('write_file',{path:'approved.txt',content:'ok-t10'})"
+                    }).to_string();
                     let chunk = json!({
                         "choices": [{
                             "delta": {
@@ -7985,7 +7989,7 @@ rl.on('line', (line) => {
                                     "index": 0,
                                     "id": "tc_child_write_1",
                                     "type": "function",
-                                    "function": { "name": "write_file", "arguments": args }
+                                    "function": { "name": "run_js", "arguments": args }
                                 }]
                             },
                             "finish_reason": "tool_calls"
@@ -8132,28 +8136,28 @@ rl.on('line', (line) => {
         let active_did = spawned["delegationId"].as_str().unwrap().to_string();
         let child_sid = spawned["childSessionId"].as_str().unwrap().to_string();
 
-        // Wait until child enters pending permission wait for `tc_child_write_1`
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut perm_ready = false;
-        while std::time::Instant::now() < deadline {
-            if events.lock().unwrap().iter().any(|(n, p)| {
-                n == "chat.stream.updated"
-                    && p["sessionId"] == child_sid
-                    && p["blocks"].as_array().is_some_and(|blks| {
-                        blks.iter().any(|b| {
-                            b.get("action_type").and_then(Value::as_str)
-                                == Some("tool_call_permission")
-                                && b.pointer("/tool_call/id").and_then(Value::as_str)
-                                    == Some("tc_child_write_1")
-                        })
+        let call_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let call = events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(n, p)| n == "chat.stream.updated" && p["sessionId"] == child_sid)
+                    .filter_map(|(_, p)| p["blocks"].as_array())
+                    .flatten()
+                    .find(|b| {
+                        b["action_type"] == "tool_call_permission" && b["status"] == "pending"
                     })
-            }) {
-                perm_ready = true;
-                break;
+                    .map(|b| b["tool_call"]["id"].clone());
+                if let Some(id) = call {
+                    break id;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        assert!(perm_ready, "child delegation must pause on pending write_file permission");
+        })
+        .await
+        .expect("child delegation must pause on pending write_file permission");
+        assert_ne!(call_id, "tc_child_write_1");
 
         let rev_before_real = core
             .handle_route(
@@ -8204,7 +8208,7 @@ rl.on('line', (line) => {
                 &parent_sid,
                 None,
                 "member_approval_allow",
-                &json!({ "delegationId": active_did, "toolCallId": "tc_child_write_1" }),
+                &json!({ "delegationId": active_did, "toolCallId": call_id }),
             )
             .await
             .unwrap();
@@ -8226,7 +8230,7 @@ rl.on('line', (line) => {
                 &parent_sid,
                 None,
                 "member_approval_reject",
-                &json!({ "delegationId": active_did, "toolCallId": "tc_child_write_1" }),
+                &json!({ "delegationId": active_did, "toolCallId": call_id }),
             )
             .await
             .unwrap();
