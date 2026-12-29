@@ -4791,6 +4791,33 @@ rl.on('line', (line) => {
             assert!(reqs.len() >= 3, "expected 3 LLM rounds, got {}", reqs.len());
             let round2_str = reqs[2].to_string();
             assert!(round2_str.contains("Staging") && round2_str.contains("Metrics"));
+            let history = reqs[2]["messages"].as_array().unwrap();
+            for receipt in [
+                "html_render succeeded. panelId: sales_panel",
+                "html_render_section succeeded. panelId: sales_panel; sectionId: q1_chart",
+            ] {
+                assert_eq!(
+                    history
+                        .iter()
+                        .filter(|message| {
+                            message["role"] == "user"
+                                && message["content"].to_string().contains(receipt)
+                        })
+                        .count(),
+                    1
+                );
+            }
+            let rendered = reqs[2]["messages"].to_string();
+            for private in ["data-dc-sections", "Q1 Revenue", "tc_html_1", "tc_sec_1"] {
+                assert!(!rendered.contains(private));
+            }
+            for other in ["tc_read_1", "tc_write_deny", "tc_ask_1"] {
+                assert!(
+                    history
+                        .iter()
+                        .any(|m| m["role"] == "tool" && m["tool_call_id"] == other)
+                );
+            }
         }
 
         let message = core.sessions.get_message(&msg_id).unwrap().unwrap();

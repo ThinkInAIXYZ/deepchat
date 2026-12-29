@@ -1,6 +1,7 @@
 use super::*;
 use crate::llm::{ChatMessageInput, LlmStreamChunk, encode_multimodal_content};
 use futures_util::StreamExt;
+use std::borrow::Cow;
 use tokio::sync::mpsc;
 use types::{MessageContent, MessagePart, ModelRequest, Role, ToolContent};
 
@@ -62,10 +63,51 @@ impl ContextModel for Window {
         self.base.compaction_budget()
     }
     fn count_tokens(&self, request: &ModelRequest) -> f64 {
-        self.base.count_tokens(request)
+        let projected = panel_receipts(request);
+        self.base
+            .count_tokens(projected.as_ref().unwrap_or(request))
     }
     fn contribution_counter(&self) -> Option<&dyn ContextCounter> {
-        self.base.contribution_counter()
+        self.base
+            .contribution_counter()
+            .map(|_| self as &dyn ContextCounter)
+    }
+}
+
+impl Window {
+    fn counter(&self) -> &dyn ContextCounter {
+        self.base
+            .contribution_counter()
+            .expect("Dim window has a counter")
+    }
+}
+
+// Dim also counts individual timeline entries, including after a restart.
+// A distinct algorithm ID prevents reuse of samples that counted panel markup.
+impl ContextCounter for Window {
+    fn algorithm(&self) -> &str {
+        "deepchat/window-facts/panel-receipts/v1"
+    }
+    fn fixed(
+        &self,
+        system: Option<&types::SystemPrompt>,
+        tools: Option<&[types::ToolDefinition]>,
+    ) -> ContextContribution {
+        self.counter().fixed(system, tools)
+    }
+    fn message(&self, message: &types::Message) -> ContextContribution {
+        self.counter()
+            .message(without_panel_calls(message).as_ref())
+    }
+    fn message_parts(&self, message: &types::Message) -> (ContextContribution, u64) {
+        self.counter()
+            .message_parts(without_panel_calls(message).as_ref())
+    }
+    fn replays_provider_output(&self) -> bool {
+        self.counter().replays_provider_output()
+    }
+    fn estimate(&self, contribution: ContextContribution) -> f64 {
+        self.counter().estimate(contribution)
     }
 }
 
@@ -182,7 +224,7 @@ impl ModelDriver for Catalog {
                 Some(id) => Some(self.registry.current(id).map_err(HostError::Cancelled)?),
                 None => None,
             };
-            let mut request = request;
+            let mut request = panel_receipts(&request).map(Arc::new).unwrap_or(request);
             if let Some(p) = &product {
                 encode_tool_errors(&mut request, p);
                 // Only conversation calls have turn input. Summary and title
@@ -551,6 +593,100 @@ fn classify(error: String) -> HostError {
 
 // Keep the product's structured refusal format on both transports. Only
 // adapt the wire copy. The original tool error stays on the Dim timeline.
+fn parts(message: &types::Message) -> &[MessagePart] {
+    match &message.content {
+        MessageContent::Parts(parts) => parts,
+        MessageContent::Text(_) => &[],
+    }
+}
+
+fn panel_call(part: &MessagePart) -> Option<(&str, &str)> {
+    if let MessagePart::ToolUse { id, name, .. } = part
+        && matches!(name.as_str(), "html_render" | "html_render_section")
+    {
+        return Some((id, name));
+    }
+    None
+}
+
+// Keep the original parts and provider replay data on Dim's timeline only.
+// The paired tool result carries the panel identity needed for the next step.
+pub(super) fn without_panel_calls(message: &types::Message) -> Cow<'_, types::Message> {
+    if message.role != Role::Assistant || !parts(message).iter().any(|p| panel_call(p).is_some()) {
+        return Cow::Borrowed(message);
+    }
+    let kept = parts(message)
+        .iter()
+        .filter(|p| panel_call(p).is_none())
+        .cloned()
+        .collect();
+    Cow::Owned(types::Message {
+        role: Role::Assistant,
+        content: MessageContent::Parts(kept),
+        response_output: None,
+    })
+}
+
+// Bind by ID within a model step. An event can arrive between a call and
+// its result, and a later step can reuse a provider's call ID.
+fn panel_receipts(request: &ModelRequest) -> Option<ModelRequest> {
+    use capabilities::context::block;
+    let mut messages = Vec::new();
+    let mut pending = HashMap::new();
+    let mut receipts = Vec::new();
+    let mut changed = false;
+    for (index, message) in request.messages.iter().enumerate() {
+        if message.role != Role::ToolResult {
+            // Keep all ordinary parallel results adjacent to their assistant.
+            messages.append(&mut receipts);
+        }
+        if message.role == Role::Assistant {
+            pending.clear();
+            if let Cow::Owned(kept) = without_panel_calls(message) {
+                if !changed {
+                    messages.extend_from_slice(&request.messages[..index]);
+                    changed = true;
+                }
+                pending.extend(parts(message).iter().filter_map(panel_call));
+                if !parts(&kept).is_empty() {
+                    messages.push(Arc::new(kept));
+                }
+                continue;
+            }
+        }
+        // Dim projects a single result per ToolResult message.
+        if message.role == Role::ToolResult
+            && let [
+                MessagePart::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                    ..
+                },
+            ] = parts(message)
+            && let Some(name) = pending.remove(tool_use_id.as_str())
+        {
+            let mut text = tool_text(content);
+            if *is_error == Some(true) {
+                text = format!("{name} failed. {text}");
+            }
+            let receipt = block::element(
+                "deepchat-context",
+                &[("source", "panel")],
+                &block::text(&text),
+            );
+            receipts.push(Arc::new(types::Message::text(Role::User, receipt)));
+        } else if changed {
+            messages.push(message.clone());
+        }
+    }
+    messages.append(&mut receipts);
+    changed.then(|| ModelRequest {
+        messages,
+        ..request.clone()
+    })
+}
+
 fn encode_tool_errors(request: &mut Arc<ModelRequest>, product: &Product) {
     for index in 0..request.messages.len() {
         let message = &request.messages[index];
