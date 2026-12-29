@@ -22,20 +22,31 @@ impl ToolDriver for Bridge {
         Box::pin(async move {
             let p = self.current()?;
             let name = crate::tools::canonicalize_tool_name(&call.name);
-            if !p.allowed(&call.name) || p.policy(&name).as_deref() == Some("deny") {
-                return Ok(ToolResult::error(p.unavailable(&call.name)));
-            }
             let Some(exec) = &p.tool_executor else {
                 return Ok(ToolResult::error(format!(
                     "Tool '{name}' has no desktop handler"
                 )));
             };
             let start = std::time::Instant::now();
+            let access = p.code_mode.then(|| self.concurrency(&call));
             let result = tokio::select! {
                 biased;
                 _ = p.turn.cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
                 _ = cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
                 result = async {
+                    // Dim schedules top-level batches by ToolConcurrency. A
+                    // run_js child arrives independently, so protect exclusive
+                    // desktop effects without blocking concurrent readers.
+                    let _read;
+                    let _write;
+                    match access {
+                        Some(ToolConcurrency::Concurrent) => _read = self.child_access.read().await,
+                        Some(ToolConcurrency::Exclusive) => _write = self.child_access.write().await,
+                        None => {}
+                    }
+                    if !p.allowed(&call.name) || p.policy(&name).as_deref() == Some("deny") {
+                        return Ok(Err(p.unavailable(&call.name)));
+                    }
                     p.record("tool-dispatch", json!({
                         "callId": call.id,
                         "name": name,

@@ -430,6 +430,74 @@ async fn code_mode_steer_splits_history_and_usage_at_consumption() {
 }
 
 #[tokio::test]
+async fn code_mode_allows_parallel_reads_but_keeps_desktop_writes_exclusive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    provider(&core, |body, _| {
+        if body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "tool")
+        {
+            return reply(json!({"content":"Done"}), 15, 2);
+        }
+        let args = json!({"title":"Read and save", "code":r#"
+            const paths = ['a', 'b']
+            await Promise.all(paths.map(path => tools.call('read_file', {path})))
+            await Promise.all(paths.map(path => tools.call('write_file', {path, content:'OK'})))
+        "#});
+        reply(json!({"tool_calls":[call(0,"batch","run_js",args)]}), 10, 4)
+    })
+    .await;
+    let both = Arc::new(tokio::sync::Barrier::new(2));
+    let writing = Arc::new(AtomicUsize::new(0));
+    core.chat.set_tool_executor(Arc::new(move |_, _, name, _| {
+        let both = both.clone();
+        let writing = writing.clone();
+        Box::pin(async move {
+            match name.as_str() {
+                "read_file" => {
+                    tokio::time::timeout(Duration::from_secs(2), both.wait())
+                        .await
+                        .map_err(|_| "Readers ran serially")?;
+                }
+                "write_file" => {
+                    if writing.fetch_add(1, Ordering::SeqCst) != 0 {
+                        return Err("Overlapping writes".into());
+                    }
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    writing.fetch_sub(1, Ordering::SeqCst);
+                }
+                _ => return Err("Unexpected tool".into()),
+            }
+            Ok("OK".into())
+        })
+    }));
+    let sid = session(&core, "Batch");
+    for (route, input) in [
+        (
+            "sessions.setToolMode",
+            json!({"sessionId":sid,"override":"code"}),
+        ),
+        (
+            "sessions.setPermissionMode",
+            json!({"sessionId":sid,"mode":"full_access"}),
+        ),
+    ] {
+        core.handle_route(route, &input, 1).await.unwrap();
+    }
+    let answer = send(&core, &sid, "Read and save both").await;
+    let blocks: Vec<Value> = serde_json::from_str(answer["content"].as_str().unwrap()).unwrap();
+    let completed = blocks
+        .iter()
+        .filter(|b| b["tool_call"]["parentCallId"] == "batch" && b["status"] == "success")
+        .count();
+    assert_eq!(completed, 4, "{blocks:?}");
+    core.shutdown_async().await;
+}
+
+#[tokio::test]
 async fn code_mode_keeps_the_panel_and_sends_only_the_paired_result() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());

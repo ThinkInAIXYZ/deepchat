@@ -255,13 +255,7 @@ impl Runtime {
         context::install(&mut builder, self.registry.clone());
         let platform = hooks::install(&mut builder).await?;
         dim_agent_questions::install(&mut builder);
-        dim_codemode::install_required_with_config(
-            &mut builder,
-            dim_codemode::CodeModeConfig {
-                max_parallel_calls: 1,
-                ..Default::default()
-            },
-        );
+        dim_codemode::install_required(&mut builder);
         // Load only in-process Rust parts. No external module resolver or shell tools.
         let mut modules = runtime::Modules::new();
         let anchor = Arc::new(std::sync::OnceLock::new());
@@ -528,6 +522,7 @@ impl DynPlugin for DeepChatPlugin {
                 id,
                 registry,
                 started: Default::default(),
+                child_access: Default::default(),
                 panels: product.panel_calls().clone(),
             });
             ctx.provide(self.catalog.session(&product))?;
@@ -548,6 +543,7 @@ struct Bridge {
     id: String,
     registry: Arc<Registry>,
     started: std::sync::atomic::AtomicBool,
+    child_access: tokio::sync::RwLock<()>,
     panels: model::PanelCalls,
 }
 
