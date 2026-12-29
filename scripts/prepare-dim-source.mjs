@@ -1074,6 +1074,10 @@ for (const [before, after] of [
 // working tree files as inputs to the patch chain.
 const previousOutputs = new Map([
   [
+    'crates/dim-agent-aimux/src/stream.rs',
+    '15e68936d8f0a518ec65150b8ebe1933dfbbb22550306ea2fc8bf3f3c1848b90'
+  ],
+  [
     'crates/dim-agent-capabilities/src/context_policy.rs',
     '2c425ae6db9d0ca91014e9f14d6089a212fcab4215dbbe5f7474c5ad711223b8'
   ],
