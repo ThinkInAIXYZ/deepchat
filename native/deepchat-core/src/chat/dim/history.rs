@@ -7,10 +7,35 @@ use runtime::StoredEvent;
 use rusqlite::{OptionalExtension, params};
 use types::{ContentBlock, ToolCall, ToolResult};
 
-impl ScheduledInput {
+impl TaskInput {
     pub(super) fn marker(&self) -> types::InputBlock {
         use capabilities::context::block;
         let text = match self {
+            Self::Report {
+                id,
+                turn,
+                kind,
+                summary,
+                ..
+            } => block::element(
+                "deepchat-context",
+                &[
+                    ("source", "delegation-result"),
+                    ("id", id),
+                    ("turn", turn),
+                    ("kind", kind),
+                ],
+                &block::text(summary),
+            ),
+            Self::Delegation { id, seq } => block::element(
+                "deepchat-context",
+                &[
+                    ("source", "delegation"),
+                    ("id", id),
+                    ("turn", &seq.to_string()),
+                ],
+                "The parent assigned the following task.",
+            ),
             Self::Wakeup { id } => {
                 block::element("dim-scheduler", &[("kind", "wakeup")], &block::text(id))
             }
@@ -100,12 +125,22 @@ impl Host {
         if let Some(retry) = retry {
             // Let Dim initialize the proposed prefix and run its own submit
             // checks. Keep both the old timeline and transcript intact until
-            // the matching operator input reaches the timeline store.
-            let history = p.sessions.database(|db| p.history_snapshot(db))?;
-            let records = import(&history, p)?;
+            // the matching input reaches the timeline store.
+            let (history, prefix) = p
+                .sessions
+                .database(|db| Ok((p.history_snapshot(db)?, p.retry_prefix(db, id)?)))?;
+            let retained = prefix.as_ref().map_or(0, Vec::len);
+            let records = match prefix {
+                Some(prefix) => prefix,
+                None => import(&history, p)?,
+            };
             retry
                 .staged
-                .set((config, history))
+                .set(RetryPrefix {
+                    config,
+                    history,
+                    retained,
+                })
                 .map_err(|_| "Retry already staged")?;
             self.store.stage(id, records);
         } else {
@@ -126,6 +161,7 @@ impl Host {
                     imported
                         .as_ref()
                         .map(|(history, rows)| (history, rows.as_slice())),
+                    0,
                 )?;
                 tx.commit().map_err(|e| e.to_string())
             })?;
@@ -141,6 +177,45 @@ impl Host {
 }
 
 impl Product {
+    // Input order is recorded only for an admitted desktop message. A clean
+    // queue boundary preserves Dim's prompt, plugin, report and usage events.
+    // A steer can interrupt a tool batch, so it needs a transcript import.
+    fn retry_prefix(
+        &self,
+        db: &rusqlite::Connection,
+        id: &str,
+    ) -> Result<Option<Vec<StoredEvent>>, String> {
+        let keep = db
+            .query_row(
+                "SELECT e.sequence-1 FROM deepchat_dim_events e
+             JOIN deepchat_dim_sessions s ON s.dim_id=e.dim_id
+             WHERE e.dim_id=?1 AND branch=?2 AND input_order=?3
+               AND s.invalidated=0 AND s.through_order>=?3 AND s.open_run IS NULL",
+                params![id, types::ROOT_BRANCH_ID, self.input_order],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(keep) = keep else { return Ok(None) };
+        let keep = usize::try_from(keep).map_err(|_| "Invalid Dim input boundary")?;
+        let mut rows = timeline::read_events(db, id)?.ok_or("Invalid Dim history")?;
+        let Some(EventKind::InputMessage(input)) = rows.get(keep).map(|r| &r.event.kind) else {
+            return Ok(None);
+        };
+        let valid = if matches!(self.task_input, Some(TaskInput::Report { .. })) {
+            input.user.is_none() && input.submission_id == self.turn.submission_id
+        } else {
+            input.user.is_some() && input.effective_mode() == InputMode::Queue
+        };
+        if !valid || keep > 0 && rows[keep - 1].batch_end != keep as u64 {
+            return Ok(None);
+        }
+        rows.truncate(keep);
+        let events = rows.iter().map(|r| r.event.clone()).collect::<Vec<_>>();
+        capabilities::history::validate_history_boundary(&events, types::ROOT_BRANCH_ID)?;
+        Ok(Some(rows))
+    }
+
     fn history_snapshot(&self, db: &rusqlite::Connection) -> Result<ConversationHistory, String> {
         let through = self.input_order - 1;
         let mut history = SessionService::history(db, &self.sid, through)?;
@@ -168,6 +243,7 @@ impl Product {
         id: &str,
         encoded: &str,
         imported: Option<(&ConversationHistory, &[StoredEvent])>,
+        retained: usize,
     ) -> Result<(), String> {
         // Resolving attachments can take time. Do not mark a concurrent
         // edit as imported, or clear another turn's ownership.
@@ -189,7 +265,7 @@ impl Product {
                     encoded,
                     self.input_order - 1,
                     self.turn.request_id,
-                    imported.is_some()
+                    imported.is_some() && retained == 0
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -198,16 +274,17 @@ impl Product {
         }
         if let Some((_, records)) = imported {
             tx.execute(
-                "DELETE FROM deepchat_dim_events WHERE dim_id=?1 AND branch=?2",
-                params![id, types::ROOT_BRANCH_ID],
+                "DELETE FROM deepchat_dim_events WHERE dim_id=?1 AND branch=?2 AND sequence>?3",
+                params![id, types::ROOT_BRANCH_ID, retained as i64],
             )
             .map_err(|e| e.to_string())?;
             tx.execute(
-                "UPDATE deepchat_dim_sessions SET head=0 WHERE dim_id=?1",
-                [id],
+                "UPDATE deepchat_dim_sessions SET head=?2 WHERE dim_id=?1",
+                params![id, retained as i64],
             )
             .map_err(|e| e.to_string())?;
-            timeline::write_batch(tx, id, None, &[], records)?;
+            let (prefix, pending) = records.split_at(retained);
+            timeline::write_batch(tx, id, None, prefix, pending)?;
         }
         Ok(())
     }
@@ -399,17 +476,17 @@ fn import(
                     .unwrap_or_else(|| json!(raw));
                 let content = product.user_content(&payload);
                 if !content.is_empty() {
-                    let scheduled = ScheduledInput::from_row(row);
+                    let task_input = TaskInput::from_row(row);
                     import_input(
                         &mut push,
                         InputMessageData {
                             submission_id: Some(
-                                scheduled
+                                task_input
                                     .as_ref()
-                                    .map(ScheduledInput::submission_id)
+                                    .map(TaskInput::submission_id)
                                     .unwrap_or_else(|| id.into()),
                             ),
-                            blocks: scheduled.iter().map(ScheduledInput::marker).collect(),
+                            blocks: task_input.iter().map(TaskInput::marker).collect(),
                             user: Some(types::UserInput { content }),
                             ..Default::default()
                         },

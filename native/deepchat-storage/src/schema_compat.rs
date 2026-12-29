@@ -729,15 +729,25 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
     TableSpec {
         name: "live_delegation_turns",
         create_sql: "CREATE TABLE IF NOT EXISTS live_delegation_turns (
-            delegation_id TEXT NOT NULL,
+            turn_id TEXT PRIMARY KEY,
+            delegation_id TEXT NOT NULL REFERENCES live_delegations(delegation_id) ON DELETE CASCADE,
             seq INTEGER NOT NULL,
-            status TEXT NOT NULL DEFAULT 'running',
-            summary TEXT,
+            kind TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            status TEXT NOT NULL,
+            result_summary TEXT,
             error TEXT,
-            payload_json TEXT NOT NULL DEFAULT '{}',
+            tape_receipt_json TEXT,
             created_at INTEGER NOT NULL,
+            started_at INTEGER,
             updated_at INTEGER NOT NULL,
-            PRIMARY KEY (delegation_id, seq)
+            completed_at INTEGER,
+            effect_state TEXT NOT NULL DEFAULT 'none',
+            effect_evidence_json TEXT,
+            result_ref_json TEXT,
+            evaluation_json TEXT,
+            evaluation_ref_json TEXT,
+            UNIQUE (delegation_id, seq)
         );",
         columns: &[
             col("delegation_id", "TEXT"),
@@ -757,8 +767,8 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             direction TEXT NOT NULL DEFAULT 'outbound',
             kind TEXT NOT NULL DEFAULT 'event',
             content TEXT NOT NULL DEFAULT '',
-            related_turn_id TEXT,
-            consumed_by_turn_id TEXT,
+            related_turn_id TEXT REFERENCES live_delegation_turns(turn_id) ON DELETE SET NULL,
+            consumed_by_turn_id TEXT REFERENCES live_delegation_turns(turn_id) ON DELETE SET NULL,
             created_at INTEGER NOT NULL,
             evaluation_json TEXT,
             evaluation_ref_json TEXT

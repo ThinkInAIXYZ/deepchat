@@ -286,7 +286,12 @@ impl DeepChatCore {
         // 1. Sessions -> Chat trigger, Steer trigger & Canceller
         {
             let chat_for_sessions = Arc::clone(&chat);
-            sessions.set_chat_trigger(Arc::new(move |sid, payload| {
+            sessions.set_chat_trigger(Arc::new(move |sid, payload, task| {
+                if let Some(task) = task {
+                    return chat_for_sessions
+                        .send_task(&sid, payload["text"].as_str().unwrap_or(""), task, None)?
+                        .ok_or_else(|| "Child session is busy".into());
+                }
                 chat_for_sessions.send_message(&sid, &payload, Vec::new())
             }));
             let chat_for_steer = Arc::clone(&chat);
@@ -294,10 +299,10 @@ impl DeepChatCore {
                 chat_for_steer.steer_active_turn(&sid, &content, pending_item_id.as_deref())
             }));
             let chat_weak = Arc::downgrade(&chat);
-            sessions.set_chat_canceller(Arc::new(move |sid: &str| {
+            sessions.set_chat_canceller(Arc::new(move |sid, request| {
                 chat_weak
                     .upgrade()
-                    .is_some_and(|ch| ch.cancel_session_stream(sid))
+                    .is_some_and(|ch| ch.cancel_turn(sid, request))
             }));
         }
 
@@ -392,32 +397,10 @@ impl DeepChatCore {
                     }
                     // T07: agent, branch, goal_update, member_approval_allow, member_approval_reject
                     if name == "agent" {
-                        let res = sess.execute_agent_delegation_tool(&session_id, &args);
-                        if args.get("action").and_then(Value::as_str) == Some("cancel") {
-                            if let Ok(ref val) = res {
-                                if let Some(csid) = val
-                                    .pointer("/delegation/delegation/childSessionId")
-                                    .and_then(Value::as_str)
-                                {
-                                    let _ = ch.cancel_session_stream(csid);
-                                }
-                            }
-                        }
-                        return Some(res);
+                        return Some(sess.execute_agent_delegation_tool(&session_id, &args));
                     }
                     if name == "branch" {
-                        let res = sess.execute_branch_tool(&session_id, &args);
-                        if args.get("action").and_then(Value::as_str) == Some("cancel") {
-                            if let Ok(ref val) = res {
-                                if let Some(csid) = val
-                                    .pointer("/delegation/delegation/childSessionId")
-                                    .and_then(Value::as_str)
-                                {
-                                    let _ = ch.cancel_session_stream(csid);
-                                }
-                            }
-                        }
-                        return Some(res);
+                        return Some(sess.execute_branch_tool(&session_id, &args));
                     }
                     if name == "goal_update" {
                         return Some(sess.execute_goal_update_tool(&session_id, &args));

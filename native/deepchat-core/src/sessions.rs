@@ -1,4 +1,5 @@
 use crate::acp::{AcpDraftPrepareResult, AcpService};
+use crate::chat::TaskInput;
 use crate::files::{export_session, extract_message_display_text};
 use crate::llm::{ChatMessageInput, NativeLlmEngine};
 use crate::providers::{ModelCapabilities, ProviderCatalogService};
@@ -42,10 +43,11 @@ pub(crate) struct PreparedTurn {
     pub removed: Vec<String>,
 }
 
-pub type ChatTurnTrigger = Arc<dyn Fn(String, Value) -> Result<Value, String> + Send + Sync>;
+pub(crate) type ChatTurnTrigger =
+    Arc<dyn Fn(String, Value, Option<TaskInput>) -> Result<Value, String> + Send + Sync>;
 pub type ChatSteerTrigger =
     Arc<dyn Fn(String, Value, Option<String>) -> Result<Value, String> + Send + Sync>;
-pub type ChatCanceller = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub type ChatCanceller = Arc<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;
 
 const MAX_PENDING_INPUTS: usize = 10;
 
@@ -167,7 +169,7 @@ impl SessionService {
         }
     }
 
-    pub fn set_chat_trigger(&self, trigger: ChatTurnTrigger) {
+    pub(crate) fn set_chat_trigger(&self, trigger: ChatTurnTrigger) {
         if let Ok(mut g) = self.chat_trigger.write() {
             *g = Some(trigger);
         }
@@ -203,10 +205,10 @@ impl SessionService {
         }
     }
 
-    fn cancel_chat_turn(&self, session_id: &str) {
+    fn cancel_chat_turn(&self, session_id: &str, request: Option<&str>) {
         if let Ok(g) = self.chat_canceller.read() {
             if let Some(canceller) = g.as_ref() {
-                let _ = canceller(session_id);
+                let _ = canceller(session_id, request);
             }
         }
     }
@@ -221,7 +223,7 @@ impl SessionService {
             return Err("Session history is being cleared".into());
         }
         let guard = HistoryReset { sessions: self, id };
-        self.cancel_chat_turn(id);
+        self.cancel_chat_turn(id, None);
         loop {
             let finished = self.run_finished.notified();
             if !self.is_session_run_active(id) {
@@ -1169,7 +1171,7 @@ impl SessionService {
     ) -> Result<(), String> {
         let now = now_ms();
         let norm_status = normalize_message_status(status);
-        let notify_sid = self.database(|db| {
+        let (notify_sid, delegation) = self.database(|db| {
             let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
             let meta = metadata.map(|v| match v {
                 Value::String(s) => s.clone(),
@@ -1182,11 +1184,13 @@ impl SessionService {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             ).map_err(|e| e.to_string())?;
             let finished = role == "assistant" && norm_status != "pending";
+            let mut delegation = None;
             if role == "assistant" {
                 sync_assistant_blocks(&tx, message_id, content_json, now)?;
             }
             if finished && let Some(meta) = metadata {
                 Self::save_usage(&tx, message_id, &sid, meta, now)?;
+                delegation = Self::settle_delegation(&tx, &sid, meta, content_json, now)?;
                 if let Some(run) = meta["dimRunId"].as_str() {
                     if meta["runOutcome"] == "completed" {
                         crate::chat::recovery::advance(&tx, &sid, message_id, run)?;
@@ -1210,10 +1214,16 @@ impl SessionService {
                 }
             }
             tx.commit().map_err(|e|e.to_string())?;
-            Ok(finished.then_some(sid))
+            Ok((finished.then_some(sid), delegation))
         })?;
         if let Some(sid) = notify_sid {
             self.notify_tape_head_if_subscribed(&sid);
+        }
+        if let Some(summary) = delegation {
+            self.publish_delegation(&summary);
+            if let Some(parent) = summary["parentSessionId"].as_str() {
+                self.notify_reports(parent);
+            }
         }
         Ok(())
     }
@@ -2842,7 +2852,7 @@ impl SessionService {
                 if let Some(skills) = input.get("activeSkills").filter(|v| v.is_array()) {
                     turn_payload["activeSkills"] = skills.clone();
                 }
-                match trig(session_id.clone(), turn_payload) {
+                match trig(session_id.clone(), turn_payload, None) {
                     Ok(res) => {
                         initial_turn = Some(json!({
                             "requestId": res.get("requestId").cloned().unwrap_or(Value::Null),
@@ -3053,16 +3063,38 @@ impl SessionService {
         })
     }
 
-    pub(crate) fn retry_user(&self, sid: &str, mid: Option<&str>) -> Result<Value, String> {
+    pub(crate) fn retry_input(
+        &self,
+        sid: &str,
+        mid: Option<&str>,
+    ) -> Result<(Value, Option<TaskInput>), String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let row = conn.query_row(
                 "SELECT id, session_id, order_seq, role, content, status, is_context_edge, metadata, created_at, updated_at
-                 FROM deepchat_messages WHERE session_id = ?1 AND role = 'user'
+                 FROM deepchat_messages WHERE session_id = ?1 AND (role = 'user' OR (
+                     role = 'assistant' AND json_valid(metadata)
+                     AND json_type(metadata,'$.delegationEvent')='integer'))
                  AND (?2 IS NULL OR order_seq <= (SELECT order_seq FROM deepchat_messages WHERE session_id = ?1 AND id = ?2))
                  ORDER BY order_seq DESC LIMIT 1",
                 params![sid, mid], read_raw_message_row
             ).map_err(|e| format!("Cannot locate retry input: {e}"))?;
-            Ok(finalize_message_record(conn, row))
+            let input = finalize_message_record(conn, row);
+            let task = if input["role"] == "assistant" {
+                // An event-only reply must not repeat the preceding operator's
+                // tool calls or dispatch another child.
+                let meta: Value = serde_json::from_str(input["metadata"].as_str().unwrap_or(""))
+                    .map_err(|e| e.to_string())?;
+                let event = meta["delegationEvent"]
+                    .as_i64()
+                    .ok_or("Missing task event")?;
+                Some(
+                    Self::read_report(conn, sid, false, Some(event))?
+                        .ok_or("Original delegation result is no longer available")?,
+                )
+            } else {
+                TaskInput::from_row(&input)
+            };
+            Ok((input, task))
         })
     }
 
@@ -3080,21 +3112,48 @@ impl SessionService {
         // The outbox is visible immediately. Only an input committed by
         // Dim may be included when an edited transcript is re-imported.
         let pending = meta["dimRunId"].is_string();
-        if let Some(user) = retry {
-            let seq = user["orderSeq"].as_i64().ok_or("Invalid retry boundary")?;
+        if let Some(input) = retry {
+            let seq = input["orderSeq"].as_i64().ok_or("Invalid retry boundary")?;
+            let report = meta["delegationEvent"].as_i64();
+            let role = if report.is_some() {
+                "assistant"
+            } else {
+                "user"
+            };
             let unchanged: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM deepchat_messages WHERE session_id = ?1
-                 AND id = ?2 AND order_seq = ?3 AND content = ?4 AND role = 'user')
+                 AND id = ?2 AND order_seq = ?3 AND content = ?4 AND role = ?5
+                 AND (?6 IS NULL OR json_extract(metadata,'$.delegationEvent')=?6))
                  AND NOT EXISTS(SELECT 1 FROM deepchat_messages WHERE session_id = ?1
                  AND order_seq > ?3 AND status = 'pending')",
-                    params![sid, user["id"].as_str(), seq, user["content"].as_str()],
+                    params![
+                        sid,
+                        input["id"].as_str(),
+                        seq,
+                        input["content"].as_str(),
+                        role,
+                        report
+                    ],
                     |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())?;
             if !unchanged {
                 return Err("Retry input changed".into());
             }
+            // The new timeline input reclaims this receipt in the same transaction.
+            // Only an event-only reply replaces the boundary row itself.
+            let seq = if let Some(event) = report {
+                tx.execute(
+                    "UPDATE live_delegation_events SET consumed_by_dim_run=NULL
+                     WHERE event_id=?1 AND parent_session_id=?2 AND direction='child_to_parent'",
+                    params![event, sid],
+                )
+                .map_err(|e| e.to_string())?;
+                seq - 1
+            } else {
+                seq
+            };
             removed = tx
                 .prepare(
                     "SELECT id FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2",
@@ -3115,6 +3174,12 @@ impl SessionService {
                 params![sid, seq],
             )
             .map_err(|e| e.to_string())?;
+        } else if let Some(event) = meta["delegationEvent"].as_i64() {
+            if !matches!(Self::read_report(tx, sid, true, None)?,
+                Some(TaskInput::Report { event: pending, .. }) if pending == event)
+            {
+                return Err("Delegation result can no longer wake this session".into());
+            }
         } else {
             let mut metadata = input_metadata.unwrap_or_else(|| json!({}));
             if pending {
@@ -3129,9 +3194,6 @@ impl SessionService {
                 &metadata,
             )?);
         }
-        let input_order = retry.unwrap_or_else(|| &messages[0])["orderSeq"]
-            .as_i64()
-            .ok_or("Invalid user input order")?;
         messages.push(Self::insert_message_with_id(
             tx,
             assistant_id,
@@ -3141,6 +3203,10 @@ impl SessionService {
             "pending",
             meta,
         )?);
+        // A report starts at the assistant itself and has no operator row.
+        let input_order = retry.unwrap_or(&messages[0])["orderSeq"]
+            .as_i64()
+            .ok_or("Invalid turn order")?;
         Ok(PreparedTurn {
             input_order,
             messages,
@@ -3556,7 +3622,7 @@ impl SessionService {
         }
         self.emit_pending_inputs_changed(session_id);
 
-        match trig(session_id.to_string(), payload) {
+        match trig(session_id.to_string(), payload, None) {
             Ok(res) => {
                 let done_ts = now_ms();
                 let assistant_mid = res.get("messageId").and_then(Value::as_str);
@@ -5163,8 +5229,8 @@ impl SessionService {
             let delegations: Vec<Value> = stmt
                 .query_map(params![psid, limit], map_live_delegation_summary)
                 .map_err(|e| e.to_string())?
-                .flatten()
-                .collect();
+                .collect::<rusqlite::Result<_>>()
+                .map_err(|e| e.to_string())?;
             Ok(json!({ "delegations": delegations }))
         })
     }
@@ -5211,48 +5277,40 @@ impl SessionService {
             .and_then(Value::as_str)
             .unwrap_or("");
         let now = now_ms();
-        let detail = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let ch = conn
-                .execute(
-                    "UPDATE live_delegations
-                     SET status = 'interrupted', revision = revision + 1, updated_at = ?1
-                     WHERE delegation_id = ?2 AND parent_session_id = ?3",
-                    params![now, did, psid],
-                )
-                .map_err(|e| e.to_string())?;
-            if ch == 0 {
-                return Err(format!("Delegation not found: {did}"));
-            }
-            let _ = conn.execute(
-                "UPDATE live_delegation_turns
-                 SET status = 'interrupted', updated_at = ?1
-                 WHERE delegation_id = ?2 AND status IN ('queued', 'running', 'waiting_permission', 'waiting_question')",
-                params![now, did],
-            );
-            let summary = conn
-                .query_row(
-                    "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
-                            title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
-                     FROM live_delegations WHERE delegation_id = ?1",
-                    params![did],
-                    map_live_delegation_summary,
-                )
-                .map_err(|e| e.to_string())?;
-            let turns = load_live_delegation_turns(conn, did)?;
-            Ok((summary, turns))
+        let (summary, turns, request) = self.database(|conn| {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let summary = tx.query_row(
+                "UPDATE live_delegations
+                 SET status='interrupted', revision=revision+1, updated_at=?1
+                 WHERE delegation_id=?2 AND parent_session_id=?3
+                   AND status IN ('queued','running','waiting_permission','waiting_question')
+                 RETURNING delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                           title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision",
+                params![now, did, psid],
+                map_live_delegation_summary,
+            ).optional().map_err(|e| e.to_string())?.ok_or("Delegation is not active")?;
+            let request = tx.query_row(
+                "UPDATE live_delegation_turns SET status='interrupted', updated_at=?1, completed_at=?1
+                 WHERE delegation_id=?2 AND seq=?3
+                   AND status IN ('queued','running','waiting_permission','waiting_question')
+                 RETURNING dim_request_id",
+                params![now, did, summary["lastTurnSeq"].as_i64()],
+                |r| r.get::<_, Option<String>>(0),
+            ).map_err(|e| e.to_string())?;
+            let turns = load_live_delegation_turns(&tx, did)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok((summary, turns, request))
         })?;
-        self.emit(
-            "orchestration.liveDelegation.changed",
-            json!({
-                "schemaVersion": 1,
-                "parentSessionId": psid,
-                "delegation": &detail.0,
-            }),
-        );
+        if let (Some(child), Some(request)) =
+            (summary["childSessionId"].as_str(), request.as_deref())
+        {
+            self.cancel_chat_turn(child, Some(request));
+        }
+        self.publish_delegation(&summary);
         Ok(json!({
             "delegation": {
-                "delegation": detail.0,
-                "turns": detail.1,
+                "delegation": summary,
+                "turns": turns,
             }
         }))
     }
@@ -6393,6 +6451,7 @@ impl SessionService {
                         ).map_err(|e| e.to_string())?;
                         sync_assistant_blocks(conn, &msg_id, &serialized, now)?;
                         Self::save_usage(conn, &msg_id, &sid, &meta_val, now)?;
+                        Self::settle_delegation(conn, &sid, &meta_val, &serialized, now)?;
                         let run = meta_val["dimRunId"].as_str().ok_or("Missing Dim run")?;
                         crate::chat::recovery::advance(conn, &sid, &msg_id, run)?;
                         count += 1;
@@ -6832,6 +6891,7 @@ impl SessionService {
                     if changed > 0 {
                         sync_assistant_blocks(conn, &msg_id, &serialized, now)?;
                         Self::save_usage(conn, &msg_id, &sid, &meta_val, now)?;
+                        Self::settle_delegation(conn, &sid, &meta_val, &serialized, now)?;
                         count += 1;
                         touched.insert(sid);
                     }
@@ -6951,70 +7011,37 @@ impl SessionService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "agent send requires non-empty prompt".to_string())?;
+                validate_delegation_prompt(prompt)?;
                 let (_, child_sid) = self.resolve_delegation_for_parent(parent_session_id, did)?;
                 let now = now_ms();
-                let (turn_seq, summary_val) =
-                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        let next_seq: i64 = conn
-                            .query_row(
-                                "SELECT COALESCE(MAX(seq), 0) + 1 FROM live_delegation_turns WHERE delegation_id = ?1",
-                                params![did],
-                                |r| r.get(0),
-                            )
-                            .unwrap_or(1);
-                        conn.execute(
-                            "INSERT INTO live_delegation_turns (delegation_id, seq, status, payload_json, created_at, updated_at)
-                             VALUES (?1, ?2, 'queued', ?3, ?4, ?4)",
-                            params![did, next_seq, json!({ "prompt": prompt }).to_string(), now],
-                        )
-                        .map_err(|e| e.to_string())?;
-                        conn.execute(
-                            "UPDATE live_delegations
-                             SET status = 'queued', last_turn_seq = ?1, revision = revision + 1, updated_at = ?2
-                             WHERE delegation_id = ?3 AND parent_session_id = ?4",
-                            params![next_seq, now, did, parent_session_id],
-                        )
-                        .map_err(|e| e.to_string())?;
-                        let _ = conn.execute(
-                            "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
-                             VALUES (?1, ?2, 'outbound', 'turn_sent', ?3, ?4)",
-                            params![did, parent_session_id, prompt, now],
-                        );
-                        let summary = conn
-                            .query_row(
-                                "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
-                                        title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
-                                 FROM live_delegations WHERE delegation_id = ?1",
-                                params![did],
-                                map_live_delegation_summary,
-                            )
-                            .map_err(|e| e.to_string())?;
-                        Ok((next_seq, summary))
-                    })?;
-
-                let status = self.dispatch_child_delegation_prompt(
-                    did,
-                    &child_sid,
-                    turn_seq,
-                    prompt,
-                );
+                let turn_seq = self.database(|conn| {
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                    let seq = tx.query_row(
+                        "UPDATE live_delegations SET status='queued', last_turn_seq=last_turn_seq+1,
+                             revision=revision+1, updated_at=?1, last_summary=NULL, last_error=NULL
+                         WHERE delegation_id=?2 AND parent_session_id=?3
+                           AND status IN ('idle','failed','interrupted')
+                           AND NOT EXISTS (SELECT 1 FROM live_delegation_turns t
+                             WHERE t.delegation_id=?2 AND t.status IN ('running','waiting_permission','waiting_question'))
+                         RETURNING last_turn_seq",
+                        params![now, did, parent_session_id],
+                        |r| r.get::<_, i64>(0),
+                    ).optional().map_err(|e| e.to_string())?.ok_or("Delegation is busy")?;
+                    queue_delegation_turn(&tx, did, seq, prompt, now)?;
+                    tx.commit().map_err(|e| e.to_string())?;
+                    Ok(seq)
+                })?;
+                self.dispatch_child_delegation_prompt(did, &child_sid, turn_seq, prompt)?;
                 let final_summary = self
                     .load_delegation_summary(did)
-                    .unwrap_or(summary_val);
-                self.emit(
-                    "orchestration.liveDelegation.changed",
-                    json!({
-                        "schemaVersion": 1,
-                        "parentSessionId": parent_session_id,
-                        "delegation": &final_summary,
-                    }),
-                );
+                    .ok_or("Delegation no longer exists")?;
+                self.publish_delegation(&final_summary);
                 Ok(json!({
                     "delegationId": did,
                     "parentSessionId": parent_session_id,
                     "childSessionId": child_sid,
                     "turnSeq": turn_seq,
-                    "status": status,
+                    "status": final_summary["status"],
                     "delegation": final_summary,
                 }))
             }
@@ -7048,6 +7075,14 @@ impl SessionService {
                     .filter(|s| !s.is_empty())
                     .map(String::from)
                     .unwrap_or_else(|| derive_title_from_message(prompt));
+                validate_delegation_prompt(prompt)?;
+                if [slot_id, target_agent_id]
+                    .iter()
+                    .any(|id| id.encode_utf16().count() > 256 || id.contains('\0'))
+                {
+                    return Err("Invalid delegation slot or agent ID".into());
+                }
+                let title = delegation_title(&title);
                 let project_dir = parent["projectDir"].as_str();
                 let provider_id = parent["providerId"].as_str().unwrap_or("");
                 let model_id = parent["modelId"].as_str().unwrap_or("");
@@ -7057,14 +7092,15 @@ impl SessionService {
                 let child_sid = format!("sess-sub-{}", uuid::Uuid::new_v4());
                 let now = now_ms();
                 let sub_meta = json!({
-                    "delegationId": delegation_id,
                     "slotId": slot_id,
-                    "title": title,
-                    "kind": "agent",
+                    "displayName": title,
+                    "targetAgentId": target_agent_id,
+                    "liveDelegation": { "delegationId": delegation_id },
                 });
 
-                let summary_val = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    conn.execute(
+                self.database(|conn| {
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                    tx.execute(
                         "INSERT INTO new_sessions
                          (id, agent_id, title, project_dir, is_pinned, is_draft, session_kind, parent_session_id, subagent_meta_json, orchestration_policy, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4, 0, 0, 'subagent', ?5, ?6, 'explicit', ?7, ?7)",
@@ -7079,13 +7115,13 @@ impl SessionService {
                         ],
                     )
                     .map_err(|e| e.to_string())?;
-                    conn.execute(
+                    tx.execute(
                         "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
                          VALUES (?1, ?2, ?3, ?4)",
                         params![child_sid, provider_id, model_id, perm_mode],
                     )
                     .map_err(|e| e.to_string())?;
-                    conn.execute(
+                    tx.execute(
                         "INSERT INTO live_delegations
                          (delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id, title, status, last_turn_seq, created_at, updated_at, revision)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', 1, ?7, ?7, 1)",
@@ -7100,44 +7136,15 @@ impl SessionService {
                         ],
                     )
                     .map_err(|e| e.to_string())?;
-                    conn.execute(
-                        "INSERT INTO live_delegation_turns (delegation_id, seq, status, payload_json, created_at, updated_at)
-                         VALUES (?1, 1, 'queued', ?2, ?3, ?3)",
-                        params![delegation_id, json!({ "prompt": prompt }).to_string(), now],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    let _ = conn.execute(
-                        "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
-                         VALUES (?1, ?2, 'outbound', 'spawn', ?3, ?4)",
-                        params![delegation_id, parent_session_id, prompt, now],
-                    );
-                    conn.query_row(
-                        "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
-                                title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
-                         FROM live_delegations WHERE delegation_id = ?1",
-                        params![delegation_id],
-                        map_live_delegation_summary,
-                    )
-                    .map_err(|e| e.to_string())
+                    queue_delegation_turn(&tx, &delegation_id, 1, prompt, now)?;
+                    tx.commit().map_err(|e| e.to_string())
                 })?;
 
-                let status = self.dispatch_child_delegation_prompt(
-                    &delegation_id,
-                    &child_sid,
-                    1,
-                    prompt,
-                );
+                self.dispatch_child_delegation_prompt(&delegation_id, &child_sid, 1, prompt)?;
                 let final_summary = self
                     .load_delegation_summary(&delegation_id)
-                    .unwrap_or(summary_val);
-                self.emit(
-                    "orchestration.liveDelegation.changed",
-                    json!({
-                        "schemaVersion": 1,
-                        "parentSessionId": parent_session_id,
-                        "delegation": &final_summary,
-                    }),
-                );
+                    .ok_or("Delegation no longer exists")?;
+                self.publish_delegation(&final_summary);
                 Ok(json!({
                     "delegationId": delegation_id,
                     "parentSessionId": parent_session_id,
@@ -7146,7 +7153,7 @@ impl SessionService {
                     "targetAgentId": target_agent_id,
                     "title": title,
                     "turnSeq": 1,
-                    "status": status,
+                    "status": final_summary["status"],
                     "delegation": final_summary,
                 }))
             }
@@ -7229,6 +7236,11 @@ impl SessionService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
 
+                let agent_id = parent["agentId"].as_str().unwrap_or("deepchat");
+                if let Some(p) = prompt {
+                    validate_delegation_prompt(p)?;
+                }
+                let title = delegation_title(&title);
                 let forked = self.handle_fork_session(&json!({
                     "sourceSessionId": parent_session_id,
                     "targetMessageId": from_msg_id,
@@ -7240,17 +7252,17 @@ impl SessionService {
                     .to_string();
                 let delegation_id =
                     format!("del_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
-                let agent_id = parent["agentId"].as_str().unwrap_or("deepchat");
                 let now = now_ms();
                 let sub_meta = json!({
-                    "delegationId": delegation_id,
                     "slotId": slot_id,
-                    "title": title,
-                    "kind": "branch",
+                    "displayName": title,
+                    "targetAgentId": agent_id,
+                    "liveDelegation": { "delegationId": delegation_id },
                 });
 
-                let summary_val = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    conn.execute(
+                self.database(|conn| {
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                    tx.execute(
                         "UPDATE new_sessions
                          SET session_kind = 'subagent', parent_session_id = ?1, subagent_meta_json = ?2, updated_at = ?3
                          WHERE id = ?4",
@@ -7259,7 +7271,7 @@ impl SessionService {
                     .map_err(|e| e.to_string())?;
                     let initial_status = if prompt.is_some() { "queued" } else { "idle" };
                     let seq = if prompt.is_some() { 1 } else { 0 };
-                    conn.execute(
+                    tx.execute(
                         "INSERT INTO live_delegations
                          (delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id, title, status, last_turn_seq, created_at, updated_at, revision)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, 1)",
@@ -7277,44 +7289,18 @@ impl SessionService {
                     )
                     .map_err(|e| e.to_string())?;
                     if let Some(p) = prompt {
-                        conn.execute(
-                            "INSERT INTO live_delegation_turns (delegation_id, seq, status, payload_json, created_at, updated_at)
-                             VALUES (?1, 1, 'queued', ?2, ?3, ?3)",
-                            params![delegation_id, json!({ "prompt": p }).to_string(), now],
-                        )
-                        .map_err(|e| e.to_string())?;
-                        let _ = conn.execute(
-                            "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
-                             VALUES (?1, ?2, 'outbound', 'branch_created', ?3, ?4)",
-                            params![delegation_id, parent_session_id, p, now],
-                        );
+                        queue_delegation_turn(&tx, &delegation_id, 1, p, now)?;
                     }
-                    conn.query_row(
-                        "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
-                                title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
-                         FROM live_delegations WHERE delegation_id = ?1",
-                        params![delegation_id],
-                        map_live_delegation_summary,
-                    )
-                    .map_err(|e| e.to_string())
+                    tx.commit().map_err(|e| e.to_string())
                 })?;
 
-                let status = if let Some(p) = prompt {
-                    self.dispatch_child_delegation_prompt(&delegation_id, &child_sid, 1, p)
-                } else {
-                    "idle".to_string()
-                };
+                if let Some(p) = prompt {
+                    self.dispatch_child_delegation_prompt(&delegation_id, &child_sid, 1, p)?;
+                }
                 let final_summary = self
                     .load_delegation_summary(&delegation_id)
-                    .unwrap_or(summary_val);
-                self.emit(
-                    "orchestration.liveDelegation.changed",
-                    json!({
-                        "schemaVersion": 1,
-                        "parentSessionId": parent_session_id,
-                        "delegation": &final_summary,
-                    }),
-                );
+                    .ok_or("Delegation no longer exists")?;
+                self.publish_delegation(&final_summary);
                 Ok(json!({
                     "delegationId": delegation_id,
                     "parentSessionId": parent_session_id,
@@ -7322,7 +7308,7 @@ impl SessionService {
                     "childSessionId": child_sid,
                     "slotId": slot_id,
                     "title": title,
-                    "status": status,
+                    "status": final_summary["status"],
                     "delegation": final_summary,
                 }))
             }
@@ -7380,10 +7366,15 @@ impl SessionService {
                     params![summary_text, del_status, now, did, parent_session_id],
                 )
                 .map_err(|e| e.to_string())?;
-                let _ = conn.execute(
-                    "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
-                     VALUES (?1, ?2, 'internal', 'goal_update', ?3, ?4)",
-                    params![did, parent_session_id, summary_text, now],
+                append_tape_entry(
+                    conn,
+                    parent_session_id,
+                    "event",
+                    Some("orchestration.goal_update"),
+                    Some("subagent"),
+                    Some(did),
+                    &json!({ "goal": goal, "status": status, "summary": summary_text }),
+                    now,
                 );
                 conn.query_row(
                     "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
@@ -7394,14 +7385,7 @@ impl SessionService {
                 )
                 .map_err(|e| e.to_string())
             })?;
-            self.emit(
-                "orchestration.liveDelegation.changed",
-                json!({
-                    "schemaVersion": 1,
-                    "parentSessionId": parent_session_id,
-                    "delegation": &updated,
-                }),
-            );
+            self.publish_delegation(&updated);
             return Ok(json!({
                 "ok": true,
                 "parentSessionId": parent_session_id,
@@ -7414,11 +7398,6 @@ impl SessionService {
         }
 
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let _ = conn.execute(
-                "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
-                 VALUES (?1, ?2, 'internal', 'goal_update', ?3, ?4)",
-                params![format!("session:{parent_session_id}"), parent_session_id, summary_text, now],
-            );
             append_tape_entry(
                 conn,
                 parent_session_id,
@@ -7511,7 +7490,7 @@ impl SessionService {
             let ch = conn
                 .execute(
                     "UPDATE live_delegations
-                     SET status = ?1, last_error = ?2, revision = revision + 1, updated_at = ?3
+                     SET status = ?1, last_error = ?2, revision = revision + (status != ?1), updated_at = ?3
                      WHERE delegation_id = ?4 AND parent_session_id = ?5
                        AND status IN ('waiting_permission', 'running', 'queued')",
                     params![
@@ -7528,10 +7507,15 @@ impl SessionService {
                     "Delegation `{delegation_id}` is no longer awaiting approval"
                 ));
             }
-            let _ = conn.execute(
-                "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
-                 VALUES (?1, ?2, 'outbound', ?3, ?4, ?5)",
-                params![delegation_id, parent_session_id, kind, note, now],
+            append_tape_entry(
+                conn,
+                parent_session_id,
+                "event",
+                Some(kind),
+                Some("subagent"),
+                Some(delegation_id),
+                &json!({ "note": note }),
+                now,
             );
             conn.query_row(
                 "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
@@ -7542,14 +7526,7 @@ impl SessionService {
             )
             .map_err(|e| e.to_string())
         })?;
-        self.emit(
-            "orchestration.liveDelegation.changed",
-            json!({
-                "schemaVersion": 1,
-                "parentSessionId": parent_session_id,
-                "delegation": &updated,
-            }),
-        );
+        self.publish_delegation(&updated);
         Ok(updated)
     }
 
@@ -7569,13 +7546,200 @@ impl SessionService {
         .flatten()
     }
 
+    // Bind the delegated turn before a fast child can publish its first event.
+    pub(crate) fn start_delegation(
+        tx: &rusqlite::Transaction<'_>,
+        child: &str,
+        id: &str,
+        seq: i64,
+        request: &str,
+    ) -> Result<(), String> {
+        let now = now_ms();
+        let claimed = tx.execute(
+            "UPDATE live_delegations SET status='running', last_summary=NULL, last_error=NULL,
+                 revision=revision+1, updated_at=?1
+             WHERE delegation_id=?2 AND child_session_id=?3 AND last_turn_seq=?4 AND status='queued'",
+            params![now, id, child, seq],
+        ).map_err(|e| e.to_string())?;
+        let bound = tx
+            .execute(
+                "UPDATE live_delegation_turns SET status='running', updated_at=?1, started_at=?1,
+                 dim_request_id=?2, parent_message_id=(
+                     SELECT m.id FROM live_delegations d JOIN deepchat_messages m
+                         ON m.session_id=d.parent_session_id
+                     JOIN deepchat_dim_sessions ds ON ds.session_id=d.parent_session_id
+                     WHERE d.delegation_id=?3 AND m.role='assistant' AND m.status='pending'
+                       AND json_extract(m.metadata,'$.dimRunId')=ds.open_run
+                     ORDER BY m.order_seq DESC LIMIT 1)
+             WHERE delegation_id=?3 AND seq=?4 AND status='queued'",
+                params![now, request, id, seq],
+            )
+            .map_err(|e| e.to_string())?;
+        if claimed != 1 || bound != 1 {
+            return Err("Delegation is no longer queued".into());
+        }
+        Ok(())
+    }
+
+    // Only the bound Dim request can change a child's waiting state.
+    pub(crate) fn delegation_progress(
+        &self,
+        id: &str,
+        seq: i64,
+        request: &str,
+        status: &str,
+    ) -> Result<(), String> {
+        let summary = self.database(|db| {
+            let now = now_ms();
+            let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+            let changed = tx.execute(
+                "UPDATE live_delegation_turns SET status=?1, updated_at=?2
+                 WHERE delegation_id=?3 AND seq=?4 AND dim_request_id=?5 AND status!=?1
+                   AND status IN ('running','waiting_permission','waiting_question')",
+                params![status, now, id, seq, request],
+            ).map_err(|e| e.to_string())?;
+            if changed == 0 {
+                return Ok(None);
+            }
+            let summary = tx.query_row(
+                "UPDATE live_delegations SET status=?1, updated_at=?2, revision=revision+1
+                 WHERE delegation_id=?3 AND last_turn_seq=?4 AND status!=?1
+                   AND status IN ('running','waiting_permission','waiting_question')
+                 RETURNING delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                           title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision",
+                params![status, now, id, seq],
+                map_live_delegation_summary,
+            ).optional().map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(summary)
+        })?;
+        if let Some(summary) = summary {
+            self.publish_delegation(&summary);
+        }
+        Ok(())
+    }
+
+    // The terminal projection and the parent's inbox must commit together.
+    // A later chat, steer boundary or retry in the same child is not a new result.
+    fn settle_delegation(
+        tx: &rusqlite::Transaction<'_>,
+        child: &str,
+        meta: &Value,
+        content: &str,
+        now: i64,
+    ) -> Result<Option<Value>, String> {
+        let Some(request) = meta["requestId"].as_str() else {
+            return Ok(None);
+        };
+        let (parent_status, status, error) = match meta["runOutcome"].as_str() {
+            Some("completed") => ("idle", "completed", None),
+            Some("cancelled") => ("interrupted", "cancelled", Some("Task cancelled")),
+            Some("interrupted") => ("interrupted", "interrupted", Some("Task interrupted")),
+            Some("error") => ("failed", "failed", Some("Task failed")),
+            _ => return Ok(None),
+        };
+        let Some((id, parent, turn)) = tx.query_row(
+            "SELECT d.delegation_id, d.parent_session_id, t.turn_id
+             FROM live_delegations d JOIN live_delegation_turns t
+               ON t.delegation_id=d.delegation_id AND t.seq=d.last_turn_seq
+             WHERE d.child_session_id=?1 AND t.status IN ('running','waiting_permission','waiting_question')
+               AND t.dim_request_id=?2",
+            params![child, request],
+            |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?)),
+        ).optional().map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let summary = error.is_none().then(|| {
+            delegation_preview(redact_tape_text(&answer_text(content), 2048).replace('\0', ""))
+        });
+        tx.execute(
+            "UPDATE live_delegation_turns SET status=?1, result_summary=?2, error=?3, updated_at=?4, completed_at=?4
+             WHERE turn_id=?5",
+            params![status, summary, error, now, turn],
+        )
+        .map_err(|e| e.to_string())?;
+        let delegation = tx.query_row(
+            "UPDATE live_delegations SET status=?1, last_summary=?2, last_error=?3,
+                 revision=revision+1, updated_at=?4 WHERE delegation_id=?5
+             RETURNING delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                       title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision",
+            params![parent_status, summary, error, now, id],
+            map_live_delegation_summary,
+        ).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO live_delegation_events
+             (delegation_id, parent_session_id, direction, kind, content, related_turn_id, created_at)
+             VALUES (?1,?2,'child_to_parent',?3,?4,?5,?6)",
+            params![id, parent, format!("turn_{status}"), error.or(summary.as_deref()).unwrap_or(""),
+                    turn, now],
+        ).map_err(|e| e.to_string())?;
+        Ok(Some(delegation))
+    }
+
+    fn publish_delegation(&self, summary: &Value) {
+        self.emit(
+            "orchestration.liveDelegation.changed",
+            json!({ "schemaVersion": 1, "parentSessionId": summary["parentSessionId"], "delegation": summary }),
+        );
+    }
+
+    pub(crate) fn next_report(&self, sid: &str, wake: bool) -> Result<Option<TaskInput>, String> {
+        self.database(|db| Self::read_report(db, sid, wake, None))
+    }
+
+    // Check both when notified and when reserving the reply. Clearing the
+    // transcript, replacing the originating reply or changing model must not
+    // cause a late result to start a new turn on another account.
+    fn read_report(
+        db: &Connection,
+        sid: &str,
+        wake: bool,
+        retry: Option<i64>,
+    ) -> Result<Option<TaskInput>, String> {
+        db.query_row(
+                "SELECT e.event_id, e.delegation_id, e.related_turn_id, e.kind, e.content
+                 FROM live_delegation_events e
+                 JOIN live_delegation_turns t ON e.delegation_id=t.delegation_id
+                   AND e.related_turn_id=t.turn_id
+                 JOIN deepchat_messages m ON m.session_id=e.parent_session_id
+                   AND m.id=t.parent_message_id
+                 JOIN deepchat_sessions s ON s.id=e.parent_session_id
+                 WHERE e.parent_session_id=?1 AND e.direction='child_to_parent'
+                   AND ((?3 IS NULL AND e.consumed_by_dim_run IS NULL) OR e.event_id=?3)
+                   AND (?2=0 OR ((m.status='pending' OR json_extract(m.metadata,'$.runOutcome')='completed')
+                     AND s.provider_id=json_extract(m.metadata,'$.providerId')
+                     AND s.model_id=json_extract(m.metadata,'$.modelId')
+                     AND NOT EXISTS (SELECT 1 FROM deepchat_messages newer WHERE newer.session_id=?1
+                       AND newer.order_seq>m.order_seq AND (newer.role='user'
+                         OR json_extract(newer.metadata,'$.delegationEvent') IS NULL))))
+                 ORDER BY e.event_id LIMIT 1",
+                params![sid, wake, retry],
+                |r| Ok(TaskInput::Report {
+                    event: r.get(0)?,
+                    id: r.get(1)?,
+                    turn: r.get(2)?,
+                    kind: r.get(3)?,
+                    summary: r.get(4)?,
+                }),
+            ).optional().map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn notify_reports(&self, sid: &str) {
+        if let Ok(Some(report)) = self.next_report(sid, true)
+            && let Some(trigger) = self.chat_trigger.read().ok().and_then(|g| g.clone())
+        {
+            // The record stays pending until Dim has committed the input.
+            let _ = trigger(sid.into(), Value::Null, Some(report));
+        }
+    }
+
     fn dispatch_child_delegation_prompt(
         &self,
         delegation_id: &str,
         child_session_id: &str,
         turn_seq: i64,
         prompt: &str,
-    ) -> String {
+    ) -> Result<(), String> {
         let can_trigger = self
             .get_session(child_session_id)
             .ok()
@@ -7586,35 +7750,50 @@ impl SessionService {
             })
             && tokio::runtime::Handle::try_current().is_ok();
 
-        if can_trigger {
-            if let Some(trigger) = self.chat_trigger.read().ok().and_then(|g| g.clone()) {
-                if trigger(child_session_id.to_string(), json!({ "text": prompt })).is_ok()
-                {
+        if can_trigger && let Some(trigger) = self.chat_trigger.read().ok().and_then(|g| g.clone())
+        {
+            let task = TaskInput::Delegation {
+                id: delegation_id.into(),
+                seq: turn_seq,
+            };
+            let result = trigger(
+                child_session_id.into(),
+                json!({ "text": prompt }),
+                Some(task),
+            );
+            if let Err(error) = result {
+                self.database(|conn| {
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
                     let now = now_ms();
-                    let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        let _ = conn.execute(
-                            "UPDATE live_delegations SET status = 'running', revision = revision + 1, updated_at = ?1 WHERE delegation_id = ?2",
-                            params![now, delegation_id],
-                        );
-                        let _ = conn.execute(
-                            "UPDATE live_delegation_turns SET status = 'running', updated_at = ?1 WHERE delegation_id = ?2 AND seq = ?3",
-                            params![now, delegation_id, turn_seq],
-                        );
-                        Ok(())
-                    });
-                    return "running".into();
-                }
+                    tx.execute(
+                        "UPDATE live_delegation_turns SET status='failed', error='Task did not start',
+                            updated_at=?1, completed_at=?1 WHERE delegation_id=?2 AND seq=?3 AND status='queued'",
+                        params![now, delegation_id, turn_seq],
+                    ).map_err(|e| e.to_string())?;
+                    tx.execute(
+                        "UPDATE live_delegations SET status='failed', last_error='Task did not start',
+                            updated_at=?1, revision=revision+1 WHERE delegation_id=?2 AND last_turn_seq=?3 AND status='queued'",
+                        params![now, delegation_id, turn_seq],
+                    ).map_err(|e| e.to_string())?;
+                    tx.commit().map_err(|e| e.to_string())
+                })?;
+                return Err(error);
             }
+            return Ok(());
         }
         // Offline / unconfigured-provider path: persist prompt in isolated child session only
-        let _ = self.append_message(
+        self.append_message(
             child_session_id,
             "user",
             &json!({ "text": prompt }).to_string(),
             "sent",
-            &json!({ "delegationId": delegation_id, "turnSeq": turn_seq }),
-        );
-        "queued".into()
+            &TaskInput::Delegation {
+                id: delegation_id.into(),
+                seq: turn_seq,
+            }
+            .metadata(),
+        )?;
+        Ok(())
     }
 
     // === T08: Image Generation Capability Detection & Tool Execution ===
@@ -8216,10 +8395,17 @@ fn build_session_with_state(
     if let Some(pid) = parent_session_id.filter(|s| !s.is_empty()) {
         map.insert("parentSessionId".into(), json!(pid));
     }
-    if let Some(sub_meta) = subagent_meta_raw.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
-        if sub_meta.is_object() {
-            map.insert("subagentMeta".into(), sub_meta);
+    if let Some(mut sub_meta) =
+        subagent_meta_raw.and_then(|s| serde_json::from_str::<Value>(s).ok())
+        && sub_meta.is_object()
+    {
+        // Early native sessions persisted title and delegationId at the top level.
+        if !sub_meta["displayName"].is_string() && sub_meta["delegationId"].is_string() {
+            sub_meta["displayName"] = json!(sub_meta["title"].as_str().unwrap_or(title));
+            sub_meta["targetAgentId"] = json!(agent_id);
+            sub_meta["liveDelegation"] = json!({ "delegationId": sub_meta["delegationId"] });
         }
+        map.insert("subagentMeta".into(), sub_meta);
     }
     map.insert("orchestrationPolicy".into(), json!(norm_policy));
     map.insert(
@@ -9030,6 +9216,49 @@ fn normalize_pending_payload(content: &Value) -> Value {
     }
 }
 
+fn validate_delegation_prompt(prompt: &str) -> Result<(), String> {
+    if prompt.len() > 64 * 1024 || prompt.contains('\0') {
+        return Err("Delegation prompt must be at most 64 KiB and contain no NUL".into());
+    }
+    Ok(())
+}
+
+fn queue_delegation_turn(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    seq: i64,
+    prompt: &str,
+    now: i64,
+) -> Result<(), String> {
+    let kind = if seq == 1 { "initial" } else { "follow_up" };
+    tx.execute(
+        "INSERT INTO live_delegation_turns
+         (turn_id, delegation_id, seq, kind, prompt, status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?6)",
+        params![uuid::Uuid::new_v4().to_string(), id, seq, kind, prompt, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn delegation_title(title: &str) -> String {
+    // The shared contract bounds JS strings in UTF-16 code units.
+    let mut units = 0;
+    title
+        .trim()
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 160
+        })
+        .collect()
+}
+
+fn delegation_preview(mut text: String) -> String {
+    text.truncate(text.floor_char_boundary(2048));
+    text
+}
+
 fn map_live_delegation_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let id: String = r.get(0)?;
     let parent_sid: String = r.get(1)?;
@@ -9040,7 +9269,7 @@ fn map_live_delegation_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value>
     let title = if title_raw.trim().is_empty() {
         "Subagent".to_string()
     } else {
-        title_raw.trim().chars().take(160).collect()
+        delegation_title(&title_raw)
     };
     let status_raw: String = r.get(6)?;
     let status = match status_raw.as_str() {
@@ -9065,75 +9294,101 @@ fn map_live_delegation_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value>
         "title": title,
         "status": status,
         "lastTurnSeq": last_turn_seq,
-        "summaryPreview": last_summary.map(|s| s.chars().take(2048).collect::<String>()),
-        "errorPreview": last_error.map(|s| s.chars().take(2048).collect::<String>()),
+        "summaryPreview": last_summary.filter(|s| !s.is_empty()).map(delegation_preview),
+        "errorPreview": last_error.filter(|s| !s.is_empty()).map(delegation_preview),
         "createdAt": created_at,
         "updatedAt": updated_at,
         "revision": revision,
     }))
 }
 
+fn delegation_evaluation(evaluation: Value, reference: Value) -> Value {
+    if !reference["evaluationHash"].is_string()
+        || reference["evaluationHash"] != evaluation["evaluationHash"]
+    {
+        return Value::Null;
+    }
+    let mut records = evaluation["records"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let status = if evaluation["schemaVersion"] == 1 {
+        let mut format = "valid";
+        for record in &mut records {
+            let outcome = match record["outcome"].as_str() {
+                Some("passed") => "valid",
+                Some("failed") => "invalid",
+                _ => "indeterminate",
+            };
+            if outcome == "invalid" || format == "valid" {
+                format = outcome;
+            }
+            record["outcome"] = json!(outcome);
+        }
+        json!(format)
+    } else {
+        evaluation["formatStatus"].clone()
+    };
+    records.retain(|r| r["outcome"] != "valid");
+    let omitted = evaluation["omittedRecordCount"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_add(records.len().saturating_sub(4) as u64);
+    records.truncate(4);
+    json!({
+        "evaluationKind": "handoff_format",
+        "formatStatus": status,
+        "reasonCodes": evaluation["reasonCodes"],
+        "candidate": evaluation["candidate"],
+        "evidence": records,
+        "evaluationRef": reference,
+        "omittedEvidenceCount": omitted,
+    })
+}
+
 fn load_live_delegation_turns(conn: &Connection, delegation_id: &str) -> Result<Vec<Value>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT seq, status, summary, error, payload_json, created_at, updated_at
+            "SELECT turn_id, seq, kind, status, prompt, result_summary, error,
+                    result_ref_json, tape_receipt_json, evaluation_json, evaluation_ref_json,
+                    effect_state, effect_evidence_json, created_at, started_at, updated_at, completed_at
              FROM live_delegation_turns WHERE delegation_id = ?1 ORDER BY seq ASC LIMIT 20",
         )
         .map_err(|e| e.to_string())?;
-    let turns: Vec<Value> = stmt
-        .query_map(params![delegation_id], |r| {
-            let seq: i64 = r.get::<_, i64>(0)?.max(1);
-            let status_raw: String = r.get(1)?;
-            let status = match status_raw.as_str() {
-                "queued"
-                | "running"
-                | "waiting_permission"
-                | "waiting_question"
-                | "completed"
-                | "failed"
-                | "cancelled"
-                | "interrupted" => status_raw,
-                _ => "completed".into(),
-            };
-            let summary: Option<String> = r.get(2)?;
-            let error: Option<String> = r.get(3)?;
-            let payload_raw: String = r.get(4)?;
-            let payload: Value = serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({}));
-            let prompt = payload
-                .get("prompt")
-                .and_then(Value::as_str)
+    stmt.query_map(params![delegation_id], |r| {
+        let stored = |index: usize| -> rusqlite::Result<Value> {
+            Ok(r.get::<_, Option<String>>(index)?
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(Value::Null))
+        };
+        let preview = |index: usize| -> rusqlite::Result<Option<String>> {
+            Ok(r.get::<_, Option<String>>(index)?
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Delegated task");
-            let created_at: i64 = r.get::<_, i64>(5)?.max(0);
-            let updated_at: i64 = r.get::<_, i64>(6)?.max(0);
-            let is_done = matches!(
-                status.as_str(),
-                "completed" | "failed" | "cancelled" | "interrupted"
-            );
-            Ok(json!({
-                "id": format!("{delegation_id}-turn-{seq}"),
-                "delegationId": delegation_id,
-                "seq": seq,
-                "kind": if seq == 1 { "initial" } else { "follow_up" },
-                "status": status,
-                "promptPreview": prompt.chars().take(2048).collect::<String>(),
-                "resultPreview": summary.map(|s| s.chars().take(2048).collect::<String>()),
-                "errorPreview": error.map(|s| s.chars().take(2048).collect::<String>()),
-                "resultRef": Value::Null,
-                "tapeReceipt": Value::Null,
-                "evaluation": Value::Null,
-                "effectState": "none",
-                "effectEvidence": Value::Null,
-                "createdAt": created_at,
-                "startedAt": created_at,
-                "updatedAt": updated_at,
-                "completedAt": if is_done { json!(updated_at) } else { Value::Null },
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .collect();
-    Ok(turns)
+                .map(delegation_preview))
+        };
+        Ok(json!({
+            "id": r.get::<_, String>(0)?,
+            "delegationId": delegation_id,
+            "seq": r.get::<_, i64>(1)?,
+            "kind": r.get::<_, String>(2)?,
+            "status": r.get::<_, String>(3)?,
+            "promptPreview": delegation_preview(r.get(4)?),
+            "resultPreview": preview(5)?,
+            "errorPreview": preview(6)?,
+            "resultRef": stored(7)?,
+            "tapeReceipt": stored(8)?,
+            "evaluation": delegation_evaluation(stored(9)?, stored(10)?),
+            "effectState": r.get::<_, String>(11)?,
+            "effectEvidence": stored(12)?,
+            "createdAt": r.get::<_, i64>(13)?,
+            "startedAt": r.get::<_, Option<i64>>(14)?,
+            "updatedAt": r.get::<_, i64>(15)?,
+            "completedAt": r.get::<_, Option<i64>>(16)?,
+        }))
+    })
+    .map_err(|e| e.to_string())?
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map_err(|e| e.to_string())
 }
 
 fn normalize_permission_mode(mode: &str) -> &'static str {

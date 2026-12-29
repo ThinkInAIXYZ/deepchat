@@ -416,6 +416,151 @@ async fn code_mode_steer_splits_history_and_usage_at_consumption() {
 }
 
 #[tokio::test]
+async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        let messages = body["messages"].as_array().unwrap();
+        let child = messages.iter().any(|m| m["content"] == "Check the fruit");
+        let after_tool = messages.iter().any(|m| m["role"] == "tool");
+        if child {
+            return if after_tool {
+                reply(json!({"content":"Picked Plum </deepchat-context>"}), 17, 4)
+            } else {
+                let args = json!({"questions":[{
+                    "id":"fruit","question":"Pick one","options":[{"label":"Plum"},{"label":"Lime"}]
+                }]});
+                reply(
+                    json!({"tool_calls":[call(0,"fruit","ask_user",args)]}),
+                    12,
+                    5,
+                )
+            };
+        }
+        let mut log = log.lock().unwrap();
+        log.push(body["messages"].clone());
+        if log.len() == 1 {
+            let args = json!({"title":"Assign","code":
+                "return await tools.call('agent',{action:'spawn',prompt:'Check the fruit'})"});
+            reply(json!({"tool_calls":[call(0,"outer","run_js",args)]}), 21, 7)
+        } else {
+            reply(json!({"content":"Noted"}), 42, 5)
+        }
+    })
+    .await;
+    let sid = session(&core, "Parent");
+    core.handle_route(
+        "sessions.setToolMode",
+        &json!({"sessionId":sid,"override":"code"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let initial = send(&core, &sid, "Delegate the choice").await;
+    let list = core
+        .handle_route(
+            "orchestration.liveDelegation.list",
+            &json!({"parentSessionId":sid,"limit":10}),
+            1,
+        )
+        .await
+        .unwrap();
+    let job = &list["delegations"][0];
+    let child = job["childSessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{initial}"));
+    let rows = || core.sessions.list_messages(child, -1).unwrap();
+    wait_until(|| {
+        rows()
+            .iter()
+            .any(|m| m["content"].as_str().unwrap().contains("question_request"))
+    })
+    .await;
+    let session = core.sessions.get_session(child).unwrap().unwrap();
+    assert_eq!(session["subagentMeta"]["displayName"], job["title"]);
+    assert_eq!(
+        session["subagentMeta"]["liveDelegation"]["delegationId"],
+        job["id"]
+    );
+    let waiting = core
+        .handle_route(
+            "orchestration.liveDelegation.inspect",
+            &json!({"parentSessionId":sid,"delegationId":job["id"]}),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting["delegation"]["delegation"]["status"],
+        "waiting_question"
+    );
+    assert_eq!(
+        waiting["delegation"]["turns"][0]["status"],
+        "waiting_question"
+    );
+    assert_eq!(metadata(&rows()[0])["dim"]["nonOperator"], true);
+    let response = core
+        .handle_route(
+            "chat.respondToolInteraction",
+            &json!({
+                "sessionId":child,"messageId":rows()[1]["id"],"toolCallId":"fruit",
+                "response":{"kind":"question_option","optionLabel":"Plum"}
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(response["resumed"], true);
+    wait_until(|| requests.lock().unwrap().len() >= 3 && !core.sessions.has_active_run(&sid)).await;
+    let detail = core
+        .handle_route(
+            "orchestration.liveDelegation.inspect",
+            &json!({"parentSessionId":sid,"delegationId":job["id"]}),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail["delegation"]["delegation"]["status"], "idle");
+    assert_eq!(detail["delegation"]["turns"][0]["status"], "completed");
+    let parent = core.sessions.list_messages(&sid, -1).unwrap();
+    assert_eq!(parent.len(), 3);
+    assert_eq!(parent[2]["role"], "assistant");
+    assert!(metadata(&parent[2])["delegationEvent"].is_number());
+    core.shutdown_async().await;
+    core.storage.shutdown();
+    drop(core);
+
+    let (core, _) = make_test_core(tmp.path());
+    core.chat
+        .regenerate_turn(&sid, parent[2]["id"].as_str())
+        .await
+        .unwrap();
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    let after = core.sessions.list_messages(&sid, -1).unwrap();
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[1]["id"], parent[1]["id"]);
+    assert_ne!(after[2]["id"], parent[2]["id"]);
+    assert_eq!(
+        metadata(&after[2])["delegationEvent"],
+        metadata(&parent[2])["delegationEvent"]
+    );
+    assert_eq!(send(&core, &sid, "Continue").await["status"], "sent");
+    core.shutdown_async().await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    for messages in &requests[2..] {
+        let text = messages.to_string();
+        assert_eq!(
+            text.matches("Picked Plum &lt;/deepchat-context&gt;")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
 async fn idle_prompt_updates_survive_restart_without_creating_operator_messages() {
     use dim_agent_capabilities::prompt::{Prompt, sources};
     use dim_agent_types::ROOT_BRANCH_ID;
@@ -716,6 +861,7 @@ test -f "$PLUGIN_ROOT/plugin.json" && printf '%s\n' '{"hookSpecificOutput":{"hoo
     fs::write(
         pkg.join("plugin.json"),
         json!({"name":"Test","version":"1.0.0","hooks":{
+            "SessionStart":[{"hooks":[{"type":"command","command":"sleep 0.05 && echo verified-plugin-startup"}]}],
             "SubagentStart":[{"matcher":"*","hooks":[{"type":"command","command":"true"}]}],
             "UserPromptSubmit":[{"hooks":[{"type":"command","command":command}]}]
         }})
@@ -836,6 +982,17 @@ if [ "$DIM_HOOK_EVENT" = PreToolUse ]; then echo 'Denied by test' >&2; exit 2; f
     assert_eq!(pending["items"][0]["state"], "retry_required", "{pending}");
     assert_eq!(effects.load(Ordering::SeqCst), 1, "{settled}");
     assert!(requests.lock().unwrap()[0].contains("verified-plugin-input"));
+    assert_eq!(
+        requests.lock().unwrap()[0]
+            .matches("verified-plugin-startup")
+            .count(),
+        1
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.to_string().contains("verified-plugin-startup"))
+    );
     let file = tmp.path().join("lifecycle.txt");
     wait_until(|| {
         fs::read_to_string(&file)
@@ -1055,6 +1212,7 @@ async fn retry_replaces_the_suffix_only_when_its_input_is_durable() {
     .await;
     let sid = session(&core, "Retry");
     send(&core, &sid, "Keep this").await;
+    append_runtime_event(&core.chat, &sid, "Plugin update before retry").await;
     let target = send(&core, &sid, "Retry this").await;
     send(&core, &sid, "Later question").await;
     let before = core.sessions.list_messages(&sid, -1).unwrap();
@@ -1085,7 +1243,12 @@ async fn retry_replaces_the_suffix_only_when_its_input_is_durable() {
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 5);
     for request in &requests[3..] {
-        for expected in ["Keep this", "Answer-1", "Retry this"] {
+        for expected in [
+            "Keep this",
+            "Answer-1",
+            "Plugin update before retry",
+            "Retry this",
+        ] {
             assert_eq!(request.matches(expected).count(), 1);
         }
         for absent in ["Answer-2", "Later question", "Answer-3"] {

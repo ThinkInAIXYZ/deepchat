@@ -884,6 +884,60 @@ fn import_legacy_provider_entry(
     Ok(())
 }
 
+// Native databases originally stored the prompt and result in payload_json and
+// summary. Keep those columns when upgrading, and preserve Electron turn IDs,
+// receipts and foreign keys. Only new turns can be bound to a Dim parent.
+fn ensure_delegation_schema(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let turns = table_columns(&tx, "live_delegation_turns");
+    if !turns.contains("turn_id") {
+        tx.execute_batch(
+            "ALTER TABLE live_delegation_turns ADD COLUMN turn_id TEXT;
+             ALTER TABLE live_delegation_turns ADD COLUMN kind TEXT;
+             ALTER TABLE live_delegation_turns ADD COLUMN prompt TEXT;
+             ALTER TABLE live_delegation_turns ADD COLUMN result_summary TEXT;
+             ALTER TABLE live_delegation_turns ADD COLUMN started_at INTEGER;
+             ALTER TABLE live_delegation_turns ADD COLUMN completed_at INTEGER;
+             CREATE UNIQUE INDEX idx_live_delegation_turn_id ON live_delegation_turns(turn_id);
+             UPDATE live_delegation_turns SET
+                 turn_id=delegation_id||'-turn-'||seq,
+                 kind=CASE WHEN seq=1 THEN 'initial' ELSE 'follow_up' END,
+                 prompt=coalesce(nullif(CASE WHEN json_valid(payload_json)
+                     THEN json_extract(payload_json,'$.prompt') END,''),'Delegated task'),
+                 result_summary=summary,
+                 started_at=CASE WHEN status!='queued' THEN created_at END,
+                 completed_at=CASE WHEN status IN ('completed','cancelled','failed','interrupted')
+                     THEN updated_at END;",
+        )?;
+    }
+    for (column, ty) in [
+        ("tape_receipt_json", "TEXT"),
+        ("effect_state", "TEXT NOT NULL DEFAULT 'none'"),
+        ("effect_evidence_json", "TEXT"),
+        ("result_ref_json", "TEXT"),
+        ("evaluation_json", "TEXT"),
+        ("evaluation_ref_json", "TEXT"),
+        ("dim_request_id", "TEXT"),
+        ("parent_message_id", "TEXT"),
+    ] {
+        if !turns.contains(column) {
+            tx.execute_batch(&format!(
+                "ALTER TABLE live_delegation_turns ADD COLUMN {column} {ty}"
+            ))?;
+        }
+    }
+    // Electron's consumed_by_turn_id references a child turn, not a Dim run.
+    if !table_columns(&tx, "live_delegation_events").contains("consumed_by_dim_run") {
+        tx.execute_batch("ALTER TABLE live_delegation_events ADD COLUMN consumed_by_dim_run TEXT")?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_pending_child_reports
+         ON live_delegation_events(parent_session_id, event_id)
+         WHERE direction='child_to_parent';",
+    )?;
+    tx.commit()
+}
+
 /// Idempotent full DeepChat schema DDL strictly matching Electron 1.2.x (`schemaCatalog.ts`).
 pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
     let ddl = r#"
@@ -1240,15 +1294,25 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_live_delegations_parent ON live_delegations(parent_session_id, updated_at DESC);
 
         CREATE TABLE IF NOT EXISTS live_delegation_turns (
-            delegation_id TEXT NOT NULL,
+            turn_id TEXT PRIMARY KEY,
+            delegation_id TEXT NOT NULL REFERENCES live_delegations(delegation_id) ON DELETE CASCADE,
             seq INTEGER NOT NULL,
-            status TEXT NOT NULL DEFAULT 'running',
-            summary TEXT,
+            kind TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            status TEXT NOT NULL,
+            result_summary TEXT,
             error TEXT,
-            payload_json TEXT NOT NULL DEFAULT '{}',
+            tape_receipt_json TEXT,
             created_at INTEGER NOT NULL,
+            started_at INTEGER,
             updated_at INTEGER NOT NULL,
-            PRIMARY KEY (delegation_id, seq)
+            completed_at INTEGER,
+            effect_state TEXT NOT NULL DEFAULT 'none',
+            effect_evidence_json TEXT,
+            result_ref_json TEXT,
+            evaluation_json TEXT,
+            evaluation_ref_json TEXT,
+            UNIQUE (delegation_id, seq)
         );
 
         CREATE TABLE IF NOT EXISTS live_delegation_events (
@@ -1258,8 +1322,8 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             direction TEXT NOT NULL DEFAULT 'outbound',
             kind TEXT NOT NULL DEFAULT 'event',
             content TEXT NOT NULL DEFAULT '',
-            related_turn_id TEXT,
-            consumed_by_turn_id TEXT,
+            related_turn_id TEXT REFERENCES live_delegation_turns(turn_id) ON DELETE SET NULL,
+            consumed_by_turn_id TEXT REFERENCES live_delegation_turns(turn_id) ON DELETE SET NULL,
             created_at INTEGER NOT NULL,
             evaluation_json TEXT,
             evaluation_ref_json TEXT
@@ -1500,8 +1564,10 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
         }
     }
 
-    // Apply the same cleanup to single, bulk, draft, and synchronized deletions.
+    ensure_delegation_schema(conn)
+        .map_err(|e| format!("failed ensuring delegation schema: {e}"))?;
     crate::sessions::ensure_html_render_panels_table(conn)?;
+    // Apply the same cleanup to single, bulk, draft, and synchronized deletions.
     crate::scheduler::ensure_scheduled_triggers_table(conn)?;
     conn.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS delete_session_dependents AFTER DELETE ON new_sessions
@@ -1525,6 +1591,45 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_delegation_upgrade_preserves_history_without_replaying_reports() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE live_delegation_turns (
+                delegation_id TEXT NOT NULL, seq INTEGER NOT NULL, status TEXT NOT NULL,
+                summary TEXT, error TEXT, payload_json TEXT NOT NULL DEFAULT '{}',
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                PRIMARY KEY (delegation_id, seq)
+            );
+            INSERT INTO live_delegation_turns VALUES
+                ('d', 1, 'completed', 'done', NULL, '{"prompt":"check"}', 12, 16),
+                ('d', 2, 'queued', NULL, NULL, '{"prompt":"more"}', 17, 17);"#,
+        )
+        .unwrap();
+        ensure_core_schema(&db).unwrap();
+        db.execute(
+            "INSERT INTO live_delegation_events
+             (delegation_id, parent_session_id, direction, kind, related_turn_id, created_at)
+             VALUES ('d','parent','child_to_parent','turn_completed','d-turn-1',16)",
+            [],
+        )
+        .unwrap();
+        ensure_core_schema(&db).unwrap();
+        let preserved: bool = db
+            .query_row(
+                "SELECT count(*) = 2 FROM live_delegation_turns
+             WHERE parent_message_id IS NULL AND dim_request_id IS NULL AND (
+                (seq=1 AND turn_id='d-turn-1' AND prompt='check' AND kind='initial'
+                  AND result_summary='done' AND completed_at=16) OR
+                (seq=2 AND turn_id='d-turn-2' AND prompt='more' AND kind='follow_up'
+                  AND started_at IS NULL AND completed_at IS NULL))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(preserved);
+    }
 
     fn make_binary_dcn1(key: &[u8; 32], plaintext: &str) -> String {
         let cipher = Aes256Gcm::new_from_slice(key).unwrap();

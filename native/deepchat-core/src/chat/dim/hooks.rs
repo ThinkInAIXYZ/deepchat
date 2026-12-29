@@ -108,45 +108,170 @@ impl ReadHookSources for Bridge {
 
     fn sources(&self, _: &Path, cancel: CancellationToken) -> HostFuture<'_, HookSourcesSnapshot> {
         Box::pin(async move {
-            let Ok(p) = self.registry.current(&self.id) else {
-                return Ok(HookSourcesSnapshot::default());
-            };
-            if p.turn.first_assistant.is_empty() {
-                return Ok(HookSourcesSnapshot::default());
+            if self
+                .current()
+                .is_ok_and(|p| !p.turn.first_assistant.is_empty())
+            {
+                self.hook_snapshot("UserPromptSubmit", "", &cancel).await
+            } else {
+                Ok(HookSourcesSnapshot::default())
             }
-            let mut sources = Vec::new();
-            if let Some(plugins) = self.registry.plugins.get().and_then(Weak::upgrade) {
-                let installed = tokio::select! {
-                    _ = cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
-                    result = tokio::task::spawn_blocking(move || plugins.hook_sources()) =>
-                        result.map_err(|_| HostError::failed("Cannot verify plugin hooks"))?,
-                };
-                for (id, root, items) in installed {
-                    let mut doc = HooksDocument::default();
-                    for mut item in items {
-                        let event = match item["event"].as_str() {
-                            Some("UserPromptSubmit") => HookEvent::UserPromptSubmit,
-                            Some("SessionStart") if !p.child => HookEvent::SessionStart,
-                            Some("SubagentStart") if p.child => {
-                                if let Some(matcher) = item["matcher"].as_str()
-                                    && matcher != "*"
-                                    && !regex::Regex::new(matcher)
-                                        .is_ok_and(|r| r.is_match(&p.agent_id))
-                                {
-                                    continue;
-                                }
-                                item["matcher"] = Value::Null;
-                                HookEvent::SessionStart
-                            }
-                            _ => continue,
-                        };
-                        add(&mut doc, event, &item);
-                    }
-                    sources.push(source(HookSourceId::Plugin(id), Some(root), doc));
-                }
-            }
-            Ok(HookSourcesSnapshot { sources })
         })
+    }
+}
+
+impl Bridge {
+    async fn hook_snapshot(
+        &self,
+        event: &str,
+        matcher: &str,
+        cancel: &CancellationToken,
+    ) -> Result<HookSourcesSnapshot, HostError> {
+        let Some(plugins) = self.registry.plugins.get().and_then(Weak::upgrade) else {
+            return Ok(HookSourcesSnapshot::default());
+        };
+        let installed = tokio::select! {
+            _ = cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
+            result = tokio::task::spawn_blocking(move || plugins.hook_sources()) =>
+                result.map_err(|_| HostError::failed("Cannot verify plugin hooks"))?,
+        };
+        let kind = if event == "UserPromptSubmit" {
+            HookEvent::UserPromptSubmit
+        } else {
+            HookEvent::SessionStart
+        };
+        let mut sources = Vec::new();
+        for (id, root, items) in installed {
+            let mut doc = HooksDocument::default();
+            for mut item in items {
+                if item["event"] != event {
+                    continue;
+                }
+                if let Some(pattern) = item["matcher"].as_str()
+                    && pattern != "*"
+                    && !regex::Regex::new(pattern).is_ok_and(|r| r.is_match(matcher))
+                {
+                    continue;
+                }
+                item["matcher"] = Value::Null;
+                add(&mut doc, kind, &item);
+            }
+            sources.push(source(HookSourceId::Plugin(id), Some(root), doc));
+        }
+        Ok(HookSourcesSnapshot { sources })
+    }
+
+    // Dim's branch SessionStart is best effort and drops late output after
+    // turn/start. Desktop startup contributions must precede the first input,
+    // including SubagentStart with its parent and member identities.
+    pub(super) async fn startup(
+        &self,
+        p: &Product,
+        platform: &HostPlatform,
+    ) -> Result<Vec<types::InputBlock>, HostError> {
+        use capabilities::context::block;
+        if p.turn.first_assistant.is_empty() || p.turn.retry.is_some() {
+            return Ok(Vec::new());
+        }
+        let cwd = p.project_dir.as_deref().unwrap_or(".");
+        let mut payload = json!({
+            "session_id": p.parent.as_ref().unwrap_or(&p.sid),
+            "cwd": cwd, "model": p.model_id, "transcript_path": null,
+        });
+        let (event, matcher) = if p.parent.is_some() {
+            if !matches!(p.task_input, Some(TaskInput::Delegation { seq: 1, .. })) {
+                return Ok(Vec::new());
+            }
+            payload["agent_id"] = json!(p.sid);
+            payload["agent_type"] = json!(p.agent_id);
+            ("SubagentStart", p.agent_id.as_str())
+        } else {
+            let source = if p.input_order == 1 {
+                "startup"
+            } else {
+                "resume"
+            };
+            payload["source"] = json!(source);
+            ("SessionStart", source)
+        };
+        payload["hook_event_name"] = json!(event);
+        let cancel = &p.turn.cancel;
+        let snapshot = self.hook_snapshot(event, matcher, cancel).await?;
+        let handlers = hooks::handlers(&snapshot, HookEvent::SessionStart, None, &[]);
+        let mut verified = handlers.clone();
+        let mut blocks = Vec::new();
+        for (index, hook) in handlers.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(HostError::Cancelled("Stopped".into()));
+            }
+            if !verified.contains(hook) {
+                continue;
+            }
+            let source = hook.source.to_string();
+            payload["dim_source"] = json!(source);
+            let request = SpawnWithStdinRequest {
+                command: hook.command(cfg!(windows)).into(),
+                program: None,
+                args: vec![],
+                cwd: cwd.into(),
+                stdin: Some(BASE64.encode(payload.to_string())),
+                timeout_ms: hook.timeout.as_millis() as u64,
+                limits: OutputLimits {
+                    stdout: 64 * 1024,
+                    stderr: 0,
+                },
+                env: [
+                    ("DIM_HOOK_EVENT".into(), Some(event.into())),
+                    ("DIM_SESSION_ID".into(), Some(p.sid.clone())),
+                    ("DIM_PROJECT_DIR".into(), Some(cwd.into())),
+                    (
+                        "DIM_PLUGIN_ROOT".into(),
+                        hook.plugin_root
+                            .as_ref()
+                            .and_then(|r| r.to_str())
+                            .map(String::from),
+                    ),
+                ]
+                .into(),
+                remove_env_prefixes: vec![],
+            };
+            let result = platform
+                .spawn_with_stdin(request, capabilities::host::cancelled_on(cancel))
+                .await;
+            // A plugin can be disabled or modified while its command runs.
+            // Discard stale output and skip any remaining invalid handlers.
+            let current = self.hook_snapshot(event, matcher, cancel).await?;
+            verified = hooks::handlers(&current, HookEvent::SessionStart, None, &[]);
+            let Ok(reply) = result else {
+                continue;
+            };
+            if !verified.contains(hook) || reply.exit_code != Some(0) || reply.stdout_truncated {
+                continue;
+            }
+            let Ok(stdout) = BASE64.decode(reply.stdout) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&stdout);
+            let json = serde_json::from_str::<Value>(&text).ok();
+            let context = match json.as_ref() {
+                Some(v) if v.is_object() => v
+                    .pointer("/hookSpecificOutput/additionalContext")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                _ => text.trim(),
+            };
+            if !context.is_empty() {
+                blocks.push(block::raw(
+                    block::element(
+                        "deepchat-context",
+                        &[("source", "plugin"), ("event", event), ("plugin", &source)],
+                        &block::preview(&[context]),
+                    ),
+                    Some(format!("deepchat:startup:{source}:{index}")),
+                ));
+            }
+        }
+        Ok(blocks)
     }
 }
 
@@ -266,7 +391,7 @@ pub(super) fn observe(
     match &event.kind {
         EventKind::TurnStart(_) => emit("SessionStart", json!({})),
         EventKind::InputConsumed(data) => {
-            if let Some(id) = state.inputs.get(&data.input_id) {
+            if let Some(Some(id)) = state.inputs.get(&data.input_id) {
                 let prompt = state
                     .steers
                     .get(id)

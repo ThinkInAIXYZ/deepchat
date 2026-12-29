@@ -44,16 +44,22 @@ mod tests;
 pub(super) use projection::Question;
 
 pub(super) struct Retry {
-    user: Value,
+    input: Value,
     meta: Value,
-    staged: std::sync::OnceLock<(SessionConfig, crate::sessions::ConversationHistory)>,
+    staged: std::sync::OnceLock<RetryPrefix>,
     receipt: Mutex<Option<RetryReceipt>>,
 }
 
+struct RetryPrefix {
+    config: SessionConfig,
+    history: crate::sessions::ConversationHistory,
+    retained: usize,
+}
+
 impl Retry {
-    pub(super) fn new(user: Value, meta: Value, receipt: RetryReceipt) -> Self {
+    pub(super) fn new(input: Value, meta: Value, receipt: RetryReceipt) -> Self {
         Self {
-            user,
+            input,
             meta,
             staged: Default::default(),
             receipt: Mutex::new(Some(receipt)),
@@ -345,7 +351,7 @@ pub(super) struct Product {
     pub provider_id: String,
     pub model_id: String,
     pub agent_id: String,
-    pub child: bool,
+    pub parent: Option<String>,
     pub project_dir: Option<String>,
     pub permission_mode: String,
     pub pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
@@ -355,7 +361,7 @@ pub(super) struct Product {
     pub tool_policy_checker: Option<ToolPolicy>,
     pub code_mode: bool,
     pub provided_tools: Vec<ToolDefinition>,
-    pub scheduled: Option<ScheduledInput>,
+    pub task_input: Option<TaskInput>,
     pub effective_params: EffectiveGenerationParams,
     pub caps: ModelCapabilities,
     pub memory_recall: Option<MemoryRecallCallback>,
@@ -365,6 +371,7 @@ pub(super) struct Product {
     pub max_rounds: u64,
     pub input_order: i64,
     pub state: Mutex<Projection>,
+    pub startup: std::sync::OnceLock<Vec<types::InputBlock>>,
     pub line: std::sync::OnceLock<runtime::Line>,
     pub fatal: std::sync::OnceLock<String>,
     pub title_ready: tokio::sync::watch::Sender<Option<bool>>,
@@ -378,7 +385,9 @@ pub(super) struct Projection {
     pub rounds: usize,
     pub calls: usize,
     steers: HashMap<String, SteeredInputEntry>,
-    inputs: HashMap<String, String>,
+    // Append-only context has no consumption boundary. A consumed event
+    // without an operator ends the previous personal recall query.
+    inputs: HashMap<String, Option<String>>,
     last_snapshot: Option<std::time::Instant>,
     operator_text: Option<String>,
     skills: String,
@@ -450,6 +459,7 @@ struct DeepChatPlugin {
     scope: Key<runtime::SessionScope>,
     tools: Key<ToolHost>,
     hooks: Key<capabilities::hooks::HookSources>,
+    platform: Key<capabilities::host_platform::HostPlatform>,
     context: Key<PrepareContextHost>,
     strategy: Key<CompactionStrategyHost>,
     driver: Key<ModelHost>,
@@ -468,6 +478,7 @@ impl DeepChatPlugin {
                         scope: names.key()?,
                         tools: names.key()?,
                         hooks: names.key()?,
+                        platform: names.key()?,
                         context: names.key()?,
                         strategy: names.key()?,
                         driver: names.key()?,
@@ -496,6 +507,7 @@ impl DynPlugin for DeepChatPlugin {
     fn injects(&self) -> Vec<TypeKey> {
         vec![
             self.scope.erase(),
+            self.platform.erase(),
             self.guide.erase(),
             self.driver.erase(),
             self.resolver.erase(),
@@ -512,6 +524,12 @@ impl DynPlugin for DeepChatPlugin {
                 .map_err(|e| rutis::Error::msg(e.to_string()))?;
             ctx.provide(self.catalog.session(&product))?;
             self.provide_compaction(ctx, bridge.clone())?;
+            let platform = ctx.require_at(&self.platform)?;
+            let blocks = bridge
+                .startup(&product, &platform)
+                .await
+                .map_err(|e| rutis::Error::msg(e.to_string()))?;
+            let _ = product.startup.set(blocks);
             ctx.provide_at(
                 self.hooks.clone(),
                 Arc::new(capabilities::hooks::HookSources::new(bridge.clone())),
@@ -592,7 +610,7 @@ impl Product {
         let mut input = self.input(payload, mode);
         input.submission_id = Some(submission);
         if mode == InputMode::Queue
-            && let Some(source) = &self.scheduled
+            && let Some(source) = &self.task_input
         {
             // Deliver the marker and saved task through Dim's input API.
             // An explicit retry still runs interactive submission checks.
@@ -622,28 +640,84 @@ impl Product {
         Ok(input)
     }
 
+    async fn deliver_reports(&self, line: &runtime::Line, mode: InputMode) -> Result<(), String> {
+        let context = line.context();
+        let waking = matches!(self.task_input, Some(TaskInput::Report { .. }));
+        let mut replay = self
+            .turn
+            .pending_retry()
+            .and(self.task_input.as_ref())
+            .filter(|_| waking);
+        while !self.turn.cancel.is_cancelled() {
+            let next;
+            let report = if let Some(retry) = replay.take() {
+                retry
+            } else {
+                next = self.sessions.next_report(&self.sid, waking)?;
+                let Some(ref next) = next else { break };
+                next
+            };
+            let written = context
+                .input(InputMessageData {
+                    mode: Some(mode),
+                    submission_id: Some(report.submission_id()),
+                    blocks: vec![report.marker()],
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            if !written.written {
+                return Err("Conflicting delegation input identity".into());
+            }
+        }
+        Ok(())
+    }
+
     async fn submit(
         &self,
         line: &runtime::Line,
         checks: &SubmitChecks,
         input: Value,
-        steers: &mut mpsc::UnboundedReceiver<SteerCommand>,
+        steers: &mut mpsc::UnboundedReceiver<LineCommand>,
     ) -> Result<TurnOutcome, String> {
         let context = line.context();
         self.line
             .set(line.clone())
             .map_err(|_| "Dim session already bound")?;
-        let submission = self
-            .turn
-            .submission_id
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| self.turn.request_id.clone());
-        let data = self
-            .checked_input(checks, &input, InputMode::Queue, submission)
-            .await
-            .map_err(|e| e.to_string())?;
-        context.input(data).await.map_err(|e| e.to_string())?;
+        if let Some(blocks) = self.startup.get().filter(|b| !b.is_empty()) {
+            context
+                .input(InputMessageData {
+                    blocks: blocks.clone(),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        if matches!(self.task_input, Some(TaskInput::Report { .. })) {
+            self.deliver_reports(line, InputMode::Steer).await?;
+        } else {
+            let submission = self
+                .turn
+                .submission_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| self.turn.request_id.clone());
+            let data = self
+                .checked_input(checks, &input, InputMode::Queue, submission)
+                .await
+                .map_err(|e| e.to_string())?;
+            if self.turn.retry.is_none() {
+                self.deliver_reports(line, InputMode::Append).await?;
+            }
+            if !context
+                .input(data)
+                .await
+                .map_err(|e| e.to_string())?
+                .written
+            {
+                return Err("Conflicting Dim input identity".into());
+            }
+        }
         // The mailbox only bridges the synchronous desktop API. Dim chooses
         // when a steer is applied and consumed, including during run_js.
         loop {
@@ -659,7 +733,7 @@ impl Product {
                 head = context.idle() => {
                     let head = head.map_err(|e| e.to_string())?;
                     context.wait_dispatched(head).await.map_err(|e| e.to_string())?;
-                    let mut sender = self.turn.steered_inputs.lock().unwrap();
+                    let mut sender = self.turn.line_inputs.lock().unwrap();
                     match steers.try_recv() {
                         Ok(entry) => entry,
                         Err(_) => {
@@ -670,8 +744,12 @@ impl Product {
                 }
             };
             let entry = match entry {
-                SteerCommand::Submit(entry) => entry,
-                SteerCommand::Flush(done) => {
+                LineCommand::Submit(entry) => entry,
+                LineCommand::DelegationResults => {
+                    self.deliver_reports(line, InputMode::Steer).await?;
+                    continue;
+                }
+                LineCommand::Flush(done) => {
                     let _ = done.send(());
                     continue;
                 }
@@ -779,7 +857,7 @@ impl Runtime {
         self: &Arc<Self>,
         product: &Arc<Product>,
         input: Value,
-        steers: &mut mpsc::UnboundedReceiver<SteerCommand>,
+        steers: &mut mpsc::UnboundedReceiver<LineCommand>,
     ) -> Result<TurnOutcome, String> {
         let host = self.host().await?;
         let id = sha256_hex(&product.sid);

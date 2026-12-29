@@ -1,4 +1,4 @@
-use crate::chat::ChatService;
+use crate::chat::{ChatService, TaskInput};
 use crate::remote::RemoteControlService;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{now_ms, with_main_db};
@@ -20,68 +20,6 @@ const DEFAULT_DUE_GRACE_MS: i64 = 60_000;
 const TICK_INTERVAL_SECS: u64 = 15;
 const DEFAULT_MAX_DURATION_MS: i64 = 60 * 60 * 1000;
 const DEFAULT_MAX_TURNS: i64 = 20;
-
-/// Provenance is supplied by the desktop scheduler, never by a chat request.
-#[derive(Debug)]
-pub(crate) enum ScheduledInput {
-    Wakeup {
-        id: String,
-    },
-    Job {
-        job: String,
-        run: String,
-        name: String,
-    },
-    Imported {
-        submission: String,
-    },
-}
-
-impl ScheduledInput {
-    pub(crate) fn submission_id(&self) -> String {
-        match self {
-            Self::Wakeup { id } => format!("wakeup:{id}"),
-            Self::Job { run, .. } => format!("scheduler:{run}"),
-            Self::Imported { submission } => submission.clone(),
-        }
-    }
-
-    pub(crate) fn metadata(&self) -> Value {
-        let mut meta = match self {
-            Self::Imported { .. } => json!({}),
-            Self::Wakeup { id } => json!({"wakeupId": id}),
-            Self::Job { job, run, name } => {
-                json!({"cronJobId": job, "cronRunId": run, "cronJobName": name})
-            }
-        };
-        meta["dim"] = json!({"nonOperator": true, "submissionId": self.submission_id()});
-        meta
-    }
-
-    pub(crate) fn from_row(row: &Value) -> Option<Self> {
-        let meta: Value = serde_json::from_str(row["metadata"].as_str()?).ok()?;
-        if let Some(id) = meta["wakeupId"].as_str() {
-            return Some(Self::Wakeup { id: id.into() });
-        }
-        if let (Some(job), Some(run)) = (meta["cronJobId"].as_str(), meta["cronRunId"].as_str()) {
-            return Some(Self::Job {
-                job: job.into(),
-                run: run.into(),
-                name: meta["cronJobName"].as_str().unwrap_or("").into(),
-            });
-        }
-        // Electron marks scheduler deliveries without always retaining the job ID.
-        if meta["dim"]["nonOperator"] == true {
-            return Some(Self::Imported {
-                submission: meta["dim"]["submissionId"]
-                    .as_str()
-                    .unwrap_or(row["id"].as_str()?)
-                    .into(),
-            });
-        }
-        None
-    }
-}
 
 /// Persistent Rust Cron Scheduler powered by `croner` and unified SQLite storage.
 /// Runs a real background Tokio tick loop checking due jobs every 15s, directly invokes
@@ -394,7 +332,7 @@ impl CronSchedulerService {
             } else {
                 prompt.trim().to_string()
             };
-            let source = ScheduledInput::Wakeup {
+            let source = TaskInput::Wakeup {
                 id: trigger_id.into(),
             };
             let delivery = match self.sessions.get_session(session_id) {
@@ -403,7 +341,7 @@ impl CronSchedulerService {
                         && !s["modelId"].as_str().unwrap_or("").is_empty()
                         && tokio::runtime::Handle::try_current().is_ok() =>
                 {
-                    self.chat.send_scheduled(session_id, &text, source, None)
+                    self.chat.send_task(session_id, &text, source, None)
                 }
                 Ok(Some(_)) => self
                     .sessions
@@ -1181,7 +1119,7 @@ impl CronSchedulerService {
             }
         }
 
-        let source = ScheduledInput::Job {
+        let source = TaskInput::Job {
             job: job_id.into(),
             run: run_id.clone(),
             name: job_name.clone(),
@@ -1211,7 +1149,7 @@ impl CronSchedulerService {
                 .unwrap_or(DEFAULT_MAX_TURNS as u64);
             match self
                 .chat
-                .send_scheduled(&sid, &prompt, source, Some(max_turns))
+                .send_task(&sid, &prompt, source, Some(max_turns))
                 .and_then(|sent| sent.ok_or_else(|| "Scheduled session is busy".to_owned()))
             {
                 Ok(sent) => {

@@ -81,11 +81,11 @@ impl ToolDriver for Bridge {
             let (done, applied) = oneshot::channel();
             if !p
                 .turn
-                .steered_inputs
+                .line_inputs
                 .lock()
                 .unwrap()
                 .as_ref()
-                .is_some_and(|mailbox| mailbox.send(SteerCommand::Flush(done)).is_ok())
+                .is_some_and(|mailbox| mailbox.send(LineCommand::Flush(done)).is_ok())
             {
                 return Err(HostError::Cancelled("Dim session stopped".into()));
             }

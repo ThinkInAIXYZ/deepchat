@@ -6,7 +6,6 @@ use crate::acp::{
 use crate::llm::{NativeLlmEngine, TokenUsage, ToolDefinition};
 use crate::providers::ProviderCatalogService;
 use crate::runtime_ctx::CoreRuntimeContext;
-use crate::scheduler::ScheduledInput;
 use crate::schema::now_ms;
 use crate::sessions::{CoreEventSink, SessionService};
 use serde_json::{Value, json};
@@ -114,9 +113,91 @@ struct SteeredInputEntry {
     pending_input_id: Option<String>,
 }
 
-enum SteerCommand {
+enum LineCommand {
     Submit(SteeredInputEntry),
     Flush(oneshot::Sender<()>),
+    DelegationResults,
+}
+
+/// Only a trusted desktop dispatch can mark a prompt as a background task.
+#[derive(Debug)]
+pub(crate) enum TaskInput {
+    Delegation {
+        id: String,
+        seq: i64,
+    },
+    Report {
+        event: i64,
+        id: String,
+        turn: String,
+        kind: String,
+        summary: String,
+    },
+    Wakeup {
+        id: String,
+    },
+    Job {
+        job: String,
+        run: String,
+        name: String,
+    },
+    Imported {
+        submission: String,
+    },
+}
+
+impl TaskInput {
+    const REPORT_PREFIX: &str = "deepchat:delegation-result:";
+
+    pub(crate) fn submission_id(&self) -> String {
+        match self {
+            Self::Report { event, .. } => format!("{}{event}", Self::REPORT_PREFIX),
+            Self::Delegation { id, seq } => format!("delegation:{id}:{seq}"),
+            Self::Wakeup { id } => format!("wakeup:{id}"),
+            Self::Job { run, .. } => format!("scheduler:{run}"),
+            Self::Imported { submission } => submission.clone(),
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> Value {
+        let mut meta = match self {
+            Self::Imported { .. } | Self::Report { .. } => json!({}),
+            Self::Delegation { id, seq } => json!({"delegationId": id, "turnSeq": seq}),
+            Self::Wakeup { id } => json!({"wakeupId": id}),
+            Self::Job { job, run, name } => {
+                json!({"cronJobId": job, "cronRunId": run, "cronJobName": name})
+            }
+        };
+        meta["dim"] = json!({"nonOperator": true, "submissionId": self.submission_id()});
+        meta
+    }
+
+    pub(crate) fn from_row(row: &Value) -> Option<Self> {
+        let meta: Value = serde_json::from_str(row["metadata"].as_str()?).ok()?;
+        if let (Some(id), Some(seq)) = (meta["delegationId"].as_str(), meta["turnSeq"].as_i64()) {
+            return Some(Self::Delegation { id: id.into(), seq });
+        }
+        if let Some(id) = meta["wakeupId"].as_str() {
+            return Some(Self::Wakeup { id: id.into() });
+        }
+        if let (Some(job), Some(run)) = (meta["cronJobId"].as_str(), meta["cronRunId"].as_str()) {
+            return Some(Self::Job {
+                job: job.into(),
+                run: run.into(),
+                name: meta["cronJobName"].as_str().unwrap_or("").into(),
+            });
+        }
+        // Electron marks scheduler deliveries without always retaining the job ID.
+        if meta["dim"]["nonOperator"] == true {
+            return Some(Self::Imported {
+                submission: meta["dim"]["submissionId"]
+                    .as_str()
+                    .unwrap_or(row["id"].as_str()?)
+                    .into(),
+            });
+        }
+        None
+    }
 }
 
 #[derive(Default)]
@@ -124,7 +205,7 @@ struct TurnOptions {
     tools: Vec<ToolDefinition>,
     submission_id: Option<String>,
     max_rounds: Option<u64>,
-    scheduled: Option<ScheduledInput>,
+    task_input: Option<TaskInput>,
 }
 
 type RetryReceipt = oneshot::Sender<Result<(), String>>;
@@ -133,9 +214,11 @@ struct ActiveTurn {
     request_id: String,
     first_assistant: String,
     retry: Option<dim::Retry>,
+    // Caller-supplied cancellation handles must not reserve Dim input identities.
+    cancellation_id: Option<String>,
     submission_id: Option<String>,
     cancel: CancellationToken,
-    steered_inputs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<SteerCommand>>>,
+    line_inputs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<LineCommand>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -301,11 +384,11 @@ impl ChatService {
         self.start_if_idle(sid, text, TurnOptions::default())
     }
 
-    pub(crate) fn send_scheduled(
+    pub(crate) fn send_task(
         &self,
         sid: &str,
         text: &str,
-        source: ScheduledInput,
+        source: TaskInput,
         max_rounds: Option<u64>,
     ) -> Result<Option<Value>, String> {
         self.start_if_idle(
@@ -313,7 +396,7 @@ impl ChatService {
             text,
             TurnOptions {
                 max_rounds,
-                scheduled: Some(source),
+                task_input: Some(source),
                 ..Default::default()
             },
         )
@@ -326,14 +409,24 @@ impl ChatService {
         options: TurnOptions,
     ) -> Result<Option<Value>, String> {
         let start = self.sessions.turn_start.lock().map_err(|e| e.to_string())?;
-        if start.contains(sid)
-            || self.sessions.has_active_run(sid)
-            || self
-                .active_turns
-                .lock()
-                .map_err(|e| e.to_string())?
-                .contains_key(sid)
-        {
+        if start.contains(sid) {
+            return Ok(None);
+        }
+        let active = self
+            .active_turns
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(sid)
+            .cloned();
+        if let Some(turn) = active {
+            if matches!(options.task_input, Some(TaskInput::Report { .. }))
+                && let Some(line) = turn.line_inputs.lock().unwrap().as_ref()
+            {
+                let _ = line.send(LineCommand::DelegationResults);
+            }
+            return Ok(None);
+        }
+        if self.sessions.has_active_run(sid) {
             return Ok(None);
         }
         self.start_turn(
@@ -363,7 +456,7 @@ impl ChatService {
                 tools: provided_tools,
                 submission_id,
                 max_rounds,
-                scheduled: None,
+                task_input: None,
             },
             None,
         )
@@ -389,7 +482,7 @@ impl ChatService {
             .as_ref()
             .map(|builder| builder(sid, agent_id))
             .unwrap_or_default();
-        let operator = options.scheduled.is_none().then_some(user_text);
+        let operator = options.task_input.is_none().then_some(user_text);
         let state = dim::Projection::new(turn.first_assistant.clone(), operator, skills);
         Arc::new(dim::Product {
             tasks: self.tasks.clone(),
@@ -402,7 +495,7 @@ impl ChatService {
             provider_id: provider.into(),
             model_id: model.into(),
             agent_id: agent_id.into(),
-            child: session["parentSessionId"].is_string(),
+            parent: session["parentSessionId"].as_str().map(String::from),
             project_dir: session["projectDir"].as_str().map(String::from),
             permission_mode: session["permissionMode"]
                 .as_str()
@@ -415,7 +508,7 @@ impl ChatService {
             tool_policy_checker: self.tool_policy_checker.read().unwrap().clone(),
             code_mode: self.sessions.resolve_effective_tool_mode(sid).0 == "code",
             provided_tools: options.tools,
-            scheduled: options.scheduled,
+            task_input: options.task_input,
             // The public run contract permits up to 100 provider rounds.
             max_rounds: options.max_rounds.unwrap_or(100),
             effective_params,
@@ -430,6 +523,7 @@ impl ChatService {
             ocr_extractor: self.ocr_extractor.read().unwrap().clone(),
             input_order,
             state: Mutex::new(state),
+            startup: Default::default(),
             line: Default::default(),
             fatal: Default::default(),
             title_ready: tokio::sync::watch::channel(None).0,
@@ -451,9 +545,17 @@ impl ChatService {
             return Err("Session history is being cleared".into());
         }
         let max_rounds = options.max_rounds;
+        let report = match &options.task_input {
+            Some(TaskInput::Report { event, .. }) => Some(*event),
+            _ => None,
+        };
         let (user_text, files, inline_items, search_flag, active_skills) =
             parse_send_message_content(raw_content);
-        if user_text.trim().is_empty() && files.is_empty() && inline_items.is_empty() {
+        if report.is_none()
+            && user_text.trim().is_empty()
+            && files.is_empty()
+            && inline_items.is_empty()
+        {
             return Err("message content cannot be empty".into());
         }
 
@@ -482,6 +584,9 @@ impl ChatService {
         let provider_id = session["providerId"].as_str().unwrap_or("").to_string();
         let model_id = session["modelId"].as_str().unwrap_or("").to_string();
         let acp_runner = if provider_id == "acp" {
+            if report.is_some() {
+                return Err("Cannot deliver a Dim event to an ACP session".into());
+            }
             Some(
                 self.acp_turn_runner
                     .read()
@@ -518,20 +623,17 @@ impl ChatService {
         if provider_id != "acp" {
             assistant_meta["dimRunId"] = json!(request_id);
         }
+        if let Some(event) = report {
+            assistant_meta["delegationEvent"] = json!(event);
+        }
         let assistant_msg_id = format!("msg-{}", uuid::Uuid::new_v4());
         // A Dim retry must pass the session's submit hooks before it may
         // truncate history. Reserve its identity without touching the transcript.
-        let user = retry.as_ref().map(|(user, _)| *user);
-        if let Some(row) = user {
-            options.scheduled = ScheduledInput::from_row(row);
-        }
-        if let Some(source) = &options.scheduled {
-            options.submission_id = Some(source.submission_id());
-        }
-        let (prepared, input_order) = if let Some(user) = user.filter(|_| acp_runner.is_none()) {
+        let input = retry.as_ref().map(|(input, _)| *input);
+        let (prepared, input_order) = if let Some(input) = input.filter(|_| acp_runner.is_none()) {
             (
                 None,
-                user["orderSeq"].as_i64().ok_or("Invalid retry boundary")?,
+                input["orderSeq"].as_i64().ok_or("Invalid retry boundary")?,
             )
         } else {
             let turn = self.sessions.database(|db| {
@@ -540,11 +642,16 @@ impl ChatService {
                     &tx,
                     session_id,
                     &assistant_msg_id,
-                    user,
+                    input,
                     &user_payload,
-                    options.scheduled.as_ref().map(ScheduledInput::metadata),
+                    options.task_input.as_ref().map(TaskInput::metadata),
                     &assistant_meta,
                 )?;
+                if input.is_none()
+                    && let Some(TaskInput::Delegation { id, seq }) = &options.task_input
+                {
+                    SessionService::start_delegation(&tx, session_id, id, *seq, &request_id)?;
+                }
                 tx.commit().map_err(|e| e.to_string())?;
                 Ok(turn)
             })?;
@@ -563,20 +670,25 @@ impl ChatService {
         let turn = Arc::new(ActiveTurn {
             request_id: request_id.clone(),
             first_assistant: assistant_msg_id.clone(),
-            submission_id: options.submission_id.take().or_else(|| {
-                let user = user.or_else(|| prepared.as_ref()?.messages.first())?;
-                user["id"].as_str().map(String::from)
-            }),
-            retry: retry.and_then(|(user, receipt)| {
+            cancellation_id: options.submission_id.take(),
+            submission_id: options
+                .task_input
+                .as_ref()
+                .map(TaskInput::submission_id)
+                .or_else(|| {
+                    let user = input.or_else(|| prepared.as_ref()?.messages.first())?;
+                    user["id"].as_str().map(String::from)
+                }),
+            retry: retry.and_then(|(input, receipt)| {
                 if prepared.is_some() {
                     let _ = receipt.send(Ok(()));
                     None
                 } else {
-                    Some(dim::Retry::new(user.clone(), assistant_meta, receipt))
+                    Some(dim::Retry::new(input.clone(), assistant_meta, receipt))
                 }
             }),
             cancel: cancel.clone(),
-            steered_inputs: Mutex::new((provider_id != "acp").then_some(steer_tx)),
+            line_inputs: Mutex::new((provider_id != "acp").then_some(steer_tx)),
         });
         if let Some(prev) = self
             .active_turns
@@ -604,7 +716,7 @@ impl ChatService {
             output.snapshot(Vec::new());
         }
         if let Some(runner) = acp_runner {
-            let first = user.is_none() && input_order == 1;
+            let first = input.is_none() && input_order == 1;
             let pending = self.pending_interactions.clone();
             let content = raw_content.clone();
             self.tasks
@@ -671,7 +783,7 @@ impl ChatService {
         }
         // Serialize admission with Dim's final drain. A late steer must not
         // create an unread user message that no agent can consume.
-        let mut queue = t.steered_inputs.lock().map_err(|e| e.to_string())?;
+        let mut queue = t.line_inputs.lock().map_err(|e| e.to_string())?;
         let Some(inputs) = queue
             .as_mut()
             .filter(|_| !t.cancel.is_cancelled() && t.pending_retry().is_none())
@@ -684,7 +796,7 @@ impl ChatService {
         let message_id = msg["id"].as_str().unwrap_or("").to_string();
 
         inputs
-            .send(SteerCommand::Submit(SteeredInputEntry {
+            .send(LineCommand::Submit(SteeredInputEntry {
                 content: user_payload,
                 message_id,
                 pending_input_id: pending_input_id.map(String::from),
@@ -714,18 +826,25 @@ impl ChatService {
             if self.sessions.has_active_run(session_id) {
                 return Err("Cannot retry while a turn is active".into());
             }
-            let user = self.sessions.retry_user(session_id, target_message_id)?;
-            let raw = user["content"].as_str().unwrap_or("");
-            let payload = serde_json::from_str::<Value>(raw)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({ "text": raw }));
+            let (input, task_input) = self.sessions.retry_input(session_id, target_message_id)?;
+            let payload = if input["role"] == "user" {
+                let raw = input["content"].as_str().unwrap_or("");
+                serde_json::from_str::<Value>(raw)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({ "text": raw }))
+            } else {
+                Value::Null
+            };
             self.start_turn(
                 start,
                 session_id,
                 &payload,
-                TurnOptions::default(),
-                Some((&user, receipt)),
+                TurnOptions {
+                    task_input,
+                    ..Default::default()
+                },
+                Some((&input, receipt)),
             )?
         };
         accepted.await.map_err(|_| "Retry interrupted")??;
@@ -801,7 +920,7 @@ impl ChatService {
                     if let Ok(mut g) = self.active_turns.lock() {
                         let key = g
                             .iter()
-                            .find(|(_, v)| v.submission_id.as_deref() == Some(sub_id))
+                            .find(|(_, v)| v.cancellation_id.as_deref() == Some(sub_id))
                             .map(|(k, _)| k.clone());
                         if let Some(k) = key {
                             if let Some(t) = g.remove(&k) {
@@ -1315,6 +1434,21 @@ impl ChatService {
     }
 
     pub fn cancel_session_stream(&self, session_id: &str) -> bool {
+        self.cancel_turn(session_id, None)
+    }
+
+    pub(crate) fn cancel_turn(&self, session_id: &str, request: Option<&str>) -> bool {
+        if let Some(request) = request {
+            // A late delegation interrupt must not touch another run's waiters.
+            if let Ok(turns) = self.active_turns.lock()
+                && let Some(turn) = turns.get(session_id)
+                && turn.request_id == request
+            {
+                turn.cancel.cancel();
+                return true;
+            }
+            return false;
+        }
         let cancelled = if let Ok(mut g) = self.active_turns.lock() {
             if let Some(t) = g.remove(session_id) {
                 t.cancel.cancel();
@@ -1681,7 +1815,13 @@ impl DesktopTurn {
             self.tasks.spawn(async move {
                 tokio::task::yield_now().await;
                 if !tasks.is_closed() {
-                    let _ = sessions_next.trigger_next_pending_queue_item(&sid_next);
+                    if !matches!(
+                        sessions_next.trigger_next_pending_queue_item(&sid_next),
+                        Ok(true)
+                    ) {
+                        // A report can arrive after Dim became idle but before release.
+                        sessions_next.notify_reports(&sid_next);
+                    }
                 }
             });
         }

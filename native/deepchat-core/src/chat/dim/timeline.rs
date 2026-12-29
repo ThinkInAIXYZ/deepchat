@@ -99,12 +99,16 @@ impl Store {
         let head = rows.len() as u64;
         if let Some(p) = product.as_ref()
             && let Some(retry) = p.turn.pending_retry()
-            && let Some((config, history)) = retry.staged.get()
+            && let Some(staged) = retry.staged.get()
         {
             let admitted = records.iter().any(|record| {
                 matches!(&record.event.kind, EventKind::InputMessage(data)
-                    if data.user.is_some() && data.effective_mode() == InputMode::Queue
-                    && data.submission_id == p.turn.submission_id)
+                if data.submission_id == p.turn.submission_id
+                && if matches!(p.task_input, Some(TaskInput::Report { .. })) {
+                    data.user.is_none() && data.effective_mode() == InputMode::Steer
+                } else {
+                    data.user.is_some() && data.effective_mode() == InputMode::Queue
+                })
             });
             if !admitted {
                 if !maintenance {
@@ -126,13 +130,19 @@ impl Store {
                     if p.turn.cancel.is_cancelled() {
                         return Err("Retry cancelled".into());
                     }
-                    let encoded = serde_json::to_string(config).map_err(error)?;
-                    p.bind_history(&tx, id, &encoded, Some((history, rows)))?;
+                    let encoded = serde_json::to_string(&staged.config).map_err(error)?;
+                    p.bind_history(
+                        &tx,
+                        id,
+                        &encoded,
+                        Some((&staged.history, rows)),
+                        staged.retained,
+                    )?;
                     let turn = SessionService::prepare_turn(
                         &tx,
                         &p.sid,
                         &p.turn.first_assistant,
-                        Some(&retry.user),
+                        Some(&retry.input),
                         &Value::Null,
                         None,
                         &retry.meta,
@@ -374,6 +384,39 @@ pub(super) fn write_batch(
             return Err("Invalid Dim timeline batch".into());
         }
         let input_order = match &record.event.kind {
+            EventKind::InputMessage(data) if data.user.is_none() => {
+                if let Some(event) = data
+                    .submission_id
+                    .as_deref()
+                    .and_then(|id| id.strip_prefix(TaskInput::REPORT_PREFIX))
+                    .and_then(|id| id.parse::<i64>().ok())
+                {
+                    let changed = db
+                        .execute(
+                            "UPDATE live_delegation_events SET consumed_by_dim_run=?1
+                         WHERE event_id=?2 AND parent_session_id=?3 AND direction='child_to_parent'
+                           AND consumed_by_dim_run IS NULL",
+                            params![run.ok_or("Missing report run")?, event, sid],
+                        )
+                        .map_err(error)?;
+                    if changed != 1 {
+                        return Err("Delegation result no longer pending".into());
+                    }
+                    // Only an idle wake owns a reply boundary. A report arriving
+                    // during an operator turn must not replace its retry input.
+                    db.query_row(
+                        "SELECT order_seq FROM deepchat_messages
+                         WHERE session_id=?1 AND order_seq=?2 AND role='assistant'
+                           AND json_extract(metadata,'$.delegationEvent')=?3",
+                        params![sid, through + 1, event],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(error)?
+                } else {
+                    None
+                }
+            }
             EventKind::InputMessage(data) if data.user.is_some() => {
                 match data.effective_mode() {
                     InputMode::Queue if run.is_some() => {
@@ -498,9 +541,9 @@ impl TimelineStore for Store {
         Box::pin(async move {
             if let Ok(p) = self.registry.current(id)
                 && let Some(retry) = p.turn.pending_retry()
-                && let Some((config, _)) = retry.staged.get()
+                && let Some(staged) = retry.staged.get()
             {
-                return Ok(Some(config.clone()));
+                return Ok(Some(staged.config.clone()));
             }
             self.sessions
                 .database(|db| {

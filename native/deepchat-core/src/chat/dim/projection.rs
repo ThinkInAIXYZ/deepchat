@@ -11,12 +11,12 @@ impl DesktopTurn {
         product: &Product,
         result: Result<TurnOutcome, String>,
         limit: Option<u64>,
-        mut inbox: mpsc::UnboundedReceiver<SteerCommand>,
+        mut inbox: mpsc::UnboundedReceiver<LineCommand>,
     ) {
-        *self.turn.steered_inputs.lock().unwrap() = None;
+        *self.turn.line_inputs.lock().unwrap() = None;
         let mut projection = std::mem::take(&mut *product.state.lock().unwrap());
         while let Ok(command) = inbox.try_recv() {
-            if let SteerCommand::Submit(entry) = command {
+            if let LineCommand::Submit(entry) = command {
                 projection.steers.insert(entry.message_id.clone(), entry);
             }
         }
@@ -28,6 +28,9 @@ impl DesktopTurn {
         }
         let mut extra = serde_json::Map::new();
         extra.insert("dimRunId".into(), json!(self.turn.request_id));
+        if let Some(event) = product.report_for(&projection.message_id) {
+            extra.insert("delegationEvent".into(), json!(event));
+        }
         if let Some(limit) = limit {
             extra.insert("maxProviderRounds".into(), json!(limit));
         }
@@ -148,23 +151,30 @@ impl Product {
                 return Ok(());
             }
             EventKind::InputMessage(input) => {
-                if input.user.is_some()
-                    && (input.effective_mode() == InputMode::Steer || self.scheduled.is_none())
-                    && let Some(submission) = &input.submission_id
-                {
-                    state.inputs.insert(event.id.clone(), submission.clone());
+                let mode = input.effective_mode();
+                if mode != InputMode::Append {
+                    let operator = input.user.is_some()
+                        && (mode == InputMode::Steer || self.task_input.is_none());
+                    state.inputs.insert(
+                        event.id.clone(),
+                        input.submission_id.clone().filter(|_| operator),
+                    );
                 }
                 return Ok(());
             }
-            EventKind::InputConsumed(data) => {
-                if let Some(id) = state.inputs.remove(&data.input_id)
-                    && let Some(steer) = state.steers.remove(&id)
-                {
+            EventKind::InputConsumed(data) => match state.inputs.remove(&data.input_id) {
+                Some(Some(id)) => {
+                    let Some(steer) = state.steers.remove(&id) else {
+                        return Ok(());
+                    };
                     self.consume_steer(&mut state, steer)?;
-                } else {
+                }
+                Some(None) => {
+                    state.operator_text = None;
                     return Ok(());
                 }
-            }
+                None => return Ok(()),
+            },
             EventKind::ModelCall(_) => {
                 state.rounds += 1;
                 state.call_index = 0;
@@ -403,6 +413,20 @@ impl Product {
             _ => return Ok(()),
         }
         if persist {
+            if let Some(TaskInput::Delegation { id, seq }) = &self.task_input {
+                let status = state
+                    .blocks
+                    .iter()
+                    .filter(|b| b["status"] == "pending")
+                    .find_map(|b| match b["action_type"].as_str() {
+                        Some("tool_call_permission") => Some("waiting_permission"),
+                        Some("question_request") => Some("waiting_question"),
+                        _ => None,
+                    })
+                    .unwrap_or("running");
+                self.sessions
+                    .delegation_progress(id, *seq, &self.turn.request_id, status)?;
+            }
             self.sessions.update_message_content(
                 &state.message_id,
                 &json!(state.blocks).to_string(),
@@ -649,6 +673,15 @@ impl Product {
         Ok(())
     }
 
+    fn report_for(&self, message: &str) -> Option<i64> {
+        match &self.task_input {
+            Some(TaskInput::Report { event, .. }) if message == self.turn.first_assistant => {
+                Some(*event)
+            }
+            _ => None,
+        }
+    }
+
     fn consume_steer(
         &self,
         state: &mut Projection,
@@ -664,6 +697,9 @@ impl Product {
             "dimRunId": self.turn.request_id,
         });
         let mut meta = header.clone();
+        if let Some(event) = self.report_for(&state.message_id) {
+            meta["delegationEvent"] = json!(event);
+        }
         write_usage(&mut meta, &state.usage, state.rounds, state.calls);
         let updated = self.sessions.settle_steer(
             &self.sid,
