@@ -190,6 +190,16 @@ export const syncChunkedDeliverySegments = async <MessageId extends string | num
       isStreaming && index === segments.length - 1,
       options.persistEachWrite
         ? (deliveredSegment) => {
+            // After a disconnect this still counts for the same turn, but not for a newer one.
+            const stored = bindingStore.getRemoteDeliveryState(endpointKey)
+            if (
+              isStillCurrent &&
+              !isStillCurrent() &&
+              stored &&
+              stored.sourceMessageId !== nextState.sourceMessageId
+            ) {
+              return
+            }
             bindingStore.rememberRemoteDeliveryState(endpointKey, {
               sourceMessageId: nextState.sourceMessageId,
               segments: [
@@ -270,6 +280,9 @@ const syncChunkedDeliverySegment = async <MessageId extends string | number | nu
 
     const messageIds: MessageId[] = []
     for (const chunk of nextChunks) {
+      if (options.isStillCurrent && !options.isStillCurrent()) {
+        break
+      }
       pushSentId(messageIds, await options.sendChunk(chunk))
       onDelivered?.(describe(messageIds))
     }
@@ -317,6 +330,9 @@ const syncChunkedDeliverySegment = async <MessageId extends string | number | nu
   }
 
   for (let index = messageIds.length; index < nextChunks.length; index += 1) {
+    if (options.isStillCurrent && !options.isStillCurrent()) {
+      break
+    }
     pushSentId(messageIds, await options.sendChunk(nextChunks[index]))
     if (options.maxEditsPerMessage) {
       edits = undefined
