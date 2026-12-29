@@ -3531,6 +3531,7 @@ fn is_read_only_tool_call(name: &str, raw_args: &str) -> bool {
             | "find_files"
             | "grep_search"
             | "web_fetch"
+            | "recall"
             | "memory_search"
             | "knowledge_search"
             | "yo_browser_screenshot"

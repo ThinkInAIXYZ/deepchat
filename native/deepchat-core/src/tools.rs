@@ -2,6 +2,7 @@ use crate::files::html_to_markdown;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{get_app_setting, now_ms, set_app_setting, with_main_db};
 use deepchat_storage::StorageRuntime;
+use dim_agent_capabilities::agent_loop::narrative;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2839,6 +2840,9 @@ impl ToolsAndToolchainsService {
         if name == "ask_user" {
             return Err("ask_user requires an active interactive chat turn".into());
         }
+        if name == narrative::recall::RECALL_TOOL {
+            return Err("recall requires an active Dim session".into());
+        }
         // Delegate non-builtin or cross-domain tools (html_render*, schedule/wait/wakeup,
         // orchestration, image_generate, memory_*, knowledge_*, skill_*, browser_*, MCP) when executor wired.
         if !matches!(
@@ -3652,6 +3656,22 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
                     "html": { "type": "string", "minLength": 1, "description": "HTML fragment for one section (max 512 KB, no document wrapper tags or remote resources)." }
                 },
                 "required": ["panelId", "sectionId", "html"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: narrative::recall::RECALL_TOOL,
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "read",
+            mode: "parallel",
+            description: "Find earlier messages and tool results in this conversation, including history covered by compaction.",
+            input_signature: "{ about?: string, tool?: string, before?: string, open?: string, offset?: number }",
+            call_example: r#"{"about":"release notes"}"#,
+            parameters: json!({
+                "type": "object",
+                "properties": narrative::query_properties(),
+                "additionalProperties": false
             }),
         },
         BuiltinToolSpec {

@@ -1249,6 +1249,71 @@ async fn wakeup_keeps_its_origin_without_impersonating_an_operator() {
 }
 
 #[tokio::test]
+async fn dim_recall_reads_compacted_turns_and_respects_session_preferences() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let requests = log.clone();
+    provider(&core, move |body, _| {
+        let messages = body["messages"].as_array().unwrap();
+        let last = messages.last().unwrap();
+        if body["messages"].to_string().contains("<transcript>") {
+            return reply(json!({"content":"Short summary"}), 20, 3);
+        }
+        if last["content"] == "Look back" {
+            requests.lock().unwrap().push(body);
+            let tool = call(0, "find", "recall", json!({"about":"orchard"}));
+            return reply(json!({"tool_calls":[tool]}), 20, 4);
+        }
+        reply(json!({"content":"Done"}), 25, 2)
+    })
+    .await;
+    let sid = session(&core, "History");
+    send(
+        &core,
+        &sid,
+        &format!("orchard violet-628 {}", "old text ".repeat(800)),
+    )
+    .await;
+    send(&core, &sid, "Keep this turn").await;
+    let target = json!({"sessionId":sid});
+    let compacted = core
+        .handle_route("sessions.compact", &target, 1)
+        .await
+        .unwrap();
+    assert!(compacted["state"]["cursorOrderSeq"].as_i64().unwrap() >= 2);
+    let found = send(&core, &sid, "Look back").await;
+    assert!(
+        found["content"].as_str().unwrap().contains("violet-628"),
+        "{found}"
+    );
+    core.handle_route(
+        "sessions.updateDisabledAgentTools",
+        &json!({"sessionId":sid,"disabledAgentTools":["recall"]}),
+        1,
+    )
+    .await
+    .unwrap();
+    let denied = send(&core, &sid, "Look back").await;
+    assert!(!denied["content"].as_str().unwrap().contains("violet-628"));
+    core.shutdown_async().await;
+    let requests = log.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let history = requests[0]["messages"].to_string();
+    assert!(history.contains("Short summary") && !history.contains("violet-628"));
+    for (i, request) in requests.iter().enumerate() {
+        let tools = request["tools"].as_array().unwrap();
+        assert_eq!(
+            tools
+                .iter()
+                .filter(|t| t["function"]["name"] == "recall")
+                .count(),
+            usize::from(i == 0)
+        );
+    }
+}
+
+#[tokio::test]
 async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repeating_the_tool() {
     for overflow in [false, true] {
         let tmp = tempfile::tempdir().unwrap();

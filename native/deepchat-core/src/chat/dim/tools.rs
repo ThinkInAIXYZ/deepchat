@@ -195,7 +195,7 @@ impl Product {
     pub(super) fn definitions(&self) -> Vec<types::ToolDefinition> {
         self.live_tools()
             .into_iter()
-            .filter(|tool| tool.name != "ask_user")
+            .filter(|tool| !DIM_SESSION_TOOLS.contains(&tool.name.as_str()))
             .map(|tool| types::ToolDefinition {
                 name: tool.name,
                 description: tool.description,

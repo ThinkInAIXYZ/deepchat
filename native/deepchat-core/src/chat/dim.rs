@@ -6,6 +6,7 @@ use crate::providers::{EffectiveGenerationParams, ModelCapabilities};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use capabilities::{
     agent_loop::input_queue::{SubmitCheckError, SubmitCheckRequest, SubmitChecks, SubmitEntry},
+    agent_loop::narrative::recall,
     defaults::{self, adapters::DefaultPrepareModelPlugin},
     history::HistoryRenderer,
     host::*,
@@ -42,6 +43,9 @@ mod tools;
 mod tests;
 
 pub(super) use projection::Question;
+
+// Desktop preferences govern these tools, but their handlers belong to Dim.
+const DIM_SESSION_TOOLS: [&str; 2] = ["ask_user", recall::RECALL_TOOL];
 
 pub(super) struct Retry {
     input: Value,
@@ -255,6 +259,7 @@ impl Runtime {
         context::install(&mut builder, self.registry.clone());
         let platform = hooks::install(&mut builder).await?;
         dim_agent_questions::install(&mut builder);
+        recall::install(&mut builder);
         dim_codemode::install_required(&mut builder);
         // Load only in-process Rust parts. No external module resolver or shell tools.
         let mut modules = runtime::Modules::new();
@@ -593,26 +598,20 @@ impl Product {
             session_id: Some(id.into()),
             ..Default::default()
         });
-        config.permission_policy.allowed_tools =
-            self.definitions().into_iter().map(|d| d.name).collect();
-        if self.live_tools().iter().any(|t| t.name == "ask_user") {
-            config
-                .permission_policy
-                .allowed_tools
-                .push("ask_user".into());
-        } else {
-            config.excluded_tools.push("ask_user".into());
+        let allowed = &mut config.permission_policy.allowed_tools;
+        *allowed = self.live_tools().into_iter().map(|t| t.name).collect();
+        for name in DIM_SESSION_TOOLS {
+            if !allowed.iter().any(|t| t == name) {
+                config.excluded_tools.push(name.into());
+            }
         }
-        config.permission_policy.allowed_tools.sort();
         if self.code_mode && self.code_enabled() {
             config.tool_mode = types::ToolMode::Codemode;
-            config
-                .permission_policy
-                .allowed_tools
-                .push(RUN_JS_TOOL.into());
+            allowed.push(RUN_JS_TOOL.into());
         } else {
             config.excluded_tools.push(RUN_JS_TOOL.into());
         }
+        allowed.sort();
         config
     }
 
