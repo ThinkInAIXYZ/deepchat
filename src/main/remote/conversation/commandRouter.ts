@@ -906,15 +906,13 @@ export class RemoteCommandRouter {
     }
 
     if (!question.multiple) {
-      const optionByIndex = Number.parseInt(normalized, 10)
-      if (
-        Number.isInteger(optionByIndex) &&
-        optionByIndex > 0 &&
-        optionByIndex <= question.options.length
-      ) {
-        return {
-          kind: 'question_option',
-          optionLabel: question.options[optionByIndex - 1].label
+      if (/^\d+$/.test(normalized)) {
+        const optionIndex = Number.parseInt(normalized, 10)
+        if (optionIndex > 0 && optionIndex <= question.options.length) {
+          return {
+            kind: 'question_option',
+            optionLabel: question.options[optionIndex - 1].label
+          }
         }
       }
 
