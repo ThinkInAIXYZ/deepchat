@@ -408,6 +408,16 @@ export interface RemoteConversationExecution {
   getRest?(): Promise<RemoteConversationExecution | 'waiting' | null>
 }
 
+/** A message for an ACP agent. The agent takes it when its current turn has ended. */
+export interface RemoteQueuedMessage {
+  sessionId: string
+  /**
+   * Null while the agent still works, or gives the turn. An agent that cannot start gives a finished
+   * turn with the error.
+   */
+  start(): Promise<RemoteConversationExecution | null>
+}
+
 export interface RemoteConversationInput {
   text: string
   attachments?: RemoteInputAttachment[]
@@ -443,6 +453,20 @@ type RemoteConversationRunnerDeps = {
   desktop: RemoteDesktopPort
   resolveDefaultAgentId: () => Promise<string>
 }
+
+const createTextSnapshot = (text: string): RemoteConversationSnapshot => ({
+  messageId: null,
+  text,
+  traceText: '',
+  deliverySegments: [],
+  statusText: '',
+  finalText: text,
+  draftText: '',
+  renderBlocks: [],
+  fullText: text,
+  completed: true,
+  pendingInteraction: null
+})
 
 const getInteractionKey = (interaction: RemotePendingInteraction): string =>
   [interaction.messageId, interaction.toolCallId, interaction.permission?.requestId ?? ''].join(
@@ -643,7 +667,7 @@ export class RemoteConversationRunner {
     endpointKey: string,
     text: string,
     bindingMeta?: RemoteEndpointBindingMeta
-  ): Promise<RemoteConversationExecution> {
+  ): Promise<RemoteConversationExecution | RemoteQueuedMessage> {
     return await this.sendInput(endpointKey, { text }, bindingMeta)
   }
 
@@ -651,14 +675,10 @@ export class RemoteConversationRunner {
     endpointKey: string,
     input: RemoteConversationInput,
     bindingMeta?: RemoteEndpointBindingMeta
-  ): Promise<RemoteConversationExecution> {
+  ): Promise<RemoteConversationExecution | RemoteQueuedMessage> {
     const session = await this.ensureBoundSession(endpointKey, bindingMeta, {
       requireCurrentDefaultAgent: true
     })
-    const beforeMessages = await this.deps.projection.getMessages(session.id)
-    const lastOrderSeq = beforeMessages.at(-1)?.orderSeq ?? 0
-    const previousActiveEventId = this.bindingStore.getActiveEvent(endpointKey)
-
     const files = await this.prepareRemoteAttachments(endpointKey, session, input)
     const hasInputAttachments = (input.attachments?.length ?? 0) > 0
     if (hasInputAttachments && files.length === 0 && input.text.trim() === '') {
@@ -668,9 +688,39 @@ export class RemoteConversationRunner {
     const text = input.text.trim()
     const messageInput: string | SendMessageInput = files.length > 0 ? { text, files } : text
 
-    const isAcpSession = await this.isSessionModelLocked(session)
+    if (!(await this.isSessionModelLocked(session))) {
+      return await this.sendToSession(endpointKey, session.id, messageInput, false)
+    }
+    return {
+      sessionId: session.id,
+      start: async () => {
+        try {
+          const current = await this.deps.projection.getSession(session.id)
+          return current?.status === 'generating'
+            ? null
+            : await this.sendToSession(endpointKey, session.id, messageInput, true)
+        } catch (error) {
+          const snapshot = createTextSnapshot(
+            error instanceof Error ? error.message : String(error)
+          )
+          return { sessionId: session.id, eventId: null, getSnapshot: async () => snapshot }
+        }
+      }
+    }
+  }
+
+  private async sendToSession(
+    endpointKey: string,
+    sessionId: string,
+    messageInput: string | SendMessageInput,
+    isAcpSession: boolean
+  ): Promise<RemoteConversationExecution> {
+    const beforeMessages = await this.deps.projection.getMessages(sessionId)
+    const lastOrderSeq = beforeMessages.at(-1)?.orderSeq ?? 0
+    const previousActiveEventId = this.bindingStore.getActiveEvent(endpointKey)
+
     const started = await this.startTurn(
-      session.id,
+      sessionId,
       messageInput,
       isAcpSession ? { afterOrderSeq: lastOrderSeq, ignoreMessageId: previousActiveEventId } : null
     )
@@ -680,7 +730,7 @@ export class RemoteConversationRunner {
       )
     }
 
-    const seededMessage = await this.waitForAssistantMessage(session.id, lastOrderSeq, 800, {
+    const seededMessage = await this.waitForAssistantMessage(sessionId, lastOrderSeq, 800, {
       ignoreMessageId: previousActiveEventId,
       preferredMessageId: started.messageId ?? null
     })
@@ -688,7 +738,7 @@ export class RemoteConversationRunner {
       this.bindingStore.rememberActiveEvent(endpointKey, seededMessage.id)
     }
 
-    return this.createExecution(endpointKey, session.id, {
+    return this.createExecution(endpointKey, sessionId, {
       afterOrderSeq: lastOrderSeq,
       preferredMessageId: seededMessage?.id ?? null,
       ignoreMessageId: previousActiveEventId,
@@ -1153,19 +1203,7 @@ export class RemoteConversationRunner {
     const session = await this.deps.projection.getSession(sessionId)
     if (!session) {
       this.bindingStore.clearBinding(endpointKey)
-      return {
-        messageId: null,
-        text: 'The bound session no longer exists.',
-        traceText: '',
-        deliverySegments: [],
-        statusText: '',
-        finalText: 'The bound session no longer exists.',
-        draftText: '',
-        renderBlocks: [],
-        fullText: 'The bound session no longer exists.',
-        completed: true,
-        pendingInteraction: null
-      }
+      return createTextSnapshot('The bound session no longer exists.')
     }
 
     const activeEventId = this.bindingStore.getActiveEvent(endpointKey)

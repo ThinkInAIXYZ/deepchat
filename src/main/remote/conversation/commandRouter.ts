@@ -38,7 +38,7 @@ import {
   buildTelegramInteractionResolvedText,
   buildTelegramPendingInteractionPrompt
 } from '../channels/telegram/telegramInteractionPrompt'
-import type { RemoteConversationExecution } from './runner'
+import type { RemoteConversationExecution, RemoteQueuedMessage } from './runner'
 import { RemoteAuthGuard } from './authGuard'
 import { RemoteBindingStore } from '../binding/store'
 import { RemoteConversationRunner } from './runner'
@@ -46,7 +46,7 @@ import { RemoteConversationRunner } from './runner'
 export interface RemoteCommandRouteResult {
   replies: string[]
   outboundActions?: TelegramOutboundAction[]
-  conversation?: RemoteConversationExecution
+  conversation?: RemoteConversationExecution | RemoteQueuedMessage
   callbackAnswer?: TelegramCallbackAnswer
   deferred?: Promise<RemoteCommandRouteContinuation>
 }

@@ -7,7 +7,8 @@ import type { SessionWithState, ToolInteractionResponse } from '@shared/types/ag
 import type {
   RemoteConversationExecution,
   RemoteConversationInput,
-  RemoteConversationRunner
+  RemoteConversationRunner,
+  RemoteQueuedMessage
 } from '../conversation/runner'
 import { buildPendingInteractionText } from './pendingInteractionText'
 import type {
@@ -20,7 +21,7 @@ import type {
 
 export interface TextCommandResult {
   replies: string[]
-  conversation?: RemoteConversationExecution
+  conversation?: RemoteConversationExecution | RemoteQueuedMessage
 }
 
 const PENDING_ALLOWED_COMMANDS = new Set(['start', 'help', 'status', 'open', 'pending'])

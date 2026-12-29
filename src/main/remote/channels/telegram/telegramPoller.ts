@@ -72,7 +72,6 @@ export class TelegramPoller {
   private loopPromise: Promise<void> | null = null
   private activePollController: AbortController | null = null
   private runId = 0
-  private readonly backgroundTasks = new Set<Promise<void>>()
   private readonly endpointOperations = new EndpointOperationQueue((runId) =>
     this.isCurrentRun(runId)
   )
@@ -109,7 +108,6 @@ export class TelegramPoller {
     if (loop) {
       await loop
     }
-    this.backgroundTasks.clear()
     this.endpointOperations.clear()
     this.setStatus({
       state: 'stopped'
@@ -269,8 +267,8 @@ export class TelegramPoller {
       }
       throw error
     }
-    // The agent is running from here on, so /stop can cancel it.
-    onRouted?.()
+    // The agent is running from here on, so /stop can cancel it. A queued message has yet to start.
+    if (!routed.conversation || !('start' in routed.conversation)) onRouted?.()
 
     if (callbackAcknowledger) {
       await callbackAcknowledger.answer(routed.callbackAnswer)
@@ -284,7 +282,8 @@ export class TelegramPoller {
     )
 
     if (routed.deferred) {
-      this.scheduleDeferredRouteResult(target, routed.deferred, runId)
+      const continuation = await routed.deferred
+      await this.dispatchRouteResult(target, continuation, runId)
     }
   }
 
@@ -323,30 +322,6 @@ export class TelegramPoller {
       ...message,
       attachments
     }
-  }
-
-  private scheduleDeferredRouteResult(
-    target: TelegramTransportTarget,
-    deferred: Promise<RemoteCommandRouteContinuation>,
-    runId: number
-  ): void {
-    const task = Promise.resolve()
-      .then(async () => {
-        const continuation = await deferred
-        if (!this.isCurrentRun(runId)) {
-          return
-        }
-
-        await this.dispatchRouteResult(target, continuation, runId)
-      })
-      .catch((error) => {
-        console.warn('[TelegramPoller] Deferred route dispatch failed:', error)
-      })
-      .finally(() => {
-        this.backgroundTasks.delete(task)
-      })
-
-    this.backgroundTasks.add(task)
   }
 
   private async dispatchRouteResult(
@@ -405,9 +380,7 @@ export class TelegramPoller {
 
   private async deliverConversation(
     target: TelegramTransportTarget,
-    execution: NonNullable<
-      Awaited<ReturnType<RemoteCommandRouter['handleMessage']>>['conversation']
-    >,
+    execution: RemoteConversationExecution,
     runId: number
   ): Promise<void> {
     const startedAt = Date.now()
