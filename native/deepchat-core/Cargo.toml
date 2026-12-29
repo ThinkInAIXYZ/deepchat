@@ -15,13 +15,13 @@ chrono = { version = "0.4", features = ["serde"] }
 croner = "4"
 deepchat-infra = { path = "../deepchat-infra" }
 deepchat-storage = { path = "../deepchat-storage" }
-dim-agent-aimux = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
-dim-agent-capabilities = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
-dim-agent-questions = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
-dim-agent-runtime = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
-dim-agent-types = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
-dim-codemode = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
-dim-session-title = { git = "https://github.com/arcships/dim.git", rev = "548908e38e418d9f6d5108fb81094a6c8f9b8358" }
+dim-agent-aimux = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
+dim-agent-capabilities = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
+dim-agent-questions = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
+dim-agent-runtime = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
+dim-agent-types = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
+dim-codemode = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
+dim-session-title = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
 encoding_rs = "0.8"
 futures-util = "0.3"
 hmac = "0.12"

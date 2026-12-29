@@ -1157,8 +1157,8 @@ dependencies = [
 
 [[package]]
 name = "dim-agent-aimux"
-version = "0.1.0-alpha.43"
-source = "git+https://github.com/arcships/dim.git?rev=548908e38e418d9f6d5108fb81094a6c8f9b8358#548908e38e418d9f6d5108fb81094a6c8f9b8358"
+version = "0.1.0-alpha.44"
+source = "git+https://github.com/arcships/dim.git?rev=1c2d1c600615405081a9949c8998b6747cce4eb4#1c2d1c600615405081a9949c8998b6747cce4eb4"
 dependencies = [
  "aimux-core",
  "aimux-provider",
@@ -1185,8 +1185,8 @@ dependencies = [
 
 [[package]]
 name = "dim-agent-capabilities"
-version = "0.1.0-alpha.43"
-source = "git+https://github.com/arcships/dim.git?rev=548908e38e418d9f6d5108fb81094a6c8f9b8358#548908e38e418d9f6d5108fb81094a6c8f9b8358"
+version = "0.1.0-alpha.44"
+source = "git+https://github.com/arcships/dim.git?rev=1c2d1c600615405081a9949c8998b6747cce4eb4#1c2d1c600615405081a9949c8998b6747cce4eb4"
 dependencies = [
  "base64 0.23.1",
  "dim-agent-runtime",
@@ -1223,8 +1223,8 @@ dependencies = [
 
 [[package]]
 name = "dim-agent-questions"
-version = "0.1.0-alpha.43"
-source = "git+https://github.com/arcships/dim.git?rev=548908e38e418d9f6d5108fb81094a6c8f9b8358#548908e38e418d9f6d5108fb81094a6c8f9b8358"
+version = "0.1.0-alpha.44"
+source = "git+https://github.com/arcships/dim.git?rev=1c2d1c600615405081a9949c8998b6747cce4eb4#1c2d1c600615405081a9949c8998b6747cce4eb4"
 dependencies = [
  "dim-agent-capabilities",
  "dim-agent-runtime",
@@ -1238,8 +1238,8 @@ dependencies = [
 
 [[package]]
 name = "dim-agent-runtime"
-version = "0.1.0-alpha.43"
-source = "git+https://github.com/arcships/dim.git?rev=548908e38e418d9f6d5108fb81094a6c8f9b8358#548908e38e418d9f6d5108fb81094a6c8f9b8358"
+version = "0.1.0-alpha.44"
+source = "git+https://github.com/arcships/dim.git?rev=1c2d1c600615405081a9949c8998b6747cce4eb4#1c2d1c600615405081a9949c8998b6747cce4eb4"
 dependencies = [
  "dim-agent-types",
  "futures-util",
@@ -1259,7 +1259,7 @@ dependencies = [
 [[package]]
 name = "dim-agent-types"
 version = "0.1.0"
-source = "git+https://github.com/arcships/dim.git?rev=548908e38e418d9f6d5108fb81094a6c8f9b8358#548908e38e418d9f6d5108fb81094a6c8f9b8358"
+source = "git+https://github.com/arcships/dim.git?rev=1c2d1c600615405081a9949c8998b6747cce4eb4#1c2d1c600615405081a9949c8998b6747cce4eb4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1267,8 +1267,8 @@ dependencies = [
 
 [[package]]
 name = "dim-codemode"
-version = "0.1.0-alpha.43"
-source = "git+https://github.com/arcships/dim.git?rev=548908e38e418d9f6d5108fb81094a6c8f9b8358#548908e38e418d9f6d5108fb81094a6c8f9b8358"
+version = "0.1.0-alpha.44"
+source = "git+https://github.com/arcships/dim.git?rev=1c2d1c600615405081a9949c8998b6747cce4eb4#1c2d1c600615405081a9949c8998b6747cce4eb4"
 dependencies = [
  "dim-agent-capabilities",
  "dim-agent-runtime",
@@ -1305,8 +1305,8 @@ dependencies = [
 
 [[package]]
 name = "dim-session-title"
-version = "0.1.0-alpha.43"
-source = "git+https://github.com/arcships/dim.git?rev=548908e38e418d9f6d5108fb81094a6c8f9b8358#548908e38e418d9f6d5108fb81094a6c8f9b8358"
+version = "0.1.0-alpha.44"
+source = "git+https://github.com/arcships/dim.git?rev=1c2d1c600615405081a9949c8998b6747cce4eb4#1c2d1c600615405081a9949c8998b6747cce4eb4"
 dependencies = [
  "dim-agent-capabilities",
  "dim-agent-runtime",
