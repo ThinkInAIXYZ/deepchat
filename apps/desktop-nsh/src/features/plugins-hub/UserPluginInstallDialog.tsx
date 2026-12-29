@@ -86,8 +86,8 @@ export function UserPluginInstallDialog(props: UserPluginInstallDialogProps) {
     if (!prep) return false
     return Boolean(
       (selectSkills() && prep.package.skills.length > 0) ||
-      (selectHooks() && prep.package.hooks.length > 0) ||
-      (selectMcp() && prep.package.mcpServers.length > 0)
+        (selectHooks() && prep.package.hooks.length > 0) ||
+        (selectMcp() && prep.package.mcpServers.length > 0)
     )
   }
 

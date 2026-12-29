@@ -306,11 +306,7 @@ export interface SendMessageInput {
 
 export type PendingSessionInputMode = 'queue' | 'steer'
 export type PendingSessionInputState =
-  | 'pending'
-  | 'claimed'
-  | 'blocked'
-  | 'retry_required'
-  | 'consumed'
+  'pending' | 'claimed' | 'blocked' | 'retry_required' | 'consumed'
 
 export interface PendingSessionInputRecord {
   id: string
@@ -329,14 +325,7 @@ export interface PendingSessionInputRecord {
 }
 
 export type AssistantBlockType =
-  | 'content'
-  | 'search'
-  | 'reasoning_content'
-  | 'plan'
-  | 'error'
-  | 'tool_call'
-  | 'action'
-  | 'image'
+  'content' | 'search' | 'reasoning_content' | 'plan' | 'error' | 'tool_call' | 'action' | 'image'
 
 export interface ToolCallBlockData {
   id?: string

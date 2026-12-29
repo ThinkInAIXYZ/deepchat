@@ -67,12 +67,7 @@ import { PROGRAMMATIC_TOOL_BATCH_MAX_STEPS } from './tools.routes'
 import type { AcpAuthChallenge } from './acp-auth.routes'
 
 type TapeInspectorEntryKind =
-  | 'event'
-  | 'anchor'
-  | 'message'
-  | 'tool_call'
-  | 'tool_result'
-  | 'context'
+  'event' | 'anchor' | 'message' | 'tool_call' | 'tool_result' | 'context'
 
 type TapeInspectorFactFamily =
   | 'context'

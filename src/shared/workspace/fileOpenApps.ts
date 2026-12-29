@@ -8,9 +8,7 @@ export type WorkspaceFileOpenAppDetect =
   | { type: 'linuxApp'; binary?: string; desktopIds?: string[] }
 
 export type WorkspaceFileOpenAppLaunch =
-  | { type: 'macOpenA' }
-  | { type: 'exec'; args?: string[] }
-  | { type: 'desktopEntry' }
+  { type: 'macOpenA' } | { type: 'exec'; args?: string[] } | { type: 'desktopEntry' }
 
 export type WorkspaceFileOpenAppDefinition = {
   id: string

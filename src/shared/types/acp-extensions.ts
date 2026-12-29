@@ -175,12 +175,7 @@ export type ModelUsage = {
 }
 
 export type LodySubagentState =
-  | 'pending'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
-  | 'unknown'
+  'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 
 export type LodySubagentSupport = {
   stream: Array<'text' | 'thought' | 'tool' | 'plan'>

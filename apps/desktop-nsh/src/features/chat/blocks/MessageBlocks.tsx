@@ -1749,9 +1749,9 @@ function OutputTruncatedNotice(props: {
     const sid = activeSessionId()
     return Boolean(
       sid &&
-      props.messageId &&
-      props.canContinue !== false &&
-      messagesBySession()[sid]?.at(-1)?.id === props.messageId
+        props.messageId &&
+        props.canContinue !== false &&
+        messagesBySession()[sid]?.at(-1)?.id === props.messageId
     )
   }
   const handleContinue = async () => {

@@ -488,14 +488,10 @@ export type ReasoningPortrait = {
 }
 
 type NumberRequestParameterPolicy =
-  | { mode: 'passthrough' }
-  | { mode: 'fixed'; value: number }
-  | { mode: 'omit' }
+  { mode: 'passthrough' } | { mode: 'fixed'; value: number } | { mode: 'omit' }
 
 type BooleanRequestParameterPolicy =
-  | { mode: 'passthrough' }
-  | { mode: 'fixed'; value: boolean }
-  | { mode: 'omit' }
+  { mode: 'passthrough' } | { mode: 'fixed'; value: boolean } | { mode: 'omit' }
 
 export type ModelCapabilities = {
   identity:
@@ -592,12 +588,7 @@ export type ProviderModelCatalog = {
 export type ProviderCatalogStatus = 'unknown' | 'fresh' | 'stale' | 'refreshing' | 'error'
 
 export type ProviderCatalogSource =
-  | 'remote'
-  | 'provider-db'
-  | 'config'
-  | 'runtime'
-  | 'ollama'
-  | 'acp'
+  'remote' | 'provider-db' | 'config' | 'runtime' | 'ollama' | 'acp'
 
 export type ProviderCatalogErrorCode =
   | 'auth'
@@ -793,23 +784,10 @@ export type WorkspaceWatchStatusReason =
   | 'shutdown'
 
 export type WorkspaceFilePreviewKind =
-  | 'text'
-  | 'markdown'
-  | 'html'
-  | 'pdf'
-  | 'svg'
-  | 'image'
-  | 'binary'
+  'text' | 'markdown' | 'html' | 'pdf' | 'svg' | 'image' | 'binary'
 
 export type WorkspaceGitChangeType =
-  | 'modified'
-  | 'added'
-  | 'deleted'
-  | 'renamed'
-  | 'copied'
-  | 'untracked'
-  | 'ignored'
-  | 'unmerged'
+  'modified' | 'added' | 'deleted' | 'renamed' | 'copied' | 'untracked' | 'ignored' | 'unmerged'
 
 export type WorkspaceFileNode = {
   name: string

@@ -37,12 +37,7 @@ import {
  * NEVER renders memory plaintext, search queries, or raw provider error strings.
  */
 type VectorRuntimeStatus =
-  | 'disabled'
-  | 'ready'
-  | 'idle_empty'
-  | 'uninitialized'
-  | 'failed'
-  | 'unknown'
+  'disabled' | 'ready' | 'idle_empty' | 'uninitialized' | 'failed' | 'unknown'
 
 interface ContentFreeMemoryHealth {
   status: 'healthy' | 'degraded' | 'disabled' | 'unknown'

@@ -297,12 +297,7 @@ export function nativeSubtlePillStyle(radius = 999): ViewStyle {
 }
 
 export function nativeGlassPillStyle(
-  options: {
-    interactive?: boolean
-    radius?: number
-    elevated?: boolean
-    borderColor?: string
-  } = {}
+  options: { interactive?: boolean; radius?: number; elevated?: boolean; borderColor?: string } = {}
 ): ViewStyle {
   if (!nativeMaterialEnabled()) {
     return { borderCurve: 'continuous' }

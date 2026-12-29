@@ -18,12 +18,7 @@ export type AcpAuthChallenge = {
 }
 
 export type AcpAuthRunState =
-  | 'required'
-  | 'running'
-  | 'reconnecting'
-  | 'succeeded'
-  | 'cancelled'
-  | 'failed'
+  'required' | 'running' | 'reconnecting' | 'succeeded' | 'cancelled' | 'failed'
 
 export type AcpAuthRunStatus = {
   challengeId: string

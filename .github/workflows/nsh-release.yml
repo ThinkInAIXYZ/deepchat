@@ -26,7 +26,7 @@ jobs:
   preflight:
     name: nsh-release-preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       sha: ${{ steps.release.outputs.sha }}
@@ -38,12 +38,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24.22.1'
-          package-manager-cache: false
-
-      - name: Validate release tag, package.json, nsh.json, and CHANGELOG.md
+      - name: Validate release tag, apps/desktop-nsh/nsh.json, and CHANGELOG.md
         id: release
         env:
           DISPATCH_TAG: ${{ inputs.tag }}
@@ -68,18 +63,13 @@ jobs:
           fi
           git checkout --detach "${source_sha}"
 
-          node scripts/ci/release-preflight.mjs \
+          cargo xtask release-preflight \
             --tag "${RELEASE_TAG}" \
             --source-sha "${source_sha}" \
             --output-dir release-preflight
 
-          version="$(node -p "JSON.parse(require('fs').readFileSync('release-preflight/release-context.json', 'utf8')).version")"
-          nsh_version="$(node -p "JSON.parse(require('fs').readFileSync('apps/desktop-nsh/nsh.json', 'utf8')).version")"
-          if [[ "${version}" != "${nsh_version}" ]]; then
-            echo "apps/desktop-nsh/nsh.json version (${nsh_version}) does not match release version (${version})." >&2
-            exit 1
-          fi
-          prerelease="$(node -p "String(JSON.parse(require('fs').readFileSync('release-preflight/release-context.json', 'utf8')).prerelease)")"
+          version="$(jq -r '.version' release-preflight/release-context.json)"
+          prerelease="$(jq -r '.prerelease' release-preflight/release-context.json)"
           {
             echo "tag=${RELEASE_TAG}"
             echo "sha=${source_sha}"
@@ -113,20 +103,10 @@ jobs:
           ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 1
 
-      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24.22.1'
-          architecture: ${{ matrix.arch }}
-          package-manager-cache: false
-
       - name: Install NSH CLI
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Import Apple Developer ID signing certificate
         id: cert
@@ -161,11 +141,11 @@ jobs:
           if [[ -n "$SIGN_IDENTITY" && -n "$DEEPCHAT_APPLE_NOTARY_TEAM_ID" ]]; then
             export PACKAGE_PURPOSE="distribution"
             export build_for_release="2"
-            pnpm run plugin:bundle -- --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose distribution
+            cargo xtask plugin bundle --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose distribution
           else
             unset CSC_LINK CSC_KEY_PASSWORD DEEPCHAT_APPLE_NOTARY_TEAM_ID build_for_release
             export PACKAGE_PURPOSE="verification"
-            pnpm run plugin:bundle -- --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose verification
+            cargo xtask plugin bundle --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose verification
           fi
 
       - name: Package macOS NSH app, DMG, Squirrel.Mac ZIP, and NSH archive
@@ -184,7 +164,7 @@ jobs:
           else
             sign_args+=(--sign -)
           fi
-          node scripts/package-nsh.mjs \
+          cargo xtask package \
             --target macos \
             --arch "${{ matrix.arch }}" \
             --require-helpers \
@@ -216,13 +196,6 @@ jobs:
           ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 1
 
-      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24.22.1'
-          architecture: ${{ matrix.arch }}
-          package-manager-cache: false
-
       - name: Install NSH CLI and NSIS
         shell: pwsh
         run: |
@@ -233,17 +206,14 @@ jobs:
             "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           }
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
       - name: Build CUA computer-use helper and plugin catalog
         shell: bash
-        run: pnpm run plugin:bundle -- --name cua --platform win32 --arch "${{ matrix.arch }}"
+        run: cargo xtask plugin bundle --name cua --platform win32 --arch "${{ matrix.arch }}"
 
       - name: Package Windows NSH zip and NSIS transition installer
         shell: bash
         run: |
-          node scripts/package-nsh.mjs \
+          cargo xtask package \
             --target windows \
             --arch "${{ matrix.arch }}" \
             --require-installer \
@@ -275,13 +245,6 @@ jobs:
           ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 1
 
-      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24.22.1'
-          architecture: ${{ matrix.arch }}
-          package-manager-cache: false
-
       - name: Install Linux GTK4 / WebKitGTK 6 / AppImage packaging dependencies
         run: |
           sudo apt-get update
@@ -298,16 +261,13 @@ jobs:
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
       - name: Build CUA computer-use helper and plugin catalog
         if: matrix.arch == 'x64'
-        run: pnpm run plugin:bundle -- --name cua --platform linux --arch "${{ matrix.arch }}"
+        run: cargo xtask plugin bundle --name cua --platform linux --arch "${{ matrix.arch }}"
 
       - name: Package Linux NSH AppImage, deb, and tar.gz
         run: |
-          node scripts/package-nsh.mjs \
+          cargo xtask package \
             --target linux \
             --arch "${{ matrix.arch }}" \
             --format appimage \
@@ -337,15 +297,6 @@ jobs:
           ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 1
 
-      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24.22.1'
-          package-manager-cache: false
-
-      - name: Install assembly dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
-
       - name: Install NSH CLI
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
@@ -367,17 +318,17 @@ jobs:
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: |
-          has_pubkey="$(node -p "Boolean(JSON.parse(require('fs').readFileSync('apps/desktop-nsh/nsh.json', 'utf8'))?.updater?.publicKey)")"
+          pubkey="$(jq -r '.updater.publicKey // empty' apps/desktop-nsh/nsh.json)"
           key_args=()
           if [[ -n "$NSH_UPDATER_SIGNING_KEY" ]]; then
             printf '%s\n' "$NSH_UPDATER_SIGNING_KEY" > "$RUNNER_TEMP/nsh-updater.secret"
             chmod 600 "$RUNNER_TEMP/nsh-updater.secret"
             key_args+=(--nsh-key "$RUNNER_TEMP/nsh-updater.secret")
-          elif [[ "$has_pubkey" == "true" ]]; then
+          elif [[ -n "$pubkey" ]]; then
             echo 'Missing required GitHub Secret NSH_UPDATER_SIGNING_KEY for signed updater manifest.' >&2
             exit 1
           fi
-          node scripts/ci/assemble-nsh-release.mjs \
+          cargo xtask release-assemble \
             --artifacts-dir artifacts \
             --output-dir release-assets \
             --version "${RELEASE_VERSION}" \

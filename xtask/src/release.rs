@@ -96,19 +96,6 @@ pub fn run_preflight(
     let project = project_dir.unwrap_or(repo_root);
     let nsh_version = read_app_version(project)?;
 
-    // During transition, if package.json still exists, enforce version parity too.
-    let pkg_path = project.join("package.json");
-    if pkg_path.is_file() {
-        let pkg: Value = serde_json::from_str(&fs::read_to_string(&pkg_path)?)?;
-        if let Some(pkg_ver) = pkg.get("version").and_then(|v| v.as_str())
-            && pkg_ver != nsh_version
-        {
-            bail!(
-                "Version mismatch: package.json={pkg_ver} vs apps/desktop-nsh/nsh.json={nsh_version}"
-            );
-        }
-    }
-
     let changelog =
         fs::read_to_string(project.join("CHANGELOG.md")).context("failed to read CHANGELOG.md")?;
     let ctx = prepare_release_context(tag, source_sha, &nsh_version, &changelog)?;

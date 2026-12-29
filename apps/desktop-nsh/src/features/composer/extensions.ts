@@ -6,13 +6,7 @@ import { tr } from '../../ui/i18n'
 export type ComposerTriggerChar = '@' | '/' | '$'
 
 export type ComposerChipKind =
-  | 'file'
-  | 'session'
-  | 'command'
-  | 'skill'
-  | 'prompt'
-  | 'tool'
-  | 'mention'
+  'file' | 'session' | 'command' | 'skill' | 'prompt' | 'tool' | 'mention'
 
 export interface ComposerSuggestionItem {
   id: string

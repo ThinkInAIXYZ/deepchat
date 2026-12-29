@@ -110,14 +110,10 @@ type PublicMcpHttpConfigInput = {
 }
 
 export type PublicMcpServerConfigInput =
-  | PublicMcpStdioConfig
-  | PublicMcpSseConfig
-  | PublicMcpHttpConfig
+  PublicMcpStdioConfig | PublicMcpSseConfig | PublicMcpHttpConfig
 
 export type PublicMcpServerConfigInputInput =
-  | PublicMcpStdioConfigInput
-  | PublicMcpSseConfigInput
-  | PublicMcpHttpConfigInput
+  PublicMcpStdioConfigInput | PublicMcpSseConfigInput | PublicMcpHttpConfigInput
 
 export type PublicMcpServerUpdate = {
   type?: 'stdio' | 'sse' | 'http'

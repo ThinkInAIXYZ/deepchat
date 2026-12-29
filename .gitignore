@@ -1,27 +1,33 @@
-node_modules
-dist
-out
+# OS & editor
 .DS_Store
 *.log*
-package-lock.json
-yarn.lock
-.vscode
-.idea
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/settings.json
+.claude/settings.local.json
+.deepchat/
+.env
+.env.local
+
+# Rust & NSH build artifacts
+/target/
+native/**/target/
+apps/desktop-nsh/target/
+apps/desktop-nsh/ext/**/target/
+/.nsh/
+apps/desktop-nsh/.nsh/
+dist-nsh/
+
+# Bundled runtimes, plugins & native platform build outputs
 build/bundled-plugins/
 build/managed-helpers/
 runtime/**/*
 plugins/*/runtime/**/*
-.eslintcache
-.env
-.env.local
-.npmrc
-.claude/settings.local.json
-.deepchat/
+native/macos/
 
-*.tsbuildinfo
-
-native/**/target/
-apps/desktop-nsh/.nsh/
-apps/desktop-nsh/target/
-apps/desktop-nsh/ext/**/target/
-dist-nsh/
+# Transient test & legacy scratch directories
+/playwright-report/
+/test-results/
+node_modules/

@@ -14,10 +14,7 @@ export type DatabaseSecurityStatus = {
 }
 
 export type DatabaseSchemaIssueKind =
-  | 'missing_table'
-  | 'missing_column'
-  | 'missing_index'
-  | 'column_type_mismatch'
+  'missing_table' | 'missing_column' | 'missing_index' | 'column_type_mismatch'
 
 export type DatabaseSchemaIssue = {
   kind: DatabaseSchemaIssueKind

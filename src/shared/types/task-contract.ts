@@ -45,10 +45,7 @@ export type DeepChatTaskEvaluationReasonCode =
   (typeof DEEPCHAT_TASK_EVALUATION_REASON_CODES)[number]
 export type DeepChatTaskEvaluationFormatStatus = 'valid' | 'invalid' | 'indeterminate'
 export type DeepChatTaskEvaluationExecutionStatus =
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted'
+  'completed' | 'failed' | 'cancelled' | 'interrupted'
 export type DeepChatTaskEvaluationOutcome = 'valid' | 'invalid' | 'indeterminate'
 export type DeepChatLegacyTaskEvaluationReasonCode =
   (typeof DEEPCHAT_LEGACY_TASK_EVALUATION_REASON_CODES)[number]
@@ -174,8 +171,7 @@ export interface DeepChatTaskDescription {
 }
 
 export type DeepChatTaskWorkspaceCeiling =
-  | { readonly kind: 'path'; readonly path: string }
-  | { readonly kind: 'runtime_default' }
+  { readonly kind: 'path'; readonly path: string } | { readonly kind: 'runtime_default' }
 
 export interface DeepChatRequiredSectionsHandoffFormat {
   readonly id: string

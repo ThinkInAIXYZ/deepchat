@@ -37,9 +37,7 @@ export interface BrowserPreviewModeResult {
 }
 
 export type BrowserImportCapabilityReason =
-  | 'platform_unsupported'
-  | 'browser_not_found'
-  | 'profile_data_missing'
+  'platform_unsupported' | 'browser_not_found' | 'profile_data_missing'
 
 export interface BrowserImportProfile {
   id: string

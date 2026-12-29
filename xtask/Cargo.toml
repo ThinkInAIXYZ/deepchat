@@ -22,3 +22,5 @@ tar = "0.4"
 tempfile = "3"
 walkdir = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[lints]

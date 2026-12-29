@@ -12,12 +12,7 @@ import type {
 import { defineEventContract, type } from '../common'
 
 type McpServerLifecycleStatusContract =
-  | 'connecting'
-  | 'connected'
-  | 'timeout'
-  | 'retrying'
-  | 'failed'
-  | 'stopped'
+  'connecting' | 'connected' | 'timeout' | 'retrying' | 'failed' | 'stopped'
 
 type McpServerStatusPhaseContract = 'startup' | 'manual' | 'retry' | 'shutdown'
 

@@ -128,7 +128,6 @@ pub fn run(repo_root: &Path, check_changelog: bool) -> Result<()> {
     let scan_roots = vec![
         repo_root.join("apps/desktop-nsh/src"),
         repo_root.join("src/shared"),
-        repo_root.join("src/cli"),
     ];
     let verified = check_no_electron_in_roots(repo_root, &scan_roots)?;
     println!(

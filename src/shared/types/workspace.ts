@@ -22,13 +22,7 @@ export type WorkspaceFileOpenApp = {
 }
 
 export type WorkspaceFilePreviewKind =
-  | 'text'
-  | 'markdown'
-  | 'html'
-  | 'pdf'
-  | 'svg'
-  | 'image'
-  | 'binary'
+  'text' | 'markdown' | 'html' | 'pdf' | 'svg' | 'image' | 'binary'
 
 export type WorkspaceFileMetadata = {
   fileName: string
@@ -52,14 +46,7 @@ export type WorkspaceFilePreview = {
 }
 
 export type WorkspaceGitChangeType =
-  | 'modified'
-  | 'added'
-  | 'deleted'
-  | 'renamed'
-  | 'copied'
-  | 'untracked'
-  | 'ignored'
-  | 'unmerged'
+  'modified' | 'added' | 'deleted' | 'renamed' | 'copied' | 'untracked' | 'ignored' | 'unmerged'
 
 export type WorkspaceGitFileChange = {
   path: string

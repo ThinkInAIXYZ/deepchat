@@ -91,9 +91,7 @@ export const browserClearSandboxDataRoute = defineRouteContract({
 })
 
 type BrowserImportCapabilityReason =
-  | 'platform_unsupported'
-  | 'browser_not_found'
-  | 'profile_data_missing'
+  'platform_unsupported' | 'browser_not_found' | 'profile_data_missing'
 
 type BrowserImportProfile = {
   id: string

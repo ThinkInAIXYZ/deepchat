@@ -177,8 +177,9 @@ function formatDatasetText(entry: ExternalKnowledgeEntry, multipleDatasets: bool
 
 export function ExternalKnowledgeSection() {
   const mcpGlobalEnabled = signal(true)
-  const buckets =
-    signal<Record<ExternalKnowledgeProviderId, ProviderBucket>>(createInitialBuckets())
+  const buckets = signal<Record<ExternalKnowledgeProviderId, ProviderBucket>>(
+    createInitialBuckets()
+  )
   const expandedProviders = signal<Record<ExternalKnowledgeProviderId, boolean>>({
     ragflow: false,
     dify: false,

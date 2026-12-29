@@ -51,7 +51,6 @@ pub fn discover_crate_manifests(root: &Path) -> Vec<PathBuf> {
         "native/deepchat-infra/Cargo.toml",
         "native/deepchat-storage/Cargo.toml",
         "native/deepchat-core/Cargo.toml",
-        "native/dim-ocr/Cargo.toml",
         "native/deepchat-cli/Cargo.toml",
         "apps/desktop-nsh/ext/deepchat-native/Cargo.toml",
         "xtask/Cargo.toml",
@@ -73,19 +72,6 @@ pub fn read_app_version(root: &Path) -> Result<String> {
             .with_context(|| format!("failed to read {}", nsh_path.display()))?;
         let parsed: serde_json::Value = serde_json::from_str(&raw)
             .with_context(|| format!("invalid JSON in {}", nsh_path.display()))?;
-        if let Some(version) = parsed.get("version").and_then(|v| v.as_str())
-            && !version.trim().is_empty()
-        {
-            return Ok(version.to_string());
-        }
-    }
-
-    let pkg_path = root.join("package.json");
-    if pkg_path.is_file() {
-        let raw = fs::read_to_string(&pkg_path)
-            .with_context(|| format!("failed to read {}", pkg_path.display()))?;
-        let parsed: serde_json::Value = serde_json::from_str(&raw)
-            .with_context(|| format!("invalid JSON in {}", pkg_path.display()))?;
         if let Some(version) = parsed.get("version").and_then(|v| v.as_str())
             && !version.trim().is_empty()
         {

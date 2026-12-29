@@ -714,11 +714,11 @@ test('keeps composer config popover inside viewport bounds across window sizes a
     const search = app.layout('id:composer-model-search')
     return Boolean(
       popover &&
-      popover.width > 200 &&
-      popover.height > 120 &&
-      search &&
-      search.width > 100 &&
-      search.height > 10
+        popover.width > 200 &&
+        popover.height > 120 &&
+        search &&
+        search.width > 100 &&
+        search.height > 10
     )
   })
 

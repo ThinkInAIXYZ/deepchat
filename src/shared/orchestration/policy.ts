@@ -9,8 +9,7 @@ export type OrchestrationCapabilityUnavailableReason =
   | 'subagents_disabled'
 
 export type OrchestrationCapability =
-  | { available: true }
-  | { available: false; reason: OrchestrationCapabilityUnavailableReason }
+  { available: true } | { available: false; reason: OrchestrationCapabilityUnavailableReason }
 
 export const DEFAULT_ORCHESTRATION_POLICY: OrchestrationPolicy = 'explicit'
 

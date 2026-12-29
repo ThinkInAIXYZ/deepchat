@@ -1,8 +1,0 @@
-supportedArchitectures:
-  os:
-    - current
-  cpu:
-    - current
-
-allowBuilds:
-  esbuild: false

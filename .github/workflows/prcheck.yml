@@ -29,81 +29,76 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+      - name: Cache Cargo registry, xtask build, and standalone Biome
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
-          node-version: '24.22.1'
-          package-manager-cache: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/xtask-tools
+          key: ${{ runner.os }}-deepchat-static-${{ hashFiles('Cargo.lock', 'xtask/src/tools.rs') }}
+          restore-keys: |
+            ${{ runner.os }}-deepchat-static-
 
       - name: Check PR commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          node scripts/check-commit-metadata.mjs --range "$BASE_SHA" "$HEAD_SHA"
-          pnpm exec commitlint --from "$BASE_SHA" --to "$HEAD_SHA"
+        run: cargo xtask check-commit --range "$BASE_SHA" "$HEAD_SHA"
 
-      - name: Lint
-        run: pnpm run lint
-
-      - name: Check formatting
-        run: pnpm run format:check
-
-      - name: Check zero-Electron/Vue guard
-        run: pnpm run check:core-no-electron
+      - name: Check zero-Electron/Vue guard & CHANGELOG parity
+        run: cargo xtask check-boundaries --check-changelog
 
       - name: Check NSH locales & icons
         run: |
-          pnpm run i18n:validate
-          pnpm run nsh:locales:check
-          pnpm run nsh:icons:check
+          cargo xtask locales --check
+          cargo xtask icons --check
 
-      - name: Typecheck shared & CLI
-        run: pnpm run typecheck
+      - name: Check vendored Dim digests
+        run: cargo xtask sync-dim --check
 
-      - name: Verify package.json & nsh.json version parity
-        run: |
-          node -e "
-            const fs = require('fs');
-            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-            const nsh = JSON.parse(fs.readFileSync('apps/desktop-nsh/nsh.json', 'utf8'));
-            if (pkg.version !== nsh.version) {
-              throw new Error('Version mismatch: package.json=' + pkg.version + ' vs nsh.json=' + nsh.version);
-            }
-          "
+      - name: Check formatting (Rust & Biome)
+        run: cargo xtask fmt --check
 
-  test-shared:
+      - name: Lint TypeScript/TSX (Biome)
+        run: cargo xtask lint --biome-only
+
+  test-nsh:
     if: *check-pr
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+      - name: Install Linux GTK4 / WebKitGTK 6 / libsecret dev dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config
+
+      - name: Install NSH CLI
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Cargo registry and workspace build targets
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
-          node-version: '24.22.1'
-          package-manager-cache: false
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-deepchat-nsh-${{ hashFiles('Cargo.lock', 'apps/desktop-nsh/nsh.json') }}
+          restore-keys: |
+            ${{ runner.os }}-deepchat-nsh-
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+      - name: Typecheck and check NSH desktop app
+        run: nsh check apps/desktop-nsh
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Run shared, CLI, NSH & script Vitest suites
-        run: pnpm test
-
-      - name: Build CLI bundle
-        run: pnpm run cli:build
+      - name: Run NSH desktop & shared TS test suites
+        run: nsh test apps/desktop-nsh
 
   test-rust:
     if: *check-pr
@@ -119,24 +114,25 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config
 
-      - name: Cache Cargo registry and build targets
+      - name: Cache Cargo registry and workspace build targets
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            native/deepchat-infra/target
-            native/deepchat-storage/target
-            native/deepchat-core/target
-            apps/desktop-nsh/ext/deepchat-native/target
-          key: ${{ runner.os }}-deepchat-rust-${{ hashFiles('native/**/Cargo.toml', 'apps/desktop-nsh/ext/deepchat-native/Cargo.toml') }}
+            target
+          key: ${{ runner.os }}-deepchat-rust-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-deepchat-rust-
 
-      - name: Run Rust native core & extension test suites
-        run: |
-          cargo test --manifest-path native/deepchat-infra/Cargo.toml
-          cargo test --manifest-path native/deepchat-storage/Cargo.toml
-          cargo test --manifest-path native/deepchat-core/Cargo.toml
-          cargo test --manifest-path apps/desktop-nsh/ext/deepchat-native/Cargo.toml
+      - name: Lint Rust workspace (Clippy)
+        run: cargo xtask lint --rust-only
+
+      - name: Run Rust workspace test suites
+        run: cargo test --workspace
+
+      - name: Build native deepchat CLI binary
+        run: cargo build --release -p deepchat-cli
 
   pr-required:
     # Keep a skipped metadata edit out of the required check's history.
@@ -144,7 +140,7 @@ jobs:
     if: always() && (github.event.action != 'edited' || github.event.changes.base)
     needs:
       - static
-      - test-shared
+      - test-nsh
       - test-rust
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -153,7 +149,7 @@ jobs:
         shell: bash
         env:
           STATIC_RESULT: ${{ needs.static.result }}
-          TEST_SHARED_RESULT: ${{ needs.test-shared.result }}
+          TEST_NSH_RESULT: ${{ needs.test-nsh.result }}
           TEST_RUST_RESULT: ${{ needs.test-rust.result }}
         run: |
           set -euo pipefail
@@ -169,7 +165,7 @@ jobs:
           }
 
           require_success "static" "${STATIC_RESULT}"
-          require_success "test-shared" "${TEST_SHARED_RESULT}"
+          require_success "test-nsh" "${TEST_NSH_RESULT}"
           require_success "test-rust" "${TEST_RUST_RESULT}"
 
           if (( ${#failures[@]} > 0 )); then

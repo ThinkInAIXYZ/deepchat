@@ -1,13 +1,7 @@
 import { Text, View, type StyleProp, type ViewStyle } from 'nsh'
 
 export type BadgeVariant =
-  | 'default'
-  | 'secondary'
-  | 'outline'
-  | 'success'
-  | 'warning'
-  | 'destructive'
-  | 'info'
+  'default' | 'secondary' | 'outline' | 'success' | 'warning' | 'destructive' | 'info'
 
 export interface BadgeProps {
   label: string

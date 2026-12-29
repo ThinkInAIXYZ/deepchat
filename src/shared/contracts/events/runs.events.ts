@@ -8,10 +8,7 @@ import {
 import type { PublicRunSnapshot, RunEventCursor, RunId } from '../routes/runs.routes'
 
 export type RunEventRecoveryReason =
-  | 'cursor_missing'
-  | 'cursor_expired'
-  | 'cursor_ahead'
-  | 'server_restarted'
+  'cursor_missing' | 'cursor_expired' | 'cursor_ahead' | 'server_restarted'
 
 export const runsCreatedEvent = defineEventContract({
   name: 'runs.created',

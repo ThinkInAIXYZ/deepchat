@@ -62,11 +62,7 @@ export type LiveDelegationTurnStatus =
 export type LiveDelegationEventDirection = 'parent_to_child' | 'child_to_parent'
 
 export type LiveDelegationEventKind =
-  | 'message'
-  | 'turn_completed'
-  | 'turn_failed'
-  | 'turn_cancelled'
-  | 'turn_interrupted'
+  'message' | 'turn_completed' | 'turn_failed' | 'turn_cancelled' | 'turn_interrupted'
 
 export interface LiveDelegationSubagentContext {
   delegationId: string
@@ -154,27 +150,26 @@ export interface LiveDelegationSummary extends Omit<LiveDelegation, 'lastSummary
   errorPreview: string | null
 }
 
-export interface LiveDelegationTurnSummary extends Omit<
-  LiveDelegationTurn,
-  | 'prompt'
-  | 'resultSummary'
-  | 'error'
-  | 'taskContract'
-  | 'taskContractRef'
-  | 'inheritedTaskContractRef'
-  | 'evaluation'
-  | 'evaluationRef'
-> {
+export interface LiveDelegationTurnSummary
+  extends Omit<
+    LiveDelegationTurn,
+    | 'prompt'
+    | 'resultSummary'
+    | 'error'
+    | 'taskContract'
+    | 'taskContractRef'
+    | 'inheritedTaskContractRef'
+    | 'evaluation'
+    | 'evaluationRef'
+  > {
   promptPreview: string
   resultPreview: string | null
   errorPreview: string | null
   evaluation: DeepChatTaskEvaluationSummary | null
 }
 
-export interface LiveDelegationEventSummary extends Omit<
-  LiveDelegationEvent,
-  'content' | 'evaluation' | 'evaluationRef'
-> {
+export interface LiveDelegationEventSummary
+  extends Omit<LiveDelegationEvent, 'content' | 'evaluation' | 'evaluationRef'> {
   contentPreview: string
   contentTruncated: boolean
   evaluation: DeepChatTaskEvaluationSummary | null

@@ -623,13 +623,13 @@ export function groupAssistantVariants(list: ChatMessageItem[]): ChatMessageItem
     const prev = result.length > 0 ? result[result.length - 1] : null
     const sharesExplicitVariantGroup = Boolean(
       msg.role === 'assistant' &&
-      prev &&
-      prev.role === 'assistant' &&
-      msg.variantGroupId &&
-      prev.variantGroupId &&
-      msg.variantGroupId === prev.variantGroupId &&
-      !msg.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX) &&
-      !prev.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)
+        prev &&
+        prev.role === 'assistant' &&
+        msg.variantGroupId &&
+        prev.variantGroupId &&
+        msg.variantGroupId === prev.variantGroupId &&
+        !msg.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX) &&
+        !prev.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)
     )
     if (sharesExplicitVariantGroup && prev) {
       const prevVariants = prev.variants ? [...prev.variants] : [prev]
@@ -3127,8 +3127,8 @@ export function subscribeChatStreamEvents(): () => void {
         const tracker = getStreamTracker(sid)
         const newerRequestActive = Boolean(
           tracker.currentRequestId &&
-          payload.requestId &&
-          tracker.currentRequestId !== payload.requestId
+            payload.requestId &&
+            tracker.currentRequestId !== payload.requestId
         )
         settleStreamRequest(sid, payload.requestId)
         bumpSessionMutationRevision(sid)
@@ -3164,8 +3164,8 @@ export function subscribeChatStreamEvents(): () => void {
         const tracker = getStreamTracker(sid)
         const newerRequestActive = Boolean(
           tracker.currentRequestId &&
-          payload.requestId &&
-          tracker.currentRequestId !== payload.requestId
+            payload.requestId &&
+            tracker.currentRequestId !== payload.requestId
         )
         settleStreamRequest(sid, payload.requestId)
         bumpSessionMutationRevision(sid)

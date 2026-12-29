@@ -26,9 +26,7 @@ export type RendererPerformancePhase =
 export type RendererPerformanceOutcome = 'completed' | 'failed' | 'cancelled'
 
 export type RendererStartupWorkloadTaskId =
-  | 'main.bootstrap'
-  | 'main.session.firstPage'
-  | 'main.provider.warmup'
+  'main.bootstrap' | 'main.session.firstPage' | 'main.provider.warmup'
 
 export type RendererStartupWorkloadTaskState = 'completed' | 'failed' | 'cancelled'
 

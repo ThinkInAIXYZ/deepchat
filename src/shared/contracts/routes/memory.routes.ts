@@ -188,16 +188,10 @@ export type MemoryDirectiveCreateInput =
     }
 
 export type MemoryCommandRejectionReason =
-  | 'unavailable'
-  | 'not-found'
-  | 'invalid-state'
-  | 'conflict'
-  | 'stale'
-  | 'anchored'
+  'unavailable' | 'not-found' | 'invalid-state' | 'conflict' | 'stale' | 'anchored'
 
 export type MemoryCommandResult =
-  | { action: 'applied' }
-  | { action: 'rejected'; reason: MemoryCommandRejectionReason }
+  { action: 'applied' } | { action: 'rejected'; reason: MemoryCommandRejectionReason }
 
 export type MemoryDirectiveCommandRejectionReason = 'capacity' | 'not-found' | 'unavailable'
 

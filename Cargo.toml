@@ -18,7 +18,9 @@ members = [
   "native/deepchat-infra",
   "native/deepchat-storage",
   "native/deepchat-core",
+  "native/deepchat-cli",
   "apps/desktop-nsh/ext/deepchat-native",
+  "xtask",
 ]
 exclude = [
   "apps/desktop-nsh/.nsh/rust",

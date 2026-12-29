@@ -1,4 +1,153 @@
 #!/bin/sh
-set -e
-node scripts/check-commit-metadata.mjs --edit "$1"
-pnpm exec commitlint --edit "$1"
+set -eu
+
+msg_file="${1:-}"
+if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
+  echo "commit-msg hook: missing commit message file" >&2
+  exit 1
+fi
+
+script_dir=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd)
+repo_root=$(CDPATH= cd -P -- "$script_dir/.." && pwd)
+
+# Prefer prebuilt xtask binary (fast, zero compile wait on commit)
+for candidate in \
+  "$repo_root/target/release/xtask" \
+  "$repo_root/target/debug/xtask" \
+  "$repo_root/target/release/xtask.exe" \
+  "$repo_root/target/debug/xtask.exe"
+do
+  if [ -x "$candidate" ]; then
+    exec "$candidate" check-commit --file "$msg_file"
+  fi
+done
+
+# Fallback: fast zero-Node POSIX sh + awk validator matching xtask/src/commit.rs
+awk '
+BEGIN {
+  header_max = 100
+  subject_max = 50
+  split("feat fix docs dx style refactor perf test workflow build ci chore types wip release revert", t, " ")
+  for (i in t) allowed_types[t[i]] = 1
+  n = 0
+  errors = 0
+}
+{
+  sub(/\r$/, "")
+  if (index($0, "# ------------------------ >8 ------------------------") == 1) {
+    exit
+  }
+  if (substr($0, 1, 1) == "#") {
+    next
+  }
+  lines[++n] = $0
+}
+END {
+  # Trim leading and trailing blank lines
+  first = 1
+  while (first <= n && lines[first] ~ /^[[:space:]]*$/) first++
+  last = n
+  while (last >= first && lines[last] ~ /^[[:space:]]*$/) last--
+
+  if (first > last) {
+    print "Commit message header must not be empty" > "/dev/stderr"
+    exit 1
+  }
+
+  header = lines[first]
+
+  if (header ~ /^((amend|fixup|squash)![[:space:]]*)+/) {
+    target = header
+    if (index(header, "amend!") == 1) {
+      sep = 0
+      for (i = first; i <= last; i++) {
+        if (lines[i] ~ /^[[:space:]]*$/) {
+          sep = i
+          break
+        }
+      }
+      if (sep > 0) {
+        for (i = sep + 1; i <= last; i++) {
+          if (lines[i] !~ /^[[:space:]]*$/) {
+            target = lines[i]
+            break
+          }
+        }
+      }
+    }
+    stripped = target
+    sub(/^((amend|fixup|squash)![[:space:]]*)+/, "", stripped)
+    subj = stripped
+    sub(/^[A-Za-z0-9_]+(\([^)]*\))?!?: /, "", subj)
+    if (length(subj) > subject_max) {
+      printf "Autosquash subject must be at most %d characters (got %d): %s\n", subject_max, length(subj), subj > "/dev/stderr"
+      errors++
+    }
+  } else if (index(header, "Merge ") != 1 && index(header, "Revert ") != 1 && index(header, "Initial commit") != 1) {
+    if (length(header) > header_max) {
+      printf "Commit header must be at most %d characters (got %d): %s\n", header_max, length(header), header > "/dev/stderr"
+      errors++
+    }
+    if (header !~ /^[a-z]+(\([^)]+\))?!?: .+$/) {
+      printf "Commit header must follow Conventional Commits (`type(scope): subject`): %s\n", header > "/dev/stderr"
+      errors++
+    } else {
+      ctype = header
+      sub(/[^a-z].*$/, "", ctype)
+      if (!(ctype in allowed_types)) {
+        printf "Unsupported commit type `%s` (allowed: feat, fix, docs, dx, style, refactor, perf, test, workflow, build, ci, chore, types, wip, release, revert)\n", ctype > "/dev/stderr"
+        errors++
+      }
+      colon = index(header, ": ")
+      subj = substr(header, colon + 2)
+      sub(/^[[:space:]]+/, "", subj)
+      sub(/[[:space:]]+$/, "", subj)
+      if (length(subj) == 0) {
+        print "Commit subject must not be empty" > "/dev/stderr"
+        errors++
+      } else if (length(subj) > subject_max) {
+        printf "Commit subject must be at most %d characters (got %d): %s\n", subject_max, length(subj), subj > "/dev/stderr"
+        errors++
+      }
+    }
+  }
+
+  for (i = first; i <= last; i++) {
+    line = lines[i]
+    low = tolower(line)
+    if (low ~ /^co-authored-by:[[:space:]]*[^<>]*([[:space:]]*<[^<>]+>)?[[:space:]]*$/) {
+      rest = low
+      sub(/^co-authored-by:[[:space:]]*/, "", rest)
+      email = ""
+      if (index(rest, "<") > 0) {
+        lt = index(rest, "<")
+        gt = index(rest, ">")
+        if (gt > lt) {
+          email = substr(rest, lt + 1, gt - lt - 1)
+          sub(/^[[:space:]]+/, "", email)
+          sub(/[[:space:]]+$/, "", email)
+        }
+        name = substr(rest, 1, lt - 1)
+      } else {
+        name = rest
+      }
+      sub(/^[[:space:]]+/, "", name)
+      sub(/[[:space:]]+$/, "", name)
+
+      bad_name = (name ~ /^claude (code|(opus|sonnet|haiku)( [0-9.]+)?)$/) || \
+                 (name ~ /^((openai )?codex|chatgpt|(github )?copilot(\[bot\])?|cursor( agent)?)$/) || \
+                 (name ~ /^(gemini cli|devin ai|aider)$/)
+      bad_email = (email ~ /^(noreply@anthropic\.com|(codex|noreply)@openai\.com|cursoragent@cursor\.com)$/) || \
+                  (email ~ /^([0-9]+\+)?(copilot(-swe-agent)?|claude|cursoragent|gemini-code-assist|devin-ai-integration)\[bot\]@users\.noreply\.github\.com$/)
+      if (bad_name || bad_email) {
+        printf "Remove the AI co-author trailer: %s\n", line > "/dev/stderr"
+        errors++
+      }
+    }
+  }
+
+  if (errors > 0) {
+    exit 1
+  }
+}
+' "$msg_file"

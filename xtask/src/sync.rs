@@ -1179,4 +1179,62 @@ mod tests {
         let err = verify_dim_upstream(&dim_root).unwrap_err().to_string();
         assert!(err.contains("Modified vendored file"), "{err}");
     }
+
+    fn collect_json_packages(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    collect_json_packages(item, out);
+                }
+            }
+            Value::Object(map) => {
+                for (key, child) in map {
+                    if key == "package"
+                        && let Some(pkg) = child.as_str()
+                    {
+                        out.push(pkg.to_string());
+                    }
+                    collect_json_packages(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn validates_bundled_acp_registry_and_icons() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let registry_path = repo_root.join("resources/acp-registry/registry.json");
+        let icon_dir = repo_root.join("resources/acp-registry/icons");
+
+        let raw = fs::read_to_string(&registry_path).expect("read bundled registry.json");
+        let manifest: Value = serde_json::from_str(&raw).expect("parse bundled registry.json");
+        let agents = manifest
+            .get("agents")
+            .and_then(|v| v.as_array())
+            .expect("registry.json must contain an agents array");
+        assert!(!agents.is_empty(), "bundled ACP registry must not be empty");
+
+        let mut packages = Vec::new();
+        collect_json_packages(&manifest, &mut packages);
+        assert!(
+            !agents
+                .iter()
+                .any(|a| a.get("id").and_then(|v| v.as_str()) == Some("agoragentic-acp")),
+            "withdrawn agoragentic-acp launcher must not appear in bundled registry"
+        );
+        assert!(
+            !packages.iter().any(|p| p.starts_with("agoragentic-mcp@")),
+            "withdrawn agoragentic-mcp install package must not appear in bundled registry"
+        );
+        assert!(
+            !icon_dir.join("agoragentic-acp.svg").exists(),
+            "withdrawn agoragentic-acp.svg icon must not exist"
+        );
+
+        assert!(
+            has_local_acp_snapshot(&registry_path, &icon_dir),
+            "every cacheable ACP SVG icon referenced by registry.json must exist under resources/acp-registry/icons/"
+        );
+    }
 }

@@ -1,2 +1,7 @@
 native/dim/** linguist-vendored
 native/dim/patches/*.patch text eol=lf
+*.sh text eol=lf
+scripts/x text eol=lf
+.githooks/commit-msg text eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

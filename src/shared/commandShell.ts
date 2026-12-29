@@ -131,10 +131,7 @@ export type ResolvedCommandShell = DeepReadonlyCommandShell<ResolvedCommandShell
 
 export type GitBashResolutionSource = 'override' | 'common-path' | 'git-path'
 export type GitBashResolutionError =
-  | 'unsupported-platform'
-  | 'override-invalid'
-  | 'not-found'
-  | 'validation-failed'
+  'unsupported-platform' | 'override-invalid' | 'not-found' | 'validation-failed'
 
 export type GitBashAvailability =
   | {
