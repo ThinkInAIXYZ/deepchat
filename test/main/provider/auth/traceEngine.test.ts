@@ -1,0 +1,132 @@
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { OAuthService } from '@/provider/auth'
+import { TraceEngineAuth } from '@/provider/auth/traceEngine'
+import type { LLM_PROVIDER } from '@shared/types/provider'
+
+const home = vi.hoisted(() => ({ dir: '' }))
+
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+  homedir: () => home.dir
+}))
+vi.mock('@/provider/auth/chatgpt', () => ({ initializeGlobalChatGPTAuth: vi.fn() }))
+vi.mock('@/provider/auth/xaiGrok', () => ({ initializeGlobalXaiGrokAuth: vi.fn() }))
+
+type Reply = [status: number, body: Record<string, unknown>]
+
+describe('Trace Engine connection', () => {
+  let server: Server
+  let port: number
+  let tokenReplies: Reply[]
+  let requests: Array<{ url?: string; body: Record<string, string> }>
+
+  beforeEach(async () => {
+    home.dir = await mkdtemp(path.join(tmpdir(), 'trace-engine-'))
+    vi.stubEnv('APPDATA', home.dir)
+    vi.stubEnv('XDG_CONFIG_HOME', home.dir)
+    tokenReplies = []
+    requests = []
+    server = createServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(chunk as Buffer)
+      requests.push({ url: request.url, body: JSON.parse(Buffer.concat(chunks).toString()) })
+      const reply: Reply | undefined =
+        request.url === '/oauth/device_authorization'
+          ? [200, { device_code: 'device-1', user_code: 'TULIP-42', expires_in: 300, interval: 1 }]
+          : tokenReplies.shift()
+      // With no reply queued, hold the request open as Trace Engine does while the user decides.
+      if (reply) response.writeHead(reply[0]).end(JSON.stringify(reply[1]))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    port = (server.address() as AddressInfo).port
+    const state =
+      process.platform === 'darwin'
+        ? path.join(home.dir, 'Library', 'Application Support', 'TraceEngine')
+        : path.join(home.dir, 'TraceEngine')
+    await mkdir(state, { recursive: true })
+    await writeFile(path.join(state, 'gateway.json'), JSON.stringify({ port }))
+  })
+
+  afterEach(async () => {
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(home.dir, { recursive: true, force: true })
+    vi.unstubAllEnvs()
+  })
+
+  const approved = (): Reply => [
+    200,
+    { access_token: 'issued-key', base_url: `http://127.0.0.1:${port}/v1` }
+  ]
+
+  it('returns the address and key once the user approves', async () => {
+    tokenReplies = [[400, { error: 'authorization_pending' }], approved()]
+    const auth = new TraceEngineAuth()
+
+    await expect(auth.begin()).resolves.toBe('TULIP-42')
+    await expect(auth.waitForApproval()).resolves.toEqual({
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      apiKey: 'issued-key'
+    })
+    expect(requests[0].body).toEqual({ client_name: 'DeepChat' })
+    expect(requests.at(-1)?.body.device_code).toBe('device-1')
+  })
+
+  it.each(['access_denied', 'expired_token', 'something_else'])('fails on %s', async (error) => {
+    tokenReplies = [[400, { error }]]
+    const auth = new TraceEngineAuth()
+    await auth.begin()
+    await expect(auth.waitForApproval()).rejects.toThrow()
+  })
+
+  it('rejects an address on another computer', async () => {
+    tokenReplies = [[200, { access_token: 'issued-key', base_url: 'https://example.com/v1' }]]
+    const auth = new TraceEngineAuth()
+    await auth.begin()
+    await expect(auth.waitForApproval()).rejects.toThrow()
+  })
+
+  it('returns nothing when cancelled while waiting', async () => {
+    const auth = new TraceEngineAuth()
+    await auth.begin()
+    const waiting = auth.waitForApproval()
+    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    auth.cancel()
+    await expect(waiting).resolves.toBeNull()
+  })
+
+  it('saves the connection on the Trace Engine provider only', async () => {
+    const provider: LLM_PROVIDER = {
+      id: 'trace-engine',
+      name: 'Trace Engine',
+      apiType: 'openai-completions',
+      apiKey: '',
+      baseUrl: 'http://127.0.0.1:47631/v1',
+      enable: true
+    }
+    const setProviderById = vi.fn()
+    const service = new OAuthService(
+      { getProviderById: (id) => ({ ...provider, id }), setProviderById },
+      vi.fn()
+    )
+
+    tokenReplies = [approved()]
+    await service.beginTraceEngineConnect()
+    await expect(service.finishTraceEngineConnect('openai')).rejects.toThrow()
+    expect(setProviderById).not.toHaveBeenCalled()
+
+    tokenReplies = [approved()]
+    await service.beginTraceEngineConnect()
+    await expect(service.finishTraceEngineConnect('trace-engine')).resolves.toBe(true)
+    expect(setProviderById).toHaveBeenCalledWith('trace-engine', {
+      ...provider,
+      apiKey: 'issued-key',
+      baseUrl: `http://127.0.0.1:${port}/v1`
+    })
+  })
+})

@@ -1126,6 +1126,8 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok 已連線",
+    "traceEngineConnect": "Connect Trace",
+    "traceEngineApprove": "請確認 Trace Engine 顯示相同的代碼，然後在其中批准請求。",
     "xaiGrokNotConnected": "xAI Grok 未連線",
     "xaiGrokPendingDevice": "正在等待裝置授權",
     "xaiGrokDisabled": "xAI Grok OAuth 已停用",

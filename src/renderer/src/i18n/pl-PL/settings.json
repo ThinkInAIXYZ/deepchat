@@ -1499,6 +1499,8 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok połączony",
+    "traceEngineConnect": "Connect Trace",
+    "traceEngineApprove": "Sprawdź, czy Trace Engine pokazuje ten kod, a następnie zatwierdź tam prośbę.",
     "xaiGrokNotConnected": "xAI Grok niepołączony",
     "xaiGrokPendingDevice": "Oczekiwanie na autoryzację urządzenia",
     "xaiGrokDisabled": "OAuth xAI Grok jest wyłączony",

@@ -10,6 +10,7 @@ import {
   initializeGlobalChatGPTAuth,
   type ChatGPTAuthOptions
 } from './chatgpt'
+import { TraceEngineAuth } from './traceEngine'
 import { getGlobalXaiGrokAuth, initializeGlobalXaiGrokAuth } from './xaiGrok'
 import type { ChatGPTAuthStatus, ChatGPTLogoutResult, ChatGPTNotice } from '@shared/types/chatgpt'
 import type { XaiGrokAuthStatus } from '@shared/types/xai-grok'
@@ -22,6 +23,7 @@ export class OAuthService implements OAuthServicePort {
   private authWindow: BrowserWindow | null = null
   private callbackServer: http.Server | null = null
   private callbackPort = 3000
+  private readonly traceEngineAuth = new TraceEngineAuth()
 
   constructor(
     private readonly providerSettings: Pick<
@@ -89,6 +91,23 @@ export class OAuthService implements OAuthServicePort {
 
   async dismissChatGPTNotice(notice: ChatGPTNotice): Promise<ChatGPTAuthStatus> {
     return getGlobalChatGPTAuth().dismissNotice(notice)
+  }
+
+  async beginTraceEngineConnect(): Promise<string> {
+    return this.traceEngineAuth.begin()
+  }
+
+  async finishTraceEngineConnect(providerId: string): Promise<boolean> {
+    const connection = await this.traceEngineAuth.waitForApproval()
+    if (!connection) return false
+    const provider = this.providerSettings.getProviderById(providerId)
+    if (provider?.id !== 'trace-engine') throw new Error(`Provider ${providerId} not found`)
+    this.providerSettings.setProviderById(providerId, { ...provider, ...connection })
+    return true
+  }
+
+  cancelTraceEngineConnect(): void {
+    this.traceEngineAuth.cancel()
   }
 
   async getXaiGrokStatus(): Promise<XaiGrokAuthStatus> {

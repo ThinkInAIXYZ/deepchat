@@ -1499,6 +1499,8 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok འབྲེལ་མཐུད་བྱས་པ།",
+    "traceEngineConnect": "Connect Trace",
+    "traceEngineApprove": "Trace Engine ནང་ཨང་རྟགས་འདི་མངོན་པ་གཏན་འཁེལ་བྱས་རྗེས། དེའི་ནང་རེ་ཞུ་ཆོག་མཆན་སྤྲོད་རོགས།",
     "xaiGrokNotConnected": "xAI Grok འབྲེལ་བ་མེད་པ།",
     "xaiGrokPendingDevice": "སྒྲིག་ཆས་ཀྱི་དབང་བསྐུར་ལ་སྒུག་ཡོད།",
     "xaiGrokDisabled": "xAI Grok OAuth དབང་པོ་སྐྱོན་ཅན་",

@@ -1059,6 +1059,8 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok er tilsluttet",
+    "traceEngineConnect": "Connect Trace",
+    "traceEngineApprove": "Kontrollér, at Trace Engine viser denne kode, og godkend derefter anmodningen der.",
     "xaiGrokNotConnected": "xAI Grok er ikke tilsluttet",
     "xaiGrokPendingDevice": "Venter på enhedsgodkendelse",
     "xaiGrokDisabled": "xAI Grok OAuth er deaktiveret",
