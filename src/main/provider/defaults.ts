@@ -15,6 +15,7 @@ export const DROPROUTER_BASE_URL = 'https://droprouter.com/v1'
 export const VOIGHT_BASE_URL = 'https://gateway.voight.xyz/v1'
 export const SPICYAPI_BASE_URL = 'https://api.spicyapi.ai/v1'
 export const HARYAI_BASE_URL = 'https://api.haryai.com/v1'
+export const LLMHUB_BASE_URL = 'https://api.llmhub.com.cn/v1'
 export const OAKLM_BASE_URL = 'https://api.oaklm.com/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
@@ -1087,6 +1088,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://haryai.com/en/dashboard',
       docs: 'https://haryai.com/en/docs/api',
       models: 'https://haryai.com/en/pricing'
+    }
+  },
+  {
+    id: 'llmhub',
+    name: 'LLM Hub',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: LLMHUB_BASE_URL,
+    websites: {
+      official: 'https://www.llmhub.com.cn/',
+      apiKey: 'https://www.llmhub.com.cn/keys',
+      docs: 'https://docs.llmhub.com.cn/395160172e0',
+      models: 'https://www.llmhub.com.cn/pricing'
     }
   },
   {

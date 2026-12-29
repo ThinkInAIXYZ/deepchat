@@ -226,6 +226,16 @@ describe('ModelIcon', () => {
     expect(substringModel.get('img').attributes('alt')).toBe('default')
   })
 
+  it('matches the LLM Hub preset without replacing model family icons', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const icon = (await import('@/assets/llm-icons/llmhub.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'llmhub', isDark: true } })
+    const family = mount(ModelIcon, { props: { modelId: 'llmhub/deepseek-v4-pro' } })
+    const deepseek = (await import('@/assets/llm-icons/deepseek-color.svg?url')).default
+    expect(provider.get('img').attributes('src')).toBe(icon)
+    expect(family.get('img').attributes('src')).toBe(deepseek)
+  })
+
   it('gives OakLM its monochrome mark while keeping model-family icons ahead of it', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const oaklmIcon = (await import('@/assets/llm-icons/oaklm.svg?url')).default

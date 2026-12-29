@@ -19,6 +19,7 @@ import {
   VOIGHT_BASE_URL,
   SPICYAPI_BASE_URL,
   HARYAI_BASE_URL,
+  LLMHUB_BASE_URL,
   OAKLM_BASE_URL,
   SCROKROAD_BASE_URL,
   XINDU_BASE_URL,
@@ -1077,6 +1078,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       ...OPENAI_BASE,
       modelSource: 'haryai',
       defaultBaseUrl: HARYAI_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'llmhub',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: LLMHUB_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })

@@ -756,6 +756,18 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // LLM Hub also advertises the OpenAI endpoint on Gemini image-generation routes.
+      if (this.provider.id === 'llmhub') {
+        const endpoints = model.supported_endpoint_types
+        if (
+          !Array.isArray(endpoints) ||
+          !endpoints.includes('openai') ||
+          /^gemini-(?:.*-image|nano-banana)(?:-|$)/i.test(modelId)
+        ) {
+          continue
+        }
+      }
+
       // SpicyAPI's /v1/models lists text, image, video and audio models; keep text/chat models here.
       if (this.provider.id.trim().toLowerCase() === 'spicyapi') {
         const modality = typeof model.modality === 'string' ? model.modality : undefined

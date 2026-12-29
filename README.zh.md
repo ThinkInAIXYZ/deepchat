@@ -668,6 +668,12 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <a href="https://oaklm.com">OakLM</a>
     </td>
   </tr>
+  <tr>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/llmhub.svg" width="50" height="50" alt="LLM Hub Icon"><br/>
+      <a href="https://www.llmhub.com.cn/">LLM Hub</a>
+    </td>
+  </tr>
 
 </table>
 
