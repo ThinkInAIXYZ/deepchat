@@ -45,9 +45,10 @@ struct Cursor {
     last: Position,
 }
 
-pub(super) fn reset(db: &Connection, sid: &str) -> Result<(), String> {
+pub(super) fn reset_if_empty(db: &Connection, sid: &str) -> Result<(), String> {
     db.execute(
-        "INSERT INTO session_reference_epochs(session_id,epoch) VALUES(?1,?2)
+        "INSERT INTO session_reference_epochs(session_id,epoch)
+         SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM deepchat_messages WHERE session_id=?1)
          ON CONFLICT(session_id) DO UPDATE SET epoch=excluded.epoch",
         params![sid, format!("native:{}", uuid::Uuid::new_v4())],
     )
@@ -55,24 +56,79 @@ pub(super) fn reset(db: &Connection, sid: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+// Electron read the identity from the first tape anchor before it introduced
+// session_reference_epochs. An explicit epoch (including a reset) always wins.
+fn anchor_epoch(
+    sid: &str,
+    meta: &str,
+    provenance: Option<String>,
+    payload: &str,
+    created_at: i64,
+) -> Option<String> {
+    let metadata = serde_json::from_str::<Value>(meta).ok()?;
+    if let Some(value) = metadata.as_object()?.get("tapeIncarnationId") {
+        let value = value.as_str()?;
+        let id = uuid::Uuid::try_parse(value).ok()?;
+        return (id.get_variant() == uuid::Variant::RFC4122
+            && (1..=8).contains(&id.get_version_num())
+            && id.to_string() == value)
+            .then(|| value.to_owned());
+    }
+    // Match Electron's computeTapeIdentity for anchors predating the UUID.
+    let row = json!([
+        sid,
+        1,
+        "anchor",
+        "session/start",
+        "session",
+        sid,
+        0,
+        provenance,
+        payload,
+        meta,
+        created_at
+    ]);
+    Some(format!("legacy:{:x}", Sha256::digest(row.to_string())))
+}
+
 pub(super) fn source(db: &Connection, sid: &str) -> Result<Value, String> {
-    // Preserve Electron epochs and the IDs already emitted by NSH before a reset.
     db.query_row(
-        "SELECT substr(s.title,1,1024),s.project_dir,coalesce(e.epoch,'inc-'||s.id||'-'||s.created_at)
+        "SELECT substr(s.title,1,1024),s.project_dir,e.epoch,s.created_at,
+                t.meta_json,t.provenance_key,t.payload_json,t.created_at
          FROM new_sessions s LEFT JOIN session_reference_epochs e ON e.session_id=s.id
+         LEFT JOIN deepchat_tape_entries t ON e.epoch IS NULL AND t.session_id=s.id
+           AND t.entry_id=1 AND t.kind='anchor' AND t.name='session/start'
+           AND t.source_type='session' AND t.source_id=t.session_id AND t.source_seq=0
          WHERE s.id=?1 AND s.is_draft=0 AND s.session_kind='regular'",
         [sid],
         |row| {
-            Ok(json!({
+            let epoch = if let Some(epoch) = row.get::<_, Option<String>>(2)? {
+                epoch
+            } else if let Some(meta) = row.get::<_, Option<String>>(4)? {
+                let Some(epoch) = anchor_epoch(
+                    sid,
+                    &meta,
+                    row.get(5)?,
+                    &row.get::<_, String>(6)?,
+                    row.get(7)?,
+                ) else {
+                    return Ok(None);
+                };
+                epoch
+            } else {
+                format!("inc-{sid}-{}", row.get::<_, i64>(3)?)
+            };
+            Ok(Some(json!({
                 "sessionId": sid,
                 "title": row.get::<_, String>(0)?,
                 "projectDir": row.get::<_, Option<String>>(1)?,
-                "tapeIncarnationId": row.get::<_, String>(2)?,
-            }))
+                "tapeIncarnationId": epoch,
+            })))
         },
     )
     .optional()
     .map_err(|e| e.to_string())?
+    .flatten()
     .ok_or_else(|| STALE.into())
 }
 
@@ -367,6 +423,24 @@ fn preview(msg: &Value, query: Option<&str>) -> Option<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn electron_anchors_without_uuid_keep_their_original_identity() {
+        assert_eq!(
+            anchor_epoch("legacy-source", "{}", None, "{}", 123).as_deref(),
+            Some("legacy:f8394ae7d7aebe2b8561bec7f92c73fde4a77e167d2aad3266019ab87e5d6027")
+        );
+        assert!(
+            anchor_epoch(
+                "legacy-source",
+                r#"{"tapeIncarnationId":"bad"}"#,
+                None,
+                "{}",
+                123
+            )
+            .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn only_a_committed_operator_reference_grants_access_until_reset() {
         let dir = tempfile::tempdir().unwrap();
@@ -381,7 +455,20 @@ mod tests {
         };
         let caller = create("Caller");
         let target = create("Source");
+        let epoch = uuid::Uuid::new_v4().to_string();
+        svc.database(|db| {
+            db.execute(
+                "UPDATE deepchat_tape_entries SET kind='anchor',name='session/start',
+                     source_type='session',source_id=session_id,source_seq=0,meta_json=?2
+                 WHERE session_id=?1 AND entry_id=1",
+                params![target, json!({"tapeIncarnationId":epoch}).to_string()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
         let grant = svc.database(|db| source(db, &target)).unwrap();
+        assert_eq!(grant["tapeIncarnationId"], epoch);
         let args = json!({"sessionId":target,"action":"messages"});
         let read = || svc.read_session(&caller, &args);
         let mut reference = grant.clone();
@@ -505,7 +592,24 @@ mod tests {
             )
         };
         assert!(read(&a).is_err());
-        assert!(read(&b).is_ok());
+        let sid = b["sessionId"].as_str().unwrap();
+        let first = svc
+            .append_message(sid, "user", "first", "sent", &json!({}))
+            .unwrap();
+        let last = svc
+            .append_message(sid, "user", "last", "sent", &json!({}))
+            .unwrap();
+        let delete = |message: &Value| json!({"sessionId":sid, "messageId":message["id"]});
+        core.handle_route("sessions.deleteMessage", &delete(&last), 1)
+            .await
+            .unwrap();
+        assert_eq!(read(&b).unwrap()["items"][0]["preview"], "first");
+        core.handle_route("sessions.deleteMessage", &delete(&first), 1)
+            .await
+            .unwrap();
+        svc.append_message(sid, "user", "replacement", "sent", &json!({}))
+            .unwrap();
+        assert!(read(&b).is_err());
         core.shutdown_async().await;
     }
 

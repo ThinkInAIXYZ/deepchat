@@ -2116,7 +2116,7 @@ impl SessionService {
                     let removed: Vec<String> = self.database(|conn| {
                         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
                         let ids = Self::remove_transcript_from(&tx, sid, i64::MIN)?;
-                        references::reset(&tx, sid)?;
+                        references::reset_if_empty(&tx, sid)?;
                         for sql in [
                             "DELETE FROM deepchat_pending_inputs WHERE session_id = ?1",
                             "DELETE FROM deepchat_dim_events WHERE dim_id =
@@ -2172,6 +2172,7 @@ impl SessionService {
                             return Err("Resolve pending inputs before deleting messages".into());
                         }
                         let removed = Self::remove_transcript_from(&tx, sid, seq)?;
+                        references::reset_if_empty(&tx, sid)?;
                         tx.execute(
                             "UPDATE new_sessions SET updated_at=?1, revision=revision+1 WHERE id=?2",
                             params![now_ms(), sid],
