@@ -42,8 +42,8 @@ For a built-in preset, inspect:
   connection checks, and transport routing).
 - `native/deepchat-core/src/llm.rs` and `native/deepchat-core/src/chat.rs` (streaming request
   execution, tool calling, reasoning blocks, and multimodal content encoding).
-- `resources/model-db/providers.json` (upstream model catalog metadata).
-- `src/shared/contracts/routes/providers.routes.ts` (typed request/response contracts).
+- `resources/model-db/providers.json` (upstream model catalog metadata, refreshed via `cargo xtask sync-providers`).
+- `src/shared/contracts/routes/providers.routes.ts` (pure TypeScript route descriptors).
 - `apps/desktop-nsh/src/features/settings/pages/ProvidersPage.tsx` (settings UI, only change
   fields when existing forms cannot represent the required configuration).
 
@@ -60,8 +60,9 @@ Choose the code owner based on the required behavior:
   `apps/desktop-nsh/ext/deepchat-native/src/secret_store.rs` (`dcn1` OS secret store).
 - New wire protocols or streaming/tool-call dialects live in `native/deepchat-core/src/llm.rs`
   with unit tests covering SSE chunk parsing, tool calls, and reasoning extraction.
-- Provider icons and localized strings live in `apps/desktop-nsh/src/ui/` and
-  `apps/desktop-nsh/locales/`.
+- Provider icons and localized strings live in `apps/desktop-nsh/assets/llm-icons/`,
+  `apps/desktop-nsh/src/ui/ProviderIcon.tsx`, and `apps/desktop-nsh/i18n/` (compiled into
+  `apps/desktop-nsh/locales/` via `cargo xtask locales`).
 
 ## Guardrails
 
@@ -73,7 +74,8 @@ Choose the code owner based on the required behavior:
   OS secret-store entries.
 - Keep secrets out of provider catalogs, database projections that are exported, and logs.
 - Do not add a special provider when a known transport and explicit config are sufficient.
-- Do not add new provider features to the legacy Electron/Vue tree (`src/main`, `src/renderer`).
+- Do not modify vendored crates under `native/dim/` for provider-specific product rules; keep
+  DeepChat provider presets, discovery, and auth in `native/deepchat-core/`.
 - Reject the request when the required inputs cannot identify a safe path.
 
 ## Workflow
@@ -93,15 +95,17 @@ Choose the code owner based on the required behavior:
 6. Run:
 
 ```bash
-pnpm run format
-pnpm run nsh:locales:check
-pnpm run nsh:icons:check
-pnpm run lint
+cargo xtask fmt --check
+cargo xtask locales --check
+cargo xtask icons --check
+cargo xtask lint
+cargo xtask check-boundaries
 nsh check apps/desktop-nsh
-cargo test --manifest-path native/deepchat-core/Cargo.toml
+cargo test -p deepchat-core
 ```
 
-Run `nsh test apps/desktop-nsh` when provider settings UI changed.
+Run `cargo xtask fmt` to apply formatting, `nsh test apps/desktop-nsh` when provider settings UI
+changed, or `cargo xtask ci` for the full verification gate.
 
 ## Output Checklist
 

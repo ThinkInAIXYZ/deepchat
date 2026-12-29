@@ -41,9 +41,9 @@
   - [兼容任何OpenAI/Gemini/Anthropic API格式的模型提供商](#兼容任何openaigeminianthropic-api格式的模型提供商)
 - [🔍 使用场景](#-使用场景)
 - [💻 开发指南](#-开发指南)
-  - [安装依赖](#安装依赖)
+  - [环境准备](#环境准备)
   - [开始开发](#开始开发)
-  - [构建](#构建)
+  - [检查与打包](#检查与打包)
 - [👥 社区与贡献](#-社区与贡献)
 - [⭐ Star历史](#-star历史)
 - [👨‍💻 贡献者](#-贡献者)
@@ -146,7 +146,7 @@ brew install --cask deepchat
   - 集成Ollama，提供全面的管理功能
   - 无需命令行操作即可控制和管理Ollama模型的下载、部署和运行
 - 🚀 **丰富易用的聊天功能**
-  - 完整的Markdown渲染，代码块渲染基于业界顶级的 [CodeMirror](https://codemirror.net/) 实现
+  - 完整的 Markdown 渲染与原生语法高亮代码块展示
   - 多窗口+多Tab架构，各个维度支持多会话并行运行，就像使用浏览器一样使用大模型，无阻塞的体验带来了优异的效率
   - 支持 Artifacts 渲染，多样化结果展示
   - 消息支持重试生成多个变体；对话可自由分支，确保总有合适的思路
@@ -172,7 +172,7 @@ brew install --cask deepchat
   - 拥抱开源，基于 Apache License 2.0 协议，企业使用安心无忧
   - 企业集成只需要修改极少配置代码即可使用预留的加密混淆的安全能力
   - 代码结构清晰，无论是模型供应商还是 MCP 服务都高度解耦，可以随意进行增删定制，成本极低
-  - 架构合理，数据交互和UI行为分离，充分利用 Electron 的能力，拒绝简单的网页套壳，性能优异
+  - 架构清晰，基于 NSH 原生桌面壳、进程内 Rust 核心与内置 Dim 代理引擎分离数据交互与界面行为，无需捆绑浏览器内核或 Node.js 运行时，启动迅速、性能优异
 
 ## 📼 Tape 与 Trace
 
@@ -271,7 +271,7 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/aihubmix.png" width="50" height="50" alt="AIHubMix Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/aihubmix.png" width="50" height="50" alt="AIHubMix Icon"><br/>
       <a href="https://aihubmix.com/">AIHubMix</a>
     </td>
     <td>
@@ -351,7 +351,7 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <a href="https://openai.com/">OpenAI Responses</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/cherryin-color.png" width="50" height="50" alt="CherryIn Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/cherryin-color.png" width="50" height="50" alt="CherryIn Icon"><br/>
       <a href="https://open.cherryin.ai/console">CherryIn</a>
     </td>
     <td>
@@ -373,17 +373,17 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <a href="https://cloud.google.com/vertex-ai">Vertex AI</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/githubcopilot.svg" width="50" height="50" alt="GitHub Copilot Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/github.svg" width="50" height="50" alt="GitHub Copilot Icon"><br/>
       <a href="https://github.com/features/copilot">GitHub Copilot</a>
     </td>
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/xiaomi.png" width="50" height="50" alt="Xiaomi Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/xiaomi.png" width="50" height="50" alt="Xiaomi Icon"><br/>
       <a href="https://platform.xiaomimimo.com/#/docs/quick-start/first-api-call">Xiaomi</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/o3-fan.png" width="50" height="50" alt="o3.fan Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/o3-fan.png" width="50" height="50" alt="o3.fan Icon"><br/>
       <a href="https://o3.fan">o3.fan</a>
     </td>
     <td>
@@ -391,13 +391,13 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <a href="https://novita.ai/">Novita AI</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/astraflow.png" width="50" height="50" alt="Astraflow Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/astraflow.png" width="50" height="50" alt="Astraflow Icon"><br/>
       <a href="https://astraflow.ucloud.cn/">Astraflow</a>
     </td>
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/anthropic.svg" width="50" height="50" alt="Anthropic Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/claude-color.svg" width="50" height="50" alt="Anthropic Icon"><br/>
       <a href="https://www.anthropic.com/">Anthropic</a>
     </td>
     <td>
@@ -415,7 +415,7 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/requesty.png" width="50" height="50" alt="Requesty Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/requesty.png" width="50" height="50" alt="Requesty Icon"><br/>
       <a href="https://www.requesty.ai/">Requesty</a>
     </td>
     <td>
@@ -477,12 +477,6 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
     <td>
       <img src="./apps/desktop-nsh/assets/llm-icons/aigrow.svg" width="50" height="50" alt="AIGROW Icon"><br/>
       <a href="https://aigrow.gg/ai-api">AIGROW</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./src/renderer/src/assets/llm-icons/onomeo.svg" width="50" height="50" alt="onomeo Icon"><br/>
-      <a href="https://onomeo.com/?utm_source=deepchat">onomeo</a>
     </td>
   </tr>
   <tr align="center">
@@ -564,7 +558,7 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <a href="https://brocod.ing">Brocoding</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/ruapi.png" width="50" height="50" alt="RuAPI Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/ruapi.png" width="50" height="50" alt="RuAPI Icon"><br/>
       <a href="https://www.ruapi.ai/?lng=en&amp;utm_source=deepchat">RuAPI</a>
     </td>
     <td>
@@ -692,32 +686,33 @@ DeepChat适用于多种AI应用场景：
 Windows和Linux通过GitHub Action打包。
 对于Mac相关的签名和打包，请参考[Mac发布指南](https://github.com/ThinkInAIXYZ/deepchat/wiki/Mac-Release-Guide)。
 
-### 安装依赖
+### 环境准备
 
-```bash
-$ pnpm install
-```
-
-本地开发需要安装 [NSH CLI](https://nsh.dev/) 与 Rust 工具链（Windows 另需 Visual Studio C++ Build Tools；Linux 需 GTK4 / WebKitGTK 6 / libsecret 开发库）。
+本地开发需要安装 [Rust](https://www.rust-lang.org/)、[NSH CLI](https://nsh.dev/) 与 [Biome](https://biomejs.dev/)（`mise.toml` 固定了已验证版本；`cargo xtask` 也可按需下载校验后的 Biome）。Windows 另需 Visual Studio C++ Build Tools；Linux 需 GTK4 / WebKitGTK 6 / libsecret 开发库。开发与构建均无需 Node.js 或 JavaScript 包管理器。
 
 ### 开始开发
 
 ```bash
-$ pnpm run dev
+nsh run apps/desktop-nsh
 ```
 
-`pnpm run dev` 直接通过 `nsh run apps/desktop-nsh` 启动原生界面与进程内 Rust 核心；正式安装包内置原生运行时，普通用户无需安装 Rust 或 Node.js。
+该命令直接启动 NSH 原生界面（`apps/desktop-nsh`）、进程内 Rust 核心（`native/deepchat-core`）及内置 Dim 代理引擎（`native/dim/`）。正式安装包内置原生运行时与原生 `deepchat` CLI（`native/deepchat-cli`），普通用户无需安装 Rust 或 Node.js。
 
-### 打包构建
+### 检查与打包
+
+跨平台工程任务统一通过 `cargo xtask <cmd>` 执行（亦可使用 `./scripts/x <cmd>`，Windows 下可使用 `scripts\x.cmd <cmd>` 或 `scripts\x.ps1 <cmd>`）：
 
 ```bash
+# 运行完整验证门禁（依赖边界、文案、图标、格式化、静态检查、nsh check 与测试）
+cargo xtask ci
+
 # 为当前平台打包
-$ pnpm run package
+cargo xtask package
 
 # 指定平台与架构打包
-$ node scripts/package-nsh.mjs --target macos --arch arm64
-$ node scripts/package-nsh.mjs --target windows --arch x64
-$ node scripts/package-nsh.mjs --target linux --arch x64 --format appimage
+cargo xtask package --target macos --arch arm64
+cargo xtask package --target windows --arch x64
+cargo xtask package --target linux --arch x64 --format appimage
 ```
 
 贡献者设置和验证流程请参阅[贡献指南](./CONTRIBUTING.zh.md)。
@@ -752,7 +747,8 @@ DeepChat是一个活跃的开源社区项目，我们欢迎各种形式的贡献
 
 - [NSH](https://nsh.dev/)
 - [Rust](https://www.rust-lang.org/)
-- [oxlint](https://github.com/oxc-project/oxc)
+- [Dim](https://github.com/arcships/dim)
+- [Biome](https://biomejs.dev/)
 - [Bub](https://github.com/bubbuild/bub)，其 tape model 启发了 DeepChat 的 session tape 设计。如果你对底层 tape 架构感兴趣，推荐访问 [tape.systems](https://tape.systems/)。
 
 ## 📃 许可证

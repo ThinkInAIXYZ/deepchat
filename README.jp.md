@@ -41,9 +41,9 @@
   - [OpenAI/Gemini/Anthropic API形式の任意のモデルプロバイダーと互換性あり](#openaigeminianthropic-api形式の任意のモデルプロバイダーと互換性あり)
 - [🔍 ユースケース](#-ユースケース)
 - [💻 開発ガイド](#-開発ガイド)
-  - [依存関係のインストール](#依存関係のインストール)
+  - [前提条件](#前提条件)
   - [開発を開始](#開発を開始)
-  - [ビルド](#ビルド)
+  - [検証とパッケージング](#検証とパッケージング)
 - [👥 コミュニティと貢献](#-コミュニティと貢献)
 - [⭐ スター履歴](#-スター履歴)
 - [👨‍💻 貢献者](#-貢献者)
@@ -144,7 +144,7 @@ brew install --cask deepchat
   - 包括的な管理機能を備えた統合Ollama
   - コマンドライン操作なしでOllamaモデルのダウンロード、デプロイメント、実行を制御・管理
 - 🚀 **豊富で使いやすいチャット機能**
-  - 業界最高レベルの [CodeMirror](https://codemirror.net/) を基盤としたコードブロックレンダリングを含む完全なMarkdownレンダリング
+  - ネイティブ構文ハイライト付きコードブロックを含む完全なMarkdownレンダリング
   - マルチウィンドウ + マルチタブアーキテクチャで、あらゆる次元でマルチセッション並列動作をサポート。ブラウザのように大規模モデルを使用し、ノンブロッキング体験により優れた効率を実現
   - 多様な結果表示のためのアーティファクトレンダリングをサポート
   - メッセージは複数のバリエーションを生成するためのリトライをサポート。会話は自由にフォーク可能で、常に適切な思考の流れを確保
@@ -170,7 +170,7 @@ brew install --cask deepchat
   - オープンソースを採用し、Apache License 2.0ライセンスに基づく、企業利用も安心
   - 企業統合では最小限の設定コード変更のみで予約された暗号化難読化セキュリティ機能を使用可能
   - コード構造が明確で、モデルプロバイダーもMCPサービスも高度に分離されており、最小コストで自由にカスタマイズ可能
-  - 合理的なアーキテクチャ、データ相互作用とUI動作の分離により、Electronの機能を十分に活用し、単純なウェブラッパーを拒否、優れたパフォーマンス
+  - NSH ネイティブデスクトップシェル、プロセス内 Rust コア、組み込み Dim エージェントハーネスによりデータ処理と UI を明確に分離し、ブラウザエンジンや Node.js ランタイムを同梱しない高速で軽快なネイティブパフォーマンスを実現
 
 ## 📼 Tape と Trace
 
@@ -269,7 +269,7 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/aihubmix.png" width="50" height="50" alt="AIHubMix Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/aihubmix.png" width="50" height="50" alt="AIHubMix Icon"><br/>
       <a href="https://aihubmix.com/">AIHubMix</a>
     </td>
     <td>
@@ -349,7 +349,7 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <a href="https://openai.com/">OpenAI Responses</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/cherryin-color.png" width="50" height="50" alt="CherryIn Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/cherryin-color.png" width="50" height="50" alt="CherryIn Icon"><br/>
       <a href="https://open.cherryin.ai/console">CherryIn</a>
     </td>
     <td>
@@ -371,17 +371,17 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <a href="https://cloud.google.com/vertex-ai">Vertex AI</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/githubcopilot.svg" width="50" height="50" alt="GitHub Copilot Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/github.svg" width="50" height="50" alt="GitHub Copilot Icon"><br/>
       <a href="https://github.com/features/copilot">GitHub Copilot</a>
     </td>
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/xiaomi.png" width="50" height="50" alt="Xiaomi Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/xiaomi.png" width="50" height="50" alt="Xiaomi Icon"><br/>
       <a href="https://platform.xiaomimimo.com/#/docs/quick-start/first-api-call">Xiaomi</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/o3-fan.png" width="50" height="50" alt="o3.fan Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/o3-fan.png" width="50" height="50" alt="o3.fan Icon"><br/>
       <a href="https://o3.fan">o3.fan</a>
     </td>
     <td>
@@ -389,13 +389,13 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <a href="https://novita.ai/">Novita AI</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/astraflow.png" width="50" height="50" alt="Astraflow Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/astraflow.png" width="50" height="50" alt="Astraflow Icon"><br/>
       <a href="https://astraflow.ucloud.cn/">Astraflow</a>
     </td>
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/anthropic.svg" width="50" height="50" alt="Anthropic Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/claude-color.svg" width="50" height="50" alt="Anthropic Icon"><br/>
       <a href="https://www.anthropic.com/">Anthropic</a>
     </td>
     <td>
@@ -413,7 +413,7 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/requesty.png" width="50" height="50" alt="Requesty Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/requesty.png" width="50" height="50" alt="Requesty Icon"><br/>
       <a href="https://www.requesty.ai/">Requesty</a>
     </td>
     <td>
@@ -475,12 +475,6 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
     <td>
       <img src="./apps/desktop-nsh/assets/llm-icons/aigrow.svg" width="50" height="50" alt="AIGROW Icon"><br/>
       <a href="https://aigrow.gg/ai-api">AIGROW</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./src/renderer/src/assets/llm-icons/onomeo.svg" width="50" height="50" alt="onomeo Icon"><br/>
-      <a href="https://onomeo.com/?utm_source=deepchat">onomeo</a>
     </td>
   </tr>
   <tr align="center">
@@ -562,7 +556,7 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <a href="https://brocod.ing">Brocoding</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/ruapi.png" width="50" height="50" alt="RuAPI Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/ruapi.png" width="50" height="50" alt="RuAPI Icon"><br/>
       <a href="https://www.ruapi.ai/?lng=en&amp;utm_source=deepchat">RuAPI</a>
     </td>
     <td>
@@ -690,32 +684,33 @@ DeepChatは様々なAIアプリケーションシナリオに適しています�
 WindowsとLinuxはGitHub Actionによってパッケージングされます。
 Mac関連の署名とパッケージングについては、[Mac リリースガイド](https://github.com/ThinkInAIXYZ/deepchat/wiki/Mac-Release-Guide)を参照してください。
 
-### 依存関係のインストール
+### 前提条件
 
-```bash
-$ pnpm install
-```
-
-開発には [NSH CLI](https://nsh.dev/) と Rust ツールチェーンが必要です（Windows では Visual Studio C++ Build Tools、Linux では GTK4 / WebKitGTK 6 / libsecret 開発ライブラリも必要です）。
+開発には [Rust](https://www.rust-lang.org/)、[NSH CLI](https://nsh.dev/)、[Biome](https://biomejs.dev/) が必要です（推奨バージョンは `mise.toml` で固定されており、`cargo xtask` は必要に応じてピン留めされた Biome を自動取得します）。Windows では Visual Studio C++ Build Tools、Linux では GTK4 / WebKitGTK 6 / libsecret 開発ライブラリも必要です。Node.js や JavaScript パッケージマネージャーは不要です。
 
 ### 開発を開始
 
 ```bash
-$ pnpm run dev
+nsh run apps/desktop-nsh
 ```
 
-`pnpm run dev` は `nsh run apps/desktop-nsh` でネイティブ UI とプロセス内 Rust コアを直接起動します。配布アプリにはネイティブランタイムが同梱され、エンドユーザーに Rust や Node.js は不要です。
+NSH デスクトップ UI（`apps/desktop-nsh`）とプロセス内 Rust コア（`native/deepchat-core`）、組み込み Dim エージェントハーネス（`native/dim/`）を直接起動します。配布アプリにはネイティブランタイムとネイティブ `deepchat` CLI（`native/deepchat-cli`）が同梱され、エンドユーザーに Rust や Node.js は不要です。
 
-### パッケージング
+### 検証とパッケージング
+
+クロスプラットフォームのビルド・検証タスクは `cargo xtask <cmd>`（または macOS/Linux の `./scripts/x <cmd>`、Windows の `scripts\x.cmd <cmd>` / `scripts\x.ps1 <cmd>`）で統一されています：
 
 ```bash
+# フル検証ゲート（境界チェック、ロケール、アイコン、フォーマット、Lint、nsh check、テスト）
+cargo xtask ci
+
 # 現在のプラットフォーム向けにパッケージング
-$ pnpm run package
+cargo xtask package
 
 # プラットフォームとアーキテクチャを指定
-$ node scripts/package-nsh.mjs --target macos --arch arm64
-$ node scripts/package-nsh.mjs --target windows --arch x64
-$ node scripts/package-nsh.mjs --target linux --arch x64 --format appimage
+cargo xtask package --target macos --arch arm64
+cargo xtask package --target windows --arch x64
+cargo xtask package --target linux --arch x64 --format appimage
 ```
 
 コントリビューター向けのセットアップと検証については[コントリビューションガイド](./CONTRIBUTING.md)を参照してください。
@@ -750,7 +745,8 @@ deepchatへの貢献をご検討いただきありがとうございます！貢
 
 - [NSH](https://nsh.dev/)
 - [Rust](https://www.rust-lang.org/)
-- [oxlint](https://github.com/oxc-project/oxc)
+- [Dim](https://github.com/arcships/dim)
+- [Biome](https://biomejs.dev/)
 - [Bub](https://github.com/bubbuild/bub)。その tape model は DeepChat の session tape 設計に着想を与えました。基盤となる tape アーキテクチャに関心がある方は [tape.systems](https://tape.systems/) をご覧ください。
 
 ## 📃 ライセンス

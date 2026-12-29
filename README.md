@@ -41,9 +41,9 @@
   - [Compatible with any model provider in OpenAI/Gemini/Anthropic API format](#compatible-with-any-model-provider-in-openaigeminianthropic-api-format)
 - [🔍 Use Cases](#-use-cases)
 - [💻 Development Guide](#-development-guide)
-  - [Install Dependencies](#install-dependencies)
+  - [Prerequisites](#prerequisites)
   - [Start Development](#start-development)
-  - [Build](#build)
+  - [Checks \& Packaging](#checks--packaging)
 - [👥 Community \& Contribution](#-community--contribution)
 - [⭐ Star History](#-star-history)
 - [👨‍💻 Contributors](#-contributors)
@@ -146,7 +146,7 @@ brew install --cask deepchat
   - Integrated Ollama with comprehensive management capabilities
   - Control and manage Ollama model downloads, deployments, and runs without command-line operations
 - 🚀 **Rich and Easy-to-Use Chat Capabilities**
-  - Complete Markdown rendering with code block rendering based on industry-leading [CodeMirror](https://codemirror.net/)
+  - Complete Markdown rendering with native syntax-highlighted code blocks
   - Multi-window + multi-tab architecture supporting parallel multi-session operations across all dimensions, use large models like using a browser, non-blocking experience brings excellent efficiency
   - Supports Artifacts rendering for diverse result presentation
   - Messages support retry to generate multiple variations; conversations can be forked freely, ensuring there's always a suitable line of thought
@@ -172,7 +172,7 @@ brew install --cask deepchat
   - Embraces open source, based on the Apache License 2.0 protocol, enterprise use without worry
   - Enterprise integration requires only minimal configuration code changes to use reserved encrypted obfuscation security capabilities
   - Clear code structure, both model providers and MCP services are highly decoupled, can be freely customized with minimal cost
-  - Reasonable architecture, data interaction and UI behavior separation, fully utilizing Electron's capabilities, rejecting simple web wrappers, excellent performance
+  - Clean native architecture separating UI from the in-process Rust core and embedded Dim agent harness via NSH — no bundled browser engine or Node.js runtime, delivering fast startup and responsive performance
 
 ## 📼 Tape & Trace
 
@@ -271,7 +271,7 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/aihubmix.png" width="50" height="50" alt="AIHubMix Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/aihubmix.png" width="50" height="50" alt="AIHubMix Icon"><br/>
       <a href="https://aihubmix.com/">AIHubMix</a>
     </td>
     <td>
@@ -351,7 +351,7 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://openai.com/">OpenAI Responses</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/cherryin-color.png" width="50" height="50" alt="CherryIn Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/cherryin-color.png" width="50" height="50" alt="CherryIn Icon"><br/>
       <a href="https://open.cherryin.ai/console">CherryIn</a>
     </td>
     <td>
@@ -373,17 +373,17 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://cloud.google.com/vertex-ai">Vertex AI</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/githubcopilot.svg" width="50" height="50" alt="GitHub Copilot Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/github.svg" width="50" height="50" alt="GitHub Copilot Icon"><br/>
       <a href="https://github.com/features/copilot">GitHub Copilot</a>
     </td>
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/xiaomi.png" width="50" height="50" alt="Xiaomi Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/xiaomi.png" width="50" height="50" alt="Xiaomi Icon"><br/>
       <a href="https://platform.xiaomimimo.com/#/docs/quick-start/first-api-call">Xiaomi</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/o3-fan.png" width="50" height="50" alt="o3.fan Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/o3-fan.png" width="50" height="50" alt="o3.fan Icon"><br/>
       <a href="https://o3.fan">o3.fan</a>
     </td>
     <td>
@@ -391,13 +391,13 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://novita.ai/">Novita AI</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/astraflow.png" width="50" height="50" alt="Astraflow Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/astraflow.png" width="50" height="50" alt="Astraflow Icon"><br/>
       <a href="https://astraflow.ucloud.cn/">Astraflow</a>
     </td>
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/anthropic.svg" width="50" height="50" alt="Anthropic Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/claude-color.svg" width="50" height="50" alt="Anthropic Icon"><br/>
       <a href="https://www.anthropic.com/">Anthropic</a>
     </td>
     <td>
@@ -415,7 +415,7 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/requesty.png" width="50" height="50" alt="Requesty Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/requesty.png" width="50" height="50" alt="Requesty Icon"><br/>
       <a href="https://www.requesty.ai/">Requesty</a>
     </td>
     <td>
@@ -481,12 +481,6 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
     <td>
       <img src="./apps/desktop-nsh/assets/llm-icons/aigrow.svg" width="50" height="50" alt="AIGROW Icon"><br/>
       <a href="https://aigrow.gg/ai-api">AIGROW</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./src/renderer/src/assets/llm-icons/onomeo.svg" width="50" height="50" alt="onomeo Icon"><br/>
-      <a href="https://onomeo.com/?utm_source=deepchat">onomeo</a>
     </td>
   </tr>
   <tr align="center">
@@ -568,7 +562,7 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://brocod.ing">Brocoding</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/ruapi.png" width="50" height="50" alt="RuAPI Icon"><br/>
+      <img src="./apps/desktop-nsh/assets/llm-icons/ruapi.png" width="50" height="50" alt="RuAPI Icon"><br/>
       <a href="https://www.ruapi.ai/?lng=en&amp;utm_source=deepchat">RuAPI</a>
     </td>
     <td>
@@ -696,34 +690,41 @@ Please read the [Contribution Guidelines](./CONTRIBUTING.md)
 Windows and Linux are packaged by GitHub Action.
 For Mac-related signing and packaging, please refer to the [Mac Release Guide](https://github.com/ThinkInAIXYZ/deepchat/wiki/Mac-Release-Guide).
 
-### Install Dependencies
+### Prerequisites
 
-```bash
-$ pnpm install
-```
-
-Development requires [NSH CLI](https://nsh.dev/) and the pinned Rust toolchain (Windows also needs
-Visual Studio C++ Build Tools; Linux needs GTK4 / WebKitGTK 6 / libsecret development headers).
+Development requires [Rust](https://www.rust-lang.org/), [NSH CLI](https://nsh.dev/), and
+[Biome](https://biomejs.dev/) (`mise.toml` pins known-good versions; `cargo xtask` can also
+download pinned Biome on demand). Windows also needs Visual Studio C++ Build Tools; Linux needs
+GTK4, WebKitGTK 6, and libsecret development headers. No Node.js or JavaScript package manager is
+required.
 
 ### Start Development
 
 ```bash
-$ pnpm run dev
+nsh run apps/desktop-nsh
 ```
 
-`pnpm run dev` launches DeepChat directly via `nsh run apps/desktop-nsh` with the in-process Rust
-core. Packaged applications bundle the native runtime; end users do not need Rust or Node.js.
+This launches the NSH desktop UI (`apps/desktop-nsh`) with the in-process Rust core
+(`native/deepchat-core`) and vendored Dim agent harness (`native/dim/`). Packaged builds bundle the
+native runtime and native `deepchat` CLI (`native/deepchat-cli`); end users do not need Rust or
+Node.js.
 
-### Package
+### Checks & Packaging
+
+Cross-platform automation runs via `cargo xtask <cmd>` directly (or `./scripts/x <cmd>` on
+macOS/Linux and `scripts\x.cmd <cmd>` / `scripts\x.ps1 <cmd>` on Windows):
 
 ```bash
+# Run the full verification gate (boundaries, locales, icons, fmt, lint, nsh check, tests)
+cargo xtask ci
+
 # Package for the current host platform
-$ pnpm run package
+cargo xtask package
 
 # Or target a specific platform/architecture
-$ node scripts/package-nsh.mjs --target macos --arch arm64
-$ node scripts/package-nsh.mjs --target windows --arch x64
-$ node scripts/package-nsh.mjs --target linux --arch x64 --format appimage
+cargo xtask package --target macos --arch arm64
+cargo xtask package --target windows --arch x64
+cargo xtask package --target linux --arch x64 --format appimage
 ```
 
 For contributor setup and validation, see the [Contribution Guidelines](./CONTRIBUTING.md).
@@ -758,7 +759,8 @@ This project is built with the help of these awesome libraries and projects:
 
 - [NSH](https://nsh.dev/)
 - [Rust](https://www.rust-lang.org/)
-- [oxlint](https://github.com/oxc-project/oxc)
+- [Dim](https://github.com/arcships/dim)
+- [Biome](https://biomejs.dev/)
 - [Bub](https://github.com/bubbuild/bub), whose tape model inspired DeepChat's session tape design. For the underlying tape architecture, visit [tape.systems](https://tape.systems/).
 
 ## 📃 License
