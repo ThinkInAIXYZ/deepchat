@@ -388,7 +388,7 @@ impl SessionService {
         Ok(session)
     }
 
-    pub(crate) fn scheduled_session(
+    pub(crate) fn create_scheduled_session(
         &self,
         job: &Value,
         (provider, model): (&str, &str),
@@ -397,9 +397,6 @@ impl SessionService {
             .as_str()
             .ok_or("Cron job requires an agent")?;
         let reuse = job["sessionMode"] == "reuse_session";
-        if reuse && let Some(id) = job["reuseSessionId"].as_str() {
-            return self.reusable_session(id, agent);
-        }
         let snap = &job["agentSnapshot"];
         let cfg = &snap["config"];
         let mut overrides = json!({});

@@ -23,6 +23,11 @@ const TICK_INTERVAL_SECS: u64 = 15;
 const DEFAULT_MAX_DURATION_MS: i64 = 60 * 60 * 1000;
 const DEFAULT_MAX_TURNS: i64 = 20;
 
+enum JobSession<'a> {
+    Reuse(Value),
+    Create((&'a str, &'a str)),
+}
+
 /// Persistent Rust Cron Scheduler powered by `croner` and unified SQLite storage.
 /// Runs a real background Tokio tick loop checking due jobs every 15s, directly invokes
 /// Rust `ChatService` + `SessionService`, records run & delivery history in SQLite,
@@ -1062,11 +1067,13 @@ impl CronSchedulerService {
         })
     }
 
-    fn validate_enabled_job<'a>(&self, job: &'a Value) -> Result<(&'a str, &'a str), String> {
+    fn validate_enabled_job<'a>(&self, job: &'a Value) -> Result<JobSession<'a>, String> {
         if job["taskPrompt"].as_str().unwrap_or("").trim().is_empty() {
             return Err("Cron job task prompt is required".into());
         }
-        let agent = job["agentId"].as_str();
+        let agent = job["agentId"]
+            .as_str()
+            .ok_or("Cron job requires an enabled agent")?;
         let kind = self.sessions.database(|db| {
             db.query_row(
                 "SELECT agent_type FROM agents WHERE id=?1 AND enabled=1",
@@ -1078,10 +1085,21 @@ impl CronSchedulerService {
             .ok_or_else(|| "Cron job requires an enabled agent".to_string())
         })?;
         let snap = &job["agentSnapshot"];
-        if !snap.is_null()
-            && (snap["agent"]["id"].as_str() != agent || snap["agent"]["type"] != kind)
-        {
+        if !snap.is_null() && (snap["agent"]["id"] != agent || snap["agent"]["type"] != kind) {
             return Err("Scheduled agent snapshot belongs to another agent".into());
+        }
+        // Snapshots initialize new sessions. An assigned session owns its current settings.
+        if job["sessionMode"] == "reuse_session"
+            && let Some(id) = job["reuseSessionId"].as_str()
+        {
+            let session = self.sessions.reusable_session(id, agent)?;
+            if kind == "deepchat"
+                && job["modelPolicy"] == "pin_current"
+                && model_pair(&session).is_none()
+            {
+                return Err("No model configured for scheduled session".into());
+            }
+            return Ok(JobSession::Reuse(session));
         }
         let cfg = &snap["config"];
         if kind == "deepchat" {
@@ -1094,10 +1112,11 @@ impl CronSchedulerService {
             if job["modelPolicy"] == "pin_current" {
                 return model_pair(&cfg["defaultModelPreset"])
                     .or_else(|| model_pair(&cfg["defaultModel"]))
+                    .map(JobSession::Create)
                     .ok_or_else(|| "Scheduled model snapshot is unavailable".to_string());
             }
         }
-        Ok(("", ""))
+        Ok(JobSession::Create(("", "")))
     }
 
     fn record_and_trigger_run(
@@ -1118,7 +1137,10 @@ impl CronSchedulerService {
         let remote = self.remote.get().and_then(std::sync::Weak::upgrade);
         let prepared = self
             .validate_enabled_job(&job)
-            .and_then(|model| self.sessions.scheduled_session(&job, model))
+            .and_then(|target| match target {
+                JobSession::Reuse(session) => Ok(session),
+                JobSession::Create(model) => self.sessions.create_scheduled_session(&job, model),
+            })
             .and_then(|session| {
                 let sid = session["id"]
                     .as_str()
@@ -1186,11 +1208,7 @@ impl CronSchedulerService {
             .as_u64()
             .filter(|&limit| limit > 0)
             .unwrap_or(DEFAULT_MAX_TURNS as u64);
-        let start = if ["providerId", "modelId"].iter().any(|&key| {
-            session[key]
-                .as_str()
-                .is_none_or(|value| value.trim().is_empty())
-        }) {
+        let start = if model_pair(&session).is_none() {
             Err("No model configured for scheduled session".into())
         } else if tokio::runtime::Handle::try_current().is_err() {
             Err("Scheduled runtime is unavailable".into())
@@ -1618,7 +1636,7 @@ impl CronSchedulerService {
                         .filter(|j| j["agentId"].as_str() == agent_id)
                         .and_then(|j| j["reuseSessionId"].as_str())
                 };
-                if let Some(id) = reuse_sid {
+                if !enabled && let Some(id) = reuse_sid {
                     self.sessions
                         .reusable_session(id, agent_id.ok_or("Select a scheduled agent")?)?;
                 }
@@ -1630,7 +1648,8 @@ impl CronSchedulerService {
                 );
                 let mut assignment = json!({
                     "agentId":agent_id, "taskPrompt":prompt, "modelPolicy":model_pol,
-                    "toolPolicy":tool_pol, "permissionPolicy":perm_pol
+                    "toolPolicy":tool_pol, "permissionPolicy":perm_pol,
+                    "sessionMode":sess_mode, "reuseSessionId":reuse_sid
                 });
                 let snapshot = self.job_snapshot(
                     &assignment,
@@ -2674,6 +2693,46 @@ mod tests {
         assert_eq!(saved["defaultToolMode"], "minimal");
         assert_eq!(saved["disabledAgentTools"], json!([]));
         assert_eq!(saved["permissionMode"], "default");
+    }
+
+    #[tokio::test]
+    async fn pinned_job_reuses_a_session_without_an_agent_default_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, sessions, _, _) = make_temp_scheduler(dir.path());
+        let session = sessions
+            .create_session("deepchat", "Assigned", None, "offline", "local", false)
+            .unwrap();
+        let mut input = json!({
+            "name":"Annual", "agentId":"deepchat", "enabled":true, "taskPrompt":"Check",
+            "cronExpr":"0 0 1 1 *", "timezone":"UTC", "modelPolicy":"pin_current",
+            "permissionPolicy":"snapshot", "toolPolicy":"snapshot", "sessionMode":"reuse_session",
+            "reuseSessionId":session["id"]
+        });
+        let call =
+            async |route: &str, data: &Value| scheduler.handle_route(route, data).await.unwrap();
+        let saved = call("cronJobs.upsert", &input).await.unwrap();
+        let job = &saved["job"];
+        assert!(job["agentSnapshot"]["config"]["defaultModelPreset"].is_null());
+        let id = &job["id"];
+        input["id"] = id.clone();
+        input["name"] = json!("Renamed");
+        input.as_object_mut().unwrap().remove("reuseSessionId");
+        let renamed = call("cronJobs.upsert", &input).await.unwrap();
+        assert_eq!(renamed["job"]["reuseSessionId"], session["id"]);
+        for enabled in [false, true] {
+            call("cronJobs.toggle", &json!({"id":id,"enabled":enabled}))
+                .await
+                .unwrap();
+        }
+        input["reuseSessionId"] = Value::Null;
+        let reset = call("cronJobs.upsert", &input).await;
+        assert_eq!(
+            reset.unwrap_err(),
+            "Scheduled model snapshot is unavailable"
+        );
+        let manual = call("cronJobs.runNow", &json!({"id":id})).await.unwrap();
+        assert_eq!(manual["run"]["sessionId"], session["id"]);
+        scheduler.chat.shutdown().await;
     }
 
     #[tokio::test]
