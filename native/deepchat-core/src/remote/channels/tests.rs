@@ -1031,18 +1031,24 @@ async fn acp_approvals_follow_the_bound_turn_across_app_and_chat_replies() {
             if req.prompt == "review" {
                 let ask = req.on_permission_request.unwrap();
                 for n in 0..5 {
+                    let kinds = match n {
+                        0 => ["allow_once", "reject_always"],
+                        2 => ["allow_always", "reject_always"],
+                        4 => ["allow_always", "reject_once"],
+                        _ => ["allow_once", "reject_once"],
+                    };
                     let decision = ask(AcpPermissionPrompt {
                         local_session_id: req.local_session_id.clone(),
                         remote_session_id: "peer".into(),
                         agent_id: "peer".into(),
                         request_id: json!(n),
                         tool_call_id: "same".into(),
-                        title: "Preview".into(),
-                        kind: Some("read".into()),
+                        title: "Edit".into(),
+                        kind: Some("edit".into()),
                         command: None,
-                        raw_input: None,
+                        raw_input: Some(json!({"oldText":"Draft","newText":"Final"})),
                         locations: vec!["report.txt".into()],
-                        options: ["allow_once", "reject_once"]
+                        options: kinds
                             .map(|kind| AcpPermissionOption {
                                 option_id: kind.into(),
                                 kind: kind.into(),
@@ -1115,7 +1121,16 @@ async fn acp_approvals_follow_the_bound_turn_across_app_and_chat_replies() {
         )
         .unwrap();
     };
-    let code = |v: &Value| field(v, "content").split_once("ALLOW ").unwrap().1[..10].to_string();
+    let code = |v: &Value| {
+        field(v, "content")
+            .split_once("Reply with ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(1)
+            .unwrap()[..10]
+            .to_string()
+    };
     timeout(Duration::from_secs(12), async {
         send("a", "owner", "review");
         send("b", "owner", "next");
@@ -1130,16 +1145,29 @@ async fn acp_approvals_follow_the_bound_turn_across_app_and_chat_replies() {
             );
             assert_eq!(part["msg_id"], "a");
             assert_eq!(part["msg_seq"], seq);
-            assert_ne!(last, code(&part));
-            last = code(&part);
-            assert_eq!(field(&part, "content").contains("send /status"), seq == 4);
+            let text = field(&part, "content");
+            if seq == 3 {
+                assert!(text.contains("Review the full request in DeepChat"));
+                assert!(!text.contains("ALLOW") && !text.contains("DENY"));
+                send("app", "owner", &format!("ALLOW {last}"));
+                assert_eq!(field(&rx.recv().await.unwrap(), "content"), text);
+            } else {
+                assert!(
+                    text.contains("report.txt") && text.contains("Draft") && text.contains("Final")
+                );
+                assert!(text.contains("ALLOW "));
+                assert_eq!(text.contains("DENY "), seq != 1);
+                assert_ne!(last, code(&part));
+                last = code(&part);
+            }
+            assert_eq!(text.contains("send /status"), seq == 4);
             let mid = core.chat.active_acp_message(&sid).unwrap();
             let response = core
                 .handle_route(
                     "chat.respondToolInteraction",
                     &json!({
                         "sessionId":sid, "messageId":mid,"toolCallId":"same",
-                        "response":{"kind":"permission","granted":true}
+                        "response":{"kind":"permission","granted":seq != 3,"cancelled":seq == 3}
                     }),
                     1,
                 )
@@ -1156,8 +1184,11 @@ async fn acp_approvals_follow_the_bound_turn_across_app_and_chat_replies() {
             assert!(field(&reply, "content").contains("No pending"));
         };
         let current = code(&fifth);
+        assert!(!field(&fifth, "content").contains("ALLOW "));
         assert_ne!(current, last);
-        send("d", "owner", &format!("ALLOW {last}"));
+        send("d", "owner", &format!("DENY {last}"));
+        assert!(field(&rx.recv().await.unwrap(), "content").contains("did not match"));
+        send("unsupported", "owner", &format!("ALLOW {current}"));
         assert!(field(&rx.recv().await.unwrap(), "content").contains("did not match"));
         send("e", "other", &format!("ALLOW {current}"));
         assert!(field(&rx.recv().await.unwrap(), "content").contains("not awaiting"));
@@ -1166,7 +1197,7 @@ async fn acp_approvals_follow_the_bound_turn_across_app_and_chat_replies() {
         let done = rx.recv().await.unwrap();
         assert_eq!(
             field(&done, "content"),
-            "allowed allowed allowed allowed denied"
+            "allowed allowed cancelled allowed denied"
         );
         assert_eq!(done["msg_id"], "f");
         assert_eq!(done["msg_seq"], 1);

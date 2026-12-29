@@ -1,4 +1,26 @@
 use super::*;
+use crate::acp::{AcpPermissionDecision, AcpPermissionOption};
+
+fn permission_choices(extra: &Value) -> &'static [&'static str] {
+    if extra["toolSource"] != "acp" {
+        return &["ALLOW", "DENY"];
+    }
+    let Ok(options) =
+        serde_json::from_value::<Vec<AcpPermissionOption>>(extra["acpOptions"].clone())
+    else {
+        return &[];
+    };
+    // Use the same option ID and scope checks as the ACP response, including ambiguous IDs.
+    match (
+        AcpPermissionDecision::AllowOnce.resolve(&options),
+        AcpPermissionDecision::RejectOnce.resolve(&options),
+    ) {
+        (Some(_), Some(_)) => &["ALLOW", "DENY"],
+        (Some(_), None) => &["ALLOW"],
+        (None, Some(_)) => &["DENY"],
+        _ => &[],
+    }
+}
 
 pub(super) enum Prompt {
     Question {
@@ -10,12 +32,14 @@ pub(super) enum Prompt {
         call: String,
         request: String,
         code: Option<String>,
+        choices: &'static [&'static str],
         text: String,
     },
 }
 
 impl Prompt {
     pub(super) fn pending(
+        channel: &str,
         chat: &ChatService,
         sid: &str,
         message: &str,
@@ -36,26 +60,38 @@ impl Prompt {
             let name = field(tool, "name");
             let details = field(action, "content");
             let params = field(tool, "params");
+            let choices = permission_choices(extra);
             let mut text = format!(
                 "Permission Required\nType: {}\nTool: {name}",
                 field(extra, "permissionType")
             );
             if !details.is_empty() && details != name {
                 text.push_str(&format!("\n{details}"));
-            } else if !params.is_empty() && params != "{}" {
+            }
+            if !params.is_empty() && params != "{}" {
                 text.push_str(&format!("\nArguments: {params}"));
             }
             // Never forward credentials or invite approval of a redacted or partial command.
             // Leave space on QQ for the reply code and last-window hint.
-            let code = if text.encode_utf16().count() > 1250
+            let code = if choices.is_empty()
+                || text.encode_utf16().count() > 1250
+                || (channel == "discord" && text.contains("```"))
                 || crate::acp::sanitize_acp_diagnostic(&text, text.len()).as_deref()
                     != Some(text.as_str())
             {
                 text = "Permission Required\nReview the full request in DeepChat.".into();
                 None
             } else {
+                if channel == "discord" {
+                    text = format!("```\n{text}\n```");
+                }
                 let code = permission_reply_code(message, call, name, params, extra);
-                text.push_str(&format!("\nReply with ALLOW {code} or DENY {code}."));
+                let replies = choices
+                    .iter()
+                    .map(|verb| format!("{verb} {code}"))
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                text.push_str(&format!("\nReply with {replies}."));
                 Some(code)
             };
             Some((
@@ -64,6 +100,7 @@ impl Prompt {
                     call: call.into(),
                     request: request.into(),
                     code,
+                    choices,
                     text,
                 },
                 closed,
@@ -89,9 +126,11 @@ impl Prompt {
                 call,
                 request,
                 code: Some(code),
+                choices,
                 ..
             } => {
                 let approved = parse_permission_reply(text, code)
+                    .filter(|approved| choices.contains(&if *approved { "ALLOW" } else { "DENY" }))
                     .ok_or_else(|| "Permission reply did not match. Use /pending to review the current request.".to_string())?;
                 Ok(chat.answer_remote_permission(sid, message, call, request, approved))
             }

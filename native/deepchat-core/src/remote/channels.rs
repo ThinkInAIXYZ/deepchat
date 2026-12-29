@@ -1243,7 +1243,7 @@ impl Transport {
                         && let Some(chat) = svc.chat.get()
                     {
                         if let Some((pending, closed)) =
-                            questions::Prompt::pending(chat, sid, &latest, &actions)
+                            questions::Prompt::pending(self.channel, chat, sid, &latest, &actions)
                         {
                             let prompt = pending.text();
                             let delivery = closed.child_token();
@@ -1390,9 +1390,7 @@ impl Transport {
         let telegram = self.channel == "telegram";
         let (url, mut body) = if telegram {
             let chat = m.chat.parse::<i64>().map_err(|_| "Invalid Telegram ID")?;
-            let mut body = json!({
-                "chat_id":chat, "text":render_telegram_html(text), "parse_mode":"HTML"
-            });
+            let mut body = json!({"chat_id":chat, "text":text});
             if let Some(thread) = m
                 .thread
                 .as_deref()
@@ -1412,6 +1410,7 @@ impl Transport {
                 && let Some((
                     questions::Prompt::Permission {
                         code: Some(code),
+                        choices,
                         text: shown,
                         ..
                     },
@@ -1420,10 +1419,20 @@ impl Transport {
                 && !guard.token().is_cancelled()
                 && shown == text
             {
-                body["reply_markup"] = json!({"inline_keyboard":[[
-                    {"text":"Allow once","callback_data":format!("dc:ALLOW {code}")},
-                    {"text":"Deny","callback_data":format!("dc:DENY {code}")}
-                ]]});
+                let buttons = choices
+                    .iter()
+                    .map(|verb| {
+                        json!({
+                            "text": if *verb == "ALLOW" { "Allow once" } else { "Deny" },
+                            "callback_data":format!("dc:{verb} {code}")
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                body["reply_markup"] = json!({"inline_keyboard":[buttons]});
+            } else {
+                // Keep commands and edits in actionable permission prompts literal.
+                body["text"] = json!(render_telegram_html(text));
+                body["parse_mode"] = json!("HTML");
             }
             (format!("{}/sendMessage", self.base), body)
         } else {

@@ -7377,7 +7377,7 @@ pub(crate) fn sanitize_acp_diagnostic(raw: &str, max_bytes: usize) -> Option<Str
     let ansi = ANSI_RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").unwrap());
     let bearer = BEARER_RE.get_or_init(|| Regex::new(r"(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]{6,}").unwrap());
     let kv_secret = KV_SECRET_RE.get_or_init(|| {
-        Regex::new(r#"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret|password|authorization)(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)"#).unwrap()
+        Regex::new(r#"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|client[_-]?secret|secret|password|authorization)(["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;]+)"#).unwrap()
     });
     let token_prefix = TOKEN_PREFIX_RE.get_or_init(|| {
         Regex::new(r"\b(?:sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9\-]{10,}|AIza[A-Za-z0-9_\-]{10,}|AKIA[0-9A-Z]{16})\b").unwrap()
@@ -9985,6 +9985,10 @@ rl.on('line', (line) => {
         let snap = ring.snapshot_sanitized().expect("ring snapshot");
         assert!(snap.contains("ok"));
         assert!(snap.len() <= 32);
+        let args = json!({"headers":{"authorization":"fixture"},"password":"a \"quoted\" value"});
+        let safe = sanitize_acp_diagnostic(&args.to_string(), 256).unwrap();
+        assert_eq!(safe.matches("[REDACTED]").count(), 2);
+        assert!(!safe.contains("fixture") && !safe.contains("quoted"));
 
         let h = TestAcpHarness::new();
         let script = h.write_mock_agent(
