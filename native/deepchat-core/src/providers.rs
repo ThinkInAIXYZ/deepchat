@@ -1244,6 +1244,7 @@ pub struct ModelCapabilities {
     pub max_tokens: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub derived_max_tokens: bool,
+    #[serde(alias = "type")]
     pub model_type: String,
 }
 
@@ -2017,7 +2018,31 @@ impl ProviderCatalogService {
         model_id: &str,
         saved: &Value,
     ) -> EffectiveGenerationParams {
-        let caps = self.resolve_model_capabilities(provider_id, model_id);
+        self.generation_profile(provider_id, model_id, saved).1
+    }
+
+    // The session reader already owns the SQLite connection. Use the same
+    // precedence as models.getConfig without acquiring the writer lock again.
+    pub(crate) fn configured_capabilities(
+        &self,
+        conn: &Connection,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<ModelCapabilities, String> {
+        let config = self.resolve_model_config(conn, provider_id, model_id, None, false)?;
+        serde_json::from_value(config).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn generation_profile(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        saved: &Value,
+    ) -> (ModelCapabilities, EffectiveGenerationParams) {
+        let caps = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            self.configured_capabilities(conn, provider_id, model_id)
+        })
+        .unwrap_or_else(|_| self.resolve_model_capabilities(provider_id, model_id));
         let lower = model_id.to_ascii_lowercase();
         let temperature_unsupported =
             lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4");
@@ -2054,7 +2079,7 @@ impl ProviderCatalogService {
             saved_context.or(Some(caps.context_length)),
             saved_max_tokens.or(fallback_output),
         );
-        EffectiveGenerationParams {
+        let params = EffectiveGenerationParams {
             temperature: if temperature_unsupported { None } else { saved_temp },
             top_p: saved.get("topP").and_then(Value::as_f64),
             max_tokens,
@@ -2065,7 +2090,8 @@ impl ProviderCatalogService {
                 .and_then(Value::as_str)
                 .map(String::from),
             verbosity: saved.get("verbosity").and_then(Value::as_str).map(String::from),
-        }
+        };
+        (caps, params)
     }
 
     pub fn list_providers_raw(&self) -> Result<Vec<ProviderRecord>, String> {
@@ -5285,37 +5311,40 @@ impl ProviderCatalogService {
         }))
     }
 
-    fn read_provider_model_facts(&self, pid: &str, mid: &str) -> Result<Option<(Value, bool)>, String> {
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let row: Option<(String, String)> = conn
-                .query_row(
-                    "SELECT source, model_json FROM provider_models
-                     WHERE provider_id = ?1 AND model_id = ?2
-                     ORDER BY CASE WHEN source = 'custom' THEN 0 ELSE 1 END, updated_at DESC
-                     LIMIT 1",
-                    params![pid, mid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            let Some((source, raw)) = row else {
-                return Ok(None);
-            };
-            let parsed = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
-            Ok(Some((parsed, source == "custom")))
-        })
+    fn read_provider_model_facts(
+        conn: &Connection,
+        pid: &str,
+        mid: &str,
+    ) -> Result<Option<(Value, bool)>, String> {
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT source, model_json FROM provider_models
+                 WHERE provider_id = ?1 AND model_id = ?2
+                 ORDER BY CASE WHEN source = 'custom' THEN 0 ELSE 1 END, updated_at DESC
+                 LIMIT 1",
+                params![pid, mid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((source, raw)) = row else {
+            return Ok(None);
+        };
+        let parsed = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
+        Ok(Some((parsed, source == "custom")))
     }
 
     fn resolve_model_config(
         &self,
+        conn: &Connection,
         pid: &str,
         mid: &str,
         route_override: Option<&Value>,
         is_public: bool,
     ) -> Result<Value, String> {
         let caps = self.resolve_model_capabilities(pid, mid);
-        let provider_facts = self.read_provider_model_facts(pid, mid)?;
-        let user_cfg = self.read_model_config_raw(pid, mid)?;
+        let provider_facts = Self::read_provider_model_facts(conn, pid, mid)?;
+        let user_cfg = Self::read_model_config_raw(conn, pid, mid)?;
 
         let mut base = Map::new();
         base.insert("temperature".into(), json!(0.6));
@@ -5464,28 +5493,30 @@ impl ProviderCatalogService {
         .map_err(|e| e.to_string())
     }
 
-    fn read_model_config_raw(&self, pid: &str, mid: &str) -> Result<Option<Value>, String> {
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let ck = format!("{pid}::{mid}");
-            let stored: Option<String> = conn
-                .query_row(
-                    "SELECT config_json FROM model_configs WHERE (provider_id = ?1 AND model_id = ?2) OR cache_key = ?3 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
-                    params![pid, mid, ck],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            let Some(raw) = stored else {
-                return Ok(None);
-            };
-            let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-            // Unwrap Electron `IModelConfig` envelope `{ id, providerId, config, source }` if present
-            if let Some(inner) = parsed.get("config").filter(|v| v.is_object()) {
-                Ok(Some(inner.clone()))
-            } else {
-                Ok(Some(parsed))
-            }
-        })
+    fn read_model_config_raw(
+        conn: &Connection,
+        pid: &str,
+        mid: &str,
+    ) -> Result<Option<Value>, String> {
+        let ck = format!("{pid}::{mid}");
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT config_json FROM model_configs WHERE (provider_id = ?1 AND model_id = ?2) OR cache_key = ?3 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+                params![pid, mid, ck],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(raw) = stored else {
+            return Ok(None);
+        };
+        let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        // Unwrap Electron `IModelConfig` envelope `{ id, providerId, config, source }` if present
+        if let Some(inner) = parsed.get("config").filter(|v| v.is_object()) {
+            Ok(Some(inner.clone()))
+        } else {
+            Ok(Some(parsed))
+        }
     }
 
     pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
@@ -6091,8 +6122,10 @@ impl ProviderCatalogService {
                 let route_override = input.get("routeOverride");
                 let is_public = route == "models.getPublicConfig";
                 Some(
-                    self.resolve_model_config(pid, mid, route_override, is_public)
-                        .map(|config| json!({ "config": config })),
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        self.resolve_model_config(conn, pid, mid, route_override, is_public)
+                    })
+                    .map(|config| json!({ "config": config })),
                 )
             }
             "models.setConfig" | "models.setPublicConfig" => {
@@ -10604,6 +10637,9 @@ mod tests {
         assert_eq!(explicit_res["config"]["contextLength"], 64_000);
         assert_eq!(explicit_res["config"]["maxTokens"], 48_000);
         assert!(explicit_res["config"].get("derivedMaxTokens").is_none());
+        let (caps, params) = svc.generation_profile("openai", "unknown-custom-model", &Value::Null);
+        assert_eq!((caps.context_length, caps.max_tokens), (64_000, 48_000));
+        assert_eq!((params.context_length, params.max_tokens), (64_000, 48_000));
         let exported = rt
             .block_on(svc.handle_route("models.exportConfigs", &json!({})))
             .unwrap()

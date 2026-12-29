@@ -2793,6 +2793,26 @@ fn process_openai_responses_line<F: FnMut(LlmStreamChunk)>(
     }
 }
 
+// Anthropic-compatible endpoints may finish reporting input on message_delta.
+// Each field is cumulative and omitted fields keep the previous value. Dim
+// counts cache reads and writes in the total input, also exposing the breakdown.
+fn merge_anthropic_usage(usage: &mut TokenUsage, fields: &Value) {
+    let tokens = |key: &str| fields.get(key).and_then(Value::as_u64);
+    let uncached = tokens("input_tokens").unwrap_or_else(|| {
+        usage
+            .prompt_tokens
+            .saturating_sub(usage.cached_tokens.unwrap_or_default())
+            .saturating_sub(usage.cache_write_tokens.unwrap_or_default())
+    });
+    usage.cached_tokens = tokens("cache_read_input_tokens").or(usage.cached_tokens);
+    usage.cache_write_tokens = tokens("cache_creation_input_tokens").or(usage.cache_write_tokens);
+    usage.prompt_tokens = uncached
+        .saturating_add(usage.cached_tokens.unwrap_or_default())
+        .saturating_add(usage.cache_write_tokens.unwrap_or_default());
+    usage.completion_tokens = tokens("output_tokens").unwrap_or(usage.completion_tokens);
+    usage.total_tokens = usage.prompt_tokens.saturating_add(usage.completion_tokens);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_anthropic_sse_line<F: FnMut(LlmStreamChunk)>(
     line: &str,
@@ -2900,20 +2920,13 @@ fn process_anthropic_sse_line<F: FnMut(LlmStreamChunk)>(
                 *finish_reason = map_finish_reason(sr);
             }
             if let Some(u) = val.get("usage") {
-                usage.completion_tokens = u
-                    .get("output_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(usage.completion_tokens);
-                usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+                merge_anthropic_usage(usage, u);
                 on_chunk(LlmStreamChunk::Usage(usage.clone()));
             }
         }
         "message_start" => {
             if let Some(u) = val.get("message").and_then(|m| m.get("usage")) {
-                usage.prompt_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-                usage.cached_tokens = u.get("cache_read_input_tokens").and_then(Value::as_u64);
-                usage.cache_write_tokens =
-                    u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+                merge_anthropic_usage(usage, u);
             }
         }
         _ => {}
@@ -3072,6 +3085,36 @@ fn process_ollama_ndjson_line<F: FnMut(LlmStreamChunk)>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anthropic_usage_merges_late_input_and_cumulative_cache_counts() {
+        let mut usage = TokenUsage::default();
+        merge_anthropic_usage(
+            &mut usage,
+            &json!({
+                "input_tokens": 0, "cache_creation_input_tokens": 7
+            }),
+        );
+        merge_anthropic_usage(
+            &mut usage,
+            &json!({
+                "input_tokens": 13, "cache_read_input_tokens": 19, "output_tokens": 2
+            }),
+        );
+        merge_anthropic_usage(&mut usage, &json!({"output_tokens": 5}));
+        assert_eq!(
+            (
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                usage.total_tokens
+            ),
+            (39, 5, 44)
+        );
+        assert_eq!(
+            (usage.cached_tokens, usage.cache_write_tokens),
+            (Some(19), Some(7))
+        );
+    }
 
     #[test]
     fn streaming_protocols_require_terminal_events() {
