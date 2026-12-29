@@ -1,5 +1,6 @@
-import { REMOTE_PAIR_CODE_MAX_FAILURES, type QQBotInboundMessage } from '../../types'
+import type { QQBotInboundMessage } from '../../types'
 import { RemoteBindingStore } from '../../binding/store'
+import { validatePairCode } from '../pairCode'
 
 export type QQBotAuthResult =
   | {
@@ -61,23 +62,14 @@ export class QQBotAuthGuard {
   }
 
   pair(message: QQBotInboundMessage, rawCode: string): string {
-    const normalizedCode = rawCode.trim()
-    if (!/^\d{6}$/.test(normalizedCode)) {
-      return 'Usage: /pair <6-digit-code>'
-    }
-
-    const pairing = this.bindingStore.getQQBotPairingState()
-    if (!pairing.code || !pairing.expiresAt || pairing.expiresAt <= Date.now()) {
-      this.bindingStore.clearPairCode('qqbot')
-      return 'Pairing code is missing or expired. Generate a new code from DeepChat Remote settings.'
-    }
-
-    if (pairing.code !== normalizedCode) {
-      const result = this.bindingStore.recordPairCodeFailure('qqbot', REMOTE_PAIR_CODE_MAX_FAILURES)
-      if (result.exhausted) {
-        return 'Too many invalid pairing attempts. The current pairing code has expired. Generate a new code from DeepChat Remote settings.'
-      }
-      return 'Pairing code is invalid.'
+    const error = validatePairCode(
+      this.bindingStore,
+      'qqbot',
+      this.bindingStore.getQQBotPairingState(),
+      rawCode
+    )
+    if (error) {
+      return error
     }
 
     if (message.chatType === 'c2c') {

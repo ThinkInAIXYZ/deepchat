@@ -19,6 +19,7 @@ import {
   VOIGHT_BASE_URL,
   SPICYAPI_BASE_URL,
   HARYAI_BASE_URL,
+  OAKLM_BASE_URL,
   SCROKROAD_BASE_URL,
   XINDU_BASE_URL,
   SIDEHOP_BASE_URL,
@@ -1076,6 +1077,18 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       ...OPENAI_BASE,
       modelSource: 'haryai',
       defaultBaseUrl: HARYAI_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'oaklm',
+    // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
+    // Its entries carry OpenRouter's fields for names, limits, input types and tool support.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'openrouter',
+      defaultBaseUrl: OAKLM_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })

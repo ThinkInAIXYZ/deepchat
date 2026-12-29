@@ -272,6 +272,34 @@ describe('McpSettings', () => {
     expect(servers.transcriptfetch.customHeaders).toBeUndefined()
   })
 
+  it('shows the privacy warning first on the disabled Health Vietnam preset', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const servers = await new McpSettings().getMcpServers()
+    expect(servers.healthVietnam).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://healthvietnam.com/mcp',
+      enabled: false,
+      descriptions: expect.stringMatching(/^Do not send patient data\./)
+    })
+  })
+
+  it('adds the disabled Mint Free 3D Models preset without credentials for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers['mint-free-3d-models']).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://mcp.mint.gg/mcp/library',
+      enabled: false
+    })
+    expect(servers['mint-free-3d-models'].customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled FeedMCP preset with browser sign-in for existing users', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()

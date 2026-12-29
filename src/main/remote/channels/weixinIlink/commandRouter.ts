@@ -1,4 +1,3 @@
-import { buildFeishuPendingInteractionText } from '../feishu/feishuInteractionPrompt'
 import type { ToolInteractionResponse, SessionWithState } from '@shared/types/agent-interface'
 import type {
   RemotePendingInteraction,
@@ -12,6 +11,7 @@ import {
   buildWeixinIlinkBindingMeta,
   buildWeixinIlinkEndpointKey
 } from '../../types'
+import { buildPendingInteractionText } from '../pendingInteractionText'
 import { TextCommandRouter, type TextCommandResult } from '../textCommandRouter'
 import { RemoteBindingStore } from '../../binding/store'
 import { RemoteConversationRunner } from '../../conversation/runner'
@@ -25,8 +25,6 @@ type WeixinIlinkCommandRouterDeps = {
   bindingStore: RemoteBindingStore
   getRuntimeStatus: () => WeixinIlinkRuntimeStatusSnapshot
 }
-
-const PENDING_ALLOWED_COMMANDS = new Set(['start', 'help', 'status', 'open', 'pending'])
 
 export class WeixinIlinkCommandRouter extends TextCommandRouter<WeixinIlinkCommandRouterDeps> {
   async handleMessage(message: WeixinIlinkInboundMessage): Promise<WeixinIlinkCommandRouteResult> {
@@ -62,147 +60,31 @@ export class WeixinIlinkCommandRouter extends TextCommandRouter<WeixinIlinkComma
       }
     }
 
-    try {
-      const pendingInteraction = await this.deps.runner.getPendingInteraction(endpointKey)
-      if (pendingInteraction) {
-        if (!command) {
-          return await this.handlePendingTextResponse(endpointKey, message.text, pendingInteraction)
-        }
-
-        if (command === 'pending') {
-          return {
-            replies: [this.formatPendingInteraction(pendingInteraction)]
-          }
-        }
-
-        if (!PENDING_ALLOWED_COMMANDS.has(command)) {
-          return {
-            replies: [this.formatPendingCommandBlockedMessage(pendingInteraction)]
-          }
-        }
+    return await this.routeAuthorizedMessage({
+      command,
+      message,
+      endpointKey,
+      bindingMeta,
+      attachments: message.attachments ?? [],
+      buildPendingPrompt: (interaction) => ({
+        replies: [this.formatPendingInteraction(interaction)]
+      }),
+      buildStatusReply: async () => {
+        const runtime = this.deps.getRuntimeStatus()
+        const account = this.deps.bindingStore.getWeixinIlinkAccount(message.accountId)
+        return await this.formatStatusReport(endpointKey, {
+          title: 'DeepChat Weixin iLink Remote',
+          runtimeState: runtime.state,
+          lastError: runtime.lastError ?? account?.lastFatalError ?? null,
+          includeDefaultWorkdir: false,
+          beforeDefaultAgentLines: [
+            `Account: ${message.accountId}`,
+            `Owner: ${account?.ownerUserId ?? 'unknown'}`
+          ],
+          afterWaitingLines: [`Bindings: ${Object.keys(account?.bindings ?? {}).length}`]
+        })
       }
-
-      switch (command) {
-        case 'new': {
-          const title = message.command?.args?.trim()
-          const session = await this.deps.runner.createNewSession(endpointKey, title, bindingMeta)
-          return {
-            replies: [`Started a new session: ${this.formatSessionLabel(session)}`]
-          }
-        }
-        case 'sessions': {
-          const sessions = await this.deps.runner.listSessions(endpointKey)
-          if (sessions.length === 0) {
-            return {
-              replies: ['No sessions were found.']
-            }
-          }
-
-          return {
-            replies: [
-              [
-                'Recent sessions:',
-                ...sessions.map((session, index) => this.formatSessionLine(session, index + 1))
-              ].join('\n')
-            ]
-          }
-        }
-        case 'use': {
-          const rawIndex = message.command?.args?.trim()
-          const index = Number.parseInt(rawIndex ?? '', 10)
-          if (!Number.isInteger(index) || index <= 0) {
-            return {
-              replies: ['Usage: /use <index>']
-            }
-          }
-
-          const session = await this.deps.runner.useSessionByIndex(
-            endpointKey,
-            index - 1,
-            bindingMeta
-          )
-          return {
-            replies: [`Now using: ${this.formatSessionLabel(session)}`]
-          }
-        }
-        case 'stop': {
-          const stopped = await this.deps.runner.stop(endpointKey)
-          return {
-            replies: [
-              stopped ? 'Stopped the active generation.' : 'There is no active generation to stop.'
-            ]
-          }
-        }
-        case 'open': {
-          const openResult = await this.deps.runner.open(endpointKey)
-          return {
-            replies: [
-              openResult.status === 'ok'
-                ? `Opened on desktop: ${this.formatSessionLabel(openResult.session)}`
-                : openResult.status === 'windowNotFound'
-                  ? 'Could not find a DeepChat desktop window. Open DeepChat and try /open again.'
-                  : 'No bound session. Send a message, /new, or /use first.'
-            ]
-          }
-        }
-        case 'pending':
-          return {
-            replies: ['No pending interaction is waiting.']
-          }
-        case 'model':
-          return await this.handleModelCommand(message, endpointKey)
-        case 'agent':
-          return await this.handleAgentCommand(message, endpointKey)
-        case 'status': {
-          const runtime = this.deps.getRuntimeStatus()
-          const status = await this.deps.runner.getStatus(endpointKey)
-          const defaultAgentId = await this.deps.runner.getDefaultAgentId()
-          const account = this.deps.bindingStore.getWeixinIlinkAccount(message.accountId)
-          return {
-            replies: [
-              [
-                'DeepChat Weixin iLink Remote',
-                `Runtime: ${runtime.state}`,
-                `Account: ${message.accountId}`,
-                `Owner: ${account?.ownerUserId ?? 'unknown'}`,
-                `Default agent: ${defaultAgentId}`,
-                `Current session: ${status.session ? this.formatSessionLabel(status.session) : 'none'}`,
-                `Current agent: ${status.session?.agentId ?? 'none'}`,
-                `Current model: ${status.session?.modelId ?? 'none'}`,
-                `Current workdir: ${status.session?.projectDir?.trim() || 'none'}`,
-                `Generating: ${status.isGenerating ? 'yes' : 'no'}`,
-                `Waiting: ${status.pendingInteraction ? this.formatPendingStatus(status.pendingInteraction) : 'none'}`,
-                `Bindings: ${Object.keys(account?.bindings ?? {}).length}`,
-                `Last error: ${runtime.lastError ?? account?.lastFatalError ?? 'none'}`
-              ].join('\n')
-            ]
-          }
-        }
-        default:
-          break
-      }
-
-      const attachments = message.attachments ?? []
-      return {
-        replies: [],
-        conversation:
-          attachments.length > 0
-            ? await this.deps.runner.sendInput(
-                endpointKey,
-                {
-                  text: message.text,
-                  attachments,
-                  sourceMessageId: message.messageId
-                },
-                bindingMeta
-              )
-            : await this.deps.runner.sendText(endpointKey, message.text, bindingMeta)
-      }
-    } catch (error) {
-      return {
-        replies: [error instanceof Error ? error.message : String(error)]
-      }
-    }
+    })
   }
 
   protected override describeInteractionResponse(
@@ -222,7 +104,7 @@ export class WeixinIlinkCommandRouter extends TextCommandRouter<WeixinIlinkComma
 
   private formatPendingInteraction(interaction: RemotePendingInteraction): string {
     if (interaction.type === 'permission' || interaction.question?.batch) {
-      return buildFeishuPendingInteractionText(interaction)
+      return buildPendingInteractionText(interaction)
     }
 
     const question = interaction.question

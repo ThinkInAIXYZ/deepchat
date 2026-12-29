@@ -1,4 +1,5 @@
 import logger from '@shared/logger'
+import { isValidProxyUrl } from '@shared/proxyUrl'
 import { session } from 'electron'
 import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
 
@@ -85,7 +86,7 @@ export class ProxyConfig {
         logger.info('clear proxy')
         return false
       } else if (mode === ProxyMode.CUSTOM && customProxyUrl) {
-        logger.info('proxy url', customProxyUrl)
+        logger.info('proxy url', new URL(customProxyUrl).origin)
         await this.setCustomProxy(customProxyUrl)
         return false
       }
@@ -150,7 +151,8 @@ export class ProxyConfig {
   }
 
   private async setCustomProxy(proxyUrl: string): Promise<void> {
-    await session.defaultSession.setProxy({ proxyRules: proxyUrl })
+    // Chromium proxy rules only accept the scheme and endpoint.
+    await session.defaultSession.setProxy({ proxyRules: new URL(proxyUrl).origin })
     const mergedNoProxy = mergeNoProxy(NO_PROXY, this.inheritedNoProxy)
     setGlobalDispatcher(
       createGlobalFetchDispatcher({
@@ -163,27 +165,7 @@ export class ProxyConfig {
   }
 
   isValidProxyUrl(url: string): boolean {
-    if (!url || url.trim() === '') {
-      return false
-    }
-
-    try {
-      const urlPattern =
-        /^(http|https):\/\/(?:([^:@/]+)(?::([^@/]*))?@)?([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(:[0-9]+)?(\/[^\s]*)?$/
-      if (!urlPattern.test(url)) {
-        return false
-      }
-
-      const parsedUrl = new URL(url)
-      if (parsedUrl.port && isNaN(parseInt(parsedUrl.port))) {
-        return false
-      }
-
-      return true
-    } catch (error) {
-      console.error('Invalid proxy URL:', error)
-      return false
-    }
+    return isValidProxyUrl(url)
   }
 
   getProxyUrl(): string | null {
@@ -206,7 +188,7 @@ export class ProxyConfig {
     if (this.isValidProxyUrl(url) || url.trim() === '') {
       this.customProxyUrl = url
     } else {
-      console.warn('Invalid proxy URL format:', url)
+      console.warn('Invalid proxy URL format')
     }
   }
 

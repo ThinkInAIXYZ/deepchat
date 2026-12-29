@@ -534,4 +534,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes OakLM as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'oaklm',
+        name: 'OakLM',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.oaklm.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://oaklm.com',
+          apiKey: 'https://oaklm.com/#keys',
+          docs: 'https://oaklm.com/docs',
+          models: 'https://oaklm.com/models',
+          defaultBaseUrl: 'https://api.oaklm.com/v1'
+        })
+      })
+    )
+  })
 })

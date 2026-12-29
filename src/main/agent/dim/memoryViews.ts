@@ -1,5 +1,5 @@
-import type { MessageMetadata } from '@shared/types/agent-interface'
 import type { JsonValue } from '@shared/contracts/json'
+import { parseMessageMetadata } from '@/session/data/messageContent'
 import {
   MemoryViewManifestSchema,
   type MemoryViewManifest
@@ -69,7 +69,7 @@ export class DimMemoryViews {
           through = snapshot.through
           const message = snapshot.messages.find((message) => message.id === query.messageId)
           if (!message) continue
-          const metadata = JSON.parse(message.metadata) as MessageMetadata
+          const metadata = parseMessageMetadata(message.metadata)
           if (metadata.dim?.sessionId !== ref.sessionId || metadata.dim.branchId !== ref.branchId)
             continue
           turnId = message.role === 'user' ? metadata.dim.turnId : metadata.runId

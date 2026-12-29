@@ -2547,6 +2547,78 @@ describe('basic API-key provider registrations', () => {
     }
   })
 
+  it('reads OakLM names and limits and checks the key against the model list', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'oaklm')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openrouter',
+      checkStrategy: 'fetch-models',
+      keyStatusStrategy: 'none',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          object: 'list',
+          data: [
+            {
+              id: 'deepseek-flash-4.1-cyber',
+              object: 'model',
+              owned_by: 'oaklm',
+              context_length: 1000000,
+              created: 1797811200,
+              name: 'DeepSeek Flash 4.1 Cyber',
+              max_output_tokens: 16384,
+              architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+              pricing: {
+                prompt: '0.00000012',
+                completion: '0.0000003',
+                input_cache_read: '0.0000000029'
+              },
+              top_provider: { context_length: 1000000, max_completion_tokens: 16384 },
+              supported_parameters: [
+                'max_tokens',
+                'stop',
+                'tools',
+                'tool_choice',
+                'temperature',
+                'top_p',
+                'reasoning',
+                'reasoning_effort'
+              ]
+            }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({
+        id: 'deepseek-flash-4.1-cyber',
+        name: 'DeepSeek Flash 4.1 Cyber',
+        providerId: 'oaklm',
+        contextLength: 1000000,
+        maxTokens: 16384,
+        functionCall: true,
+        vision: false,
+        reasoning: true
+      })
+    ])
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [target, init] of fetchMock.mock.calls) {
+      expect(target).toBe('https://api.oaklm.com/v1/models')
+      expect(init.headers.Authorization).toBe('Bearer test-key')
+    }
+  })
+
   it.each([
     ['default', undefined, 'https://api.sidehop.com/v1/models'],
     ['empty', '', 'https://api.sidehop.com/v1/models'],

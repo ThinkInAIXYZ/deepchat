@@ -782,6 +782,129 @@ describe('TelegramPoller', () => {
     }
   })
 
+  it('preserves message_id 0 slots so a two-chunk answer is not resent at completion', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const client = createClient()
+      client.sendMessage.mockResolvedValueOnce(0).mockResolvedValueOnce(2)
+      const bindingStore = createBindingStore()
+      const answerText = 'A'.repeat(5_000)
+
+      client.getUpdates
+        .mockResolvedValueOnce([
+          {
+            update_id: 1,
+            message: {
+              message_id: 20,
+              chat: {
+                id: 100,
+                type: 'private'
+              },
+              from: {
+                id: 123
+              },
+              text: 'hello'
+            }
+          }
+        ])
+        .mockImplementation(createBlockingUpdates())
+
+      const poller = new TelegramPoller({
+        client: client as any,
+        parser: {
+          parseUpdate: vi.fn().mockReturnValue({
+            kind: 'message',
+            updateId: 1,
+            chatId: 100,
+            messageThreadId: 0,
+            messageId: 20,
+            chatType: 'private',
+            fromId: 123,
+            text: 'hello',
+            command: null
+          })
+        } as any,
+        router: {
+          handleMessage: vi.fn().mockResolvedValue({
+            replies: [],
+            conversation: {
+              sessionId: 'session-1',
+              eventId: 'msg-1',
+              getSnapshot: vi
+                .fn()
+                .mockResolvedValueOnce({
+                  messageId: 'msg-1',
+                  text: answerText,
+                  traceText: '',
+                  statusText: 'Running: writing...',
+                  finalText: '',
+                  completed: false,
+                  pendingInteraction: null
+                })
+                .mockResolvedValue({
+                  messageId: 'msg-1',
+                  text: answerText,
+                  traceText: '',
+                  statusText: 'Running: writing...',
+                  finalText: answerText,
+                  completed: true,
+                  pendingInteraction: null
+                })
+            }
+          })
+        } as any,
+        bindingStore: bindingStore as any
+      })
+
+      await poller.start()
+
+      await vi.waitFor(() => {
+        expect(bindingStore.rememberRemoteDeliveryState).toHaveBeenCalledWith(
+          'telegram:100:0',
+          expect.objectContaining({
+            sourceMessageId: 'msg-1',
+            segments: [
+              expect.objectContaining({
+                messageIds: [0, 2],
+                lastText: answerText
+              })
+            ]
+          })
+        )
+      })
+
+      await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+
+      await vi.waitFor(() => {
+        expect(bindingStore.clearRemoteDeliveryState).toHaveBeenCalledWith('telegram:100:0')
+      })
+
+      expect(bindingStore.rememberRemoteDeliveryState).toHaveBeenLastCalledWith(
+        'telegram:100:0',
+        expect.objectContaining({
+          sourceMessageId: 'msg-1',
+          segments: [
+            expect.objectContaining({
+              messageIds: [0, 2],
+              lastText: answerText
+            })
+          ]
+        })
+      )
+      expect(client.sendMessage).toHaveBeenCalledTimes(2)
+      expect(client.sendMessage.mock.calls.map(([, text]) => text)).toEqual([
+        'A'.repeat(4_096),
+        'A'.repeat(904)
+      ])
+      expect(client.editMessageText).not.toHaveBeenCalled()
+
+      await poller.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('waits with a message that disappears when the closing fence is complete', async () => {
     vi.useFakeTimers()
 

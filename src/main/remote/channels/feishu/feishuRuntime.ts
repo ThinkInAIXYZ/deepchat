@@ -1,10 +1,7 @@
 import {
   getSnapshotDeliverySegments,
   getFinalDeliveryText,
-  appendTerminalDeliverySegment,
-  isDeliveryStateCompatible,
-  prepareDeliveryStateForSource,
-  createDeliveryState
+  appendTerminalDeliverySegment
 } from '../../delivery/segments'
 import {
   FEISHU_STREAMING_CARD_MAX_MS,
@@ -19,16 +16,20 @@ import {
   type FeishuRuntimeStatusSnapshot,
   type FeishuTransportTarget
 } from '../../types'
+import {
+  deliverGeneratedImages,
+  loadRemoteDeliveryState,
+  runChunkedConversationDelivery,
+  syncChunkedDeliverySegments
+} from '../deliverySync'
 import { EndpointOperationQueue } from '../endpointOperationQueue'
+import { InboundMessageDeduplicator } from '../inboundDeduplicator'
+import { buildPendingInteractionText } from '../pendingInteractionText'
 import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import { FeishuCommandRouter } from './commandRouter'
 import type { RemoteConversationExecution } from '../../conversation/runner'
-import {
-  buildFeishuPendingInteractionCard,
-  buildFeishuPendingInteractionText
-} from './feishuInteractionPrompt'
+import { buildFeishuPendingInteractionCard } from './feishuInteractionPrompt'
 import { chunkFeishuText, FeishuClient, type FeishuBotIdentity } from './feishuClient'
-import { deferPartialClosingFence } from '../markdownChunks'
 import { optimizeMarkdownForFeishu } from './feishuMarkdown'
 import { FeishuParser } from './feishuParser'
 
@@ -64,11 +65,6 @@ type FeishuRuntimeDeps = {
   onDeliveryError?: (message: string) => void
 }
 
-type FeishuProcessedInboundEntry = {
-  receivedAt: number
-  eventId: string | null
-}
-
 type FeishuRemoteDeliveryState = RemoteDeliveryState<string | null>
 
 type FeishuStreamingCardDeliveryState = {
@@ -88,8 +84,10 @@ export class FeishuRuntime {
     lastError: null,
     botUser: null
   }
-  private readonly processedInboundByMessage = new Map<string, FeishuProcessedInboundEntry>()
-  private readonly processedEventToMessage = new Map<string, string>()
+  private readonly inboundDeduplicator = new InboundMessageDeduplicator(
+    FEISHU_INBOUND_DEDUP_LIMIT,
+    FEISHU_INBOUND_DEDUP_TTL_MS
+  )
   private readonly endpointOperations = new EndpointOperationQueue((runId) =>
     this.isCurrentRun(runId)
   )
@@ -153,8 +151,7 @@ export class FeishuRuntime {
     this.runId += 1
     this.deps.client.stop()
     this.endpointOperations.clear()
-    this.processedInboundByMessage.clear()
-    this.processedEventToMessage.clear()
+    this.inboundDeduplicator.clear()
     this.setStatus({
       state: 'stopped'
     })
@@ -178,7 +175,10 @@ export class FeishuRuntime {
       return
     }
 
-    const duplicateReason = this.rememberInboundMessage(parsed)
+    const duplicateReason = this.inboundDeduplicator.remember(
+      `${parsed.chatId}:${parsed.messageId}`,
+      parsed.eventId
+    )
     if (duplicateReason) {
       console.info('[FeishuRuntime] Dropped duplicate inbound message.', {
         reason: duplicateReason,
@@ -199,64 +199,6 @@ export class FeishuRuntime {
     this.endpointOperations.enqueue(endpointKey, runId, async () => {
       await this.processInboundMessage(parsed, runId)
     })
-  }
-
-  private rememberInboundMessage(message: FeishuInboundMessage): 'eventId' | 'messageId' | null {
-    const now = Date.now()
-    this.pruneProcessedInbound(now)
-
-    const messageKey = this.buildMessageDedupKey(message)
-    if (this.processedInboundByMessage.has(messageKey)) {
-      return 'messageId'
-    }
-
-    const normalizedEventId = message.eventId.trim()
-    if (normalizedEventId && this.processedEventToMessage.has(normalizedEventId)) {
-      return 'eventId'
-    }
-
-    this.processedInboundByMessage.set(messageKey, {
-      receivedAt: now,
-      eventId: normalizedEventId || null
-    })
-    if (normalizedEventId) {
-      this.processedEventToMessage.set(normalizedEventId, messageKey)
-    }
-
-    while (this.processedInboundByMessage.size > FEISHU_INBOUND_DEDUP_LIMIT) {
-      const oldestKey = this.processedInboundByMessage.keys().next().value
-      if (!oldestKey) {
-        break
-      }
-      this.deleteProcessedInbound(oldestKey)
-    }
-
-    return null
-  }
-
-  private buildMessageDedupKey(message: FeishuInboundMessage): string {
-    return `${message.chatId}:${message.messageId}`
-  }
-
-  private pruneProcessedInbound(now: number): void {
-    for (const [messageKey, entry] of this.processedInboundByMessage.entries()) {
-      if (now - entry.receivedAt <= FEISHU_INBOUND_DEDUP_TTL_MS) {
-        break
-      }
-      this.deleteProcessedInbound(messageKey)
-    }
-  }
-
-  private deleteProcessedInbound(messageKey: string): void {
-    const entry = this.processedInboundByMessage.get(messageKey)
-    if (!entry) {
-      return
-    }
-
-    this.processedInboundByMessage.delete(messageKey)
-    if (entry.eventId) {
-      this.processedEventToMessage.delete(entry.eventId)
-    }
   }
 
   private async processInboundMessage(parsed: FeishuInboundMessage, runId: number): Promise<void> {
@@ -428,87 +370,30 @@ export class FeishuRuntime {
       }
     }
 
-    while (this.isCurrentRun(runId)) {
-      const snapshot = await execution.getSnapshot()
-      if (!this.isCurrentRun(runId)) {
-        return
-      }
-      const sourceMessageId = snapshot.messageId ?? execution.eventId ?? null
-      let deliveryState = this.getStoredDeliveryState(endpointKey)
-      deliveryState = await prepareDeliveryStateForSource(
-        this.deps.bindingStore,
-        endpointKey,
-        sourceMessageId,
-        deliveryState
-      )
-      let deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
-
-      if (sourceMessageId) {
-        deliveryState = deliveryState ?? createDeliveryState(sourceMessageId)
-      }
-
-      if (snapshot.completed) {
-        if (!this.isCurrentRun(runId)) {
-          return
-        }
-        if (snapshot.pendingInteraction) {
-          if (deliveryState && deliverySegments.length > 0) {
-            deliveryState = await this.syncDeliverySegments(
-              target,
-              endpointKey,
-              deliveryState,
-              deliverySegments
-            )
-          }
-          await this.dispatchOutboundActions(
-            target,
-            [
-              {
-                type: 'sendCard',
-                card: buildFeishuPendingInteractionCard(snapshot.pendingInteraction),
-                fallbackText: buildFeishuPendingInteractionText(snapshot.pendingInteraction)
-              }
-            ],
-            runId
-          )
-          return
-        }
-
-        const finalText = getFinalDeliveryText(snapshot)
-        deliverySegments = appendTerminalDeliverySegment(
-          deliverySegments,
-          sourceMessageId,
-          finalText
-        )
-        if (deliveryState) {
-          if (deliverySegments.length > 0) {
-            deliveryState = await this.syncDeliverySegments(
-              target,
-              endpointKey,
-              deliveryState,
-              deliverySegments
-            )
-          }
-          this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-        } else if (finalText) {
-          await this.deps.client.sendMarkdown(target, optimizeMarkdownForFeishu(finalText))
-        }
-        await this.sendGeneratedImages(target, snapshot)
-        return
-      }
-
-      if (deliveryState && deliverySegments.length > 0) {
-        deliveryState = await this.syncDeliverySegments(
+    await runChunkedConversationDelivery({
+      bindingStore: this.deps.bindingStore,
+      endpointKey,
+      execution,
+      isCurrentRun: () => this.isCurrentRun(runId),
+      loadDeliveryState: () => this.getStoredDeliveryState(endpointKey),
+      syncSegments: (state, segments, isStreaming) =>
+        this.syncDeliverySegments(target, endpointKey, state, segments, isStreaming),
+      sendPendingInteraction: (interaction) =>
+        this.dispatchOutboundActions(
           target,
-          endpointKey,
-          deliveryState,
-          deliverySegments,
-          true
-        )
-      }
-
-      await sleep(TELEGRAM_STREAM_POLL_INTERVAL_MS)
-    }
+          [
+            {
+              type: 'sendCard',
+              card: buildFeishuPendingInteractionCard(interaction),
+              fallbackText: buildPendingInteractionText(interaction)
+            }
+          ],
+          runId
+        ),
+      sendFallbackFinalText: (finalText) =>
+        this.deps.client.sendMarkdown(target, optimizeMarkdownForFeishu(finalText)),
+      sendGeneratedImages: (snapshot) => this.sendGeneratedImages(target, snapshot)
+    })
   }
 
   private async deliverConversationWithStreamingCard(
@@ -556,7 +441,7 @@ export class FeishuRuntime {
                 {
                   type: 'sendCard',
                   card: buildFeishuPendingInteractionCard(snapshot.pendingInteraction),
-                  fallbackText: buildFeishuPendingInteractionText(snapshot.pendingInteraction)
+                  fallbackText: buildPendingInteractionText(snapshot.pendingInteraction)
                 }
               ],
               runId
@@ -808,52 +693,33 @@ export class FeishuRuntime {
   }
 
   private getStoredDeliveryState(endpointKey: string): FeishuRemoteDeliveryState | null {
-    const state = this.deps.bindingStore.getRemoteDeliveryState(endpointKey)
-    if (!state) {
-      return null
-    }
-
-    return {
-      sourceMessageId: state.sourceMessageId,
-      segments: state.segments.map((segment) => ({
-        key: segment.key,
-        kind: segment.kind,
-        messageIds: segment.messageIds.filter(
+    return loadRemoteDeliveryState(
+      this.deps.bindingStore,
+      endpointKey,
+      (messageIds) =>
+        messageIds.filter(
           (messageId): messageId is string | null =>
             typeof messageId === 'string' || messageId === null
         ),
-        lastText: segment.lastText,
-        edits: segment.edits
-      }))
-    }
-  }
-
-  private rememberDeliveryState(
-    endpointKey: string,
-    state: FeishuRemoteDeliveryState
-  ): FeishuRemoteDeliveryState {
-    this.deps.bindingStore.rememberRemoteDeliveryState(endpointKey, state)
-    return state
+      true
+    )
   }
 
   private async sendGeneratedImages(
     target: FeishuTransportTarget,
     snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
   ): Promise<void> {
-    for (const asset of snapshot.generatedImages ?? []) {
-      try {
-        await this.deps.client.sendImage(target, asset.path)
-      } catch (error) {
+    await deliverGeneratedImages(
+      snapshot.generatedImages,
+      (asset) => this.deps.client.sendImage(target, asset.path),
+      (message) => this.deps.client.sendText(target, message),
+      (asset, error) => {
         console.warn('[FeishuRuntime] Failed to send generated image:', {
           path: asset.path,
           error
         })
-        await this.deps.client.sendText(
-          target,
-          '[Image] Delivery failed - see local copy in the app.'
-        )
       }
-    }
+    )
   }
 
   private async syncDeliverySegments(
@@ -863,126 +729,20 @@ export class FeishuRuntime {
     segments: RemoteDeliverySegment[],
     isStreaming = false
   ): Promise<FeishuRemoteDeliveryState> {
-    if (segments.length === 0) {
-      return state
-    }
-
-    let nextState = state
-    if (!isDeliveryStateCompatible(nextState, segments)) {
-      this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-      nextState = createDeliveryState(state.sourceMessageId)
-    }
-
-    const syncedSegments: FeishuRemoteDeliveryState['segments'] = []
-
-    for (const [index, segment] of segments.entries()) {
-      const syncedSegment = await this.syncDeliverySegment(
-        target,
-        nextState.segments[index] ?? null,
-        segment,
-        isStreaming && index === segments.length - 1,
-        // Saved after every message, so that a later failure does not send or edit it again.
-        (deliveredSegment) =>
-          this.rememberDeliveryState(endpointKey, {
-            sourceMessageId: nextState.sourceMessageId,
-            segments: [...syncedSegments, deliveredSegment, ...nextState.segments.slice(index + 1)]
-          })
-      )
-      syncedSegments.push(syncedSegment)
-    }
-
-    return this.rememberDeliveryState(endpointKey, {
-      sourceMessageId: nextState.sourceMessageId,
-      segments: syncedSegments
+    return await syncChunkedDeliverySegments({
+      bindingStore: this.deps.bindingStore,
+      endpointKey,
+      state,
+      segments,
+      isStreaming,
+      chunkText: (text) => chunkFeishuText(optimizeMarkdownForFeishu(text)),
+      sendChunk: async (chunk) => (await this.deps.client.sendMarkdown(target, chunk)) ?? null,
+      updateChunk: (messageId, chunk) => this.deps.client.updateMarkdown(messageId, chunk),
+      keepEmptyMessageId: true,
+      persistEachWrite: true,
+      maxEditsPerMessage: FEISHU_MESSAGE_EDIT_LIMIT,
+      canEditLive: (edits) => this.canEditLive(edits)
     })
-  }
-
-  private async syncDeliverySegment(
-    target: FeishuTransportTarget,
-    existing: FeishuRemoteDeliveryState['segments'][number] | null,
-    segment: RemoteDeliverySegment,
-    canGrow: boolean,
-    onDelivered: (segment: FeishuRemoteDeliveryState['segments'][number]) => void
-  ): Promise<FeishuRemoteDeliveryState['segments'][number]> {
-    const normalized = segment.text.trim()
-    const optimized = optimizeMarkdownForFeishu(normalized)
-    const chunks = chunkFeishuText(optimized)
-    const nextChunks = canGrow
-      ? deferPartialClosingFence(chunks, existing?.messageIds.length ?? 0)
-      : chunks
-
-    const describe = (
-      messageIds: Array<string | null>,
-      edits?: { count: number; editedAt: number }
-    ): FeishuRemoteDeliveryState['segments'][number] => ({
-      key: segment.key,
-      kind: segment.kind,
-      messageIds: [...messageIds],
-      lastText: normalized,
-      edits
-    })
-
-    const previousChunks = existing?.lastText
-      ? chunkFeishuText(optimizeMarkdownForFeishu(existing.lastText))
-      : []
-    if (
-      !existing ||
-      nextChunks.length < existing.messageIds.length ||
-      previousChunks.length < existing.messageIds.length ||
-      previousChunks
-        .slice(0, Math.max(0, existing.messageIds.length - 1))
-        .some((chunk, index) => chunk !== nextChunks[index])
-    ) {
-      const messageIds: Array<string | null> = []
-      for (const chunk of nextChunks) {
-        const messageId = await this.deps.client.sendMarkdown(target, chunk)
-        messageIds.push(messageId ?? null)
-        onDelivered(describe(messageIds))
-      }
-
-      return describe(messageIds)
-    }
-
-    const messageIds = [...existing.messageIds]
-    const editableIndex = Math.max(0, messageIds.length - 1)
-    const retainedCount = Math.min(messageIds.length, nextChunks.length)
-    let edits = existing.edits
-
-    for (let index = editableIndex; index < retainedCount; index += 1) {
-      if (previousChunks[index] === nextChunks[index]) {
-        continue
-      }
-
-      const messageId = messageIds[index]
-      if (!messageId) {
-        continue
-      }
-
-      if (edits && edits.count >= FEISHU_MESSAGE_EDIT_LIMIT) {
-        messageIds[index] = await this.deps.client.sendMarkdown(target, nextChunks[index])
-        edits = undefined
-        onDelivered(describe(messageIds, edits))
-        continue
-      }
-
-      // Text that can no longer grow is completed at once, before anything that follows it.
-      if (canGrow && index === nextChunks.length - 1 && edits && !this.canEditLive(edits)) {
-        return existing
-      }
-
-      await this.deps.client.updateMarkdown(messageId, nextChunks[index])
-      edits = { count: (edits?.count ?? 0) + 1, editedAt: Date.now() }
-      onDelivered(describe(messageIds, edits))
-    }
-
-    for (let index = messageIds.length; index < nextChunks.length; index += 1) {
-      const messageId = await this.deps.client.sendMarkdown(target, nextChunks[index])
-      messageIds.push(messageId ?? null)
-      edits = undefined
-      onDelivered(describe(messageIds, edits))
-    }
-
-    return describe(messageIds, edits)
   }
 
   // Live edits get further apart and leave the last one for the finished text.

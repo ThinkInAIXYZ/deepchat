@@ -34,7 +34,9 @@ export interface DiscordSlashCommandDefinition {
 export class DiscordApiRequestError extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    /** Seconds until the next try, when the request was rate limited. */
+    readonly retryAfter: number | null = null
   ) {
     super(message)
     this.name = 'DiscordApiRequestError'
@@ -43,6 +45,37 @@ export class DiscordApiRequestError extends Error {
 
 const DISCORD_API_BASE_URL = 'https://discord.com/api/v10'
 const DISCORD_REQUEST_TIMEOUT_MS = 35_000
+const MAX_RATE_LIMIT_RETRIES = 3
+const MAX_RETRY_AFTER_SEC = 60
+
+const getRetryAfter = async (response: Response): Promise<number | null> => {
+  if (response.status !== 429) {
+    return null
+  }
+
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as { retry_after?: number } | null
+  const seconds = Number(body?.retry_after ?? response.headers.get('Retry-After') ?? Number.NaN)
+  return seconds >= 0 ? seconds : null
+}
+
+/** Ends early when the client is closed. False then, because nobody waits for the message anymore. */
+const waitToRetry = async (ms: number, closed: AbortSignal): Promise<boolean> => {
+  if (!closed.aborted) {
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer)
+        closed.removeEventListener('abort', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, ms)
+      closed.addEventListener('abort', finish)
+    })
+  }
+  return !closed.aborted
+}
 
 const normalizeResponseError = async (response: Response): Promise<string> => {
   const fallback = `${response.status} ${response.statusText}`.trim()
@@ -69,11 +102,18 @@ const createTextPayload = (content: string) => ({
 })
 
 export class DiscordClient {
+  private readonly closed = new AbortController()
+
   constructor(
     private readonly credentials: {
       botToken: string
     }
   ) {}
+
+  /** Requests that wait for a rate limit fail at once, and no new ones are sent. */
+  close(): void {
+    this.closed.abort()
+  }
 
   getBotToken(): string {
     return this.credentials.botToken
@@ -103,6 +143,7 @@ export class DiscordClient {
     })
 
     const data = (await response.json()) as DiscordGatewayResponse
+    this.closed.signal.throwIfAborted()
     const url = data.url?.trim()
     if (!url) {
       throw new Error('Discord gateway URL is missing from the response.')
@@ -122,7 +163,7 @@ export class DiscordClient {
   }
 
   async sendMessage(channelId: string, content: string): Promise<string | null> {
-    const response = await this.request(`/channels/${encodeURIComponent(channelId)}/messages`, {
+    const response = await this.send(`/channels/${encodeURIComponent(channelId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(createTextPayload(content))
     })
@@ -157,7 +198,7 @@ export class DiscordClient {
     )
     form.set('files[0]', new Blob([fileBuffer]), fileName)
 
-    const response = await this.request(`/channels/${encodeURIComponent(channelId)}/messages`, {
+    const response = await this.send(`/channels/${encodeURIComponent(channelId)}/messages`, {
       method: 'POST',
       body: form
     })
@@ -168,7 +209,7 @@ export class DiscordClient {
   }
 
   async updateMessage(channelId: string, messageId: string, content: string): Promise<void> {
-    await this.request(
+    await this.send(
       `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
       {
         method: 'PATCH',
@@ -178,7 +219,7 @@ export class DiscordClient {
   }
 
   async deleteMessage(channelId: string, messageId: string): Promise<void> {
-    await this.request(
+    await this.send(
       `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
       {
         method: 'DELETE'
@@ -193,7 +234,7 @@ export class DiscordClient {
   }
 
   async deferInteractionResponse(interactionId: string, interactionToken: string): Promise<void> {
-    await this.request(
+    await this.send(
       `/interactions/${encodeURIComponent(interactionId)}/${encodeURIComponent(interactionToken)}/callback`,
       {
         method: 'POST',
@@ -210,7 +251,7 @@ export class DiscordClient {
     interactionToken: string,
     content: string
   ): Promise<void> {
-    await this.request(
+    await this.send(
       `/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(interactionToken)}/messages/@original`,
       {
         method: 'PATCH',
@@ -225,7 +266,7 @@ export class DiscordClient {
     interactionToken: string,
     content: string
   ): Promise<void> {
-    await this.request(
+    await this.send(
       `/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(interactionToken)}`,
       {
         method: 'POST',
@@ -233,6 +274,29 @@ export class DiscordClient {
       },
       'none'
     )
+  }
+
+  // Discord says how long to wait. Giving up instead would drop the rest of an answer.
+  private async send(
+    path: string,
+    init: RequestInit,
+    auth: 'bot' | 'none' = 'bot'
+  ): Promise<Response> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.request(path, init, auth)
+      } catch (error) {
+        const retryAfter = error instanceof DiscordApiRequestError ? error.retryAfter : null
+        if (
+          retryAfter === null ||
+          retryAfter > MAX_RETRY_AFTER_SEC ||
+          attempt > MAX_RATE_LIMIT_RETRIES ||
+          !(await waitToRetry(Math.ceil(retryAfter * 1000), this.closed.signal))
+        ) {
+          throw error
+        }
+      }
+    }
   }
 
   private async request(
@@ -247,10 +311,15 @@ export class DiscordClient {
       headers.Authorization = `Bot ${this.credentials.botToken}`
     }
 
-    const timeoutSignal = AbortSignal.timeout(DISCORD_REQUEST_TIMEOUT_MS)
+    if (this.closed.signal.aborted) {
+      throw new Error('Discord client is closed.')
+    }
+
+    const signals = [this.closed.signal, AbortSignal.timeout(DISCORD_REQUEST_TIMEOUT_MS)]
+    if (init.signal) signals.push(init.signal)
     const response = await fetch(`${DISCORD_API_BASE_URL}${path}`, {
       ...init,
-      signal: init.signal ? AbortSignal.any([timeoutSignal, init.signal]) : timeoutSignal,
+      signal: AbortSignal.any(signals),
       headers: {
         ...headers,
         ...(init.headers as Record<string, string> | undefined)
@@ -258,7 +327,12 @@ export class DiscordClient {
     })
 
     if (!response.ok) {
-      throw new DiscordApiRequestError(response.status, await normalizeResponseError(response))
+      const retryAfter = await getRetryAfter(response)
+      throw new DiscordApiRequestError(
+        response.status,
+        await normalizeResponseError(response),
+        retryAfter
+      )
     }
 
     return response

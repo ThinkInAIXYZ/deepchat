@@ -15,6 +15,7 @@ const runtimeInstances: Array<{
 const clientInstances: Array<{
   sendMessage: ReturnType<typeof vi.fn>
   sendTypingIndicator: ReturnType<typeof vi.fn>
+  close: ReturnType<typeof vi.fn>
 }> = []
 
 vi.mock('@/remote/channels/discord/discordRuntime', () => ({
@@ -47,6 +48,7 @@ vi.mock('@/remote/channels/discord/discordClient', () => ({
   DiscordClient: class MockDiscordClient {
     readonly sendMessage = vi.fn().mockResolvedValue('msg-1')
     readonly sendTypingIndicator = vi.fn().mockResolvedValue(undefined)
+    readonly close = vi.fn()
 
     constructor(_credentials: unknown) {
       clientInstances.push(this)
@@ -90,5 +92,25 @@ describe('DiscordAdapter', () => {
     await expect(adapter.sendTypingIndicator('dm:')).rejects.toThrow(
       'Invalid Discord transport target "dm:".'
     )
+  })
+
+  it('closes the client when it disconnects', async () => {
+    const adapter = new DiscordAdapter(
+      {
+        channelId: 'default',
+        channelType: 'discord',
+        agentId: 'deepchat',
+        channelConfig: { botToken: 'discord-bot-token' },
+        configSignature: 'discord:test'
+      },
+      { bindingStore: {} as any, createConversationRunner: () => ({}) as any }
+    )
+    await adapter.connect()
+    expect(clientInstances[0].close).not.toHaveBeenCalled()
+
+    await adapter.disconnect()
+
+    expect(clientInstances[0].close).toHaveBeenCalledOnce()
+    expect(runtimeInstances[0].stop).toHaveBeenCalledOnce()
   })
 })
