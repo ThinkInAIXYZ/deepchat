@@ -100,7 +100,33 @@ function imageBlock(data: string) {
   return { type: 'image', source: { type: 'base64', mediaType: 'image/png', data } }
 }
 
-it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
+// HTTP 200 delivers the rejection in an SSE frame before any output.
+const rejections: Record<
+  string,
+  [status: number, error: Json, action: 'compact' | 'retry' | 'fail']
+> = {
+  zhipu: [400, { code: 1261, type: 'invalid_request_error' }, 'compact'],
+  'zhipu-stream': [200, { code: '1261' }, 'compact'],
+  openrouter: [400, { code: 400, metadata: { error_type: 'context_length_exceeded' } }, 'compact'],
+  'openrouter-stream': [
+    200,
+    { code: 400, metadata: { error_type: 'context_length_exceeded' } },
+    'compact'
+  ],
+  llama: [400, { code: 400, type: 'exceed_context_size_error' }, 'compact'],
+  'llama-stream': [200, { code: 400, type: 'exceed_context_size_error' }, 'compact'],
+  'summary-rate-limit': [400, { code: 'context_length_exceeded' }, 'compact'],
+  'rate-limit': [429, { code: 'context_length_exceeded', type: 'invalid_request_error' }, 'retry'],
+  'output-limit': [400, { code: 'context_length_exceeded', type: 'max_tokens_exceeded' }, 'fail'],
+  'image-limit': [400, { code: 1261, type: 'too_many_images' }, 'fail'],
+  quota: [200, { code: 'insufficient_quota', type: 'exceed_context_size_error' }, 'fail'],
+  auth: [401, { code: '1261' }, 'fail'],
+  'content-filter': [400, { code: 'context_too_long', type: 'safety_block' }, 'fail'],
+  'generic-error': [400, { code: 400, type: 'invalid_request_error' }, 'fail']
+}
+
+const cases = [
+  ...Object.keys(rejections).map((name) => [name, 80] as const),
   ['recording', 80],
   ['appended', 80],
   ['text', 50],
@@ -116,9 +142,12 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   ['boundary', 50],
   ['budget', 80],
   ['calibrated', 80]
-] as const)(
+] as const
+
+it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each(cases)(
   'applies the %s compaction trigger and respects the next setting of %i',
   async (mode, nextPercent) => {
+    const rejection = rejections[mode]
     const appended = mode === 'appended'
     const recording = mode === 'recording'
     const vision = mode !== 'text' && !appended && !recording
@@ -150,6 +179,19 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       const bytes = Buffer.byteLength(raw, 'utf8')
       const usage = (appended || recording) && main ? 49_000 : Math.max(1, Math.ceil(bytes / 4))
       requests.push({ kind: summary ? 'summary' : title ? 'title' : 'main', status: 0, usage, max })
+      if (mode === 'summary-rate-limit' && summary) recoveryPieces.push(text)
+      const limitSummary = summary && recoveryPieces.length === 1 && mode === 'summary-rate-limit'
+      if (rejection && ((main && mainBodies.length === 2) || limitSummary)) {
+        const [status, error] = limitSummary ? rejections['rate-limit'] : rejection
+        const payload = JSON.stringify({ error: { message: 'rejected', ...error } })
+        requests.at(-1)!.status = status
+        response.writeHead(status, {
+          'Content-Type': status === 200 ? 'text/event-stream' : 'application/json',
+          ...(status === 429 && { 'Retry-After': '0' })
+        })
+        response.end(status === 200 ? `data: ${payload}\n\ndata: [DONE]\n\n` : payload)
+        return
+      }
       const tooManyImages =
         returnsImage &&
         main &&
@@ -182,7 +224,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
               type: 'invalid_request_error',
               ...(tooManyImages
                 ? { message: 'At most 1 image(s) may be provided in one prompt.' }
-                : { code: 'context_length_exceeded', message: `over ${usage}+${max}` })
+                : {
+                    code: split ? '1261' : 'context_length_exceeded',
+                    message: `over ${usage}+${max}`
+                  })
             }
           })
         )
@@ -426,6 +471,24 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         percent = nextPercent
         const lastTurn = (events: HistoryEvent[]) =>
           events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
+        if (rejection) {
+          await send('x'.repeat(30_000))
+          await send('y'.repeat(3_000))
+          const action = rejection[2]
+          const flow = requests.filter(({ kind }) => kind !== 'title').map(({ kind }) => kind)
+          expect(flow).toEqual([
+            'main',
+            'main',
+            ...(action === 'compact' ? ['summary'] : []),
+            ...(mode === 'summary-rate-limit' ? ['summary'] : []),
+            ...(action === 'fail' ? [] : ['main'])
+          ])
+          if (mode === 'summary-rate-limit') expect(recoveryPieces[1]).toBe(recoveryPieces[0])
+          expect(lastTurn(await readEvents(client, ref))?.status).toBe(
+            action === 'fail' ? 'failed' : 'completed'
+          )
+          return
+        }
         if (restoredInput || mode === 'skipped') {
           // Automatic compaction stores an excerpt. Recovery must measure the
           // original user message restored at dispatch, even after pruning a screenshot.
