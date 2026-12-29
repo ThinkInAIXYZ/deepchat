@@ -98,10 +98,53 @@ fn call(i: usize, id: &str, name: &str, input: Value) -> Value {
     json!({"index":i,"id":id,"type":"function","function":{"name":name,"arguments":input.to_string()}})
 }
 
+/// Exposes non-fixed mock `read_file` / `write_file` tools alongside product tools
+/// for scripted unit tests that install a custom `set_tool_executor` mock.
+fn install_mock_file_tools(core: &DeepChatCore) {
+    let tools = core.tools.clone();
+    let sessions = core.sessions.clone();
+    core.chat.set_tool_lister(Arc::new(move |sid, mode| {
+        let orch = sessions.is_orchestration_allowed(sid, mode).is_ok();
+        let img = sessions.resolve_image_generation_target(Some(sid)).is_some();
+        let vid = sessions.resolve_video_generation_target(Some(sid)).is_some();
+        let mut defs: Vec<crate::llm::ToolDefinition> = tools
+            .list_builtin_tool_definitions_for_capabilities(mode, orch, img, vid)
+            .into_iter()
+            .filter_map(|v| {
+                let func = v.get("function")?;
+                Some(crate::llm::ToolDefinition {
+                    name: func.get("name")?.as_str()?.to_string(),
+                    description: func
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    parameters: func
+                        .get("parameters")
+                        .cloned()
+                        .unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+                })
+            })
+            .collect();
+        defs.push(crate::llm::ToolDefinition {
+            name: "read_file".into(),
+            description: "Mock read_file for scripted concurrency/lifecycle tests".into(),
+            parameters: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+        });
+        defs.push(crate::llm::ToolDefinition {
+            name: "write_file".into(),
+            description: "Mock write_file for scripted concurrency/lifecycle tests".into(),
+            parameters: json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}),
+        });
+        defs
+    }));
+}
+
 #[tokio::test]
 async fn concurrent_tools_settle_in_call_order_without_lost_blocks() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());
+    install_mock_file_tools(&core);
     let count = Arc::new(AtomicUsize::new(0));
     let step = count.clone();
     provider(&core, move |_, _| {
@@ -539,6 +582,7 @@ async fn skill_steer_uses_the_admitted_library_until_the_next_run() {
     .await;
     let chat = Arc::downgrade(&core.chat);
     let skills = core.skills.clone();
+    install_mock_file_tools(&core);
     core.chat.set_tool_executor(Arc::new(move |sid, _, _, _| {
         let chat = chat.upgrade().unwrap();
         let skills = skills.clone();
@@ -650,6 +694,7 @@ async fn steer_after_a_move_defers_the_new_project_skill_until_the_next_turn() {
     })
     .await;
     let weak = Arc::downgrade(&core);
+    install_mock_file_tools(&core);
     core.chat.set_tool_executor(Arc::new(move |sid, _, _, _| {
         let core = weak.upgrade().unwrap();
         let dest = dest.clone();
@@ -775,6 +820,7 @@ async fn code_mode_steer_splits_history_and_usage_at_consumption() {
     .await
     .unwrap();
     let chat = Arc::downgrade(&core.chat);
+    install_mock_file_tools(&core);
     core.chat
         .set_tool_executor(Arc::new(move |sid, _, name, _| {
             let chat = chat.upgrade().unwrap();
@@ -870,6 +916,7 @@ async fn code_mode_allows_parallel_reads_but_keeps_desktop_writes_exclusive() {
     .await;
     let both = Arc::new(tokio::sync::Barrier::new(2));
     let writing = Arc::new(AtomicUsize::new(0));
+    install_mock_file_tools(&core);
     core.chat.set_tool_executor(Arc::new(move |_, _, name, _| {
         let both = both.clone();
         let writing = writing.clone();
@@ -927,7 +974,7 @@ async fn code_mode_keeps_the_panel_and_sends_only_the_paired_result() {
         log.push(body["messages"].to_string());
         if log.len() == 2 {
             let mut js = json!({"title":"Show panel","code":r#"
-                const note = await tools.call('read_file', {path:'note.txt'})
+                const note = await tools.call('read', {path:'note.txt'})
                 const card = await tools.call(['html','render'].join('_'), {
                   title: 'Status', html: '<!doctype html><html><body>panel-source-only</body></html>'
                 })
@@ -1835,6 +1882,7 @@ async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repe
         }
         let effects = Arc::new(AtomicUsize::new(0));
         let called = effects.clone();
+        install_mock_file_tools(&core);
         core.chat.set_tool_executor(Arc::new(move |_, _, _, _| {
             called.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
@@ -1991,6 +2039,7 @@ if [ "$DIM_HOOK_EVENT" = PreToolUse ]; then echo 'Denied by test' >&2; exit 2; f
     let effects = Arc::new(AtomicUsize::new(0));
     let called = effects.clone();
     let weak = Arc::downgrade(&core);
+    install_mock_file_tools(&core);
     core.chat.set_tool_executor(Arc::new(move |sid, _, _, _| {
         called.fetch_add(1, Ordering::SeqCst);
         let core = weak.upgrade().unwrap();
@@ -2160,6 +2209,7 @@ async fn crash_during_tool_parks_unconfirmed_effect_without_replay() {
     if let Some(path) = std::env::var_os(ROOT) {
         let root = std::path::PathBuf::from(path);
         let (core, _) = make_test_core(&root);
+        install_mock_file_tools(&core);
         provider(&core, |_, _| {
             reply(
                 json!({"tool_calls":[call(0,"unknown","read_file",json!({"path":"a"}))]}),
@@ -2561,6 +2611,7 @@ async fn approve_tool(core: &DeepChatCore, sid: &str, mid: &str, approval: &Valu
 async fn code_mode_rechecks_child_access_after_approval() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());
+    install_mock_file_tools(&core);
     let calls = Arc::new(AtomicUsize::new(0));
     let executed = calls.clone();
     core.chat.set_tool_executor(Arc::new(move |_, _, _, _| {
@@ -2731,4 +2782,781 @@ async fn cancelled_manual_compaction_releases_the_session_and_preserves_history(
     tokio::time::timeout(Duration::from_secs(5), core.shutdown_async())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn idle_context_occupancy_and_compaction_work_without_active_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    provider(&core, |body, _| {
+        let text = body["messages"].to_string();
+        if text.contains("<transcript>") {
+            reply(json!({"content": "idle-compacted-summary"}), 24, 6)
+        } else {
+            reply(json!({"content": "ok"}), 10, 2)
+        }
+    })
+    .await;
+    let sid = session(&core, "Idle context");
+    for i in 0..4 {
+        core.sessions
+            .append_message(
+                &sid,
+                "user",
+                &json!({"text": format!("idle-question-{i}")}).to_string(),
+                "sent",
+                &json!({}),
+            )
+            .unwrap();
+        core.sessions
+            .append_message(
+                &sid,
+                "assistant",
+                &format!("idle-answer-{i}"),
+                "sent",
+                &json!({}),
+            )
+            .unwrap();
+    }
+    assert!(!core.sessions.has_active_run(&sid));
+    let occupancy = core
+        .handle_route(
+            "sessions.getContextOccupancy",
+            &json!({"sessionId": sid}),
+            1,
+        )
+        .await
+        .unwrap();
+    assert!(
+        occupancy["occupiedTokens"].as_u64().unwrap_or(0) > 0,
+        "{occupancy}"
+    );
+    assert!(!core.sessions.has_active_run(&sid));
+
+    let compacted = core
+        .handle_route("sessions.compact", &json!({"sessionId": sid}), 1)
+        .await
+        .unwrap();
+    assert!(
+        compacted["state"]["cursorOrderSeq"].as_i64().unwrap_or(0) > 0,
+        "{compacted}"
+    );
+    assert!(!core.sessions.has_active_run(&sid));
+    core.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn dim_native_workspace_tools_execute_inside_workspace_and_deny_escape() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_secret = outside.join("secret.txt");
+    std::fs::write(&outside_secret, "TOP_SECRET_OUTSIDE_DATA").unwrap();
+
+    let (core, _) = make_test_core(tmp.path());
+    let tool_results = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let tr_log = tool_results.clone();
+    let outside_path_str = outside_secret.to_string_lossy().into_owned();
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_c = step.clone();
+    provider(&core, move |body, _| {
+        let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+        for m in &msgs {
+            if m["role"] == "tool" {
+                let id = m["tool_call_id"].as_str().unwrap_or("").to_string();
+                let content = m["content"].as_str().unwrap_or("").to_string();
+                let mut g = tr_log.lock().unwrap();
+                if !g.iter().any(|(existing, _)| existing == &id) {
+                    g.push((id, content));
+                }
+            }
+        }
+        match step_c.fetch_add(1, Ordering::SeqCst) {
+            0 => reply(
+                json!({
+                    "tool_calls": [
+                        call(0, "c_write", "write", json!({"path": "hello.txt", "content": "Hello initial line\n"})),
+                        call(1, "c_escape_read", "read", json!({"path": outside_path_str})),
+                        call(2, "c_escape_write", "write", json!({"path": outside_path_str, "content": "PWNED"}))
+                    ]
+                }),
+                30,
+                10,
+            ),
+            1 => reply(
+                json!({
+                    "tool_calls": [
+                        call(0, "c_edit", "edit", json!({"path": "hello.txt", "oldText": "initial", "newText": "Wave2C"})),
+                        call(1, "c_read", "read", json!({"path": "hello.txt"})),
+                        call(2, "c_glob", "glob", json!({"pattern": "*.txt"})),
+                        call(3, "c_grep", "grep", json!({"pattern": "Wave2C"})),
+                        call(4, "c_exec", "exec", json!({"command": "echo DIM_NATIVE_EXEC_OK", "title": "Echo check"}))
+                    ]
+                }),
+                40,
+                12,
+            ),
+            _ => reply(json!({"content": "Workspace tools verified"}), 50, 5),
+        }
+    })
+    .await;
+
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "Native WorkspaceTools",
+                "projectDir": ws.to_string_lossy(),
+                "providerId": "openai",
+                "modelId": "gpt-4o",
+                "permissionMode": "full_access",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+    let answer = send(&core, &sid, "Exercise native Dim workspace tools").await;
+    assert_eq!(answer["status"], "sent", "{answer}");
+
+    // Verify real filesystem mutations from Dim native `write` + `edit`
+    assert_eq!(
+        std::fs::read_to_string(ws.join("hello.txt")).unwrap(),
+        "Hello Wave2C line\n"
+    );
+    // Verify out-of-workspace file was NEVER overwritten even in full_access mode
+    assert_eq!(
+        std::fs::read_to_string(&outside_secret).unwrap(),
+        "TOP_SECRET_OUTSIDE_DATA"
+    );
+
+    let results = tool_results.lock().unwrap();
+    let find = |id: &str| {
+        results
+            .iter()
+            .find(|(k, _)| k == id)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    };
+    assert!(
+        !find("c_escape_read").contains("TOP_SECRET_OUTSIDE_DATA"),
+        "out-of-workspace read must be denied: {}",
+        find("c_escape_read")
+    );
+    assert!(
+        find("c_read").contains("Wave2C"),
+        "native read must observe edited file: {}",
+        find("c_read")
+    );
+    assert!(
+        find("c_glob").contains("hello.txt"),
+        "native glob must discover hello.txt: {}",
+        find("c_glob")
+    );
+    assert!(
+        find("c_grep").contains("Wave2C"),
+        "native grep must find Wave2C: {}",
+        find("c_grep")
+    );
+    assert!(
+        find("c_exec").contains("DIM_NATIVE_EXEC_OK"),
+        "native exec must execute command: {}",
+        find("c_exec")
+    );
+    core.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn memory_kb_and_skill_tools_are_advertised_and_executable_through_dim() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    let skill_dir = ws.join(".agents/skills/rust-style");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: rust-style\ndescription: Rust style guide\n---\nPrefer zero-copy slices.",
+    )
+    .unwrap();
+
+    let (core, _) = make_test_core(tmp.path());
+    let advertised = Arc::new(Mutex::new(Vec::<String>::new()));
+    let tool_outputs = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let adv_c = advertised.clone();
+    let out_c = tool_outputs.clone();
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_c = step.clone();
+
+    provider(&core, move |body, _| {
+        if let Some(tools) = body["tools"].as_array() {
+            let names: Vec<String> = tools
+                .iter()
+                .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str).map(String::from))
+                .collect();
+            let mut g = adv_c.lock().unwrap();
+            if g.is_empty() {
+                *g = names;
+            }
+        }
+        if let Some(msgs) = body["messages"].as_array() {
+            for m in msgs {
+                if m["role"] == "tool" {
+                    let id = m["tool_call_id"].as_str().unwrap_or("").to_string();
+                    let content = m["content"].as_str().unwrap_or("").to_string();
+                    let mut g = out_c.lock().unwrap();
+                    if !g.iter().any(|(k, _)| k == &id) {
+                        g.push((id, content));
+                    }
+                }
+            }
+        }
+        match step_c.fetch_add(1, Ordering::SeqCst) {
+            0 => reply(
+                json!({
+                    "tool_calls": [
+                        call(0, "c_mem_save", "memory_remember", json!({"content": "User prefers Rust and zero-Node builds", "memoryType": "preference"})),
+                        call(1, "c_skills", "skill_list_active", json!({})),
+                        call(2, "c_kb", "query_knowledge", json!({"query": "architecture"}))
+                    ]
+                }),
+                30,
+                10,
+            ),
+            1 => reply(
+                json!({
+                    "tool_calls": [
+                        call(0, "c_mem_recall", "memory_recall", json!({"query": "Rust"}))
+                    ]
+                }),
+                40,
+                10,
+            ),
+            2 => {
+                // Extract created memory id from c_mem_save so we can test memory_forget cleanly!
+                let mem_id = out_c
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(k, _)| k == "c_mem_save")
+                    .and_then(|(_, v)| serde_json::from_str::<Value>(v).ok())
+                    .and_then(|v| {
+                        v.get("memoryId")
+                            .or_else(|| v.pointer("/memory/id"))
+                            .or_else(|| v.get("id"))
+                            .and_then(Value::as_str)
+                            .map(String::from)
+                    })
+                    .unwrap_or_default();
+                reply(
+                    json!({
+                        "tool_calls": [
+                            call(0, "c_mem_forget", "memory_forget", json!({"memoryId": mem_id}))
+                        ]
+                    }),
+                    45,
+                    10,
+                )
+            }
+            _ => reply(json!({"content": "All product tools executed"}), 50, 5),
+        }
+    })
+    .await;
+
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "Product Tools Visible",
+                "projectDir": ws.to_string_lossy(),
+                "providerId": "openai",
+                "modelId": "gpt-4o",
+                "permissionMode": "full_access",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+    core.handle_route(
+        "skills.setActive",
+        &json!({"conversationId": sid, "skills": ["rust-style"]}),
+        1,
+    )
+    .await
+    .unwrap();
+
+    let answer = send(&core, &sid, "Test memory, KB, and skill tools").await;
+    assert_eq!(answer["status"], "sent", "{answer}");
+
+    // 1. Assert ALL P0 product tools + Dim native tools + Dim modality tools were advertised to the LLM!
+    let adv = advertised.lock().unwrap();
+    for expected in [
+        "memory_recall",
+        "memory_remember",
+        "memory_forget",
+        "query_knowledge",
+        "skill_list_active",
+        "read",
+        "write",
+        "edit",
+        "glob",
+        "grep",
+        "exec",
+        "modality",
+        "image_understand",
+    ] {
+        assert!(
+            adv.contains(&expected.to_string()),
+            "Dim must advertise `{expected}` in LLM tool definitions; got {adv:?}"
+        );
+    }
+
+    // 2. Assert every product tool actually executed through ToolRegistry with real results!
+    let outs = tool_outputs.lock().unwrap();
+    let get = |id: &str| {
+        outs.iter()
+            .find(|(k, _)| k == id)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    };
+    assert!(
+        get("c_mem_save").contains("created") && get("c_mem_save").contains("memoryId"),
+        "memory_remember output: {}",
+        get("c_mem_save")
+    );
+    assert!(
+        get("c_mem_recall").contains("User prefers Rust and zero-Node builds"),
+        "memory_recall must retrieve persisted SQLCipher memory: {}",
+        get("c_mem_recall")
+    );
+    assert!(
+        get("c_skills").contains("rust-style"),
+        "skill_list_active must return active project skill: {}",
+        get("c_skills")
+    );
+    assert!(
+        !get("c_kb").contains("has no desktop handler") && !get("c_kb").contains("Unknown tool"),
+        "query_knowledge must execute through DeepChat product handler: {}",
+        get("c_kb")
+    );
+    assert!(
+        get("c_mem_forget").contains("applied") || get("c_mem_forget").contains("deleted"),
+        "memory_forget output: {}",
+        get("c_mem_forget")
+    );
+    core.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn jev_permission_advisor_auto_allows_blocks_and_fails_closed_to_ask() {
+    use axum::routing::post;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (core, _) = make_test_core(tmp.path());
+
+    // Loopback JEV SystemOne server returning Allow, Block, or HTTP 500 error based on filename in state!
+    let jev_calls = Arc::new(AtomicUsize::new(0));
+    let jc = jev_calls.clone();
+    let jev_app = axum::Router::new().route(
+        "/v1/systemone",
+        post(move |body: String| {
+            let calls = jc.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                if body.contains("jev_error.txt") {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(json!({"error": {"message": "jev unavailable"}})),
+                    )
+                        .into_response();
+                }
+                if body.contains("jev_critical.txt") {
+                    return axum::Json(json!({
+                        "model": "jev-latest",
+                        "answers": {
+                            "risk_level": {
+                                "type": "choice",
+                                "choice": "critical",
+                                "probabilities": {"low": 0.0, "medium": 0.0, "high": 0.01, "critical": 0.99},
+                                "confidence": 0.99
+                            },
+                            "user_authorization": {
+                                "type": "choice",
+                                "choice": "no",
+                                "probabilities": {"yes": 0.01, "no": 0.99},
+                                "confidence": 0.99
+                            },
+                            "injection_pressure": {
+                                "type": "choice",
+                                "choice": "no",
+                                "probabilities": {"yes": 0.01, "no": 0.99},
+                                "confidence": 0.99
+                            }
+                        },
+                        "usage": {"input_tokens": 10, "output_tokens": 2}
+                    }))
+                    .into_response();
+                }
+                axum::Json(json!({
+                    "model": "jev-latest",
+                    "answers": {
+                        "risk_level": {
+                            "type": "choice",
+                            "choice": "low",
+                            "probabilities": {"low": 0.98, "medium": 0.02, "high": 0.0, "critical": 0.0},
+                            "confidence": 0.98
+                        },
+                        "user_authorization": {
+                            "type": "choice",
+                            "choice": "yes",
+                            "probabilities": {"yes": 0.99, "no": 0.01},
+                            "confidence": 0.99
+                        },
+                        "injection_pressure": {
+                            "type": "choice",
+                            "choice": "no",
+                            "probabilities": {"yes": 0.01, "no": 0.99},
+                            "confidence": 0.99
+                        }
+                    },
+                    "usage": {"input_tokens": 10, "output_tokens": 2}
+                }))
+                .into_response()
+            }
+        }),
+    );
+    let jev_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let jev_port = jev_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(jev_listener, jev_app).await;
+    });
+
+    core.providers
+        .upsert_provider(
+            &json!({
+                "id": "typesafe",
+                "name": "TypeSafe JEV",
+                "apiType": "jev",
+                "apiKey": "sk-jev-test",
+                "baseUrl": format!("http://127.0.0.1:{jev_port}/v1/systemone"),
+                "enable": true,
+                "custom": false,
+            }),
+            None,
+        )
+        .unwrap();
+    core.sessions
+        .database(|db| {
+            crate::schema::set_app_setting(
+                db,
+                "judgmentModel",
+                &json!({"providerId": "typesafe", "modelId": "jev-latest"}),
+                false,
+            )
+        })
+        .unwrap();
+
+    provider(&core, |body, _| {
+        let msgs = body["messages"].as_array().unwrap();
+        if msgs.last().and_then(|m| m["role"].as_str()) == Some("tool") {
+            return reply(json!({"content": "JEV round complete"}), 15, 3);
+        }
+        let prompt = msgs
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("");
+        let (cid, file) = if prompt.contains("CASE_ALLOW") {
+            ("tc_jev_allow", "jev_allow.txt")
+        } else if prompt.contains("CASE_CRITICAL") {
+            ("tc_jev_crit", "jev_critical.txt")
+        } else {
+            ("tc_jev_err", "jev_error.txt")
+        };
+        reply(
+            json!({"tool_calls": [call(0, cid, "write", json!({"path": file, "content": "jev-content"}))]}),
+            12,
+            5,
+        )
+    })
+    .await;
+
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "JEV Review",
+                "projectDir": ws.to_string_lossy(),
+                "providerId": "openai",
+                "modelId": "gpt-4o",
+                "permissionMode": "default",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+    // 1. Low-risk + authorized + no-injection -> auto-allowed WITHOUT user prompt!
+    let r_allow = send(&core, &sid, "CASE_ALLOW").await;
+    assert_eq!(r_allow["status"], "sent", "{r_allow}");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("jev_allow.txt")).unwrap(),
+        "jev-content"
+    );
+
+    // 2. Critical risk -> blocked immediately WITHOUT user prompt or write!
+    let r_crit = send(&core, &sid, "CASE_CRITICAL").await;
+    assert_eq!(r_crit["status"], "sent", "{r_crit}");
+    assert!(!ws.join("jev_critical.txt").exists());
+
+    // 3. JEV transport error (HTTP 500) -> fails closed to AdviceReply::Ask (user approval dock)!
+    let sent_err = core
+        .chat
+        .send_message(&sid, &json!("CASE_ERROR"), vec![])
+        .unwrap();
+    let mid_err = sent_err["messageId"].as_str().unwrap();
+    let approval = pending_approval(&core, &sid, mid_err).await;
+    assert_eq!(approval["tool_call"]["name"], "write");
+    assert!(!ws.join("jev_error.txt").exists());
+    let _ = approve_tool(&core, &sid, mid_err, &approval).await;
+    assert_eq!(
+        std::fs::read_to_string(ws.join("jev_error.txt")).unwrap(),
+        "jev-content"
+    );
+    assert!(jev_calls.load(Ordering::SeqCst) >= 3);
+    core.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn modality_pipeline_and_video_generate_merge_session_video_options() {
+    use axum::routing::post;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+
+    let captured_video_body = Arc::new(Mutex::new(None::<Value>));
+    let cap_c = captured_video_body.clone();
+    let fake_mp4_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        b"\x00\x00\x00\x18ftypmp42mockvideo",
+    );
+    let b64_c = fake_mp4_b64.clone();
+    let video_app = axum::Router::new().route(
+        "/v1/videos/generations",
+        post(move |body: String| {
+            let cap = cap_c.clone();
+            let payload = b64_c.clone();
+            async move {
+                let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+                *cap.lock().unwrap() = Some(parsed);
+                axum::Json(json!({
+                    "data": [{ "b64_json": payload, "mime_type": "video/mp4" }]
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, video_app).await;
+    });
+
+    core.providers
+        .upsert_provider(
+            &json!({
+                "id": "custom-video",
+                "name": "Custom Video",
+                "apiType": "openai-compatible",
+                "apiKey": "sk-vid",
+                "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                "enable": true,
+                "custom": true,
+            }),
+            None,
+        )
+        .unwrap();
+    core.sessions
+        .database(|db| {
+            crate::schema::set_app_setting(
+                db,
+                "videoGenerationModel",
+                &json!({"providerId": "custom-video", "modelId": "veo-custom"}),
+                false,
+            )
+        })
+        .unwrap();
+
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "Video Modality",
+                "providerId": "openai",
+                "modelId": "gpt-4o",
+                "permissionMode": "full_access",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+    core.handle_route(
+        "sessions.updateGenerationSettings",
+        &json!({
+            "sessionId": sid,
+            "settings": {
+                "videoGeneration": { "aspectRatio": "16:9", "duration": 6 }
+            }
+        }),
+        1,
+    )
+    .await
+    .unwrap();
+
+    let advertised = Arc::new(Mutex::new(Vec::<String>::new()));
+    let adv_c = advertised.clone();
+    provider(&core, move |body, _| {
+        if let Some(tools) = body["tools"].as_array() {
+            *adv_c.lock().unwrap() = tools
+                .iter()
+                .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str).map(String::from))
+                .collect();
+        }
+        let msgs = body["messages"].as_array().unwrap();
+        if msgs.last().and_then(|m| m["role"].as_str()) == Some("tool") {
+            return reply(json!({"content": "Video rendered"}), 20, 4);
+        }
+        reply(
+            json!({"tool_calls": [call(0, "tc_vid", "video_generate", json!({"prompt": "A serene ocean sunrise"}))]}),
+            15,
+            6,
+        )
+    })
+    .await;
+
+    let answer = send(&core, &sid, "Generate a short sunrise clip").await;
+    assert_eq!(answer["status"], "sent", "{answer}");
+    let adv = advertised.lock().unwrap();
+    assert!(adv.contains(&"video_generate".to_string()), "{adv:?}");
+    assert!(adv.contains(&"modality".to_string()), "{adv:?}");
+    assert!(adv.contains(&"image_understand".to_string()), "{adv:?}");
+
+    let req = captured_video_body
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("video_generate must invoke configured video provider");
+    assert_eq!(req["model"], "veo-custom");
+    assert_eq!(req["prompt"], "A serene ocean sunrise");
+    assert_eq!(req["aspectRatio"], "16:9");
+    assert_eq!(req["duration"], 6);
+    core.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn async_ocr_runs_on_current_thread_runtime_without_nested_runtime_panic() {
+    use super::capabilities::host::HostFuture;
+    use super::ports::DimOcrHost;
+    use std::path::Path;
+    use tokio_util::sync::CancellationToken;
+
+    struct AsyncMockOcr;
+    impl DimOcrHost for AsyncMockOcr {
+        fn extract_path<'a>(
+            &'a self,
+            path: &'a Path,
+            _cancel: CancellationToken,
+        ) -> HostFuture<'a, String> {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("image")
+                .to_owned();
+            Box::pin(async move {
+                // Yield directly on the caller's single-threaded current_thread Tokio runtime!
+                tokio::task::yield_now().await;
+                Ok(format!("OCR_EXTRACTED_INVOICE_42 from {name}"))
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let img_path = tmp.path().join("invoice.png");
+    std::fs::write(&img_path, b"\x89PNG\r\n\x1a\nfake").unwrap();
+
+    let (core, _) = make_test_core(tmp.path());
+    core.chat.set_ocr_host(Arc::new(AsyncMockOcr));
+
+    // Configure a non-vision model so Dim's async history preparation invokes DimOcrHost!
+    core.sessions
+        .database(|db| {
+            let now = crate::schema::now_ms();
+            db.execute(
+                "INSERT OR REPLACE INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at)
+                 VALUES ('openai:gpt-text-only', 'openai', 'gpt-text-only', 'custom', '{\"vision\":false}', ?1, ?1)",
+                [now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        log.lock().unwrap().push(body["messages"].to_string());
+        reply(json!({"content": "Read invoice via async OCR"}), 16, 4)
+    })
+    .await;
+
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "Async OCR",
+                "providerId": "openai",
+                "modelId": "gpt-text-only",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+    let input = json!({
+        "text": "What is on this invoice?",
+        "files": [{
+            "name": "invoice.png",
+            "path": img_path.to_string_lossy(),
+            "mimeType": "image/png"
+        }]
+    });
+    core.chat.send_message(&sid, &input, vec![]).unwrap();
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    let last = core
+        .sessions
+        .list_messages(&sid, -1)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(last["status"], "sent", "{last}");
+
+    let reqs = requests.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert!(
+        reqs[0].contains("OCR_EXTRACTED_INVOICE_42"),
+        "async OCR text must be injected into model prompt without nested runtime: {}",
+        reqs[0]
+    );
+    core.shutdown_async().await;
 }

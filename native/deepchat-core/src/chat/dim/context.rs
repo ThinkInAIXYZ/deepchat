@@ -99,7 +99,7 @@ impl CompactionStrategy for Retention {
         Box::pin(async move {
             let p = self.bridge.current()?;
             let manual = input.trigger == CompactionTrigger::Manual;
-            let policy = p.sessions.compaction_policy(&p.agent_id);
+            let policy = p.ports.sessions.compaction_policy(&p.agent_id);
             if !manual && policy.is_none() {
                 input.cuts.clear();
             } else {
@@ -124,7 +124,7 @@ impl CompactionStrategy for Retention {
             // actual summary step so Dim publishes a terminal fact first.
             tokio::select! {
                 biased;
-                _ = p.turn.cancel.cancelled(), if manual => {
+                _ = p.cancel.cancelled(), if manual => {
                     cancel.cancel();
                     Err(HostError::Cancelled("Compaction cancelled".into()))
                 }
@@ -134,14 +134,14 @@ impl CompactionStrategy for Retention {
     }
 }
 
-impl Product {
+impl SessionBinding {
     fn limit_cuts(
         &self,
         input: &mut CompactionInput,
         retain: usize,
         manual: bool,
     ) -> Result<(), String> {
-        let orders = self.sessions.database(|db| {
+        let orders = self.ports.sessions.database(|db| {
             let mut query = db
                 .prepare(
                     "SELECT e.event_id, m.order_seq,
@@ -186,7 +186,7 @@ impl Product {
         if let Some(pos) = users.iter().position(|(_, _, attached)| *attached) {
             limit = limit.min(pos);
         }
-        let mut state = self.state.lock().unwrap();
+        let mut boundaries = self.summary_boundaries.lock().unwrap();
         let within = input.cuts.iter().any(|cut| cut.within_limit);
         input.cuts.retain(|cut| {
             if within && !cut.within_limit {
@@ -209,9 +209,7 @@ impl Product {
                 None if cut.entry == input.history.len() && manual => self.input_order - 1,
                 _ => return false,
             };
-            state
-                .summary_boundaries
-                .insert(cut.retain_from.clone(), boundary);
+            boundaries.insert(cut.retain_from.clone(), boundary);
             true
         });
         Ok(())
@@ -219,38 +217,38 @@ impl Product {
 
     pub(super) fn project_compaction(
         &self,
-        state: &mut Projection,
         outcome: &ContextCompactionResult,
     ) -> Result<(), String> {
+        let mut boundaries = self.summary_boundaries.lock().unwrap();
         if let ContextCompactionResult::Completed {
             retain_from,
             replacement,
             ..
         } = outcome
         {
-            let order = state
-                .summary_boundaries
+            let order = boundaries
                 .get(retain_from)
                 .ok_or("Unknown Dim summary boundary")?;
             let Some(MessageContent::Text(text)) = replacement.first().map(|m| &m.content) else {
                 return Err("Missing Dim summary".into());
             };
-            self.sessions.project_dim_summary(&self.sid, text, *order)?;
+            self.ports
+                .sessions
+                .project_dim_summary(&self.sid, text, *order)?;
         }
-        state.summary_boundaries.clear();
+        boundaries.clear();
         Ok(())
     }
 }
 
 impl Runtime {
+    /// Inspects context usage or triggers manual compaction on an idle or active session
+    /// WITHOUT fabricating a fake `ActiveTurn` or `Product`.
     pub(in crate::chat) async fn context(
         self: &Arc<Self>,
-        chat: &ChatService,
         sid: &str,
         compact: bool,
     ) -> Result<Value, String> {
-        // Include initialization and reads of an active session in the
-        // shutdown barrier, before touching the shared database.
         let _task = self.tasks.token();
         if self.tasks.is_closed() {
             return Err("Chat service is shutting down".into());
@@ -261,7 +259,11 @@ impl Runtime {
                 "requestSeq":null,"manifestEntryId":null,"providerAttemptEntryId":null,"measuredAt":null
             })
         };
-        let session = self.sessions.get_session(sid)?.ok_or("Session not found")?;
+        let session = self
+            .ports
+            .sessions
+            .get_session(sid)?
+            .ok_or("Session not found")?;
         if session["providerId"] == "acp" {
             return if compact {
                 Err("ACP manages its own context".into())
@@ -271,7 +273,7 @@ impl Runtime {
         }
         let id = sha256_hex(sid);
         let guard = self.registry.gate(&id).try_lock_owned();
-        if guard.is_err() || self.sessions.has_active_run(sid) {
+        if guard.is_err() || self.ports.sessions.has_active_run(sid) {
             if compact {
                 return Err("Cannot compact during a turn".into());
             }
@@ -283,7 +285,7 @@ impl Runtime {
                 _ => Ok(unavailable()),
             };
         }
-        let through: i64 = self.sessions.database(|db| {
+        let through: i64 = self.ports.sessions.database(|db| {
             db.query_row(
                 "SELECT COALESCE(MAX(order_seq),0) FROM deepchat_messages WHERE session_id=?1",
                 [sid],
@@ -293,7 +295,7 @@ impl Runtime {
         })?;
         if through == 0 {
             return if compact {
-                let snap = self.sessions.get_compaction_snapshot_internal(sid)?;
+                let snap = self.ports.sessions.get_compaction_snapshot_internal(sid)?;
                 Ok(json!({"compacted":false,"state":snap["state"]}))
             } else {
                 Ok(unavailable())
@@ -308,33 +310,20 @@ impl Runtime {
         {
             return Err("No chat model for compaction".into());
         }
-        let turn = Arc::new(ActiveTurn {
-            request_id: format!("context-{}", uuid::Uuid::new_v4()),
-            project_dir: session["projectDir"].as_str().map(String::from),
-            first_assistant: String::new(),
-            is_acp: false,
-            cancellation_id: None,
-            submission_id: None,
-            retry: None,
-            cancel: self.stopping.child_token(),
-            line_inputs: Mutex::new(None),
-        });
-        let p = chat.dim_product(
+        let binding = SessionBinding::idle(
             &session,
-            turn,
-            Arc::new(AtomicU64::new(0)),
-            String::new(),
             through + 1,
-            TurnOptions::default(),
+            self.ports.clone(),
+            self.stopping.child_token(),
         );
         // A cancelled desktop call must still drain Dim and release open_run
         // before the next turn can acquire this session.
         let runtime = self.clone();
-        let _cancel = p.turn.cancel.clone().drop_guard();
+        let _cancel = binding.cancel.clone().drop_guard();
         self.tasks
             .spawn(async move {
                 let _guard = guard;
-                runtime.context_command(&id, &p, compact).await
+                runtime.context_command(&id, &binding, compact).await
             })
             .await
             .map_err(|e| e.to_string())?
@@ -343,7 +332,7 @@ impl Runtime {
     async fn context_command(
         &self,
         id: &str,
-        p: &Arc<Product>,
+        p: &Arc<SessionBinding>,
         compact: bool,
     ) -> Result<Value, String> {
         let host = self.host().await?;
@@ -352,10 +341,10 @@ impl Runtime {
             Ok(session) => self.command(session, compact).await,
             Err(error) => Err(error),
         };
-        self.sessions.database(|db| {
+        self.ports.sessions.database(|db| {
             db.execute(
                 "UPDATE deepchat_dim_sessions SET open_run=NULL WHERE dim_id=?1 AND open_run=?2",
-                rusqlite::params![id, p.turn.request_id],
+                rusqlite::params![id, p.op_id],
             )
             .map_err(|e| e.to_string())?;
             Ok(())
@@ -364,7 +353,10 @@ impl Runtime {
             return Err(error.clone());
         }
         if compact {
-            let snap = self.sessions.get_compaction_snapshot_internal(&p.sid)?;
+            let snap = self
+                .ports
+                .sessions
+                .get_compaction_snapshot_internal(&p.sid)?;
             Ok(json!({"compacted":result?["status"]=="completed","state":snap["state"]}))
         } else {
             result

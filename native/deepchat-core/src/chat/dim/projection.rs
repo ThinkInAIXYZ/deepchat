@@ -8,13 +8,17 @@ use capabilities::permission::{
 impl DesktopTurn {
     pub(in crate::chat) fn finish_dim(
         &self,
-        product: &Product,
+        binding: &SessionBinding,
         result: Result<TurnOutcome, String>,
         limit: Option<u64>,
         mut inbox: mpsc::UnboundedReceiver<LineCommand>,
     ) {
         *self.turn.line_inputs.lock().unwrap() = None;
-        let mut projection = std::mem::take(&mut *product.state.lock().unwrap());
+        let Ok(live) = binding.live() else {
+            self.release();
+            return;
+        };
+        let mut projection = std::mem::take(&mut *live.state.lock().unwrap());
         while let Ok(command) = inbox.try_recv() {
             if let LineCommand::Submit(entry) = command {
                 projection.steers.insert(entry.message_id.clone(), entry);
@@ -22,13 +26,13 @@ impl DesktopTurn {
         }
         let mut result = result;
         for entry in projection.steers.values() {
-            if let Err(error) = product.reject_steer(entry) {
+            if let Err(error) = binding.reject_steer(entry) {
                 result = Err(error);
             }
         }
         let mut extra = serde_json::Map::new();
         extra.insert("dimRunId".into(), json!(self.turn.request_id));
-        if let Some(event) = product.report_for(&projection.message_id) {
+        if let Some(event) = binding.report_for(&projection.message_id) {
             extra.insert("delegationEvent".into(), json!(event));
         }
         if let Some(limit) = limit {
@@ -73,6 +77,7 @@ impl DesktopTurn {
 
 pub(super) struct Subscriber {
     pub registry: Arc<Registry>,
+    pub ports: Arc<DimPorts>,
     pub dispatcher: Key<runtime::Dispatcher>,
     pub lifecycle: Key<runtime::BranchLifecycle>,
     pub permission: Key<Permission>,
@@ -100,11 +105,15 @@ impl DynPlugin for Subscriber {
             let session = id.clone();
             ctx.require_at(&self.permission)?
                 .advise(ctx, "DeepChat".into(), move |request| {
-                    let reply = match registry.current(&session) {
-                        Ok(p) => p.advice(request),
-                        Err(reason) => AdviceReply::Deny { reason },
-                    };
-                    Box::pin(async move { Ok(reply) })
+                    let registry = registry.clone();
+                    let session = session.clone();
+                    Box::pin(async move {
+                        let binding = match registry.current(&session) {
+                            Ok(binding) => binding,
+                            Err(reason) => return Ok(AdviceReply::Deny { reason }),
+                        };
+                        Ok(binding.advice(request).await)
+                    })
                 })?;
             let registry = self.registry.clone();
             let approval = ctx.require_at(&self.approval)?;
@@ -123,6 +132,7 @@ impl DynPlugin for Subscriber {
                     Box::pin(async move { result })
                 }),
             )?;
+            let _ = &self.ports;
             Ok(Effect::Done)
         })
     }
@@ -167,27 +177,33 @@ fn pending_questions(arguments: &str) -> Option<Vec<Value>> {
 }
 
 fn rememberable(name: &str) -> bool {
-    !matches!(name, "schedule" | "wait" | "wakeup" | "image_generate")
+    !matches!(
+        name,
+        "schedule" | "wait" | "wakeup" | "image_generate" | "video_generate"
+    )
 }
 
-impl Product {
+impl SessionBinding {
     fn project(
         self: &Arc<Self>,
         event: &types::AgentEvent,
         approval: &Arc<Approval>,
         methods: &Arc<SessionMethods>,
     ) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap();
-        if let Some(notifications) = &self.notifications {
+        if let EventKind::ContextCompaction(data) = &event.kind {
+            return self.project_compaction(&data.outcome);
+        }
+        let Some(live) = &self.live else {
+            return Ok(());
+        };
+        let mut state = live.state.lock().unwrap();
+        if let Some(notifications) = &live.notifications {
             hooks::observe(notifications, &state, event);
         }
         let mut persist = false;
         let mut changed = true;
         match &event.kind {
-            EventKind::ContextCompaction(data) => {
-                self.project_compaction(&mut state, &data.outcome)?;
-                return Ok(());
-            }
+            EventKind::ContextCompaction(_) => return Ok(()),
             EventKind::InputMessage(input) => {
                 let mode = input.effective_mode();
                 let pending = if let Some(saved) = history::SavedContext::from_input(input)
@@ -197,7 +213,7 @@ impl Product {
                 } else if mode == InputMode::Append {
                     return Ok(());
                 } else if input.user.is_some()
-                    && (mode == InputMode::Steer || self.task_input.is_none())
+                    && (mode == InputMode::Steer || live.task_input.is_none())
                     && let Some(id) = input.submission_id.clone()
                 {
                     PendingInput::Operator(id)
@@ -217,7 +233,7 @@ impl Product {
                 Some(PendingInput::Context(saved, mode)) => {
                     // Dim can consume an update between model steps in one
                     // assistant bubble. Keep the boundary without splitting it.
-                    self.sessions.database(|db| {
+                    self.ports.sessions.database(|db| {
                         if mode == InputMode::Append
                             && state.step == 0
                             && state.blocks.is_empty()
@@ -258,7 +274,7 @@ impl Product {
                 let completed = matches!(data.outcome, types::ModelOutputOutcome::Completed { .. });
                 for (index, (messages, tools)) in attempts.into_iter().enumerate() {
                     state.request_seq += 1;
-                    self.sessions.record_message_trace(
+                    self.ports.sessions.record_message_trace(
                         &state.message_id,
                         &self.sid,
                         &self.provider_id,
@@ -294,10 +310,10 @@ impl Product {
                     );
                     state.call_index += 1;
                     state.calls += 1;
-                    self.sessions.record_tool_tape_entry(
+                    self.ports.projection_sink.record_tape(
                         &self.sid,
                         "tool_call",
-                        &self.turn.request_id,
+                        &live.turn.request_id,
                         &state.message_id,
                         &call.id,
                         &call.name,
@@ -331,6 +347,7 @@ impl Product {
                         && state.allowed.contains("ask_user")
                     {
                         self.question(
+                            live,
                             &mut state,
                             tc,
                             event.create_at as i64,
@@ -374,29 +391,30 @@ impl Product {
                     "tool_call": {"id": tc.id, "name": tc.name, "params": tc.arguments},
                     "extra": {
                         "toolCallId": call_id,
-                        "runId": self.turn.request_id,
+                        "runId": live.turn.request_id,
                         "interactionStatus": "pending",
                         "needsUserAction": true,
                         "permissionRequestId": id,
                         "permissionRequest": meta.to_string(),
                         "toolName": tc.name,
                         "toolSource": "agent",
-                        "permissionType": if tc.name == "exec" { "command" } else { "write" },
+                        "permissionType": if matches!(tc.name.as_str(), "exec" | "execute") { "command" } else { "write" },
                         "rememberable": rememberable(&tc.name),
                     },
                 });
                 state.blocks.push(block);
                 let (tx, rx) = oneshot::channel();
                 self.interaction(
+                    live,
                     &id,
                     &tc,
                     &state.message_id,
                     InteractionTarget::permission(tx),
                 );
                 let approval = approval.clone();
-                let cancel = self.turn.cancel.clone();
+                let cancel = live.turn.cancel.clone();
                 let p = self.clone();
-                self.tasks.spawn(async move {
+                live.tasks.spawn(async move {
                     let decision = tokio::select! {
                         _ = cancel.cancelled() => return,
                         response = rx => match response {
@@ -426,12 +444,8 @@ impl Product {
                         && decision.is_some_and(|d| d.remember_for_session)
                         && rememberable(&tc.name)
                     {
-                        p.remembered_tools
-                            .lock()
-                            .unwrap()
-                            .entry(p.sid.clone())
-                            .or_default()
-                            .insert(p.approval_key(&tc.name, &tc.arguments));
+                        let key = p.approval_key(&tc.name, &tc.arguments);
+                        p.ports.permission_host.remember_approval(&p.sid, key);
                     }
                 });
                 persist = true;
@@ -441,7 +455,7 @@ impl Product {
                     &d.approval_id,
                     d.decision == types::ApprovalDecision::Allow,
                 );
-                self.pending_interactions
+                live.pending_interactions
                     .lock()
                     .unwrap()
                     .remove(&d.approval_id);
@@ -449,7 +463,7 @@ impl Product {
             }
             EventKind::ApprovalCancelled(d) => {
                 state.resolve_permission(&d.approval_id, false);
-                self.pending_interactions
+                live.pending_interactions
                     .lock()
                     .unwrap()
                     .remove(&d.approval_id);
@@ -457,7 +471,7 @@ impl Product {
             }
             EventKind::ToolResult(data) => {
                 for result in &data.results {
-                    self.finish_tool(&mut state, &result.call_id, &result.result)?;
+                    self.finish_tool(live, &mut state, &result.call_id, &result.result)?;
                 }
                 persist = true;
             }
@@ -466,6 +480,7 @@ impl Product {
                 let ids: Vec<_> = state.pending.keys().cloned().collect();
                 for id in ids {
                     self.finish_tool(
+                        live,
                         &mut state,
                         &id,
                         &types::ToolResult::error("Tool execution cancelled"),
@@ -477,7 +492,7 @@ impl Product {
             _ => return Ok(()),
         }
         if persist {
-            if let Some(TaskInput::Delegation { id, seq }) = &self.task_input {
+            if let Some(TaskInput::Delegation { id, seq }) = &live.task_input {
                 let status = state
                     .blocks
                     .iter()
@@ -488,15 +503,16 @@ impl Product {
                         _ => None,
                     })
                     .unwrap_or("running");
-                self.sessions
-                    .delegation_progress(id, *seq, &self.turn.request_id, status)?;
+                self.ports.projection_sink.update_delegation_progress(
+                    id,
+                    *seq,
+                    &live.turn.request_id,
+                    status,
+                )?;
             }
-            self.sessions.update_message_content(
-                &state.message_id,
-                &json!(state.blocks).to_string(),
-                "pending",
-                None,
-            )?;
+            self.ports
+                .projection_sink
+                .persist_blocks(&state.message_id, &state.blocks)?;
         }
         if changed {
             state.last_snapshot = Some(std::time::Instant::now());
@@ -512,6 +528,7 @@ impl Product {
     // publishes nested calls first and signals attention when the waiter exists.
     fn question(
         self: &Arc<Self>,
+        live: &Arc<LiveTurn>,
         state: &mut Projection,
         tc: ToolCallPayload,
         timestamp: i64,
@@ -523,7 +540,7 @@ impl Product {
         };
         let mut block = tools::question_action(
             &state.message_id,
-            &self.turn.request_id,
+            &live.turn.request_id,
             &tc,
             timestamp,
             &questions,
@@ -534,13 +551,13 @@ impl Product {
         block["extra"]["needsUserAction"] = json!(true);
         block["extra"]["questionResolution"] = json!("asked");
         state.blocks.push(block);
-        let key = format!("q-{}-{}", self.turn.request_id, tc.id);
+        let key = format!("q-{}-{}", live.turn.request_id, tc.id);
         let question = Question {
             batch: questions,
             methods: methods.clone(),
-            attention: self.code_mode.then(|| self.attention.subscribe()),
+            attention: self.code_mode.then(|| live.attention.subscribe()),
             // Remote deliveries must end with this question, even on a desktop answer.
-            cancel: self.turn.cancel.child_token().drop_guard(),
+            cancel: live.turn.cancel.child_token().drop_guard(),
             params: json!({
                 "sessionId": sha256_hex(&self.sid),
                 "branchId": types::ROOT_BRANCH_ID,
@@ -549,6 +566,7 @@ impl Product {
             }),
         };
         self.interaction(
+            live,
             &key,
             &tc,
             &state.message_id,
@@ -558,12 +576,13 @@ impl Product {
 
     fn interaction(
         &self,
+        live: &Arc<LiveTurn>,
         key: &str,
         tc: &ToolCallPayload,
         message: &str,
         target: InteractionTarget,
     ) {
-        self.pending_interactions.lock().unwrap().insert(
+        live.pending_interactions.lock().unwrap().insert(
             key.into(),
             PendingInteractionEntry {
                 session_id: self.sid.clone(),
@@ -578,6 +597,7 @@ impl Product {
 
     fn finish_tool(
         &self,
+        live: &Arc<LiveTurn>,
         state: &mut Projection,
         id: &str,
         result: &types::ToolResult,
@@ -593,9 +613,10 @@ impl Product {
         };
         let name = &call.name;
         let unavailable = (self.code_mode && parent.is_none() && name != RUN_JS_TOOL)
-            || !state
-                .allowed
-                .contains(&crate::tools::canonicalize_tool_name(name));
+            || (!state.allowed.contains(name)
+                && !state
+                    .allowed
+                    .contains(&crate::tools::canonicalize_tool_name(name)));
         let response = if unavailable {
             self.unavailable(name)
         } else {
@@ -606,7 +627,7 @@ impl Product {
             .as_ref()
             .and_then(|s| s.get("declined"))
             .is_some_and(|v| v == true);
-        let status = if self.turn.cancel.is_cancelled() || declined {
+        let status = if live.turn.cancel.is_cancelled() || declined {
             "cancelled"
         } else if unavailable {
             "error"
@@ -623,10 +644,10 @@ impl Product {
         } else {
             "success"
         };
-        self.sessions.record_tool_tape_entry(
+        self.ports.projection_sink.record_tape(
             &self.sid,
             "tool_result",
-            &self.turn.request_id,
+            &live.turn.request_id,
             &state.message_id,
             id,
             name,
@@ -656,7 +677,7 @@ impl Product {
             block["tool_call"]["htmlRender"] = panel.clone();
             block["extra"] = json!({"htmlRender":panel,"sections":[]});
             if let Some(panel_id) = panel["panelId"].as_str() {
-                self.sessions.bind_html_render_panel_block(
+                self.ports.projection_sink.bind_html_panel(
                     &self.sid,
                     panel_id,
                     &state.message_id,
@@ -673,7 +694,7 @@ impl Product {
                 }
             }
         }
-        if name == "image_generate"
+        if matches!(name.as_str(), "image_generate" | "video_generate")
             && let Some(artifacts) = presentation["artifacts"].as_array()
         {
             for (offset, item) in artifacts
@@ -682,12 +703,18 @@ impl Product {
                 .enumerate()
             {
                 let uri = format!("file://{}", item["path"].as_str().unwrap());
-                let mime = item["mimeType"].as_str().unwrap_or("image/png");
+                let mime = item["mimeType"]
+                    .as_str()
+                    .unwrap_or(if name == "video_generate" {
+                        "video/mp4"
+                    } else {
+                        "image/png"
+                    });
                 state.blocks.insert(
                     index + offset + 1,
                     json!({
                         "id": format!("{block_id}-img-{offset}"),
-                        "type": "image",
+                        "type": if name == "video_generate" { "video" } else { "image" },
                         "status": "success",
                         "timestamp": now_ms(),
                         "mediaUri": uri,
@@ -697,11 +724,11 @@ impl Product {
             }
         }
         if name == "ask_user" {
-            self.pending_interactions
+            live.pending_interactions
                 .lock()
                 .unwrap()
-                .remove(&format!("q-{}-{id}", self.turn.request_id));
-            self.attention.send_replace(());
+                .remove(&format!("q-{}-{id}", live.turn.request_id));
+            live.attention.send_replace(());
             if let Some(action) = state
                 .blocks
                 .iter_mut()
@@ -715,7 +742,7 @@ impl Product {
                 };
                 *action = tools::question_action(
                     &state.message_id,
-                    &self.turn.request_id,
+                    &live.turn.request_id,
                     &tools::payload(&call),
                     now_ms(),
                     questions,
@@ -727,13 +754,13 @@ impl Product {
     }
 
     pub(super) fn reject_steer(&self, entry: &SteeredInputEntry) -> Result<(), String> {
-        let messages = self.sessions.settle_steer(
+        let messages = self.ports.sessions.settle_steer(
             &self.sid,
             &entry.message_id,
             entry.pending_input_id.as_deref(),
             None,
         )?;
-        (self.events)(
+        (self.ports.events)(
             "sessions.messages.changed".into(),
             json!({"sessionId":self.sid,"messages":messages,"version":now_ms()}),
         );
@@ -741,8 +768,9 @@ impl Product {
     }
 
     fn report_for(&self, message: &str) -> Option<i64> {
-        match &self.task_input {
-            Some(TaskInput::Report { event, .. }) if message == self.turn.first_assistant => {
+        let live = self.live.as_ref()?;
+        match &live.task_input {
+            Some(TaskInput::Report { event, .. }) if message == live.turn.first_assistant => {
                 Some(*event)
             }
             _ => None,
@@ -754,21 +782,24 @@ impl Product {
         state: &mut Projection,
         entry: SteeredInputEntry,
     ) -> Result<(), String> {
+        let Some(live) = &self.live else {
+            return Ok(());
+        };
         state.close_delta();
         let header = json!({
             "provider": self.provider_id,
             "model": self.model_id,
             "providerId": self.provider_id,
             "modelId": self.model_id,
-            "requestId": self.turn.request_id,
-            "dimRunId": self.turn.request_id,
+            "requestId": live.turn.request_id,
+            "dimRunId": live.turn.request_id,
         });
         let mut meta = header.clone();
         if let Some(event) = self.report_for(&state.message_id) {
             meta["delegationEvent"] = json!(event);
         }
         write_usage(&mut meta, &state.usage, state.rounds, state.calls);
-        let updated = self.sessions.settle_steer(
+        let updated = self.ports.sessions.settle_steer(
             &self.sid,
             &entry.message_id,
             entry.pending_input_id.as_deref(),
@@ -804,11 +835,12 @@ impl Product {
                 }),
         );
         if !skills.is_empty() {
-            self.sessions
+            self.ports
+                .sessions
                 .activate_skills(&self.sid, self.project_dir.as_deref(), &skills)?;
             state.skills.activate(&skills);
         }
-        (self.events)(
+        (self.ports.events)(
             "sessions.messages.changed".into(),
             json!({"sessionId":self.sid,"messages":updated,"version":now_ms()}),
         );
@@ -816,7 +848,7 @@ impl Product {
     }
 }
 
-pub(in crate::chat) struct Question {
+pub(crate) struct Question {
     pub(in crate::chat) batch: Vec<Value>,
     methods: Arc<SessionMethods>,
     attention: Option<tokio::sync::watch::Receiver<()>>,

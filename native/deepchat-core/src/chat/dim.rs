@@ -1,5 +1,8 @@
-//! One Rutis root and Dim agent per desktop database. Only the desktop binding
-//! changes between turns. Session history and execution belong to Dim.
+//! One Rutis root and Dim agent per desktop database.
+//!
+//! DeepChat owns product domains (providers/OAuth, plugins, MCP, skills, memory,
+//! KB, browser/CUA, SQLCipher storage) and feeds them into the embedded Dim
+//! engine exclusively through the narrow host ports in `ports.rs`.
 use super::*;
 use crate::llm::ToolCallPayload;
 use crate::providers::{EffectiveGenerationParams, ModelCapabilities};
@@ -12,28 +15,39 @@ use capabilities::{
     host::*,
     methods::{RpcError, SessionMethods},
     model_provider::ModelProviderPlugin,
-    permission::PermissionRules,
+    permission::{
+        PermissionRules, ReadCommandRules,
+        file_access::{FileAccessFacts, FileFacts, ReadFileAccessFacts},
+    },
+    shell::session::ShellSessionPlugin,
+    tool_registry::{ToolProviderChanged, ToolRegistry, tool_provider_changes},
+    workspace_tools::{self, WorkspaceToolsConfig},
 };
 use dim_agent_capabilities as capabilities;
 use dim_agent_runtime as runtime;
 use dim_agent_types as types;
 use dim_codemode::RUN_JS_TOOL;
+use ports::{DimContextHost, DimPermissionHost, DimPorts, DimProjectionSink, DimToolSurface};
 use runtime::{Agent, AgentBuilder, AgentConfig, Feature, SessionConfig, TimelineStoreBinding};
 use rutis::{
     Ctx,
     host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey},
 };
 use rutis_loader::{Layer, LoaderOptions, LoaderPlugin};
+use std::path::{Path, PathBuf};
 use std::sync::Weak;
 use tokio::sync::{OnceCell, mpsc};
-use types::{EventKind, InputMessageData, InputMode, TurnOutcome};
+use types::{EventKind, InputMessageData, InputMode, PermissionPreset, TurnOutcome};
 
 mod context;
 mod history;
 mod hooks;
+pub(crate) mod jev;
+pub(crate) mod modality;
 mod model;
+pub(crate) mod ports;
 mod projection;
-mod provider;
+pub(crate) mod provider;
 pub(crate) mod recovery;
 mod timeline;
 mod title;
@@ -42,12 +56,13 @@ mod tools;
 #[cfg(test)]
 mod tests;
 
-pub(super) use projection::Question;
+pub(crate) use projection::Question;
 
-// Desktop preferences govern these tools, but their handlers belong to Dim.
+// Desktop preferences govern these tools, while their handlers belong to Dim.
 const DIM_SESSION_TOOLS: [&str; 2] = ["ask_user", recall::RECALL_TOOL];
+const DIM_MODALITY_TOOLS: [&str; 2] = ["modality", "image_understand"];
 
-pub(super) struct Retry {
+pub(in crate::chat) struct Retry {
     input: Value,
     meta: Value,
     staged: std::sync::OnceLock<RetryPrefix>,
@@ -61,7 +76,7 @@ struct RetryPrefix {
 }
 
 impl Retry {
-    pub(super) fn new(input: Value, meta: Value, receipt: RetryReceipt) -> Self {
+    pub(in crate::chat) fn new(input: Value, meta: Value, receipt: RetryReceipt) -> Self {
         Self {
             input,
             meta,
@@ -97,14 +112,13 @@ async fn session_method(
 
 #[derive(Default)]
 struct Registry {
-    plugins: std::sync::OnceLock<Weak<crate::plugins::PluginSupervisor>>,
-    active: Mutex<HashMap<String, Weak<Product>>>,
+    active: Mutex<HashMap<String, Weak<SessionBinding>>>,
     idle: Mutex<HashMap<String, std::time::Instant>>,
     gates: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl Registry {
-    fn current(&self, id: &str) -> Result<Arc<Product>, String> {
+    fn current(&self, id: &str) -> Result<Arc<SessionBinding>, String> {
         self.active
             .lock()
             .unwrap()
@@ -141,6 +155,54 @@ impl Drop for Binding<'_> {
     }
 }
 
+struct DesktopCommandRules(Arc<ports::DesktopPermissionHost>);
+
+impl ReadCommandRules for DesktopCommandRules {
+    fn rules(&self, cancel: CancellationToken) -> HostFuture<'_, Vec<types::CommandRule>> {
+        self.0.command_rules(cancel)
+    }
+}
+
+struct DesktopFileAccessFacts {
+    session_id: String,
+    project_dir: Option<String>,
+    tools: Arc<ports::DesktopToolSurface>,
+}
+
+impl ReadFileAccessFacts for DesktopFileAccessFacts {
+    fn facts(
+        &self,
+        _session_id: &str,
+        _access: types::FileAccess,
+        path: &Path,
+        _mode: types::grant::GrantMode,
+        _cancel: CancellationToken,
+    ) -> HostFuture<'_, FileFacts> {
+        let allowed = self
+            .tools
+            .check_workspace_path(&self.session_id, self.project_dir.as_deref(), path)
+            .is_ok();
+        Box::pin(async move {
+            Ok(FileFacts {
+                workspace: allowed,
+                system: false,
+                owned: false,
+                grant: false,
+                discovery_error: None,
+            })
+        })
+    }
+
+    fn workspace_roots(
+        &self,
+        cwd: &Path,
+        _cancel: CancellationToken,
+    ) -> HostFuture<'_, Vec<PathBuf>> {
+        let roots = self.tools.workspace_roots(&self.session_id, cwd);
+        Box::pin(async move { Ok(roots) })
+    }
+}
+
 struct Host {
     platform: Arc<capabilities::host_platform::HostPlatform>,
     root: Ctx,
@@ -148,10 +210,9 @@ struct Host {
     store: Arc<timeline::Store>,
 }
 
-pub(super) struct Runtime {
-    providers: Arc<ProviderCatalogService>,
-    llm: Arc<NativeLlmEngine>,
-    sessions: Arc<SessionService>,
+pub(crate) struct Runtime {
+    pub(crate) ports: Arc<DimPorts>,
+    pub(crate) modality: Arc<modality::ModalityFacade>,
     registry: Arc<Registry>,
     host: OnceCell<Host>,
     stopping: CancellationToken,
@@ -159,16 +220,22 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         sessions: Arc<SessionService>,
         providers: Arc<ProviderCatalogService>,
         llm: Arc<NativeLlmEngine>,
+        skills: Arc<crate::skills::SkillService>,
+        events: CoreEventSink,
+        remembered: Arc<Mutex<HashMap<String, HashSet<String>>>>,
         tasks: TaskTracker,
     ) -> Arc<Self> {
+        let data_dir = sessions.data_dir();
+        let modality = Arc::new(modality::ModalityFacade::new(providers.clone(), &data_dir));
+        let ports = DimPorts::new(sessions, providers, llm, skills, events, remembered);
         Arc::new(Self {
-            providers,
-            llm,
-            sessions,
+            ports,
+            modality,
             registry: Default::default(),
             host: OnceCell::new(),
             stopping: CancellationToken::new(),
@@ -207,7 +274,7 @@ impl Runtime {
                     Arc::new(|_| eprintln!("[deepchat-core] Dim runtime reported a plugin error")),
                 );
                 let store = Arc::new(timeline::Store::new(
-                    self.sessions.clone(),
+                    self.ports.sessions.clone(),
                     self.registry.clone(),
                 ));
                 match self.assemble(&root, store.clone()).await {
@@ -234,6 +301,7 @@ impl Runtime {
         root: &Ctx,
         store: Arc<timeline::Store>,
     ) -> Result<(Agent, Arc<capabilities::host_platform::HostPlatform>), String> {
+        let data_dir = self.ports.sessions.data_dir();
         let mut builder = AgentBuilder::new(AgentConfig {
             name: "deepchat".into(),
             ..Default::default()
@@ -241,27 +309,55 @@ impl Runtime {
         capabilities::register_names(&mut builder);
         title::install(&mut builder, root, self).await?;
         let catalog = provider::install(&mut builder, root, self).await?;
+        modality::install(
+            &mut builder,
+            root,
+            &data_dir,
+            self.ports.providers.clone(),
+            catalog.clone(),
+            self.stopping.child_token(),
+        )?;
+        let platform = hooks::install(&mut builder).await?;
+        let command_rules = Arc::new(PermissionRules::new(Arc::new(DesktopCommandRules(
+            self.ports.permission_host.clone(),
+        ))));
         builder
             .timeline_store(TimelineStoreBinding::new(store))
             .session_value(Arc::new(HistoryRenderer::default()))
-            .session_value(Arc::new(PermissionRules::empty()))
+            .session_value(command_rules)
             .require_feature(
                 Feature::new("PrepareModelHost").session("PrepareModelHost", |names| {
                     Ok(Box::new(DefaultPrepareModelPlugin::new(names)?))
                 }),
             );
-        DeepChatPlugin::install(&mut builder, catalog, root).map_err(|e| e.to_string())?;
+        // Converge standard harness tools (read/write/edit/glob/grep/exec/exec_stop +
+        // persistent shell `execute`) directly onto Dim's native WorkspaceTools + ShellTools!
+        workspace_tools::install(
+            &mut builder,
+            WorkspaceToolsConfig {
+                output_root: data_dir.join("artifacts").join("dim-workspace-out"),
+                boundary: None,
+            },
+        );
+        builder.require_feature(
+            Feature::new("ShellSession").branch("ShellSession", |names| {
+                Ok(Box::new(ShellSessionPlugin::session(names)?))
+            }),
+        );
+        capabilities::shell::tools::install(&mut builder);
+
+        DeepChatPlugin::install(&mut builder, catalog, self.ports.clone(), root)
+            .map_err(|e| e.to_string())?;
         capabilities::prompt::sources::install(&mut builder);
         defaults::install_with_prompt_capability_no_branch(
             &mut builder,
             ModelProviderPlugin::process,
         );
         context::install(&mut builder, self.registry.clone());
-        let platform = hooks::install(&mut builder).await?;
         dim_agent_questions::install(&mut builder);
         recall::install(&mut builder);
         dim_codemode::install_required(&mut builder);
-        // Load only in-process Rust parts. No external module resolver or shell tools.
+
         let mut modules = runtime::Modules::new();
         let anchor = Arc::new(std::sync::OnceLock::new());
         let slot = anchor.clone();
@@ -339,42 +435,45 @@ impl DynPlugin for Anchor {
     }
 }
 
-pub(super) struct Product {
+/// Per-turn state present ONLY when an active conversational turn is executing.
+/// Idle context queries and compaction never fabricate an `ActiveTurn` or `LiveTurn`.
+pub(super) struct LiveTurn {
     pub tasks: TaskTracker,
-    pub skills: Arc<crate::skills::SkillService>,
     pub notifications: Option<mpsc::UnboundedSender<Value>>,
-    pub sessions: Arc<SessionService>,
-    pub events: CoreEventSink,
     pub turn: Arc<ActiveTurn>,
     pub revision: Arc<AtomicU64>,
+    pub pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
+    pub attention: tokio::sync::watch::Sender<()>,
+    pub provided_tools: Vec<ToolDefinition>,
+    pub task_input: Option<TaskInput>,
+    pub max_rounds: u64,
+    pub state: Mutex<Projection>,
+    pub line: std::sync::OnceLock<runtime::Line>,
+    pub title_ready: tokio::sync::watch::Sender<Option<bool>>,
+}
+
+/// Slim per-session binding replacing the legacy 34-field `Product` God-struct.
+/// All long-lived desktop services live behind narrow ports in `self.ports`.
+pub(super) struct SessionBinding {
+    pub ports: Arc<DimPorts>,
     pub sid: String,
+    pub op_id: String,
+    pub cancel: CancellationToken,
     pub provider_id: String,
     pub model_id: String,
     pub agent_id: String,
     pub parent: Option<String>,
     pub project_dir: Option<String>,
     pub permission_mode: String,
-    pub pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
-    pub attention: tokio::sync::watch::Sender<()>,
-    pub remembered_tools: Arc<Mutex<HashMap<String, HashSet<String>>>>,
-    pub tool_executor: Option<ToolExecutorCallback>,
-    pub tool_lister: Option<ToolListerCallback>,
-    pub tool_policy_checker: Option<ToolPolicy>,
     pub code_mode: bool,
-    pub provided_tools: Vec<ToolDefinition>,
-    pub task_input: Option<TaskInput>,
     pub effective_params: EffectiveGenerationParams,
     pub caps: ModelCapabilities,
-    pub memory_recall: Option<MemoryRecallCallback>,
     pub session_system_prompt: Option<String>,
-    pub ocr_extractor: Option<OcrExtractorCallback>,
-    pub max_rounds: u64,
     pub input_order: i64,
-    pub state: Mutex<Projection>,
     pub panels: std::sync::OnceLock<model::PanelCalls>,
-    pub line: std::sync::OnceLock<runtime::Line>,
     pub fatal: std::sync::OnceLock<String>,
-    pub title_ready: tokio::sync::watch::Sender<Option<bool>>,
+    pub summary_boundaries: Mutex<HashMap<String, i64>>,
+    pub live: Option<Arc<LiveTurn>>,
 }
 
 enum PendingInput {
@@ -404,7 +503,6 @@ pub(super) struct Projection {
     request_seq: usize,
     attempts: Vec<(usize, usize)>,
     seen_calls: HashSet<String>,
-    summary_boundaries: HashMap<String, i64>,
 }
 
 struct PendingCall {
@@ -429,11 +527,80 @@ impl Projection {
     }
 }
 
-impl Product {
+impl SessionBinding {
+    /// Creates an idle session binding for context usage estimation or manual compaction
+    /// WITHOUT fabricating a fake `ActiveTurn` or `LiveTurn`.
+    pub(super) fn idle(
+        session: &Value,
+        input_order: i64,
+        ports: Arc<DimPorts>,
+        cancel: CancellationToken,
+    ) -> Arc<Self> {
+        let sid = session["id"].as_str().unwrap_or_default().to_owned();
+        let provider_id = session["providerId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let model_id = session["modelId"].as_str().unwrap_or_default().to_owned();
+        let agent_id = session["agentId"].as_str().unwrap_or("deepchat").to_owned();
+        let (caps, effective_params) = ports.providers.generation_profile(
+            &provider_id,
+            &model_id,
+            &session["generationSettings"],
+        );
+        let session_system_prompt = session["generationSettings"]["systemPrompt"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let code_mode = ports.sessions.resolve_effective_tool_mode(&sid).0 == "code";
+        Arc::new(Self {
+            ports,
+            sid,
+            op_id: format!("context-{}", uuid::Uuid::new_v4()),
+            cancel,
+            provider_id,
+            model_id,
+            agent_id,
+            parent: session["parentSessionId"].as_str().map(String::from),
+            project_dir: session["projectDir"].as_str().map(String::from),
+            permission_mode: session["permissionMode"]
+                .as_str()
+                .unwrap_or("full_access")
+                .to_owned(),
+            code_mode,
+            effective_params,
+            caps,
+            session_system_prompt,
+            input_order,
+            panels: Default::default(),
+            fatal: Default::default(),
+            summary_boundaries: Default::default(),
+            live: None,
+        })
+    }
+
+    pub(super) fn live(&self) -> Result<&Arc<LiveTurn>, HostError> {
+        self.live
+            .as_ref()
+            .ok_or_else(|| HostError::failed("Dim session has no active conversational turn"))
+    }
+
+    pub(super) fn pending_retry(&self) -> Option<&Retry> {
+        self.live
+            .as_ref()
+            .and_then(|live| live.turn.pending_retry())
+    }
+
+    pub(super) fn task_input(&self) -> Option<&TaskInput> {
+        self.live.as_ref().and_then(|live| live.task_input.as_ref())
+    }
+
     fn record(&self, name: &str, data: Value) -> Result<(), HostError> {
+        let live = self.live()?;
         let extension =
             types::ExtensionEvent::new("deepchat", name, data).map_err(HostError::failed)?;
-        self.line
+        live.line
             .get()
             .ok_or_else(|| HostError::failed("Dim session is closed"))?
             .timeline()
@@ -443,29 +610,63 @@ impl Product {
     }
 
     fn snapshot(&self, message_id: &str, blocks: Vec<Value>) {
-        emit_stream_snapshot(
-            &self.events,
-            &self.turn.request_id,
-            &self.sid,
-            message_id,
-            &self.provider_id,
-            &self.model_id,
-            &self.revision,
-            blocks,
-        );
+        if let Some(live) = &self.live {
+            self.ports.projection_sink.emit_snapshot(
+                &live.turn.request_id,
+                &self.sid,
+                message_id,
+                &self.provider_id,
+                &self.model_id,
+                &live.revision,
+                blocks,
+            );
+        }
     }
 
     fn fail(&self, error: String) -> HostError {
         self.fatal.get_or_init(|| error.clone());
-        self.turn.cancel.cancel();
+        self.cancel.cancel();
+        if let Some(live) = &self.live {
+            live.turn.cancel.cancel();
+        }
         HostError::failed(error)
+    }
+
+    pub(super) fn tool_surface_ctx(&self) -> ports::ToolSurfaceContext {
+        let (mode, _) = self.ports.sessions.resolve_effective_tool_mode(&self.sid);
+        let provided_tools = self
+            .live
+            .as_ref()
+            .map(|l| l.provided_tools.clone())
+            .unwrap_or_default();
+        ports::ToolSurfaceContext {
+            session_id: self.sid.clone(),
+            agent_id: self.agent_id.clone(),
+            parent_session_id: self.parent.clone(),
+            project_dir: self.project_dir.clone(),
+            permission_mode: self.permission_mode.clone(),
+            tool_mode: mode.to_owned(),
+            code_mode: self.code_mode,
+            is_task_input: self.task_input().is_some(),
+            provided_tools,
+        }
+    }
+
+    pub(super) fn uses_dim_native_harness_tools(&self) -> bool {
+        let has_provided = self
+            .live
+            .as_ref()
+            .is_some_and(|l| !l.provided_tools.is_empty());
+        !self.ports.tool_surface.has_test_override() && !has_provided
     }
 }
 
 struct DeepChatPlugin {
     catalog: Arc<provider::Catalog>,
+    ports: Arc<DimPorts>,
     scope: Key<runtime::SessionScope>,
-    tools: Key<ToolHost>,
+    registry_key: Key<ToolRegistry>,
+    file_facts: Key<FileAccessFacts>,
     hooks: Key<capabilities::hooks::HookSources>,
     bridge: Key<Bridge>,
     context: Key<PrepareContextHost>,
@@ -479,24 +680,30 @@ impl DeepChatPlugin {
     fn install(
         builder: &mut AgentBuilder,
         catalog: Arc<provider::Catalog>,
+        ports: Arc<DimPorts>,
         root: &Ctx,
     ) -> rutis::Result<()> {
         runtime::names::register::<Bridge>(builder.catalog_mut(), Some(runtime::SESSION_GROUP));
         let registry = catalog.registry.clone();
         root.on::<session_broadcast::AttentionChanged>(move |event, _| {
-            if let Ok(product) = registry.current(&event.session_id) {
-                product.attention.send_replace(());
+            if let Ok(binding) = registry.current(&event.session_id)
+                && let Some(live) = &binding.live
+            {
+                live.attention.send_replace(());
             }
             async { Ok(None) }
         })?;
         let events = catalog.registry.clone();
+        let proj_ports = ports.clone();
         builder.require_feature(
             Feature::new("DeepChat")
                 .session("DeepChatPlugin", move |names| {
                     Ok(Box::new(Self {
                         catalog: catalog.clone(),
+                        ports: ports.clone(),
                         scope: names.key()?,
-                        tools: names.key()?,
+                        registry_key: names.key()?,
+                        file_facts: names.key()?,
                         hooks: names.key()?,
                         bridge: names.key()?,
                         context: names.key()?,
@@ -509,6 +716,7 @@ impl DeepChatPlugin {
                 .branch("DeepChatProjection", move |names| {
                     Ok(Box::new(projection::Subscriber {
                         registry: events.clone(),
+                        ports: proj_ports.clone(),
                         dispatcher: names.key()?,
                         lifecycle: names.key()?,
                         permission: names.key()?,
@@ -528,6 +736,7 @@ impl DynPlugin for DeepChatPlugin {
     fn injects(&self) -> Vec<TypeKey> {
         vec![
             self.scope.erase(),
+            self.registry_key.erase(),
             self.guide.erase(),
             self.driver.erase(),
             self.resolver.erase(),
@@ -537,24 +746,63 @@ impl DynPlugin for DeepChatPlugin {
         Box::pin(async move {
             let id = ctx.require_at(&self.scope)?.session_id();
             let registry = self.catalog.registry.clone();
-            let product = registry
+            let binding = registry
                 .current(&id)
                 .map_err(|e| rutis::Error::msg(e.to_string()))?;
             let bridge = Arc::new(Bridge {
                 id,
                 registry,
+                ports: self.ports.clone(),
                 started: Default::default(),
                 child_access: Default::default(),
-                panels: product.panel_calls().clone(),
+                panels: binding.panel_calls().clone(),
             });
-            ctx.provide(self.catalog.session(&product))?;
+            ctx.provide(self.catalog.session(binding.agent_id.clone()))?;
+            ctx.provide_at(
+                self.file_facts.clone(),
+                Arc::new(FileAccessFacts(Arc::new(DesktopFileAccessFacts {
+                    session_id: binding.sid.clone(),
+                    project_dir: binding.project_dir.clone(),
+                    tools: self.ports.tool_surface.clone(),
+                }))),
+            )?;
             self.provide_compaction(ctx, bridge.clone())?;
             ctx.provide_at(self.bridge.clone(), bridge.clone())?;
             ctx.provide_at(
                 self.hooks.clone(),
                 Arc::new(capabilities::hooks::HookSources::new(bridge.clone())),
             )?;
-            ctx.provide_at(self.tools.clone(), Arc::new(ToolHost::new(bridge.clone())))?;
+            // Register DeepChat's product & MCP tool surface into Dim's ToolRegistry
+            // via ToolProvider — cleanly separated from Dim's native WorkspaceTools ToolHost!
+            let tool_registry = ctx.require_at(&self.registry_key)?;
+            ToolRegistry::register_source(
+                &tool_registry,
+                ctx,
+                "deepchat",
+                Arc::new(tools::DeepChatToolProvider::new(bridge.clone())),
+            )?;
+            // Forward dynamic tool catalog changes (MCP connect/disconnect, plugin toggles)
+            // directly to Dim's ToolProviderChanged event on this session!
+            let mut changes = self.ports.tool_surface.subscribe_catalog_changes();
+            let event_name = tool_provider_changes(ctx.instance());
+            let notify_ctx = ctx.clone();
+            let stop = ctx.cancellation_token();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break,
+                        res = changes.recv() => {
+                            if res.is_err() && matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                                break;
+                            }
+                            let _ = notify_ctx.emit(ToolProviderChanged {
+                                name: event_name.clone(),
+                            });
+                        }
+                    }
+                }
+            });
             ctx.provide_at(self.context.clone(), Arc::new(PrepareContextHost(bridge)))?;
             Ok(Effect::Done)
         })
@@ -564,6 +812,7 @@ impl DynPlugin for DeepChatPlugin {
 struct Bridge {
     id: String,
     registry: Arc<Registry>,
+    ports: Arc<DimPorts>,
     started: std::sync::atomic::AtomicBool,
     child_access: tokio::sync::RwLock<()>,
     panels: model::PanelCalls,
@@ -572,14 +821,14 @@ struct Bridge {
 impl runtime::PublicService for Bridge {}
 
 impl Bridge {
-    fn current(&self) -> Result<Arc<Product>, HostError> {
+    fn current(&self) -> Result<Arc<SessionBinding>, HostError> {
         self.registry
             .current(&self.id)
             .map_err(HostError::Cancelled)
     }
 }
 
-impl Product {
+impl SessionBinding {
     fn config(&self, id: &str) -> SessionConfig {
         let mut config = SessionConfig {
             tools: None,
@@ -602,13 +851,69 @@ impl Product {
             session_id: Some(id.into()),
             ..Default::default()
         });
-        let allowed = &mut config.permission_policy.allowed_tools;
-        *allowed = self.live_tools().into_iter().map(|t| t.name).collect();
-        for name in DIM_SESSION_TOOLS {
-            if !allowed.iter().any(|t| t == name) {
+
+        config.permission_policy.preset = if self.permission_mode == "full_access" {
+            PermissionPreset::FullAccess
+        } else {
+            PermissionPreset::AutoReview
+        };
+
+        let disabled = self.disabled_tools().unwrap_or_default();
+        let (mode, _) = self.ports.sessions.resolve_effective_tool_mode(&self.sid);
+        let uses_native = self.uses_dim_native_harness_tools();
+
+        // Always exclude Dim's CLI resource-request tool (DeepChat manages workspaces in UI).
+        config
+            .excluded_tools
+            .push(workspace_tools::REQUEST_RESOURCE_ACCESS_TOOL.into());
+
+        if uses_native {
+            for native in crate::tools::DIM_NATIVE_HARNESS_TOOLS {
+                if native == workspace_tools::REQUEST_RESOURCE_ACCESS_TOOL {
+                    continue;
+                }
+                let blocked_in_minimal = mode == "minimal"
+                    && matches!(native, "write" | "edit" | "exec" | "exec_stop" | "execute");
+                if blocked_in_minimal || crate::tools::is_tool_disabled(native, &disabled) {
+                    config.excluded_tools.push(native.into());
+                }
+            }
+            for name in DIM_SESSION_TOOLS {
+                if crate::tools::is_tool_disabled(name, &disabled)
+                    || (name == "ask_user" && mode == "minimal")
+                {
+                    config.excluded_tools.push(name.into());
+                }
+            }
+            // Exclude Dim modality tools unless explicitly active or non-minimal.
+            if mode == "minimal" {
+                for name in DIM_MODALITY_TOOLS {
+                    config.excluded_tools.push(name.into());
+                }
+            }
+        } else {
+            // Scripted test override or explicit provided_tools: exclude Dim native tools
+            // so the test's mock tool catalog/executor governs every call deterministically.
+            for native in crate::tools::DIM_NATIVE_HARNESS_TOOLS {
+                if !config.excluded_tools.iter().any(|t| t == native) {
+                    config.excluded_tools.push(native.into());
+                }
+            }
+            for name in DIM_MODALITY_TOOLS {
                 config.excluded_tools.push(name.into());
             }
+            for name in DIM_SESSION_TOOLS {
+                if crate::tools::is_tool_disabled(name, &disabled)
+                    || (name == "ask_user" && mode == "minimal")
+                {
+                    config.excluded_tools.push(name.into());
+                }
+            }
         }
+
+        // Only auto-allow non-mutating session control tools in Dim's policy;
+        // mutating tools go through ReadOnly/CommandRules + DeepChat's Permission::advise (incl. JEV!).
+        let allowed = &mut config.permission_policy.allowed_tools;
         if self.code_mode && self.code_enabled() {
             config.tool_mode = types::ToolMode::Codemode;
             allowed.push(RUN_JS_TOOL.into());
@@ -616,6 +921,8 @@ impl Product {
             config.excluded_tools.push(RUN_JS_TOOL.into());
         }
         allowed.sort();
+        config.excluded_tools.sort();
+        config.excluded_tools.dedup();
         config
     }
 
@@ -626,15 +933,13 @@ impl Product {
         mode: InputMode,
         submission: String,
     ) -> Result<InputMessageData, SubmitCheckError> {
-        let mut input = self.input(payload, mode);
+        let mut input = self.input_async(payload, mode).await;
         input.submission_id = Some(submission);
         if mode == InputMode::Queue
-            && let Some(source) = &self.task_input
+            && let Some(source) = self.task_input()
         {
-            // Deliver the marker and saved task through Dim's input API.
-            // An explicit retry still runs interactive submission checks.
             input.blocks.push(source.marker());
-            if self.turn.retry.is_none() {
+            if self.pending_retry().is_none() {
                 return Ok(input);
             }
         }
@@ -651,7 +956,7 @@ impl Product {
                     mode,
                     references: std::mem::take(&mut input.references),
                 },
-                capabilities::host::cancelled_on(&self.turn.cancel),
+                capabilities::host::cancelled_on(&self.cancel),
             )
             .await?;
         input.user = answer.user;
@@ -661,18 +966,17 @@ impl Product {
 
     async fn deliver_reports(&self, line: &runtime::Line, mode: InputMode) -> Result<(), String> {
         let context = line.context();
-        let waking = matches!(self.task_input, Some(TaskInput::Report { .. }));
+        let waking = matches!(self.task_input(), Some(TaskInput::Report { .. }));
         let replay = self
-            .turn
             .pending_retry()
-            .and(self.task_input.as_ref())
+            .and(self.task_input())
             .filter(|_| waking);
-        while !self.turn.cancel.is_cancelled() {
+        while !self.cancel.is_cancelled() {
             let next;
             let report = if let Some(retry) = replay {
                 retry
             } else {
-                next = self.sessions.next_report(&self.sid, waking)?;
+                next = self.ports.sessions.next_report(&self.sid, waking)?;
                 let Some(ref next) = next else { break };
                 next
             };
@@ -703,8 +1007,9 @@ impl Product {
         input: Value,
         steers: &mut mpsc::UnboundedReceiver<LineCommand>,
     ) -> Result<TurnOutcome, String> {
+        let live = self.live().map_err(|e| e.to_string())?;
         let context = line.context();
-        self.line
+        live.line
             .set(line.clone())
             .map_err(|_| "Dim session already bound")?;
         if !startup.is_empty() {
@@ -716,20 +1021,20 @@ impl Product {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        if matches!(self.task_input, Some(TaskInput::Report { .. })) {
+        if matches!(live.task_input, Some(TaskInput::Report { .. })) {
             self.deliver_reports(line, InputMode::Steer).await?;
         } else {
-            let submission = self
+            let submission = live
                 .turn
                 .submission_id
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| self.turn.request_id.clone());
+                .unwrap_or_else(|| live.turn.request_id.clone());
             let data = self
                 .checked_input(checks, &input, InputMode::Queue, submission)
                 .await
                 .map_err(|e| e.to_string())?;
-            if self.turn.retry.is_none() {
+            if live.turn.retry.is_none() {
                 self.deliver_reports(line, InputMode::Append).await?;
             }
             if !context
@@ -741,12 +1046,10 @@ impl Product {
                 return Err("Conflicting Dim input identity".into());
             }
         }
-        // The mailbox only bridges the synchronous desktop API. Dim chooses
-        // when a steer is applied and consumed, including during run_js.
         loop {
             let entry = tokio::select! {
                 biased;
-                _ = self.turn.cancel.cancelled() => {
+                _ = live.turn.cancel.cancelled() => {
                     context.stop("Stopped".into()).await.map_err(|e| e.to_string())?;
                     let head = context.idle().await.map_err(|e| e.to_string())?;
                     context.wait_dispatched(head).await.map_err(|e| e.to_string())?;
@@ -756,7 +1059,7 @@ impl Product {
                 head = context.idle() => {
                     let head = head.map_err(|e| e.to_string())?;
                     context.wait_dispatched(head).await.map_err(|e| e.to_string())?;
-                    let mut sender = self.turn.line_inputs.lock().unwrap();
+                    let mut sender = live.turn.line_inputs.lock().unwrap();
                     match steers.try_recv() {
                         Ok(entry) => entry,
                         Err(_) => {
@@ -791,12 +1094,12 @@ impl Product {
                     self.reject_steer(&entry)?;
                     match error {
                         SubmitCheckError::Blocked { .. } => continue,
-                        _ if self.turn.cancel.is_cancelled() => continue,
+                        _ if live.turn.cancel.is_cancelled() => continue,
                         _ => return Err(error.to_string()),
                     }
                 }
             };
-            self.state
+            live.state
                 .lock()
                 .unwrap()
                 .steers
@@ -806,12 +1109,12 @@ impl Product {
         if let Some(error) = self.fatal.get() {
             return Err(error.clone());
         }
-        if self.turn.cancel.is_cancelled() {
+        if live.turn.cancel.is_cancelled() {
             return Ok(TurnOutcome::Cancelled {
                 reason: "Stopped".into(),
             });
         }
-        self.state
+        live.state
             .lock()
             .unwrap()
             .outcome
@@ -821,13 +1124,13 @@ impl Product {
 }
 
 impl Runtime {
-    fn bind<'a>(&'a self, id: &'a str, product: &Arc<Product>) -> Binding<'a> {
+    fn bind<'a>(&'a self, id: &'a str, binding: &Arc<SessionBinding>) -> Binding<'a> {
         self.registry.idle.lock().unwrap().remove(id);
         self.registry
             .active
             .lock()
             .unwrap()
-            .insert(id.to_owned(), Arc::downgrade(product));
+            .insert(id.to_owned(), Arc::downgrade(binding));
         Binding {
             registry: &self.registry,
             id,
@@ -876,54 +1179,51 @@ impl Runtime {
         });
     }
 
-    pub async fn run(
+    pub(in crate::chat) async fn run(
         self: &Arc<Self>,
-        product: &Arc<Product>,
+        binding: &Arc<SessionBinding>,
         input: Value,
         steers: &mut mpsc::UnboundedReceiver<LineCommand>,
     ) -> Result<TurnOutcome, String> {
+        let live = binding.live().map_err(|e| e.to_string())?;
         let host = self.host().await?;
-        let id = sha256_hex(&product.sid);
-        if product.turn.cancel.is_cancelled() || self.stopping.is_cancelled() {
+        let id = sha256_hex(&binding.sid);
+        if live.turn.cancel.is_cancelled() || self.stopping.is_cancelled() {
             return Ok(TurnOutcome::Cancelled {
                 reason: "Stopped".into(),
             });
         }
-        let _binding = self.bind(&id, product);
+        let _binding = self.bind(&id, binding);
         let result = async {
-            let session = host.open(&id, product).await?;
+            let session = host.open(&id, binding).await?;
             let line = session
                 .line(types::ROOT_BRANCH_ID)
                 .map_err(|e| e.to_string())?;
             let checks = session
                 .session_service::<SubmitChecks>()
                 .map_err(|e| e.to_string())?;
-            // Loading a session for an estimate or compaction must not consume
-            // its first input hook. The marker lives in the loaded Rutis scope.
             let startup = session
                 .session_service::<Bridge>()
                 .map_err(|e| e.to_string())?
-                .startup(product, &host.platform)
+                .startup(binding, &host.platform)
                 .await
                 .map_err(|e| e.to_string())?;
-            product.submit(&line, &checks, startup, input, steers).await
+            binding.submit(&line, &checks, startup, input, steers).await
         }
         .await;
-        product
-            .title_ready
+        live.title_ready
             .send_replace(Some(matches!(&result, Ok(TurnOutcome::Completed { .. }))));
-        product
-            .pending_interactions
+        live.pending_interactions
             .lock()
             .unwrap()
-            .retain(|_, p| p.session_id != product.sid || p.acp);
-        product.attention.send_replace(());
+            .retain(|_, p| p.session_id != binding.sid || p.acp);
+        live.attention.send_replace(());
         if result.is_err()
             && let Some(session) = host.agent.get_session(&id)
         {
             let _ = session.close().await;
         }
-        if product.turn.pending_retry().is_some() {
+        if binding.pending_retry().is_some() {
             host.store.forget(&id);
         }
         result

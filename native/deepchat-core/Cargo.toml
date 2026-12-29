@@ -7,6 +7,10 @@ publish = false
 
 [dependencies]
 aes-gcm = "0.10"
+aimux-core = "=0.8.1"
+aimux-provider = "=0.8.1"
+aimux-provider-utils = { version = "=0.8.1", features = ["ws"] }
+aimux-providers = { version = "=0.8.1", default-features = false }
 # Match Dim's lockfile. Newer async-trait rejects Aimux 0.8.1 middleware lifetimes.
 async-trait = "=0.1.92"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
@@ -21,6 +25,10 @@ dim-agent-questions = { path = "../dim/crates/dim-agent-questions" }
 dim-agent-runtime = { path = "../dim/crates/dim-agent-runtime" }
 dim-agent-types = { path = "../dim/crates/dim-agent-types" }
 dim-codemode = { path = "../dim/crates/dim-codemode" }
+dim-image-understanding = { path = "../dim/crates/dim-image-understanding" }
+dim-modality = { path = "../dim/crates/dim-modality" }
+dim-modality-aimux = { path = "../dim/crates/dim-modality-aimux" }
+dim-ocr = { path = "../dim/crates/dim-ocr" }
 dim-session-title = { path = "../dim/crates/dim-session-title" }
 encoding_rs = "0.8"
 futures-util = "0.3"

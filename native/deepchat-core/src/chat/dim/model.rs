@@ -8,7 +8,7 @@ use types::{MessageContent, MessagePart, ModelRequest, Role, ToolContent};
 use super::provider::Catalog;
 
 impl Registry {
-    fn request(&self, request: &ModelRequest) -> Result<Arc<Product>, HostError> {
+    fn request(&self, request: &ModelRequest) -> Result<Arc<SessionBinding>, HostError> {
         let id = request
             .metadata
             .as_ref()
@@ -32,7 +32,7 @@ impl ResolveContextModel for Registry {
                 params.max_tokens as f64,
                 &request,
             );
-            let threshold = match p.sessions.compaction_policy(&p.agent_id) {
+            let threshold = match p.ports.sessions.compaction_policy(&p.agent_id) {
                 Some(policy) if policy.threshold != 80.0 => base
                     .threshold_tokens()
                     .min(base.compaction_budget() * policy.threshold / 100.0),
@@ -142,25 +142,27 @@ impl PrepareContext for Bridge {
     ) -> HostFuture<'_, Arc<ModelRequest>> {
         Box::pin(async move {
             let p = self.current()?;
-            if cancel.is_cancelled() || p.turn.cancel.is_cancelled() {
+            let live = p.live()?;
+            if cancel.is_cancelled() || live.turn.cancel.is_cancelled() {
                 return Err(HostError::Cancelled("Stopped".into()));
             }
             // Dim reuses the source boundary for a context recovery attempt.
             // It must not spend another logical round or repeat a tool.
             {
-                let mut state = p.state.lock().unwrap();
+                let mut state = live.state.lock().unwrap();
                 if state.prepared_through != Some(source.through) {
-                    if state.step as u64 >= p.max_rounds {
+                    if state.step as u64 >= live.max_rounds {
                         return Err(HostError::classified(
                             HostErrorKind::InvalidRequest,
-                            format!("Maximum agent turns exceeded ({}).", p.max_rounds),
+                            format!("Maximum agent turns exceeded ({}).", live.max_rounds),
                         ));
                     }
                     state.prepared_through = Some(source.through);
                     state.step += 1;
                 }
             }
-            let live = p.live_tools();
+            let product_tools = p.live_tools();
+            let native_tools = p.enabled_dim_native_tools();
             let req = Arc::make_mut(&mut request);
             let enabled = p.code_mode && p.code_enabled();
             if let Some(tools) = &mut req.tools {
@@ -168,11 +170,12 @@ impl PrepareContext for Bridge {
                     if p.code_mode {
                         enabled && t.name == RUN_JS_TOOL
                     } else {
-                        live.iter().any(|d| d.name == t.name)
+                        native_tools.contains(&t.name)
+                            || product_tools.iter().any(|d| d.name == t.name)
                     }
                 });
             }
-            let mut allowed: HashSet<_> = live
+            let mut allowed: HashSet<_> = product_tools
                 .iter()
                 .flat_map(|t| {
                     [
@@ -181,23 +184,23 @@ impl PrepareContext for Bridge {
                     ]
                 })
                 .collect();
+            for native in &native_tools {
+                allowed.insert(native.clone());
+                allowed.insert(crate::tools::canonicalize_tool_name(native));
+            }
             if enabled {
                 allowed.insert(RUN_JS_TOOL.into());
             }
             // Code Mode only advertises run_js. Supply the opt-in independently
             // of tool discovery and never persist it in the operator's history.
-            let draft_guidance = if allowed.contains("skill_manage") && (!p.code_mode || enabled) {
-                p.skills.draft_guidance()
-            } else {
-                ""
-            };
-            p.state.lock().unwrap().allowed = allowed;
-            let query = p.state.lock().unwrap().operator_text.clone();
-            let recall = if let (Some(callback), Some(query)) = (&p.memory_recall, query) {
+            let draft_guidance = p.draft_guidance_allowed(&allowed);
+            live.state.lock().unwrap().allowed = allowed;
+            let query = live.state.lock().unwrap().operator_text.clone();
+            let recall = if let Some(query) = query {
                 tokio::select! {
                     _ = cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
-                    _ = p.turn.cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
-                    result = callback(p.agent_id.clone(), p.sid.clone(), query) => result.ok().flatten()
+                    _ = live.turn.cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
+                    result = p.ports.context_host.recall_memory(&p.agent_id, &p.sid, &query, cancel.clone()) => result.ok().flatten()
                 }
             } else {
                 None
@@ -205,7 +208,7 @@ impl PrepareContext for Bridge {
             // These contributions belong only to this prepared request. Leave
             // Dim's system prompt, history, and operator messages intact.
             use capabilities::context::block;
-            let skills = p.state.lock().unwrap().skills.prompt();
+            let skills = live.state.lock().unwrap().skills.prompt();
             for (source, content) in [
                 ("skills", skills.trim()),
                 ("skill-drafts", draft_guidance),
@@ -239,6 +242,15 @@ fn system_text(request: &ModelRequest) -> String {
 }
 
 impl ModelDriver for Catalog {
+    fn decide(
+        &self,
+        request: Arc<ModelDecisionRequest>,
+        connection: ModelConnection,
+        cancel: CancellationToken,
+    ) -> HostFuture<'_, ModelDecisionReply> {
+        self.aimux.0.decide(request, connection, cancel)
+    }
+
     fn invoke(
         &self,
         request: Arc<ModelRequest>,
@@ -246,7 +258,7 @@ impl ModelDriver for Catalog {
         cancel: CancellationToken,
     ) -> HostFuture<'_, ModelStream> {
         Box::pin(async move {
-            let product = match request
+            let binding = match request
                 .metadata
                 .as_ref()
                 .and_then(|m| m.session_id.as_ref())
@@ -254,28 +266,25 @@ impl ModelDriver for Catalog {
                 Some(id) => Some(self.registry.current(id).map_err(HostError::Cancelled)?),
                 None => None,
             };
-            if cancel.is_cancelled()
-                || product
-                    .as_ref()
-                    .is_some_and(|p| p.turn.cancel.is_cancelled())
-            {
+            if cancel.is_cancelled() || binding.as_ref().is_some_and(|p| p.cancel.is_cancelled()) {
                 return Err(HostError::Cancelled("Stopped".into()));
             }
-            let mut request = product
+            let mut request = binding
                 .as_ref()
                 .and_then(|p| panel_receipts(&request, p.panel_calls()))
                 .map(Arc::new)
                 .unwrap_or(request);
-            if let Some(p) = &product {
+            if let Some(p) = &binding {
                 encode_tool_errors(&mut request, p);
                 // Only conversation calls have turn input. Summary and title
                 // requests must not appear as attempts of the active step.
-                if request
-                    .metadata
-                    .as_ref()
-                    .is_some_and(|m| m.turn_input.is_some())
+                if let Some(live) = &p.live
+                    && request
+                        .metadata
+                        .as_ref()
+                        .is_some_and(|m| m.turn_input.is_some())
                 {
-                    p.state.lock().unwrap().attempts.push((
+                    live.state.lock().unwrap().attempts.push((
                         request.messages.len(),
                         request.tools.as_ref().map_or(0, |tools| tools.len()),
                     ));
@@ -299,7 +308,7 @@ impl ModelDriver for Catalog {
                     })
                     .ok_or_else(|| HostError::failed("The model endpoint changed"))?;
                 let llm = self.llm.clone();
-                let params = if let Some(p) = &product {
+                let params = if let Some(p) = &binding {
                     p.effective_params.clone()
                 } else {
                     let mut params = self.providers.resolve_effective_generation_params(
@@ -321,7 +330,7 @@ impl ModelDriver for Catalog {
                     provider,
                     secret: http.bearer.clone().unwrap_or_default(),
                     params,
-                    product: product.clone(),
+                    binding: binding.clone(),
                 }
                 .stream_response(request, cancel)
             } else {
@@ -334,16 +343,17 @@ impl ModelDriver for Catalog {
             let stream: ModelStream = Box::pin(stream.map(move |chunk| {
                 let mut chunk = chunk.map_err(safe_failure)?;
                 if let ModelChunk::ToolStart { id, .. } = &chunk
-                    && let Some(p) = product.as_ref()
-                    && (id.is_empty() || p.state.lock().unwrap().seen_calls.contains(id))
+                    && let Some(live) = binding.as_ref().and_then(|p| p.live.as_ref())
+                    && (id.is_empty() || live.state.lock().unwrap().seen_calls.contains(id))
                 {
                     return Err(HostError::failed("Missing or duplicate tool call ID"));
                 }
                 if let ModelChunk::ToolUse(call) = &mut chunk {
-                    let p = product
+                    let live = binding
                         .as_ref()
+                        .and_then(|p| p.live.as_ref())
                         .ok_or_else(|| HostError::failed("Unexpected auxiliary tool call"))?;
-                    let mut state = p.state.lock().unwrap();
+                    let mut state = live.state.lock().unwrap();
                     if call.id.is_empty() || !state.seen_calls.insert(call.id.clone()) {
                         return Err(HostError::failed("Missing or duplicate tool call ID"));
                     }
@@ -373,7 +383,7 @@ struct Wire {
     provider: crate::providers::ProviderRecord,
     secret: String,
     params: EffectiveGenerationParams,
-    product: Option<Arc<Product>>,
+    binding: Option<Arc<SessionBinding>>,
 }
 
 impl Wire {
@@ -402,9 +412,9 @@ impl Wire {
         cancel: CancellationToken,
     ) -> Result<(), HostError> {
         let stop = self
-            .product
+            .binding
             .as_ref()
-            .map(|p| p.turn.cancel.clone())
+            .map(|p| p.cancel.clone())
             .unwrap_or_else(|| cancel.clone());
         let send = |chunk| {
             let _ = tx.send(Ok(chunk));
@@ -740,7 +750,7 @@ impl PanelCalls {
     }
 }
 
-impl Product {
+impl SessionBinding {
     pub(super) fn panel_calls(&self) -> &PanelCalls {
         self.panels.get_or_init(Default::default)
     }
@@ -913,7 +923,7 @@ fn panel_receipts(request: &ModelRequest, panels: &PanelCalls) -> Option<ModelRe
 }
 
 // Adapt the wire copy for both transports. The original tool error stays on the timeline.
-fn encode_tool_errors(request: &mut Arc<ModelRequest>, product: &Product) {
+fn encode_tool_errors(request: &mut Arc<ModelRequest>, binding: &SessionBinding) {
     for index in 0..request.messages.len() {
         let message = &request.messages[index];
         if message.role != Role::ToolResult {
@@ -933,7 +943,7 @@ fn encode_tool_errors(request: &mut Arc<ModelRequest>, product: &Product) {
                     .strip_prefix("Unknown tool: ")
                     .and_then(|s| s.split(". ").next())
             {
-                replacements.push((part_index, product.unavailable(name)));
+                replacements.push((part_index, binding.unavailable(name)));
             }
         }
         if !replacements.is_empty() {

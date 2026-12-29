@@ -26,15 +26,24 @@ pub(super) async fn install(
     rt: &Runtime,
 ) -> Result<(), String> {
     let titles = Arc::new(DesktopTitles {
-        sessions: rt.sessions.clone(),
+        sessions: rt.ports.sessions.clone(),
         registry: rt.registry.clone(),
     });
     builder.catalog_mut().register_shared("store");
     root.provide_at(host_key("store"), titles.clone() as Arc<dyn HostDispatch>)
         .map_err(|e| e.to_string())?;
-    // SettingsEngine requires a file service, but user preferences are read
-    // from SQLCipher. No workspace or home directory is exported as a root.
-    (&root.plugin(FileStoragePlugin::new(Vec::new())))
+    // SettingsEngine and Modality PluginFiles share one FileStorage root confined
+    // to DeepChat's modality artifact dir (canonicalized so Unix O_NOFOLLOW opens
+    // cleanly even when data_dir lives under a symlinked temp root like /var -> /private/var).
+    let modality_root = rt
+        .ports
+        .sessions
+        .data_dir()
+        .join("artifacts")
+        .join("dim-modality");
+    let _ = std::fs::create_dir_all(&modality_root);
+    let modality_root = std::fs::canonicalize(&modality_root).unwrap_or(modality_root);
+    (&root.plugin(FileStoragePlugin::new(vec![modality_root])))
         .await
         .map_err(|e| e.to_string())?;
     let files = root
@@ -42,7 +51,7 @@ pub(super) async fn install(
         .ok_or("Dim file service did not start")?;
     let engine = SettingsEngine::new(
         files,
-        rt.sessions.data_dir(),
+        rt.ports.sessions.data_dir(),
         Default::default(),
         Some(titles),
         root.clone(),
@@ -166,8 +175,11 @@ impl HostDispatch for DesktopTitles {
                 let reply = json!(metadata);
                 // The plugin observes InputApplied. Defer its auxiliary request
                 // until the originating turn has actually succeeded.
-                if placeholder && let Ok(p) = self.registry.current(id) {
-                    let mut done = p.title_ready.subscribe();
+                if placeholder
+                    && let Ok(p) = self.registry.current(id)
+                    && let Some(live) = &p.live
+                {
+                    let mut done = live.title_ready.subscribe();
                     return Ok(RpcValue::cancellable_future(async move {
                         let completed = done
                             .wait_for(Option::is_some)

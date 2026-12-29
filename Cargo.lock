@@ -1251,6 +1251,10 @@ name = "deepchat-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "aimux-core",
+ "aimux-provider",
+ "aimux-provider-utils",
+ "aimux-providers",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -1264,6 +1268,10 @@ dependencies = [
  "dim-agent-runtime",
  "dim-agent-types",
  "dim-codemode",
+ "dim-image-understanding",
+ "dim-modality",
+ "dim-modality-aimux",
+ "dim-ocr",
  "dim-session-title",
  "encoding_rs",
  "futures-util",

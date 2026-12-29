@@ -5,6 +5,7 @@
 //! gateway hop and culminating in full retirement of the resident Node Headless Core daemon.
 
 pub mod acp;
+pub(crate) mod acp_turn;
 pub mod browser;
 pub mod chat;
 pub mod cli_server;
@@ -307,25 +308,63 @@ impl DeepChatCore {
             }));
         }
 
-        // 2. Tools workspace boundary checker (Security S04)
+        // Wire Dim's modality facade into SessionService for images/videos/speech/transcription
+        sessions.set_modality(chat.modality());
+
+        // 2. Tools & Dim workspace boundary checker (Security S04)
         {
             let config_for_tools = Arc::clone(&config);
             let default_ws = config.default_chat_workspace_path();
-            let user_data_root = storage.user_data_dir.clone();
-            tools.set_workspace_checker(Arc::new(move |target: &std::path::Path| {
-                let canon = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
-                if config_for_tools.is_path_within_registered_workspace(&canon)
-                    || canon.starts_with(&default_ws)
-                    || canon.starts_with(&user_data_root.join("artifacts"))
-                {
-                    Ok(canon)
-                } else {
-                    Err(format!(
-                        "Access denied: path '{}' is outside registered workspaces",
-                        target.display()
-                    ))
-                }
-            }));
+            let default_ws_canon =
+                std::fs::canonicalize(&default_ws).unwrap_or_else(|_| default_ws.clone());
+            let artifacts_root = storage.user_data_dir.join("artifacts");
+            let artifacts_canon =
+                std::fs::canonicalize(&artifacts_root).unwrap_or_else(|_| artifacts_root.clone());
+            let checker: tools::WorkspaceBoundaryChecker =
+                Arc::new(move |target: &std::path::Path| {
+                    let canon =
+                        std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+                    if config_for_tools.is_path_within_registered_workspace(&canon)
+                        || canon.starts_with(&default_ws)
+                        || canon.starts_with(&default_ws_canon)
+                        || canon.starts_with(&artifacts_root)
+                        || canon.starts_with(&artifacts_canon)
+                    {
+                        Ok(canon)
+                    } else {
+                        Err(format!(
+                            "Access denied: path '{}' is outside registered workspaces",
+                            target.display()
+                        ))
+                    }
+                });
+            tools.set_workspace_checker(Arc::clone(&checker));
+            chat.set_workspace_checker(checker);
+
+            let config_for_roots = Arc::clone(&config);
+            let default_ws_r = config.default_chat_workspace_path();
+            let artifacts_r = storage.user_data_dir.join("artifacts");
+            chat.set_workspace_roots_provider(Arc::new(
+                move |_session_id: &str, cwd: &std::path::Path| {
+                    let mut roots = Vec::new();
+                    if cwd.is_absolute() {
+                        roots
+                            .push(std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()));
+                    }
+                    let dws = std::fs::canonicalize(&default_ws_r)
+                        .unwrap_or_else(|_| default_ws_r.clone());
+                    if !roots.contains(&dws) {
+                        roots.push(dws);
+                    }
+                    let art =
+                        std::fs::canonicalize(&artifacts_r).unwrap_or_else(|_| artifacts_r.clone());
+                    if !roots.contains(&art) {
+                        roots.push(art);
+                    }
+                    let _ = &config_for_roots;
+                    roots
+                },
+            ));
         }
 
         // 3. Tools extra executor -> HTML Render / Scheduler / Orchestration / Image Gen / Memory / KB / Skills / Browser / MCP
@@ -531,24 +570,75 @@ impl DeepChatCore {
                             }
                         }
                     }
-                    // T08: image_generate
+                    // T08: image_generate & video_generate (backed by Dim modality engine)
                     if name == "image_generate" {
                         return Some(sess.execute_image_generate_tool(&session_id, &args).await);
                     }
-                    if name == "memory_search" || name == "memory_recall" {
-                        let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+                    if name == "video_generate" {
+                        return Some(sess.execute_video_generate_tool(&session_id, &args).await);
+                    }
+                    // DeepChat Memory tools (canonical names + backwards-compat aliases)
+                    if name == "memory_recall" || name == "memory_search" {
+                        let agent_id = args
+                            .get("agentId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("deepchat");
                         let q = args.get("query").and_then(Value::as_str).unwrap_or("");
                         let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize;
-                        return Some(mem.hybrid_search(agent_id, q, limit).await.map(|hits| json!({ "hits": hits })));
+                        return Some(
+                            mem.hybrid_search(agent_id, q, limit)
+                                .await
+                                .map(|hits| json!({ "hits": hits })),
+                        );
                     }
-                    if name == "memory_save" || name == "memory_add" {
-                        let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+                    if name == "memory_remember" || name == "memory_save" || name == "memory_add" {
+                        let agent_id = args
+                            .get("agentId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("deepchat");
                         let content = args.get("content").and_then(Value::as_str).unwrap_or("");
-                        let kind = args.get("kind").and_then(Value::as_str).unwrap_or("semantic");
-                        return Some(mem.add_memory(agent_id, content, kind, None, 0.85, "agent", Some(&session_id), true, true, None).await);
+                        let kind = args
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("semantic");
+                        return Some(
+                            mem.add_memory(
+                                agent_id,
+                                content,
+                                kind,
+                                None,
+                                0.85,
+                                "agent",
+                                Some(&session_id),
+                                true,
+                                true,
+                                None,
+                            )
+                            .await,
+                        );
                     }
-                    if name == "knowledge_query" || name == "knowledge_search" {
-                        return Some(kb.query_tool(&args).await.map(|results| json!({ "results": results })));
+                    if name == "memory_forget" {
+                        let mut forget_args = args.clone();
+                        if let Some(obj) = forget_args.as_object_mut()
+                            && !obj.contains_key("agentId")
+                        {
+                            obj.insert("agentId".into(), json!("deepchat"));
+                        }
+                        if let Some(res) = mem.handle_route("memory.forget", &forget_args).await {
+                            return Some(res);
+                        }
+                        return Some(Err("memory_forget failed".into()));
+                    }
+                    // DeepChat Unified Knowledge Base retrieval (canonical + aliases)
+                    if name == "query_knowledge"
+                        || name == "knowledge_query"
+                        || name == "knowledge_search"
+                    {
+                        return Some(
+                            kb.query_tool(&args)
+                                .await
+                                .map(|results| json!({ "results": results })),
+                        );
                     }
                     if name == "skill_list_active" {
                         let prompt = sk.get_active_skills_prompt(&session_id);
@@ -576,7 +666,7 @@ impl DeepChatCore {
             }));
         }
 
-        // 4. Chat -> Tool lister (Mode & capability-aware Built-in Agent tools + running MCP tools)
+        // 4. Chat -> Tool lister (Mode & capability-aware DeepChat product tools + running MCP tools)
         {
             let tools_ref = Arc::clone(&tools);
             let sessions_ref = Arc::clone(&sessions);
@@ -588,11 +678,15 @@ impl DeepChatCore {
                 let allow_image_generation = sessions_ref
                     .resolve_image_generation_target(Some(session_id))
                     .is_some();
+                let allow_video_generation = sessions_ref
+                    .resolve_video_generation_target(Some(session_id))
+                    .is_some();
                 let mut defs: Vec<llm::ToolDefinition> = tools_ref
-                    .list_builtin_tool_definitions_for_context(
+                    .list_builtin_tool_definitions_for_capabilities(
                         tool_mode,
                         allow_orchestration,
                         allow_image_generation,
+                        allow_video_generation,
                     )
                     .into_iter()
                     .filter_map(|v| {
@@ -616,28 +710,39 @@ impl DeepChatCore {
             }));
         }
 
-        // 5. Chat -> Tool executor (Built-in Agent tools + extra executor for Memory/KB/Browser/MCP)
+        // 5. Chat -> Product & MCP tool executor (Dim owns WorkspaceTools + ShellTools natively!)
         {
             let tools_ref = Arc::clone(&tools);
             let sessions_ref = Arc::clone(&sessions);
-            chat.set_tool_executor(Arc::new(move |session_id, _call_id, tool_name, args| {
-                let tools_c = Arc::clone(&tools_ref);
-                let project_dir = sessions_ref
-                    .get_session(&session_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|s| s.get("projectDir").and_then(Value::as_str).map(String::from));
-                Box::pin(async move {
-                    let out = tools_c
-                        .execute_builtin_tool(&session_id, project_dir.as_deref(), &tool_name, &args)
-                        .await?;
-                    Ok(if let Some(s) = out.as_str() {
-                        s.to_string()
-                    } else {
-                        serde_json::to_string(&out).unwrap_or_else(|_| out.to_string())
+            chat.set_product_tool_executor(Arc::new(
+                move |session_id, _call_id, tool_name, args| {
+                    let tools_c = Arc::clone(&tools_ref);
+                    let project_dir = sessions_ref
+                        .get_session(&session_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|s| {
+                            s.get("projectDir")
+                                .and_then(Value::as_str)
+                                .map(String::from)
+                        });
+                    Box::pin(async move {
+                        let out = tools_c
+                            .execute_builtin_tool(
+                                &session_id,
+                                project_dir.as_deref(),
+                                &tool_name,
+                                &args,
+                            )
+                            .await?;
+                        Ok(if let Some(s) = out.as_str() {
+                            s.to_string()
+                        } else {
+                            serde_json::to_string(&out).unwrap_or_else(|_| out.to_string())
+                        })
                     })
-                })
-            }));
+                },
+            ));
         }
 
         // 6b. Chat -> Automatic memory recall before each model request (#2817)
@@ -652,53 +757,96 @@ impl DeepChatCore {
             }));
         }
 
-        // 7. Chat -> OCR auto-extractor for non-vision models
+        // 7. Chat -> Async OCR Host (runs directly on the Tokio runtime; ZERO blocking OS thread or nested runtime!)
         {
-            let infra_ref = Arc::clone(&infra);
-            let storage_ref = Arc::clone(&storage);
-            let db_handle = main_db_handle.clone();
-            chat.set_ocr_extractor(Arc::new(move |path: &std::path::Path| {
-                let auto_enabled = schema::with_main_db(&storage_ref, &db_handle, |conn| {
-                    Ok(schema::get_app_setting(conn, "ocrAutoExtractForNonVisionModels")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true))
-                })
-                .unwrap_or(true);
-                if !auto_enabled {
-                    return Ok(String::new());
+            struct DesktopOcrHost {
+                infra: Arc<deepchat_infra::InfraServices>,
+                storage: Arc<deepchat_storage::StorageRuntime>,
+                db_handle: String,
+            }
+
+            impl chat::dim::ports::DimOcrHost for DesktopOcrHost {
+                fn extract_path<'a>(
+                    &'a self,
+                    path: &'a std::path::Path,
+                    cancel: tokio_util::sync::CancellationToken,
+                ) -> dim_agent_capabilities::host::HostFuture<'a, String> {
+                    let path = path.to_path_buf();
+                    Box::pin(async move {
+                        let auto_enabled =
+                            schema::with_main_db(&self.storage, &self.db_handle, |conn| {
+                                Ok(schema::get_app_setting(
+                                    conn,
+                                    "ocrAutoExtractForNonVisionModels",
+                                )
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(true))
+                            })
+                            .unwrap_or(true);
+                        if !auto_enabled {
+                            return Ok(String::new());
+                        }
+                        if cancel.is_cancelled() {
+                            return Err(dim_agent_capabilities::host::HostError::Cancelled(
+                                "OCR cancelled".into(),
+                            ));
+                        }
+                        let bytes = tokio::fs::read(&path).await.map_err(|e| {
+                            dim_agent_capabilities::host::HostError::failed(e.to_string())
+                        })?;
+                        let mime = files::detect_mime_type(&path);
+                        let extracted = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => {
+                                return Err(dim_agent_capabilities::host::HostError::Cancelled(
+                                    "OCR cancelled".into(),
+                                ));
+                            }
+                            res = async {
+                                if mime == "application/pdf" {
+                                    self.infra
+                                        .ocr
+                                        .extract_document_bytes(
+                                            bytes,
+                                            "auto".into(),
+                                            16_384,
+                                            deepchat_infra::ocr::OcrPriority::Interactive,
+                                            None,
+                                        )
+                                        .await
+                                } else {
+                                    self.infra
+                                        .ocr
+                                        .extract_image_bytes(
+                                            bytes,
+                                            "auto".into(),
+                                            deepchat_infra::ocr::OcrPriority::Interactive,
+                                            None,
+                                        )
+                                        .await
+                                }
+                            } => res.map_err(dim_agent_capabilities::host::HostError::failed)?,
+                        };
+                        let text = extracted
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if !text.trim().is_empty() {
+                            return Ok(text);
+                        }
+                        // Fall back to in-process `dim-ocr` (Apple Vision / PDFKit) when available.
+                        chat::dim::modality::ModalityFacade::recognize_ocr_path(&path, cancel)
+                            .await
+                            .map_err(dim_agent_capabilities::host::HostError::failed)
+                    })
                 }
-                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                let mime = files::detect_mime_type(path);
-                let ocr = Arc::clone(&infra_ref.ocr);
-                let extracted = std::thread::spawn(move || {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|e| e.to_string())?;
-                    if mime == "application/pdf" {
-                        rt.block_on(ocr.extract_document_bytes(
-                            bytes,
-                            "auto".into(),
-                            16_384,
-                            deepchat_infra::ocr::OcrPriority::Interactive,
-                            None,
-                        ))
-                    } else {
-                        rt.block_on(ocr.extract_image_bytes(
-                            bytes,
-                            "auto".into(),
-                            deepchat_infra::ocr::OcrPriority::Interactive,
-                            None,
-                        ))
-                    }
-                })
-                .join()
-                .map_err(|_| "OCR worker thread panicked".to_string())??;
-                Ok(extracted
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string())
+            }
+
+            chat.set_ocr_host(Arc::new(DesktopOcrHost {
+                infra: Arc::clone(&infra),
+                storage: Arc::clone(&storage),
+                db_handle: main_db_handle.clone(),
             }));
         }
 
@@ -836,7 +984,10 @@ impl DeepChatCore {
                 let mut cwd: Option<String> = None;
                 let mut is_persisted_non_draft = false;
                 if let Ok(Some(sess)) = self.sessions.get_session(session_id) {
-                    is_persisted_non_draft = !sess.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+                    is_persisted_non_draft = !sess
+                        .get("isDraft")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     cwd = sess
                         .get("projectDir")
                         .and_then(Value::as_str)
@@ -869,20 +1020,37 @@ impl DeepChatCore {
                 return serde_json::to_value(snap).map_err(|e| e.to_string());
             }
             "terminal.input" => {
-                let tid = input.get("terminalId").and_then(Value::as_str).unwrap_or("");
+                let tid = input
+                    .get("terminalId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let data = input.get("data").and_then(Value::as_str).unwrap_or("");
                 self.infra.terminals.write(tid, window_id, data)?;
                 return Ok(json!({ "sent": true }));
             }
             "terminal.resize" => {
-                let tid = input.get("terminalId").and_then(Value::as_str).unwrap_or("");
-                let cols = input.get("cols").and_then(Value::as_u64).unwrap_or(80).clamp(2, 1000) as u16;
-                let rows = input.get("rows").and_then(Value::as_u64).unwrap_or(24).clamp(1, 500) as u16;
+                let tid = input
+                    .get("terminalId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let cols = input
+                    .get("cols")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(80)
+                    .clamp(2, 1000) as u16;
+                let rows = input
+                    .get("rows")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(24)
+                    .clamp(1, 500) as u16;
                 let resized = self.infra.terminals.resize(tid, window_id, cols, rows)?;
                 return Ok(json!({ "resized": resized }));
             }
             "terminal.kill" => {
-                let tid = input.get("terminalId").and_then(Value::as_str).unwrap_or("");
+                let tid = input
+                    .get("terminalId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let killed = self.infra.terminals.kill(tid, window_id)?;
                 return Ok(json!({ "killed": killed }));
             }
@@ -949,7 +1117,10 @@ impl DeepChatCore {
                     Some("minimal") => "minimal",
                     _ => session_mode,
                 };
-                let orch = self.sessions.is_orchestration_allowed(cid, eff_mode).is_ok();
+                let orch = self
+                    .sessions
+                    .is_orchestration_allowed(cid, eff_mode)
+                    .is_ok();
                 let img = self
                     .sessions
                     .resolve_image_generation_target(Some(cid))
@@ -1166,7 +1337,10 @@ impl DeepChatCore {
                 .await?
         };
 
-        let cache_hit = out.get("cacheHit").and_then(Value::as_bool).unwrap_or(false);
+        let cache_hit = out
+            .get("cacheHit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let warm = runtime_state_before == "ready" || runtime_state_before == "busy";
         let bench_state = if cache_hit {
             "hit"
@@ -1177,7 +1351,10 @@ impl DeepChatCore {
         };
         let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
         if let Some(obj) = out.as_object_mut() {
-            obj.insert("kind".into(), json!(if is_pdf { "document" } else { "image" }));
+            obj.insert(
+                "kind".into(),
+                json!(if is_pdf { "document" } else { "image" }),
+            );
             if is_pdf {
                 if let Some(hint) = source_page_hint {
                     obj.insert("sourcePageCountHint".into(), json!(hint));
@@ -1215,17 +1392,25 @@ impl DeepChatCore {
             .map(|arr| {
                 arr.iter()
                     .map(|m| llm::ChatMessageInput {
-                        role: m.get("role").and_then(Value::as_str).unwrap_or("user").into(),
-                        content: m.get("content").and_then(Value::as_str).unwrap_or("").into(),
+                        role: m
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .unwrap_or("user")
+                            .into(),
+                        content: m
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .into(),
                         tool_call_id: None,
                         tool_calls: Vec::new(),
                     })
                     .collect()
             })
             .unwrap_or_default();
-        let params = self
-            .providers
-            .resolve_effective_generation_params(provider_id, model_id, input);
+        let params =
+            self.providers
+                .resolve_effective_generation_params(provider_id, model_id, input);
         let cancel = tokio_util::sync::CancellationToken::new();
         let res = self
             .llm
@@ -1293,8 +1478,15 @@ mod tests {
             Arc::new(|_| {}),
         ));
         Arc::new(
-            DeepChatCore::new(storage, infra, Some([7u8; 32]), None, "1.2.1-test".into(), sink)
-                .unwrap(),
+            DeepChatCore::new(
+                storage,
+                infra,
+                Some([7u8; 32]),
+                None,
+                "1.2.1-test".into(),
+                sink,
+            )
+            .unwrap(),
         )
     }
 
@@ -1431,7 +1623,11 @@ mod tests {
         {
             let file = std::fs::File::create(&docx_path).unwrap();
             let mut z = zip::ZipWriter::new(file);
-            z.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            z.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
             z.write_all(b"<w:document><w:body><w:p><w:r><w:t>Hello DeepChat Rust DOCX</w:t></w:r></w:p></w:body></w:document>").unwrap();
             z.finish().unwrap();
         }
@@ -1444,9 +1640,18 @@ mod tests {
         {
             let file = std::fs::File::create(&xlsx_path).unwrap();
             let mut z = zip::ZipWriter::new(file);
-            z.start_file("xl/sharedStrings.xml", zip::write::SimpleFileOptions::default()).unwrap();
-            z.write_all(b"<sst><si><t>Item</t></si><si><t>Cost</t></si></sst>").unwrap();
-            z.start_file("xl/worksheets/sheet1.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            z.start_file(
+                "xl/sharedStrings.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(b"<sst><si><t>Item</t></si><si><t>Cost</t></si></sst>")
+                .unwrap();
+            z.start_file(
+                "xl/worksheets/sheet1.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
             z.write_all(b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row><row><c t=\"inlineStr\"><is><t>Rust</t></is></c><c><v>0</v></c></row></sheetData></worksheet>").unwrap();
             z.finish().unwrap();
         }
@@ -1481,14 +1686,29 @@ mod tests {
         let secret_note = "User prefers Rust single-writer SQLCipher databases over DuckDB";
         let added = core
             .memory
-            .add_memory("deepchat", secret_note, "fact", Some("preference"), 0.9, "agent", None, true, true, None)
+            .add_memory(
+                "deepchat",
+                secret_note,
+                "fact",
+                Some("preference"),
+                0.9,
+                "agent",
+                None,
+                true,
+                true,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(added["action"], "created");
         let mem_id = added["memoryId"].as_str().unwrap().to_string();
 
         // Hybrid FTS5 + exact f32 vector search finds it
-        let hits = core.memory.hybrid_search("deepchat", "SQLCipher Rust", 5).await.unwrap();
+        let hits = core
+            .memory
+            .hybrid_search("deepchat", "SQLCipher Rust", 5)
+            .await
+            .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0]["id"], mem_id);
 
@@ -1506,7 +1726,11 @@ mod tests {
 
         // Deleting writes a tombstone that suppresses automatic re-extraction
         let del = core
-            .try_handle_wave3_route("memory.delete", &json!({ "agentId": "deepchat", "id": mem_id }), 1)
+            .try_handle_wave3_route(
+                "memory.delete",
+                &json!({ "agentId": "deepchat", "id": mem_id }),
+                1,
+            )
             .await
             .unwrap()
             .unwrap();
@@ -1514,7 +1738,18 @@ mod tests {
 
         let re_auto = core
             .memory
-            .add_memory("deepchat", secret_note, "fact", Some("preference"), 0.9, "agent", None, false, false, None)
+            .add_memory(
+                "deepchat",
+                secret_note,
+                "fact",
+                Some("preference"),
+                0.9,
+                "agent",
+                None,
+                false,
+                false,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(re_auto["action"], "noop");
@@ -1555,7 +1790,12 @@ mod tests {
             .unwrap();
         let results = query_res["results"].as_array().unwrap();
         assert!(!results.is_empty());
-        assert!(results[0]["content"].as_str().unwrap().contains("SQLCipher"));
+        assert!(
+            results[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("SQLCipher")
+        );
     }
 
     #[tokio::test]
@@ -1568,12 +1808,25 @@ mod tests {
         // 1. Create a session + message on Host
         let sess = host_core
             .sessions
-            .create_session("deepchat", "Synced Architecture Session", None, "openai", "gpt-4o", false)
+            .create_session(
+                "deepchat",
+                "Synced Architecture Session",
+                None,
+                "openai",
+                "gpt-4o",
+                false,
+            )
             .unwrap();
         let sid = sess["id"].as_str().unwrap().to_string();
         host_core
             .sessions
-            .append_message(&sid, "user", "{\"text\":\"Hello from Host\"}", "sent", &json!({}))
+            .append_message(
+                &sid,
+                "user",
+                "{\"text\":\"Hello from Host\"}",
+                "sent",
+                &json!({}),
+            )
             .unwrap();
 
         // 2. Start SyncHost HTTP server & create pairing code
@@ -1629,7 +1882,9 @@ mod tests {
                 )
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let mock_port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -1637,15 +1892,18 @@ mod tests {
 
         peer_core
             .providers
-            .upsert_provider(&json!({
-                "id": "mock-openai",
-                "name": "Mock OpenAI",
-                "apiType": "openai-compatible",
-                "apiKey": "sk-mock",
-                "baseUrl": format!("http://127.0.0.1:{mock_port}/v1"),
-                "enable": true,
-                "custom": true,
-            }), None)
+            .upsert_provider(
+                &json!({
+                    "id": "mock-openai",
+                    "name": "Mock OpenAI",
+                    "apiType": "openai-compatible",
+                    "apiKey": "sk-mock",
+                    "baseUrl": format!("http://127.0.0.1:{mock_port}/v1"),
+                    "enable": true,
+                    "custom": true,
+                }),
+                None,
+            )
             .unwrap();
         peer_core
             .try_handle_wave3_route(
@@ -1750,7 +2008,10 @@ mod tests {
         let next_run = upserted["job"]["nextRunAt"].as_i64().unwrap();
 
         // Simulate power-resume 2 hours after missed next_run_at!
-        let triggered = core.scheduler.reconcile_due_jobs(next_run + 7_200_000).unwrap();
+        let triggered = core
+            .scheduler
+            .reconcile_due_jobs(next_run + 7_200_000)
+            .unwrap();
         assert_eq!(triggered, 1);
 
         let runs = core
@@ -1799,7 +2060,9 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        let snap1 = core.skills.capture_session_snapshot("sess-frozen", "deepchat");
+        let snap1 = core
+            .skills
+            .capture_session_snapshot("sess-frozen", "deepchat");
         assert_eq!(snap1, vec!["my-deploy-skill"]);
 
         core.try_handle_wave4_route(
@@ -1811,7 +2074,9 @@ mod tests {
         .unwrap()
         .unwrap();
         // Existing session's frozen snapshot MUST NOT mutate!
-        let snap_after = core.skills.capture_session_snapshot("sess-frozen", "deepchat");
+        let snap_after = core
+            .skills
+            .capture_session_snapshot("sess-frozen", "deepchat");
         assert_eq!(snap_after, vec!["my-deploy-skill"]);
 
         // 3. ACP safe summaries MUST NOT expose full local skill body!
@@ -1863,22 +2128,40 @@ mod tests {
         assert!(core.plugins.enable_plugin("user.demo").is_err());
 
         // 2. ACP fingerprint dedup + rejected turn NEVER replayed + PTY terminal auth
-        let (sid1, created1) = core.acp.import_remote_session("claude-acp", Some("/repo"), "rem-1").unwrap();
-        let (sid2, created2) = core.acp.import_remote_session("claude-acp", Some("/repo"), "rem-1").unwrap();
+        let (sid1, created1) = core
+            .acp
+            .import_remote_session("claude-acp", Some("/repo"), "rem-1")
+            .unwrap();
+        let (sid2, created2) = core
+            .acp
+            .import_remote_session("claude-acp", Some("/repo"), "rem-1")
+            .unwrap();
         assert!(created1);
         assert!(!created2);
         assert_eq!(sid1, sid2);
 
-        let rej_turn = core.acp.record_turn(&sid1, "rm -rf /", "rejected", &json!({})).unwrap();
+        let rej_turn = core
+            .acp
+            .record_turn(&sid1, "rm -rf /", "rejected", &json!({}))
+            .unwrap();
         assert!(!core.acp.can_retry_turn(&rej_turn, 0));
-        let pend_turn = core.acp.record_turn(&sid1, "ls", "interrupted", &json!({})).unwrap();
+        let pend_turn = core
+            .acp
+            .record_turn(&sid1, "ls", "interrupted", &json!({}))
+            .unwrap();
         assert!(core.acp.can_retry_turn(&pend_turn, 0));
         assert!(!core.acp.can_retry_turn(&pend_turn, 1)); // at-most-once!
 
         // 3. Background exec direct (scrubbed env + process group cleanup) & approval fail-closed
         let exec_res = core
             .tools
-            .exec_direct("echo", &["rust-wave4".into()], None, &std::collections::HashMap::new(), 5000)
+            .exec_direct(
+                "echo",
+                &["rust-wave4".into()],
+                None,
+                &std::collections::HashMap::new(),
+                5000,
+            )
             .await
             .unwrap();
         assert_eq!(exec_res.exit_code, 0);
@@ -1889,12 +2172,16 @@ mod tests {
         {
             use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
             core.cli.start_listener().await.unwrap();
-            let stream = tokio::net::UnixStream::connect(core.cli.socket_path()).await.unwrap();
+            let stream = tokio::net::UnixStream::connect(core.cli.socket_path())
+                .await
+                .unwrap();
             let (rh, mut wh) = stream.into_split();
             let mut reader = BufReader::new(rh);
 
             // Bad token rejected
-            wh.write_all(b"{\"auth\":\"bad\",\"method\":\"cli.version\"}\n").await.unwrap();
+            wh.write_all(b"{\"auth\":\"bad\",\"method\":\"cli.version\"}\n")
+                .await
+                .unwrap();
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
             let v: Value = serde_json::from_str(&line).unwrap();
@@ -2109,21 +2396,25 @@ mod tests {
         let (core, _) = make_test_core(tmp.path());
 
         // 1. Bounded JSON Schema validation: reject external $ref & deep nesting, accept rich valid schema
-        assert!(mcp::McpService::validate_json_schema(&json!({
-            "type": "object",
-            "properties": { "q": { "$ref": "https://evil.example/schema.json" } }
-        }))
-        .is_err());
+        assert!(
+            mcp::McpService::validate_json_schema(&json!({
+                "type": "object",
+                "properties": { "q": { "$ref": "https://evil.example/schema.json" } }
+            }))
+            .is_err()
+        );
         let mut deep = json!({ "type": "string" });
         for _ in 0..40 {
             deep = json!({ "type": "object", "properties": { "n": deep } });
         }
         assert!(mcp::McpService::validate_json_schema(&deep).is_err());
-        assert!(mcp::McpService::validate_json_schema(&json!({
-            "type": "object",
-            "oneOf": [{ "properties": { "a": { "type": "string" } } }]
-        }))
-        .is_ok());
+        assert!(
+            mcp::McpService::validate_json_schema(&json!({
+                "type": "object",
+                "oneOf": [{ "properties": { "a": { "type": "string" } } }]
+            }))
+            .is_ok()
+        );
 
         // 2. Dual-era protocol negotiation test server:
         //    - `/streamable`: modern Streamable HTTP
@@ -2163,7 +2454,9 @@ mod tests {
             .route("/auth-fail", post(|| async { StatusCode::UNAUTHORIZED }).get(|| async { "event: endpoint\ndata: /bad\n\n" }))
             .route("/server-err", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }).get(|| async { "event: endpoint\ndata: /bad\n\n" }));
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -2188,11 +2481,19 @@ mod tests {
             .unwrap();
         let started = core.mcp.start_server("remote-modern").await.unwrap();
         assert_eq!(started["protocolEra"], "streamable-http");
-        let call_out = core.mcp.call_tool("remote-modern", "ping", json!({})).await.unwrap();
+        let call_out = core
+            .mcp
+            .call_tool("remote-modern", "ping", json!({}))
+            .await
+            .unwrap();
         assert_eq!(call_out["content"][0]["text"], "streamable-pong");
 
         // 2b. Redacted diagnostics MUST NEVER leak baseUrl or Authorization token!
-        let diag = core.mcp.get_redacted_diagnostics("remote-modern").await.unwrap();
+        let diag = core
+            .mcp
+            .get_redacted_diagnostics("remote-modern")
+            .await
+            .unwrap();
         let diag_str = diag.to_string();
         assert!(!diag_str.contains("super-secret-header-token"));
         assert!(!diag_str.contains("/streamable"));
@@ -2229,25 +2530,53 @@ mod tests {
         assert!(err_500.contains("500"));
 
         // 3. Immutable serverId preserved across rename; URL change bumps generation & invalidates app binding!
-        let cfg_before = core.mcp.list_server_configs().unwrap().remove("remote-modern").unwrap();
+        let cfg_before = core
+            .mcp
+            .list_server_configs()
+            .unwrap()
+            .remove("remote-modern")
+            .unwrap();
         let orig_server_id = cfg_before["serverId"].as_str().unwrap().to_string();
-        let renamed = core.mcp.rename_server("remote-modern", "remote-renamed").unwrap();
+        let renamed = core
+            .mcp
+            .rename_server("remote-modern", "remote-renamed")
+            .unwrap();
         assert_eq!(renamed["serverId"], orig_server_id);
-        let _ = core.mcp.rename_server("remote-renamed", "remote-modern").unwrap();
+        let _ = core
+            .mcp
+            .rename_server("remote-renamed", "remote-modern")
+            .unwrap();
 
         // 4. Direct McpAppHost sandbox binding + cross-server call blocked + invalidation on URL change!
         core.mcp.set_sandbox_registrar(Arc::new(|view_id, _html, _csp| {
             Ok(json!({ "origin": "http://127.0.0.1:45555", "url": format!("http://127.0.0.1:45555/view/{view_id}/index.html") }))
         }));
-        let app_view = core.mcp.prepare_app_view("remote-modern", "<html><body>Hi</body></html>", None).unwrap();
+        let app_view = core
+            .mcp
+            .prepare_app_view("remote-modern", "<html><body>Hi</body></html>", None)
+            .unwrap();
         // Same-server call allowed
-        let ok_call = core.mcp.call_app_tool(&app_view.view_id, "remote-modern", "ping", json!({})).await.unwrap();
+        let ok_call = core
+            .mcp
+            .call_app_tool(&app_view.view_id, "remote-modern", "ping", json!({}))
+            .await
+            .unwrap();
         assert_eq!(ok_call["content"][0]["text"], "streamable-pong");
         // Cross-server call BLOCKED!
-        assert!(core.mcp.call_app_tool(&app_view.view_id, "remote-legacy", "ping", json!({})).await.is_err());
+        assert!(
+            core.mcp
+                .call_app_tool(&app_view.view_id, "remote-legacy", "ping", json!({}))
+                .await
+                .is_err()
+        );
         // Polling suspension after user denial blocks subsequent calls
         core.mcp.suspend_app_view_polling(&app_view.view_id);
-        assert!(core.mcp.call_app_tool(&app_view.view_id, "remote-modern", "ping", json!({})).await.is_err());
+        assert!(
+            core.mcp
+                .call_app_tool(&app_view.view_id, "remote-modern", "ping", json!({}))
+                .await
+                .is_err()
+        );
 
         // 5. Built-in in-memory Rust MCP server works with ZERO child processes
         assert_eq!(core.mcp.active_stdio_process_count().await, 0);
@@ -2297,10 +2626,17 @@ rl.on('line', (line) => {
 
         let node_out = core
             .mcp
-            .call_tool("ondemand-node", "echo_node", json!({ "msg": "zero-resident-node" }))
+            .call_tool(
+                "ondemand-node",
+                "echo_node",
+                json!({ "msg": "zero-resident-node" }),
+            )
             .await
             .unwrap();
-        assert_eq!(node_out["content"][0]["text"], "ondemand:zero-resident-node");
+        assert_eq!(
+            node_out["content"][0]["text"],
+            "ondemand:zero-resident-node"
+        );
 
         let stop_started = std::time::Instant::now();
         assert!(core.mcp.stop_server("ondemand-node").await);
@@ -2346,7 +2682,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -2369,7 +2707,14 @@ rl.on('line', (line) => {
 
         let sess = core
             .sessions
-            .create_session("deepchat", "Steer Test", None, "mock-steer", "gpt-mock", false)
+            .create_session(
+                "deepchat",
+                "Steer Test",
+                None,
+                "mock-steer",
+                "gpt-mock",
+                false,
+            )
             .unwrap();
         let sid = sess["id"].as_str().unwrap().to_string();
 
@@ -2419,7 +2764,13 @@ rl.on('line', (line) => {
         let mid_msgs = core.sessions.list_messages(&sid, 20).unwrap();
         let steer_msg = mid_msgs
             .iter()
-            .find(|m| m["role"] == "user" && m["content"].as_str().unwrap_or("").contains("为什么不用浏览器"))
+            .find(|m| {
+                m["role"] == "user"
+                    && m["content"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("为什么不用浏览器")
+            })
             .expect("steered user message must be inserted immediately");
         let steer_mid = steer_msg["id"].as_str().unwrap().to_string();
         let unread_meta: Value =
@@ -2455,10 +2806,19 @@ rl.on('line', (line) => {
         let final_msgs = core.sessions.list_messages(&sid, 20).unwrap();
         assert_eq!(final_msgs.len(), 4); // user1 -> assistant1 -> steered user2 -> assistant2
         assert_eq!(final_msgs[2]["id"], steer_mid);
-        assert!(final_msgs[3]["content"].as_str().unwrap().contains("Switching to browser now."));
+        assert!(
+            final_msgs[3]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Switching to browser now.")
+        );
 
         let pending_after = core
-            .handle_route("sessions.listPendingInputs", &json!({ "sessionId": sid }), 1)
+            .handle_route(
+                "sessions.listPendingInputs",
+                &json!({ "sessionId": sid }),
+                1,
+            )
             .await
             .unwrap();
         assert!(
@@ -2743,10 +3103,8 @@ rl.on('line', (line) => {
                     use axum::response::IntoResponse;
                     let mut log = calls.lock().unwrap();
                     let summary = body.contains("<transcript>");
-                    let filter = summary
-                        && !log
-                            .iter()
-                            .any(|b: &String| b.contains("<transcript>"));
+                    let filter =
+                        summary && !log.iter().any(|b: &String| b.contains("<transcript>"));
                     let first = !log.iter().any(|b: &String| b.contains("OVERLIMIT"));
                     let overflow = body.contains("OVERLIMIT") && first;
                     let truncated = serde_json::from_str::<Value>(&body).unwrap()["messages"]
@@ -2771,9 +3129,11 @@ rl.on('line', (line) => {
                         "answer"
                     };
                     let terminal = if truncated { "" } else { "data: [DONE]\n\n" };
-                    let mut data = json!({"choices":[{"delta":{"content":content}}]});
+                    let mut data = json!({"choices":[{"index":0,"delta":{"content":content}}]});
                     if filter {
                         data["choices"][0]["finish_reason"] = json!("content_filter");
+                    } else if !truncated {
+                        data["choices"][0]["finish_reason"] = json!("stop");
                     }
                     (
                         [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
@@ -2885,7 +3245,7 @@ rl.on('line', (line) => {
         }
         // Apply an agent override to an existing conversation and retain a single completed turn.
         schema::with_main_db(&core.storage, &core.main_db_handle, |db| {
-            db.execute("UPDATE deepchat_sessions SET context_length=16000, max_tokens=1024 WHERE id=?1", [sid]).unwrap();
+            db.execute("UPDATE deepchat_sessions SET context_length=24000, max_tokens=1024 WHERE id=?1", [sid]).unwrap();
             db.execute("UPDATE agents SET config_json=?1 WHERE id='deepchat'", [json!({
                 "autoCompactionEnabled":false, "autoCompactionTriggerThreshold":12.5, "autoCompactionRetainRecentPairs":1
             }).to_string()]).unwrap();
@@ -2905,7 +3265,12 @@ rl.on('line', (line) => {
             .unwrap();
         let before = requests.lock().unwrap().len();
         send("DISABLED").await;
-        assert_eq!(requests.lock().unwrap().len(), before + 1);
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            before + 1,
+            "last={:?}",
+            core.sessions.list_messages(sid, -1).unwrap().last()
+        );
         core.handle_route(
             "config.updateDeepChatAgent",
             &json!({"agentId":"deepchat", "updates":{"config":{"autoCompactionEnabled":true}}}),
@@ -2930,11 +3295,7 @@ rl.on('line', (line) => {
         let log = requests.lock().unwrap();
         let chunks = &log[before + 1..log.len() - 1];
         assert!(chunks.len() > 1);
-        assert!(
-            chunks
-                .iter()
-                .all(|body| body.contains("<transcript>"))
-        );
+        assert!(chunks.iter().all(|body| body.contains("<transcript>")));
         assert!(
             chunks
                 .iter()
@@ -2978,7 +3339,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -3001,7 +3364,14 @@ rl.on('line', (line) => {
 
         let sess = core
             .sessions
-            .create_session("deepchat", "Auto Queue Test", None, "mock-queue", "gpt-mock", false)
+            .create_session(
+                "deepchat",
+                "Auto Queue Test",
+                None,
+                "mock-queue",
+                "gpt-mock",
+                false,
+            )
             .unwrap();
         let sid = sess["id"].as_str().unwrap().to_string();
 
@@ -3053,13 +3423,37 @@ rl.on('line', (line) => {
 
         let msgs = core.sessions.list_messages(&sid, 20).unwrap();
         assert_eq!(msgs.len(), 6);
-        assert!(msgs[2]["content"].as_str().unwrap().contains("Queued follow-up #1"));
-        assert!(msgs[3]["content"].as_str().unwrap().contains("Reply for turn 2"));
-        assert!(msgs[4]["content"].as_str().unwrap().contains("Queued follow-up #2"));
-        assert!(msgs[5]["content"].as_str().unwrap().contains("Reply for turn 3"));
+        assert!(
+            msgs[2]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Queued follow-up #1")
+        );
+        assert!(
+            msgs[3]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Reply for turn 2")
+        );
+        assert!(
+            msgs[4]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Queued follow-up #2")
+        );
+        assert!(
+            msgs[5]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Reply for turn 3")
+        );
 
         let remaining = core
-            .handle_route("sessions.listPendingInputs", &json!({ "sessionId": sid }), 1)
+            .handle_route(
+                "sessions.listPendingInputs",
+                &json!({ "sessionId": sid }),
+                1,
+            )
             .await
             .unwrap();
         assert_eq!(remaining["items"].as_array().unwrap().len(), 0);
@@ -3098,7 +3492,14 @@ rl.on('line', (line) => {
 
         let sess = core
             .sessions
-            .create_session("deepchat", "Browser Use QA", None, "openai", "gpt-4o", false)
+            .create_session(
+                "deepchat",
+                "Browser Use QA",
+                None,
+                "openai",
+                "gpt-4o",
+                false,
+            )
             .unwrap();
         let sid = sess["id"].as_str().unwrap().to_string();
 
@@ -3129,7 +3530,9 @@ rl.on('line', (line) => {
             "/",
             get(move || async move { ([(axum::http::header::CONTENT_TYPE, "text/html")], html) }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, test_app).await;
@@ -3140,7 +3543,12 @@ rl.on('line', (line) => {
             // 4. Agent calls yo_browser_navigate via built-in tool executor (must bind to `sid`!)
             let nav = core
                 .tools
-                .execute_builtin_tool(&sid, None, "yo_browser_navigate", &json!({ "url": page_url }))
+                .execute_builtin_tool(
+                    &sid,
+                    None,
+                    "yo_browser_navigate",
+                    &json!({ "url": page_url }),
+                )
                 .await
                 .expect("yo_browser_navigate failed against real Chromium");
             assert_eq!(nav["status"]["initialized"], true);
@@ -3170,7 +3578,10 @@ rl.on('line', (line) => {
                 .await
                 .unwrap();
             assert_eq!(panel_status["status"]["initialized"], true);
-            assert_eq!(panel_status["status"]["page"]["title"], "DeepChat Browser QA");
+            assert_eq!(
+                panel_status["status"]["page"]["title"],
+                "DeepChat Browser QA"
+            );
 
             // 5. yo_browser_get_content extracts text + links
             let content = core
@@ -3179,7 +3590,12 @@ rl.on('line', (line) => {
                 .await
                 .unwrap();
             assert_eq!(content["title"], "DeepChat Browser QA");
-            assert!(content["text"].as_str().unwrap().contains("Hello Browser Use"));
+            assert!(
+                content["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Hello Browser Use")
+            );
             assert!(
                 content["links"]
                     .as_array()
@@ -3211,7 +3627,12 @@ rl.on('line', (line) => {
                 .await
                 .unwrap();
             core.tools
-                .execute_builtin_tool(&sid, None, "yo_browser_type", &json!({ "text": "hello nsh" }))
+                .execute_builtin_tool(
+                    &sid,
+                    None,
+                    "yo_browser_type",
+                    &json!({ "text": "hello nsh" }),
+                )
                 .await
                 .unwrap();
             core.tools
@@ -3281,7 +3702,10 @@ rl.on('line', (line) => {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
-            assert!(got_frame, "Expected live browser.preview.frame JPEG for `{sid}`");
+            assert!(
+                got_frame,
+                "Expected live browser.preview.frame JPEG for `{sid}`"
+            );
 
             // 9. Clean destroy shuts down Chrome process
             core.handle_route("browser.destroy", &json!({ "sessionId": sid }), 1)
@@ -3319,7 +3743,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let v_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let v_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let v_port = v_listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(v_listener, vision_app).await;
@@ -3333,17 +3759,18 @@ rl.on('line', (line) => {
                 parameters: json!({ "type": "object", "properties": {} }),
             }]
         }));
-        core.chat.set_tool_executor(Arc::new(move |_sid, _cid, _name, _args| {
-            Box::pin(async move {
-                Ok(json!({
-                    "mimeType": "image/png",
-                    "width": 1280,
-                    "height": 800,
-                    "dataBase64": fake_png_b64,
+        core.chat
+            .set_tool_executor(Arc::new(move |_sid, _cid, _name, _args| {
+                Box::pin(async move {
+                    Ok(json!({
+                        "mimeType": "image/png",
+                        "width": 1280,
+                        "height": 800,
+                        "dataBase64": fake_png_b64,
+                    })
+                    .to_string())
                 })
-                .to_string())
-            })
-        }));
+            }));
         core.providers
             .upsert_provider(
                 &json!({
@@ -3567,7 +3994,10 @@ rl.on('line', (line) => {
                     )
                     .await
                     .expect("deepchat_mcp_freefall_check_permissions failed");
-                assert!(check_out.get("structuredContent").is_some() || check_out.get("content").is_some());
+                assert!(
+                    check_out.get("structuredContent").is_some()
+                        || check_out.get("content").is_some()
+                );
                 assert_eq!(
                     core.mcp.active_stdio_process_count().await,
                     1,
@@ -3631,7 +4061,8 @@ rl.on('line', (line) => {
     }
 
     #[tokio::test]
-    async fn automatic_memory_recall_runs_per_request_keeps_question_on_tool_followup_and_updates_on_steer() {
+    async fn automatic_memory_recall_runs_per_request_keeps_question_on_tool_followup_and_updates_on_steer()
+     {
         let tmp = tempfile::tempdir().unwrap();
         let (core, events) = make_test_core(tmp.path());
 
@@ -3713,7 +4144,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -3734,24 +4167,25 @@ rl.on('line', (line) => {
                 },
             ]
         }));
-        core.chat.set_tool_executor(Arc::new(move |sid, _cid, name, _args| {
-            let chat_c = Arc::clone(&chat_for_tool);
-            Box::pin(async move {
-                if name == "probe_tool" {
-                    // Tool output intentionally mentions unrelated memory keywords ("jasmine oolong tea")
-                    // to verify tool results do NOT replace the last consumed user question (#2817).
-                    Ok("tool output: checked jasmine oolong tea inventory".to_string())
-                } else {
-                    // Inject a live user steer before the next model step!
-                    let _ = chat_c.steer_active_turn(
-                        &sid,
-                        &json!("Actually what tea do I prefer in the afternoon?"),
-                        None,
-                    );
-                    Ok("steer queued".to_string())
-                }
-            })
-        }));
+        core.chat
+            .set_tool_executor(Arc::new(move |sid, _cid, name, _args| {
+                let chat_c = Arc::clone(&chat_for_tool);
+                Box::pin(async move {
+                    if name == "probe_tool" {
+                        // Tool output intentionally mentions unrelated memory keywords ("jasmine oolong tea")
+                        // to verify tool results do NOT replace the last consumed user question (#2817).
+                        Ok("tool output: checked jasmine oolong tea inventory".to_string())
+                    } else {
+                        // Inject a live user steer before the next model step!
+                        let _ = chat_c.steer_active_turn(
+                            &sid,
+                            &json!("Actually what tea do I prefer in the afternoon?"),
+                            None,
+                        );
+                        Ok("steer queued".to_string())
+                    }
+                })
+            }));
 
         core.providers
             .upsert_provider(
@@ -3932,7 +4366,8 @@ rl.on('line', (line) => {
     }
 
     #[tokio::test]
-    async fn session_max_tokens_uses_model_catalog_limit_for_fresh_reset_forked_and_explicit_sessions() {
+    async fn session_max_tokens_uses_model_catalog_limit_for_fresh_reset_forked_and_explicit_sessions()
+     {
         let tmp = tempfile::tempdir().unwrap();
         let storage = Arc::new(StorageRuntime::start(tmp.path().to_path_buf()).unwrap());
         let infra = Arc::new(InfraServices::new(
@@ -3969,7 +4404,9 @@ rl.on('line', (line) => {
         );
 
         // Sanity check catalog value for openai/gpt-4o (16,384 output tokens in resources/model-db/providers.json)
-        let gpt4o_caps = core.providers.resolve_model_capabilities("openai", "gpt-4o");
+        let gpt4o_caps = core
+            .providers
+            .resolve_model_capabilities("openai", "gpt-4o");
         assert_eq!(gpt4o_caps.max_tokens, 16_384);
         assert!(!gpt4o_caps.derived_max_tokens);
 
@@ -3999,7 +4436,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -4075,7 +4514,10 @@ rl.on('line', (line) => {
             .handle_route("sessions.fork", &json!({ "sourceSessionId": fresh_id }), 1)
             .await
             .unwrap();
-        let fork_fresh_id = fork_fresh_res["session"]["id"].as_str().unwrap().to_string();
+        let fork_fresh_id = fork_fresh_res["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(fork_fresh_res["session"]["generationSettings"]["persistedMaxTokens"].is_null());
         assert_eq!(
             fork_fresh_res["session"]["generationSettings"]["derivedMaxTokens"],
@@ -4172,7 +4614,7 @@ rl.on('line', (line) => {
                                     names.push(...page.tools.map(t => t.name));
                                 } while (page.hasMore);
                                 const reads = await Promise.all(["probe.txt", "probe.txt"].map(
-                                    path => tools.call("read_file", {path})
+                                    path => tools.call("read", {path})
                                 ));
                                 return {names, reads};
                             "#;
@@ -4189,7 +4631,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -4273,17 +4717,17 @@ rl.on('line', (line) => {
 
         // T01: Minimal vs Agent vs Code send genuinely distinct tool arrays
         let tools_minimal = send_and_capture_tools(sa.clone()).await;
-        assert!(tools_minimal.contains(&"read_file".to_string()));
-        assert!(!tools_minimal.contains(&"write_file".to_string()));
+        assert!(tools_minimal.contains(&"read".to_string()));
+        assert!(!tools_minimal.contains(&"write".to_string()));
         assert!(!tools_minimal.contains(&"exec".to_string()));
-        assert!(!tools_minimal.contains(&"process".to_string()));
+        assert!(!tools_minimal.contains(&"exec_stop".to_string()));
         assert!(!tools_minimal.contains(&"agent".to_string()));
 
         // Session B (unset -> agent fallback) is NOT polluted by Session A's minimal mode
         let tools_agent = send_and_capture_tools(sb.clone()).await;
-        assert!(tools_agent.contains(&"write_file".to_string()));
+        assert!(tools_agent.contains(&"write".to_string()));
         assert!(tools_agent.contains(&"exec".to_string()));
-        assert!(tools_agent.contains(&"process".to_string()));
+        assert!(tools_agent.contains(&"exec_stop".to_string()));
         assert!(!tools_agent.contains(&"agent".to_string()));
 
         // Switching Session A to Code exposes orchestration tools
@@ -4358,7 +4802,11 @@ rl.on('line', (line) => {
         })
         .unwrap();
         let read_disabled = core
-            .handle_route("sessions.getDisabledAgentTools", &json!({ "sessionId": sb }), 1)
+            .handle_route(
+                "sessions.getDisabledAgentTools",
+                &json!({ "sessionId": sb }),
+                1,
+            )
             .await
             .unwrap();
         let disabled = read_disabled["disabledAgentTools"].as_array().unwrap();
@@ -4371,7 +4819,12 @@ rl.on('line', (line) => {
             "grep_search",
         ] {
             assert!(disabled.contains(&json!(name)));
-            assert!(!tools_legacy_disabled.iter().any(|tool| tool == name));
+        }
+        for native in ["exec_stop", "read", "glob", "grep"] {
+            assert!(
+                !tools_legacy_disabled.iter().any(|tool| tool == native),
+                "legacy disabled preference should block Dim native tool `{native}`"
+            );
         }
         assert!(
             tools_agent
@@ -4384,7 +4837,7 @@ rl.on('line', (line) => {
                 .any(|tool| tool.starts_with("yo_browser_"))
         );
 
-        // Re-enabling `process` via canonical update restores `process` while keeping `read_file` off
+        // Re-enabling `process` via canonical update restores Dim `exec_stop` while keeping `read` off
         core.handle_route(
             "sessions.updateDisabledAgentTools",
             &json!({ "sessionId": sb, "disabledAgentTools": ["read_file"] }),
@@ -4398,8 +4851,8 @@ rl.on('line', (line) => {
                 .iter()
                 .any(|tool| tool == "yo_browser_navigate")
         );
-        assert!(tools_reenabled.contains(&"process".to_string()));
-        assert!(!tools_reenabled.contains(&"read_file".to_string()));
+        assert!(tools_reenabled.contains(&"exec_stop".to_string()));
+        assert!(!tools_reenabled.contains(&"read".to_string()));
 
         core.shutdown_async().await;
     }
@@ -4451,9 +4904,9 @@ rl.on('line', (line) => {
                                     "choices": [{
                                         "delta": {
                                             "tool_calls": [
-                                                { "index": 0, "id": "tc_read_1", "type": "function", "function": { "name": "read_file", "arguments": args_read } },
+                                                { "index": 0, "id": "tc_read_1", "type": "function", "function": { "name": "read", "arguments": args_read } },
                                                 { "index": 1, "id": "tc_html_1", "type": "function", "function": { "name": "html_render", "arguments": args_html } },
-                                                { "index": 2, "id": "tc_write_deny", "type": "function", "function": { "name": "write_file", "arguments": args_write } }
+                                                { "index": 2, "id": "tc_write_deny", "type": "function", "function": { "name": "write", "arguments": args_write } }
                                             ]
                                         },
                                         "finish_reason": "tool_calls"
@@ -4509,11 +4962,17 @@ rl.on('line', (line) => {
                 "/v1/audio/transcriptions",
                 post(|headers: axum::http::HeaderMap, body: String| async move {
                     assert_eq!(headers["authorization"], "Bearer sk-test-img");
-                    if body.contains("invalid-response.webm") {
+                    if body.contains("invalid-audio-bytes") {
                         return axum::Json(json!({"error": "invalid audio"}));
                     }
                     assert!(body.contains("name=\"model\"\r\n\r\nwhisper-1"));
-                    assert!(body.contains("filename=\"voice.webm\"\r\nContent-Type: audio/webm\r\n\r\nvoice"));
+                    let lower = body.to_ascii_lowercase();
+                    assert!(
+                        lower.contains("filename=\"audio.webm\"")
+                            && lower.contains("audio/webm")
+                            && body.contains("voice"),
+                        "unexpected multipart body: {body}"
+                    );
                     axum::Json(json!({"text":"hello", "duration":2}))
                 }),
             )
@@ -4527,7 +4986,9 @@ rl.on('line', (line) => {
                 }),
             );
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -4559,6 +5020,10 @@ rl.on('line', (line) => {
             json!({"text":"hello"})
         );
         audio["filename"] = json!("invalid-response.webm");
+        audio["audioBase64"] = json!(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            b"invalid-audio-bytes"
+        ));
         assert!(
             core.handle_route("models.transcribeAudio", &audio, 1)
                 .await
@@ -4592,7 +5057,11 @@ rl.on('line', (line) => {
 
         // T08 capability check BEFORE configuring any image model: image_generate is absent!
         let defs_no_img = core
-            .handle_route("tools.listDefinitions", &json!({ "conversationId": sid }), 1)
+            .handle_route(
+                "tools.listDefinitions",
+                &json!({ "conversationId": sid }),
+                1,
+            )
             .await
             .unwrap();
         let names_no_img: Vec<&str> = defs_no_img["tools"]
@@ -4882,10 +5351,12 @@ rl.on('line', (line) => {
             )
             .await
             .unwrap();
-        assert!(prep["view"]["html"]
-            .as_str()
-            .unwrap()
-            .contains("data-dc-sections"));
+        assert!(
+            prep["view"]["html"]
+                .as_str()
+                .unwrap()
+                .contains("data-dc-sections")
+        );
         let secs = core
             .handle_route(
                 "mcp.apps.readHtmlRenderSections",
@@ -4896,10 +5367,12 @@ rl.on('line', (line) => {
             .unwrap();
         assert_eq!(secs["sections"].as_array().unwrap().len(), 1);
         assert_eq!(secs["sections"][0]["id"], "q1_chart");
-        assert!(secs["sections"][0]["html"]
-            .as_str()
-            .unwrap()
-            .contains("Q1 Revenue"));
+        assert!(
+            secs["sections"][0]["html"]
+                .as_str()
+                .unwrap()
+                .contains("Q1 Revenue")
+        );
 
         // D01: Verify Tape Inspector returns exact tool_call (5), tool_result (5), and denied error (1)!
         let tc_page = core
@@ -4938,10 +5411,12 @@ rl.on('line', (line) => {
         schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
             conn.execute(
                 "UPDATE agents SET config_json = ?1 WHERE id = 'deepchat'",
-                rusqlite::params![json!({
-                    "imageGenerationModel": { "providerId": "openai", "modelId": "gpt-image-1" }
-                })
-                .to_string()],
+                rusqlite::params![
+                    json!({
+                        "imageGenerationModel": { "providerId": "openai", "modelId": "gpt-image-1" }
+                    })
+                    .to_string()
+                ],
             )
             .unwrap();
             Ok(())
@@ -4949,7 +5424,11 @@ rl.on('line', (line) => {
         .unwrap();
 
         let defs_with_img = core
-            .handle_route("tools.listDefinitions", &json!({ "conversationId": sid }), 1)
+            .handle_route(
+                "tools.listDefinitions",
+                &json!({ "conversationId": sid }),
+                1,
+            )
             .await
             .unwrap();
         let names_with_img: Vec<&str> = defs_with_img["tools"]
@@ -5026,7 +5505,7 @@ rl.on('line', (line) => {
                             format!("data: {chunk}\n\ndata: [DONE]\n\n")
                         }
                         1 => {
-                            let args = serde_json::to_string(&json!({ "command": "echo hi" })).unwrap();
+                            let args = serde_json::to_string(&json!({ "command": "echo hi", "title": "Echo hi" })).unwrap();
                             let chunk = json!({
                                 "choices": [{
                                     "delta": {
@@ -5048,7 +5527,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -5375,16 +5856,19 @@ rl.on('line', (line) => {
                         if n != "chat.stream.updated" || p["sessionId"] != sid {
                             return None;
                         }
-                        p["blocks"].as_array().and_then(|blks| {
-                            blks.iter().find(|b| {
-                                b.get("action_type").and_then(Value::as_str)
-                                    == Some("tool_call_permission")
-                                    && b.get("status").and_then(Value::as_str) == Some("pending")
-                                    && b.pointer("/tool_call/id").and_then(Value::as_str)
-                                        == Some(tc_id.as_str())
+                        p["blocks"]
+                            .as_array()
+                            .and_then(|blks| {
+                                blks.iter().find(|b| {
+                                    b.get("action_type").and_then(Value::as_str)
+                                        == Some("tool_call_permission")
+                                        && b.get("status").and_then(Value::as_str)
+                                            == Some("pending")
+                                        && b.pointer("/tool_call/id").and_then(Value::as_str)
+                                            == Some(tc_id.as_str())
+                                })
                             })
-                        })
-                        .cloned()
+                            .cloned()
                     }) {
                         return blk;
                     }
@@ -5575,7 +6059,10 @@ rl.on('line', (line) => {
         let (ev_re, _) = wait_for_terminal(&events, &ref_empty_id).await;
         assert_eq!(ev_re, "chat.stream.failed");
         let msg_re = core.sessions.get_message(&ref_empty_id).unwrap().unwrap();
-        assert_eq!(msg_re["status"], "error", "empty refusal must never persist as sent");
+        assert_eq!(
+            msg_re["status"], "error",
+            "empty refusal must never persist as sent"
+        );
         let blks_re: Vec<Value> =
             serde_json::from_str(msg_re["content"].as_str().unwrap()).unwrap();
         assert!(
@@ -5595,7 +6082,10 @@ rl.on('line', (line) => {
             !err_txt_re.contains("sk-secret1234567890"),
             "secret must be redacted: {err_txt_re}"
         );
-        assert_eq!(err_blk_re.pointer("/extra/stopReason"), Some(&json!("refusal")));
+        assert_eq!(
+            err_blk_re.pointer("/extra/stopReason"),
+            Some(&json!("refusal"))
+        );
 
         let sent_ref_partial = core
             .handle_route(
@@ -5619,9 +6109,8 @@ rl.on('line', (line) => {
             "partial refusal must preserve streamed text: {blks_rp:?}"
         );
         assert!(
-            blks_rp
-                .iter()
-                .any(|b| b["type"] == "error" && b.pointer("/extra/stopReason") == Some(&json!("refusal"))),
+            blks_rp.iter().any(|b| b["type"] == "error"
+                && b.pointer("/extra/stopReason") == Some(&json!("refusal"))),
             "partial refusal must append refusal error block: {blks_rp:?}"
         );
 
@@ -5651,8 +6140,10 @@ rl.on('line', (line) => {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(n, p)| (n == "chat.stream.completed" || n == "chat.stream.failed")
-                    && p["messageId"] == allow_msg_id),
+                .any(
+                    |(n, p)| (n == "chat.stream.completed" || n == "chat.stream.failed")
+                        && p["messageId"] == allow_msg_id
+                ),
             "ACP turn must remain blocked until permission is answered"
         );
         // Pure progress notification must NOT have produced a permission popup (`action` block)
@@ -5830,12 +6321,24 @@ rl.on('line', (line) => {
                 .unwrap_or_else(|| panic!("missing reply for request id {id}"))
         };
         let r71 = find_reply(71);
-        assert_eq!(r71.pointer("/result/outcome/outcome"), Some(&json!("selected")));
-        assert_eq!(r71.pointer("/result/outcome/optionId"), Some(&json!("allow_once")));
+        assert_eq!(
+            r71.pointer("/result/outcome/outcome"),
+            Some(&json!("selected"))
+        );
+        assert_eq!(
+            r71.pointer("/result/outcome/optionId"),
+            Some(&json!("allow_once"))
+        );
         let r72 = find_reply(72);
-        assert_eq!(r72.pointer("/result/outcome/outcome"), Some(&json!("cancelled")));
+        assert_eq!(
+            r72.pointer("/result/outcome/outcome"),
+            Some(&json!("cancelled"))
+        );
         let r73 = find_reply(73);
-        assert_eq!(r73.pointer("/result/outcome/outcome"), Some(&json!("cancelled")));
+        assert_eq!(
+            r73.pointer("/result/outcome/outcome"),
+            Some(&json!("cancelled"))
+        );
 
         let acp = Arc::clone(&core.acp);
         core.chat.set_acp_turn_runner(Arc::new(move |mut req| {
@@ -6107,7 +6610,11 @@ rl.on('line', (line) => {
 
         // Verify messages and session remain completely intact!
         let msgs = core.sessions.list_messages(&draft_sid, 20).unwrap();
-        assert_eq!(msgs.len(), 2, "user + assistant messages must remain intact");
+        assert_eq!(
+            msgs.len(),
+            2,
+            "user + assistant messages must remain intact"
+        );
         assert!(msgs[1]["content"].as_str().unwrap().contains("reply:CHAT"));
 
         // Independent control: regular non-draft session with 0 messages -> discardDraft MUST return false!
@@ -6138,7 +6645,11 @@ rl.on('line', (line) => {
             .unwrap();
         let empty_sid = empty_draft["session"]["id"].as_str().unwrap().to_string();
         let discard_empty = core
-            .handle_route("sessions.discardDraft", &json!({ "sessionId": empty_sid }), 1)
+            .handle_route(
+                "sessions.discardDraft",
+                &json!({ "sessionId": empty_sid }),
+                1,
+            )
             .await
             .unwrap();
         assert_eq!(discard_empty["discarded"], true);
@@ -6182,7 +6693,10 @@ rl.on('line', (line) => {
         );
         // Historical session & messages are still intact and readable!
         assert!(core.sessions.get_session(&draft_sid).unwrap().is_some());
-        assert_eq!(core.sessions.list_messages(&draft_sid, 20).unwrap().len(), 2);
+        assert_eq!(
+            core.sessions.list_messages(&draft_sid, 20).unwrap().len(),
+            2
+        );
 
         // Re-enable and restart core -> persists across restart!
         core.handle_route(
@@ -6215,11 +6729,13 @@ rl.on('line', (line) => {
             .handle_route("sessions.getAgents", &json!({}), 1)
             .await
             .unwrap();
-        assert!(restarted_agents["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|a| a["id"] == "qa-interop" && a["enabled"] == true));
+        assert!(
+            restarted_agents["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["id"] == "qa-interop" && a["enabled"] == true)
+        );
         assert_eq!(
             core2.sessions.list_messages(&draft_sid, 20).unwrap().len(),
             2
@@ -6494,12 +7010,19 @@ rl.on('line', (line) => {
         let sid = draft["session"]["id"].as_str().unwrap().to_string();
 
         let cfg1 = core
-            .handle_route("sessions.getAcpSessionConfigOptions", &json!({ "sessionId": sid }), 1)
+            .handle_route(
+                "sessions.getAcpSessionConfigOptions",
+                &json!({ "sessionId": sid }),
+                1,
+            )
             .await
             .unwrap();
         assert_eq!(cfg1.pointer("/state/source"), Some(&json!("configOptions")));
         assert_eq!(cfg1.pointer("/state/options/0/id"), Some(&json!("mode")));
-        assert_eq!(cfg1.pointer("/state/options/0/currentValue"), Some(&json!("normal")));
+        assert_eq!(
+            cfg1.pointer("/state/options/0/currentValue"),
+            Some(&json!("normal"))
+        );
 
         // Set valid mode -> sends `session/set_config_option` & updates state
         let set_ok = core
@@ -6510,7 +7033,10 @@ rl.on('line', (line) => {
             )
             .await
             .unwrap();
-        assert_eq!(set_ok.pointer("/state/options/0/currentValue"), Some(&json!("plan")));
+        assert_eq!(
+            set_ok.pointer("/state/options/0/currentValue"),
+            Some(&json!("plan"))
+        );
 
         // Set rejected mode -> returns error and rolls back (stays `plan`!)
         let set_err = core
@@ -6522,7 +7048,11 @@ rl.on('line', (line) => {
             .await;
         assert!(set_err.is_err(), "remote rejection must return error");
         let cfg_after_reject = core
-            .handle_route("sessions.getAcpSessionConfigOptions", &json!({ "sessionId": sid }), 1)
+            .handle_route(
+                "sessions.getAcpSessionConfigOptions",
+                &json!({ "sessionId": sid }),
+                1,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -6565,16 +7095,24 @@ rl.on('line', (line) => {
             .find(|b| b["type"] == "tool_call" && b.pointer("/tool_call/id") == Some(&json!("tc1")))
             .expect("missing tc1 block");
         assert_eq!(tc1["status"], "success");
-        assert_eq!(tc1.pointer("/tool_call/response"), Some(&json!("TOOL_SAMPLE")));
+        assert_eq!(
+            tc1.pointer("/tool_call/response"),
+            Some(&json!("TOOL_SAMPLE"))
+        );
         let tc2 = blks1
             .iter()
             .find(|b| b["type"] == "tool_call" && b.pointer("/tool_call/id") == Some(&json!("tc2")))
             .expect("missing tc2 block");
         assert_eq!(tc2["status"], "error");
-        assert_eq!(tc2.pointer("/tool_call/response"), Some(&json!("exit code 1")));
-        assert!(blks1
-            .iter()
-            .any(|b| b["type"] == "content" && b["content"] == "answer-rich"));
+        assert_eq!(
+            tc2.pointer("/tool_call/response"),
+            Some(&json!("exit code 1"))
+        );
+        assert!(
+            blks1
+                .iter()
+                .any(|b| b["type"] == "content" && b["content"] == "answer-rich")
+        );
 
         // Verify Trace Inspector Tool filter matches both ACP tool calls & results with accurate isError!
         let tape_calls = core
@@ -6599,7 +7137,11 @@ rl.on('line', (line) => {
 
         // Verify A10 commands = 1 (`demo`)
         let cmds1 = core
-            .handle_route("sessions.getAcpSessionCommands", &json!({ "sessionId": sid }), 1)
+            .handle_route(
+                "sessions.getAcpSessionCommands",
+                &json!({ "sessionId": sid }),
+                1,
+            )
             .await
             .unwrap();
         assert_eq!(cmds1["commands"].as_array().unwrap().len(), 1);
@@ -6608,14 +7150,22 @@ rl.on('line', (line) => {
 
         // Send CMDS_TWO and check the last remote mode notification.
         let sent2 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "CMDS_TWO" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "CMDS_TWO" }),
+                1,
+            )
             .await
             .unwrap();
         let mid2 = sent2["messageId"].as_str().unwrap().to_string();
         let (ev2, _) = wait_for_chat_terminal(&events, &mid2).await;
         assert_eq!(ev2, "chat.stream.completed");
         let cmds2 = core
-            .handle_route("sessions.getAcpSessionCommands", &json!({ "sessionId": sid }), 1)
+            .handle_route(
+                "sessions.getAcpSessionCommands",
+                &json!({ "sessionId": sid }),
+                1,
+            )
             .await
             .unwrap();
         let cmd_names2: Vec<&str> = cmds2["commands"]
@@ -6626,7 +7176,11 @@ rl.on('line', (line) => {
             .collect();
         assert_eq!(cmd_names2, vec!["one", "two"]);
         let cfg_pushed = core
-            .handle_route("sessions.getAcpSessionConfigOptions", &json!({ "sessionId": sid }), 1)
+            .handle_route(
+                "sessions.getAcpSessionConfigOptions",
+                &json!({ "sessionId": sid }),
+                1,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -6636,14 +7190,22 @@ rl.on('line', (line) => {
 
         // Send CMDS_EMPTY -> 0 commands (replaced cleanly!)
         let sent3 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "CMDS_EMPTY" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "CMDS_EMPTY" }),
+                1,
+            )
             .await
             .unwrap();
         let mid3 = sent3["messageId"].as_str().unwrap().to_string();
         let (ev3, _) = wait_for_chat_terminal(&events, &mid3).await;
         assert_eq!(ev3, "chat.stream.completed");
         let cmds3 = core
-            .handle_route("sessions.getAcpSessionCommands", &json!({ "sessionId": sid }), 1)
+            .handle_route(
+                "sessions.getAcpSessionCommands",
+                &json!({ "sessionId": sid }),
+                1,
+            )
             .await
             .unwrap();
         assert!(cmds3["commands"].as_array().unwrap().is_empty());
@@ -6651,7 +7213,11 @@ rl.on('line', (line) => {
         // Disconnect & reconnect via session/load -> replay tool_call MUST NOT duplicate tape entries!
         core.acp.disconnect_session(&sid).await;
         let sent4 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "CMDS_EMPTY" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "CMDS_EMPTY" }),
+                1,
+            )
             .await
             .unwrap();
         let mid4 = sent4["messageId"].as_str().unwrap().to_string();
@@ -6867,7 +7433,10 @@ rl.on('line', (line) => {
             )
             .await
             .unwrap();
-        assert_eq!(proc_cfg.pointer("/state/options/0/id"), Some(&json!("mode")));
+        assert_eq!(
+            proc_cfg.pointer("/state/options/0/id"),
+            Some(&json!("mode"))
+        );
 
         // Start a real chat session and run turn 1
         let created = core
@@ -6879,7 +7448,12 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         let sid = created["session"]["id"].as_str().unwrap().to_string();
-        let m1 = created.pointer("/initialTurn/messageId").unwrap().as_str().unwrap().to_string();
+        let m1 = created
+            .pointer("/initialTurn/messageId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
         let (e1, _) = wait_for_chat_terminal(&events, &m1).await;
         assert_eq!(e1, "chat.stream.completed");
 
@@ -6898,7 +7472,14 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         assert_eq!(dbg_init.pointer("/result/status"), Some(&json!("ok")));
-        assert!(!dbg_init.pointer("/result/events").unwrap().as_array().unwrap().is_empty());
+        assert!(
+            !dbg_init
+                .pointer("/result/events")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
 
         // Run debug action `sessionList` on active session -> status=ok
         let dbg_list = core
@@ -6931,23 +7512,34 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         assert_eq!(dbg_fork.pointer("/result/status"), Some(&json!("error")));
-        assert!(dbg_fork
-            .pointer("/result/error")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .contains("does not support"));
+        assert!(
+            dbg_fork
+                .pointer("/result/error")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("does not support")
+        );
 
         // Verify active chat was NOT reset (turn 2 continues on the SAME remote session!)
         let sent2 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "t2" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "t2" }),
+                1,
+            )
             .await
             .unwrap();
         let m2 = sent2["messageId"].as_str().unwrap().to_string();
         let (e2, _) = wait_for_chat_terminal(&events, &m2).await;
         assert_eq!(e2, "chat.stream.completed");
         let msg2 = core.sessions.get_message(&m2).unwrap().unwrap();
-        assert!(msg2["content"].as_str().unwrap().contains("rem-a17-1:turn2"));
+        assert!(
+            msg2["content"]
+                .as_str()
+                .unwrap()
+                .contains("rem-a17-1:turn2")
+        );
 
         // Disconnect session -> debug action targeting disconnected session returns status=error!
         core.acp.disconnect_session(&sid).await;
@@ -7066,11 +7658,20 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         let sid = created["session"]["id"].as_str().unwrap().to_string();
-        let m1 = created.pointer("/initialTurn/messageId").unwrap().as_str().unwrap().to_string();
+        let m1 = created
+            .pointer("/initialTurn/messageId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
 
         tokio::time::sleep(std::time::Duration::from_millis(28)).await;
         let sent2 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "SECOND" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "SECOND" }),
+                1,
+            )
             .await
             .unwrap();
         let m2 = sent2["messageId"].as_str().unwrap().to_string();
@@ -7082,7 +7683,11 @@ rl.on('line', (line) => {
 
         // Send THIRD -> must follow the exact same single remote session!
         let sent3 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "THIRD" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "THIRD" }),
+                1,
+            )
             .await
             .unwrap();
         let m3 = sent3["messageId"].as_str().unwrap().to_string();
@@ -7222,7 +7827,14 @@ rl.on('line', (line) => {
         let sid = created["session"]["id"].as_str().unwrap().to_string();
 
         // 1. Empty end_turn -> explicit error/emptyOutput (NOT blank success!)
-        let s1 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "EMPTY_END" }), 1).await.unwrap();
+        let s1 = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "EMPTY_END" }),
+                1,
+            )
+            .await
+            .unwrap();
         let m1 = s1["messageId"].as_str().unwrap().to_string();
         let (e1, _) = wait_for_chat_terminal(&events, &m1).await;
         assert_eq!(e1, "chat.stream.failed");
@@ -7233,7 +7845,14 @@ rl.on('line', (line) => {
         assert_eq!(blks1[0].pointer("/extra/emptyOutput"), Some(&json!(true)));
 
         // 2. Whitespace-only end_turn -> explicit error/emptyOutput
-        let s2 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "WHITESPACE_END" }), 1).await.unwrap();
+        let s2 = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "WHITESPACE_END" }),
+                1,
+            )
+            .await
+            .unwrap();
         let m2 = s2["messageId"].as_str().unwrap().to_string();
         let (e2, _) = wait_for_chat_terminal(&events, &m2).await;
         assert_eq!(e2, "chat.stream.failed");
@@ -7244,17 +7863,35 @@ rl.on('line', (line) => {
         assert_eq!(blks2[0]["type"], "error");
 
         // 3. Tool-only end_turn -> stays `sent` with tool_call preserved!
-        let s3 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "TOOL_ONLY_END" }), 1).await.unwrap();
+        let s3 = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "TOOL_ONLY_END" }),
+                1,
+            )
+            .await
+            .unwrap();
         let m3 = s3["messageId"].as_str().unwrap().to_string();
         let (e3, _) = wait_for_chat_terminal(&events, &m3).await;
         assert_eq!(e3, "chat.stream.completed");
         let msg3 = core.sessions.get_message(&m3).unwrap().unwrap();
         assert_eq!(msg3["status"], "sent");
         let blks3: Vec<Value> = serde_json::from_str(msg3["content"].as_str().unwrap()).unwrap();
-        assert!(blks3.iter().any(|b| b["type"] == "tool_call" && b["status"] == "success"));
+        assert!(
+            blks3
+                .iter()
+                .any(|b| b["type"] == "tool_call" && b["status"] == "success")
+        );
 
         // 4. Normal text end_turn -> `sent`
-        let s4 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "TEXT_END" }), 1).await.unwrap();
+        let s4 = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "TEXT_END" }),
+                1,
+            )
+            .await
+            .unwrap();
         let m4 = s4["messageId"].as_str().unwrap().to_string();
         let (e4, _) = wait_for_chat_terminal(&events, &m4).await;
         assert_eq!(e4, "chat.stream.completed");
@@ -7262,7 +7899,14 @@ rl.on('line', (line) => {
         assert_eq!(msg4["status"], "sent");
 
         // 5. A23: Refusal with multi-line JS stack trace -> concise error without stack spam!
-        let s5 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "REFUSAL_STACK" }), 1).await.unwrap();
+        let s5 = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "REFUSAL_STACK" }),
+                1,
+            )
+            .await
+            .unwrap();
         let m5 = s5["messageId"].as_str().unwrap().to_string();
         let (e5, _) = wait_for_chat_terminal(&events, &m5).await;
         assert_eq!(e5, "chat.stream.failed");
@@ -7271,7 +7915,10 @@ rl.on('line', (line) => {
         let blks5: Vec<Value> = serde_json::from_str(msg5["content"].as_str().unwrap()).unwrap();
         let err_content = blks5[0]["content"].as_str().unwrap();
         assert!(err_content.contains("请求参数 max_tokens 无效"));
-        assert!(!err_content.contains("file:///"), "raw stack frame must be stripped: {err_content}");
+        assert!(
+            !err_content.contains("file:///"),
+            "raw stack frame must be stripped: {err_content}"
+        );
         assert!(
             blks5[0]
                 .pointer("/extra/diagnosticDetail")
@@ -7395,32 +8042,64 @@ rl.on('line', (line) => {
 
         // Create TWO sessions (s1 to clear & delete, s2 to stay unaffected)
         let c1 = core
-            .handle_route("sessions.create", &json!({ "agentId": "qa-stateful", "projectDir": wd, "message": "q1" }), 1)
+            .handle_route(
+                "sessions.create",
+                &json!({ "agentId": "qa-stateful", "projectDir": wd, "message": "q1" }),
+                1,
+            )
             .await
             .unwrap();
         let s1 = c1["session"]["id"].as_str().unwrap().to_string();
-        let m1 = c1.pointer("/initialTurn/messageId").unwrap().as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m1).await.0, "chat.stream.completed");
+        let m1 = c1
+            .pointer("/initialTurn/messageId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            wait_for_chat_terminal(&events, &m1).await.0,
+            "chat.stream.completed"
+        );
         let reply1 = core.sessions.get_message(&m1).unwrap().unwrap()["content"]
             .as_str()
             .unwrap()
             .to_string();
-        assert!(reply1.contains("turn-1-remote-"), "unexpected turn-1 reply: {reply1}");
+        assert!(
+            reply1.contains("turn-1-remote-"),
+            "unexpected turn-1 reply: {reply1}"
+        );
 
         let c2 = core
-            .handle_route("sessions.create", &json!({ "agentId": "qa-stateful", "projectDir": wd, "message": "other1" }), 1)
+            .handle_route(
+                "sessions.create",
+                &json!({ "agentId": "qa-stateful", "projectDir": wd, "message": "other1" }),
+                1,
+            )
             .await
             .unwrap();
         let s2 = c2["session"]["id"].as_str().unwrap().to_string();
-        let m2 = c2.pointer("/initialTurn/messageId").unwrap().as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m2).await.0, "chat.stream.completed");
+        let m2 = c2
+            .pointer("/initialTurn/messageId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            wait_for_chat_terminal(&events, &m2).await.0,
+            "chat.stream.completed"
+        );
 
         // Extract old remote_session_id for s1
-        let old_remote_s1: String = crate::schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
-            conn.query_row("SELECT remote_session_id FROM acp_sessions WHERE id = ?1", params![s1], |r| r.get(0))
+        let old_remote_s1: String =
+            crate::schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
+                conn.query_row(
+                    "SELECT remote_session_id FROM acp_sessions WHERE id = ?1",
+                    params![s1],
+                    |r| r.get(0),
+                )
                 .map_err(|e| e.to_string())
-        })
-        .unwrap();
+            })
+            .unwrap();
 
         // === A21: clearMessages on s1 resets remote connection & binding! ===
         let cleared = core
@@ -7446,16 +8125,26 @@ rl.on('line', (line) => {
 
         // Next prompt on s1 MUST get `turn-1-` on a BRAND NEW remote session ID!
         let s1_after = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": s1, "content": "fresh" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s1, "content": "fresh" }),
+                1,
+            )
             .await
             .unwrap();
         let m1_after = s1_after["messageId"].as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m1_after).await.0, "chat.stream.completed");
+        assert_eq!(
+            wait_for_chat_terminal(&events, &m1_after).await.0,
+            "chat.stream.completed"
+        );
         let reply_after = core.sessions.get_message(&m1_after).unwrap().unwrap()["content"]
             .as_str()
             .unwrap()
             .to_string();
-        assert!(reply_after.contains("turn-1-remote-"), "must restart at turn-1: {reply_after}");
+        assert!(
+            reply_after.contains("turn-1-remote-"),
+            "must restart at turn-1: {reply_after}"
+        );
         assert!(
             !reply_after.contains(&old_remote_s1),
             "must NOT reuse cleared remote session id {old_remote_s1}: {reply_after}"
@@ -7463,16 +8152,26 @@ rl.on('line', (line) => {
 
         // s2 is completely unaffected (continues to turn-2!)
         let s2_t2 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": s2, "content": "other2" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s2, "content": "other2" }),
+                1,
+            )
             .await
             .unwrap();
         let m2_t2 = s2_t2["messageId"].as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m2_t2).await.0, "chat.stream.completed");
+        assert_eq!(
+            wait_for_chat_terminal(&events, &m2_t2).await.0,
+            "chat.stream.completed"
+        );
         let reply_s2 = core.sessions.get_message(&m2_t2).unwrap().unwrap()["content"]
             .as_str()
             .unwrap()
             .to_string();
-        assert!(reply_s2.contains("turn-2-remote-"), "other session must stay unaffected: {reply_s2}");
+        assert!(
+            reply_s2.contains("turn-2-remote-"),
+            "other session must stay unaffected: {reply_s2}"
+        );
 
         // === A22: sessions.delete on idle AND permission-waiting sessions tears down child process ===
         let inspect_before = core
@@ -7483,11 +8182,18 @@ rl.on('line', (line) => {
             )
             .await
             .unwrap();
-        assert_eq!(inspect_before.pointer("/state/connected"), Some(&json!(true)));
+        assert_eq!(
+            inspect_before.pointer("/state/connected"),
+            Some(&json!(true))
+        );
 
         // Start a permission-waiting turn on s1, then delete s1 while blocked on permission!
         let _ = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": s1, "content": "WAIT_PERM" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s1, "content": "WAIT_PERM" }),
+                1,
+            )
             .await
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
@@ -7514,11 +8220,16 @@ rl.on('line', (line) => {
         );
 
         // Zero orphan `acp_sessions` row for s1!
-        let s1_acp_rows: i64 = crate::schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
-            conn.query_row("SELECT COUNT(*) FROM acp_sessions WHERE id = ?1", params![s1], |r| r.get(0))
+        let s1_acp_rows: i64 =
+            crate::schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM acp_sessions WHERE id = ?1",
+                    params![s1],
+                    |r| r.get(0),
+                )
                 .map_err(|e| e.to_string())
-        })
-        .unwrap();
+            })
+            .unwrap();
         assert_eq!(s1_acp_rows, 0);
 
         // Verify the deleted session's child process actually exited on unix!
@@ -7547,16 +8258,26 @@ rl.on('line', (line) => {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
-            assert!(exited, "deleted ACP child pid {s1_new_pid} must exit promptly");
+            assert!(
+                exited,
+                "deleted ACP child pid {s1_new_pid} must exit promptly"
+            );
         }
 
         // Other session s2 STILL works cleanly!
         let s2_t3 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": s2, "content": "other3" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s2, "content": "other3" }),
+                1,
+            )
             .await
             .unwrap();
         let m2_t3 = s2_t3["messageId"].as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m2_t3).await.0, "chat.stream.completed");
+        assert_eq!(
+            wait_for_chat_terminal(&events, &m2_t3).await.0,
+            "chat.stream.completed"
+        );
 
         core.shutdown_async().await;
     }
@@ -7571,35 +8292,6 @@ rl.on('line', (line) => {
         std::fs::write(ws_dir.join("sample.txt"), "QA_FILE_3197\n").unwrap();
 
         let (core, events) = make_test_core(tmp.path());
-
-        // Wrap real tool executor with an invocation counter to prove blocked tools invoke it ZERO times!
-        let exec_calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        {
-            let exec_calls_c = Arc::clone(&exec_calls);
-            let tools_c = Arc::clone(&core.tools);
-            let sessions_c = Arc::clone(&core.sessions);
-            core.chat.set_tool_executor(Arc::new(move |session_id, _call_id, tool_name, args| {
-                let log = Arc::clone(&exec_calls_c);
-                let tools_r = Arc::clone(&tools_c);
-                let sessions_r = Arc::clone(&sessions_c);
-                Box::pin(async move {
-                    log.lock().unwrap().push(tool_name.clone());
-                    let project_dir = sessions_r
-                        .get_session(&session_id)
-                        .ok()
-                        .flatten()
-                        .and_then(|s| s.get("projectDir").and_then(Value::as_str).map(String::from));
-                    let out = tools_r
-                        .execute_builtin_tool(&session_id, project_dir.as_deref(), &tool_name, &args)
-                        .await?;
-                    Ok(if let Some(s) = out.as_str() {
-                        s.to_string()
-                    } else {
-                        serde_json::to_string(&out).unwrap_or_else(|_| out.to_string())
-                    })
-                })
-            }));
-        }
 
         // Scripted OpenAI mock server driven by scenario marker in user message
         let req_log = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
@@ -7620,25 +8312,25 @@ rl.on('line', (line) => {
                     let user_txt = last_msg["content"].as_str().unwrap_or("");
                     let tool_calls = match user_txt {
                         "SCENARIO_CODE_DISABLED" => json!([
-                            { "index": 0, "id": "tc_proc_1", "type": "function", "function": { "name": "process", "arguments": "{\"action\":\"list\"}" } },
+                            { "index": 0, "id": "tc_proc_1", "type": "function", "function": { "name": "exec_stop", "arguments": "{\"taskId\":\"missing\"}" } },
                             { "index": 1, "id": "tc_proc_alias", "type": "function", "function": { "name": "processes", "arguments": "{\"action\":\"list\"}" } },
-                            { "index": 2, "id": "tc_read_1", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"sample.txt\"}" } }
+                            { "index": 2, "id": "tc_read_1", "type": "function", "function": { "name": "read", "arguments": "{\"path\":\"sample.txt\"}" } }
                         ]),
                         "SCENARIO_AGENT_DISABLED" => json!([
-                            { "index": 0, "id": "tc_read_2", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"sample.txt\"}" } },
+                            { "index": 0, "id": "tc_read_2", "type": "function", "function": { "name": "read", "arguments": "{\"path\":\"sample.txt\"}" } },
                             { "index": 1, "id": "tc_ask_alias", "type": "function", "function": { "name": "question", "arguments": "{\"questions\":[{\"question\":\"Pick?\",\"options\":[{\"label\":\"A\"}]}]}" } },
                             { "index": 2, "id": "tc_orch_alias", "type": "function", "function": { "name": "subagent_orchestrator", "arguments": "{\"action\":\"list\"}" } }
                         ]),
                         "SCENARIO_MINIMAL_MIXED" => json!([
-                            { "index": 0, "id": "tc_list_ok", "type": "function", "function": { "name": "list_dir", "arguments": "{\"path\":\".\"}" } },
-                            { "index": 1, "id": "tc_proc_min", "type": "function", "function": { "name": "process", "arguments": "{\"action\":\"list\"}" } },
-                            { "index": 2, "id": "tc_shell_min", "type": "function", "function": { "name": "shell", "arguments": "{\"command\":\"echo hi\"}" } },
-                            { "index": 3, "id": "tc_read_ok", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"sample.txt\"}" } }
+                            { "index": 0, "id": "tc_list_ok", "type": "function", "function": { "name": "glob", "arguments": "{\"pattern\":\"*.txt\"}" } },
+                            { "index": 1, "id": "tc_proc_min", "type": "function", "function": { "name": "exec_stop", "arguments": "{\"taskId\":\"missing\"}" } },
+                            { "index": 2, "id": "tc_shell_min", "type": "function", "function": { "name": "shell", "arguments": "{\"command\":\"echo hi\",\"title\":\"Echo\"}" } },
+                            { "index": 3, "id": "tc_read_ok", "type": "function", "function": { "name": "read", "arguments": "{\"path\":\"sample.txt\"}" } }
                         ]),
                         "SCENARIO_DELEGATED" => {
                             let args = json!({"title":"Read and list", "code":r#"
                                 const results = [];
-                                for (const [name, args] of [["process", {action:"list"}], ["read_file", {path:"sample.txt"}]]) {
+                                for (const [name, args] of [["glob", {pattern:"*.txt"}], ["read", {path:"sample.txt"}]]) {
                                     try { results.push((await tools.call(name, args)).content); }
                                     catch { results.push("unavailable"); }
                                 }
@@ -7648,7 +8340,7 @@ rl.on('line', (line) => {
                                 "function": { "name": "run_js", "arguments": args.to_string() } }])
                         }
                         _ => json!([
-                            { "index": 0, "id": "tc_model_min_proc", "type": "function", "function": { "name": "exec_stop", "arguments": "{\"action\":\"list\"}" } }
+                            { "index": 0, "id": "tc_model_min_proc", "type": "function", "function": { "name": "exec_stop", "arguments": "{\"taskId\":\"missing\"}" } }
                         ]),
                     };
                     let chunk = json!({
@@ -7664,7 +8356,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -7702,7 +8396,7 @@ rl.on('line', (line) => {
                 .collect()
         };
 
-        // Scenario (a): Code mode with `process` & `read_file` disabled
+        // Scenario (a): Code mode with `process`, `glob`, & `read_file` disabled
         let s_code = core
             .handle_route(
                 "sessions.create",
@@ -7712,7 +8406,7 @@ rl.on('line', (line) => {
                     "providerId": "openai",
                     "modelId": "gpt-4o",
                     "toolModeOverride": "code",
-                    "disabledAgentTools": ["process", "read_file"],
+                    "disabledAgentTools": ["process", "read_file", "glob"],
                 }),
                 1,
             )
@@ -7723,15 +8417,17 @@ rl.on('line', (line) => {
             .to_string();
 
         let r1 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": s_code, "content": "SCENARIO_CODE_DISABLED" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s_code, "content": "SCENARIO_CODE_DISABLED" }),
+                1,
+            )
             .await
             .unwrap();
         let m1 = r1["messageId"].as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m1).await.0, "chat.stream.completed");
         assert_eq!(
-            exec_calls.lock().unwrap().len(),
-            0,
-            "Code mode disabled process/read_file must invoke executor ZERO times"
+            wait_for_chat_terminal(&events, &m1).await.0,
+            "chat.stream.completed"
         );
         {
             let reqs = req_log.lock().unwrap();
@@ -7749,7 +8445,10 @@ rl.on('line', (line) => {
         let msg1 = core.sessions.get_message(&m1).unwrap().unwrap();
         let blks1: Vec<Value> = serde_json::from_str(msg1["content"].as_str().unwrap()).unwrap();
         assert_eq!(
-            blks1.iter().filter(|b| b["type"] == "tool_call" && b["status"] == "error").count(),
+            blks1
+                .iter()
+                .filter(|b| b["type"] == "tool_call" && b["status"] == "error")
+                .count(),
             3
         );
         let tape1 = core
@@ -7782,21 +8481,23 @@ rl.on('line', (line) => {
             .to_string();
 
         let r2 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": s_agent, "content": "SCENARIO_AGENT_DISABLED" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s_agent, "content": "SCENARIO_AGENT_DISABLED" }),
+                1,
+            )
             .await
             .unwrap();
         let m2 = r2["messageId"].as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m2).await.0, "chat.stream.completed");
         assert_eq!(
-            exec_calls.lock().unwrap().len(),
-            0,
-            "Agent mode disabled read_file/question/subagent_orchestrator must invoke executor ZERO times and NOT pause for ask_user"
+            wait_for_chat_terminal(&events, &m2).await.0,
+            "chat.stream.completed"
         );
         {
             let reqs = req_log.lock().unwrap();
             let tool_msgs = extract_tool_messages(reqs.last().unwrap());
             assert_eq!(tool_msgs.len(), 3);
-            assert_eq!(tool_msgs[0].1["tool"], json!("read_file"));
+            assert_eq!(tool_msgs[0].1["tool"], json!("read"));
             assert_eq!(tool_msgs[1].1["tool"], json!("ask_user"));
             assert_eq!(tool_msgs[2].1["tool"], json!("agent"));
             for (_, v) in &tool_msgs {
@@ -7806,7 +8507,7 @@ rl.on('line', (line) => {
             }
         }
 
-        // Scenario (c): Minimal mode multi-tool round (`list_dir` + `read_file` allowed; `process` + `shell` blocked)
+        // Scenario (c): Minimal mode multi-tool round (`glob` + `read` allowed via Dim native; `exec_stop` + `shell` blocked)
         let s_min = core
             .handle_route(
                 "sessions.create",
@@ -7826,31 +8527,40 @@ rl.on('line', (line) => {
             .to_string();
 
         let r3 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": s_min, "content": "SCENARIO_MINIMAL_MIXED" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s_min, "content": "SCENARIO_MINIMAL_MIXED" }),
+                1,
+            )
             .await
             .unwrap();
         let m3 = r3["messageId"].as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m3).await.0, "chat.stream.completed");
         assert_eq!(
-            exec_calls.lock().unwrap().clone(),
-            vec!["list_dir".to_string(), "read_file".to_string()],
-            "Minimal mode must execute ONLY allowed tools (list_dir, read_file) and NEVER process/shell"
+            wait_for_chat_terminal(&events, &m3).await.0,
+            "chat.stream.completed"
         );
         {
             let reqs = req_log.lock().unwrap();
             let tool_msgs = extract_tool_messages(reqs.last().unwrap());
             assert_eq!(tool_msgs.len(), 4);
-            assert!(tool_msgs[0].1["entries"].is_array());
+            assert!(
+                tool_msgs[0].1.to_string().contains("sample.txt"),
+                "glob must list sample.txt in minimal mode: {:?}",
+                tool_msgs[0]
+            );
             assert_eq!(tool_msgs[1].1["ok"], json!(false));
-            assert_eq!(tool_msgs[1].1["tool"], json!("process"));
+            assert_eq!(tool_msgs[1].1["tool"], json!("exec_stop"));
             assert_eq!(tool_msgs[1].1["toolMode"], json!("minimal"));
             assert_eq!(tool_msgs[2].1["ok"], json!(false));
             assert_eq!(tool_msgs[2].1["tool"], json!("exec"));
-            assert!(tool_msgs[3].1["content"].as_str().unwrap().contains("QA_FILE_3197"));
+            assert!(
+                tool_msgs[3].1.to_string().contains("QA_FILE_3197"),
+                "read must return sample.txt contents in minimal mode: {:?}",
+                tool_msgs[3]
+            );
         }
 
         // The same program must respect disabled tools and see them again on a new run.
-        exec_calls.lock().unwrap().clear();
         let blocked = core
             .handle_route(
                 "chat.sendMessage",
@@ -7864,7 +8574,6 @@ rl.on('line', (line) => {
             wait_for_chat_terminal(&events, blocked_id).await.0,
             "chat.stream.completed"
         );
-        assert!(exec_calls.lock().unwrap().is_empty());
         {
             let reqs = req_log.lock().unwrap();
             let results = extract_tool_messages(reqs.last().unwrap());
@@ -7894,7 +8603,18 @@ rl.on('line', (line) => {
             wait_for_chat_terminal(&events, direct_id).await.0,
             "chat.stream.completed"
         );
-        assert!(exec_calls.lock().unwrap().is_empty());
+        {
+            let reqs = req_log.lock().unwrap();
+            let direct_msgs = extract_tool_messages(reqs.last().unwrap());
+            let tail: Vec<_> = direct_msgs.iter().rev().take(3).collect();
+            assert_eq!(tail.len(), 3);
+            assert!(
+                tail.iter().all(
+                    |(_, v)| v["ok"] == json!(false) && !v.to_string().contains("QA_FILE_3197")
+                ),
+                "direct tool calls in code mode must remain blocked: {tail:?}"
+            );
+        }
         let r4 = core
             .handle_route(
                 "chat.sendMessage",
@@ -7904,10 +8624,9 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         let m4 = r4["messageId"].as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m4).await.0, "chat.stream.completed");
         assert_eq!(
-            exec_calls.lock().unwrap().clone(),
-            vec!["process".to_string(), "read_file".to_string()]
+            wait_for_chat_terminal(&events, &m4).await.0,
+            "chat.stream.completed"
         );
 
         let msg4 = core.sessions.get_message(&m4).unwrap().unwrap();
@@ -7939,7 +8658,6 @@ rl.on('line', (line) => {
         }));
 
         // Scenario (d): Switching model to one whose catalog `defaultToolMode` is `"minimal"` gates `exec_stop`!
-        exec_calls.lock().unwrap().clear();
         schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
             let now = schema::now_ms();
             conn.execute(
@@ -7967,12 +8685,26 @@ rl.on('line', (line) => {
             .unwrap()
             .to_string();
         let r5 = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": s_mod, "content": "SCENARIO_MODEL_MINIMAL" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s_mod, "content": "SCENARIO_MODEL_MINIMAL" }),
+                1,
+            )
             .await
             .unwrap();
         let m5 = r5["messageId"].as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &m5).await.0, "chat.stream.completed");
-        assert_eq!(exec_calls.lock().unwrap().len(), 0);
+        assert_eq!(
+            wait_for_chat_terminal(&events, &m5).await.0,
+            "chat.stream.completed"
+        );
+        {
+            let reqs = req_log.lock().unwrap();
+            let msgs = extract_tool_messages(reqs.last().unwrap());
+            assert_eq!(msgs.len(), 1);
+            assert_eq!(msgs[0].1["ok"], json!(false));
+            assert_eq!(msgs[0].1["tool"], json!("exec_stop"));
+            assert_eq!(msgs[0].1["toolMode"], json!("minimal"));
+        }
 
         core.shutdown_async().await;
     }
@@ -8004,7 +8736,7 @@ rl.on('line', (line) => {
                     let _ = c.fetch_add(1, Ordering::SeqCst);
                     let args = json!({
                         "title":"Write file",
-                        "code":"return await tools.call('write_file',{path:'approved.txt',content:'ok-t10'})"
+                        "code":"return await tools.call('write',{path:'approved.txt',content:'ok-t10'})"
                     }).to_string();
                     let chunk = json!({
                         "choices": [{
@@ -8026,7 +8758,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -8070,7 +8804,12 @@ rl.on('line', (line) => {
         // 1. Create idle branch WITHOUT prompt (name=demo -> status=idle, lastTurnSeq=0)
         let branch = core
             .tools
-            .execute_builtin_tool(&parent_sid, None, "branch", &json!({ "action": "create", "name": "demo" }))
+            .execute_builtin_tool(
+                &parent_sid,
+                None,
+                "branch",
+                &json!({ "action": "create", "name": "demo" }),
+            )
             .await
             .unwrap();
         let idle_did = branch["delegationId"].as_str().unwrap().to_string();
@@ -8083,9 +8822,19 @@ rl.on('line', (line) => {
             )
             .await
             .unwrap();
-        let initial_rev = before_idle.pointer("/delegation/delegation/revision").unwrap().as_i64().unwrap();
-        assert_eq!(before_idle.pointer("/delegation/delegation/status"), Some(&json!("idle")));
-        assert_eq!(before_idle.pointer("/delegation/delegation/lastTurnSeq"), Some(&json!(0)));
+        let initial_rev = before_idle
+            .pointer("/delegation/delegation/revision")
+            .unwrap()
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            before_idle.pointer("/delegation/delegation/status"),
+            Some(&json!("idle"))
+        );
+        assert_eq!(
+            before_idle.pointer("/delegation/delegation/lastTurnSeq"),
+            Some(&json!(0))
+        );
 
         // Calling member_approval_allow and member_approval_reject on idle branch with missing toolCallId
         // MUST return ok=false, isError=true, resumed=false AND leave status=idle & revision UNCHANGED!
@@ -8131,9 +8880,16 @@ rl.on('line', (line) => {
             )
             .await
             .unwrap();
-        assert_eq!(after_idle.pointer("/delegation/delegation/status"), Some(&json!("idle")));
         assert_eq!(
-            after_idle.pointer("/delegation/delegation/revision").unwrap().as_i64().unwrap(),
+            after_idle.pointer("/delegation/delegation/status"),
+            Some(&json!("idle"))
+        );
+        assert_eq!(
+            after_idle
+                .pointer("/delegation/delegation/revision")
+                .unwrap()
+                .as_i64()
+                .unwrap(),
             initial_rev,
             "idle branch revision MUST NOT change on rejected/unmatched approval calls"
         );
@@ -8298,7 +9054,8 @@ rl.on('line', (line) => {
     }
 
     #[tokio::test]
-    async fn b05_structured_tool_failure_propagates_to_message_blocks_and_trace_without_secret_leak() {
+    async fn b05_structured_tool_failure_propagates_to_message_blocks_and_trace_without_secret_leak()
+     {
         use axum::routing::post;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -8393,7 +9150,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -8427,11 +9186,18 @@ rl.on('line', (line) => {
             .to_string();
 
         let sent = core
-            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "Type into inputs" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "Type into inputs" }),
+                1,
+            )
             .await
             .unwrap();
         let msg_id = sent["messageId"].as_str().unwrap().to_string();
-        assert_eq!(wait_for_chat_terminal(&events, &msg_id).await.0, "chat.stream.completed");
+        assert_eq!(
+            wait_for_chat_terminal(&events, &msg_id).await.0,
+            "chat.stream.completed"
+        );
 
         // Never auto-retry failed yo_browser_type: exactly 3 tool invocations for 3 tool calls!
         assert_eq!(tool_invocations.load(Ordering::SeqCst), 3);
@@ -8487,11 +9253,18 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         let err_records = err_tape["records"].as_array().unwrap();
-        assert_eq!(err_records.len(), 2, "Trace Inspector Error filter must find both failed yo_browser_type calls");
+        assert_eq!(
+            err_records.len(),
+            2,
+            "Trace Inspector Error filter must find both failed yo_browser_type calls"
+        );
         for rec in err_records {
             assert_eq!(rec.pointer("/facts/isError"), Some(&json!(true)));
             assert_eq!(rec.pointer("/facts/status"), Some(&json!("error")));
-            let preview = rec.pointer("/facts/contentPreview").and_then(Value::as_str).unwrap_or("");
+            let preview = rec
+                .pointer("/facts/contentPreview")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             assert!(
                 !preview.contains("succeeded"),
                 "failed trace preview must NOT say succeeded: {preview}"
@@ -8515,11 +9288,15 @@ rl.on('line', (line) => {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str).map(String::from))
+                .filter_map(|t| {
+                    t.pointer("/function/name")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                })
                 .collect()
         };
 
-        // 1. Draft Code mode (no conversationId) -> exposes all 5 orchestration tools + exec + process
+        // 1. Draft Code mode (no conversationId) -> exposes all 5 orchestration tools + Dim native tools + Memory/KB/Skill tools
         let code_res = core
             .handle_route("tools.listDefinitions", &json!({ "toolMode": "code" }), 1)
             .await
@@ -8532,9 +9309,12 @@ rl.on('line', (line) => {
             "member_approval_allow",
             "member_approval_reject",
             "exec",
-            "process",
-            "write_file",
-            "read_file",
+            "exec_stop",
+            "write",
+            "read",
+            "memory_recall",
+            "query_knowledge",
+            "skill_list_active",
         ] {
             assert!(
                 code_names.contains(&expected.to_string()),
@@ -8542,33 +9322,38 @@ rl.on('line', (line) => {
             );
         }
 
-        // 2. Draft Agent mode -> includes exec/process, excludes orchestration tools
+        // 2. Draft Agent mode -> includes exec/exec_stop, excludes orchestration tools
         let agent_res = core
             .handle_route("tools.listDefinitions", &json!({ "toolMode": "agent" }), 1)
             .await
             .unwrap();
         let agent_names = extract_names(&agent_res);
         assert!(agent_names.contains(&"exec".to_string()));
-        assert!(agent_names.contains(&"process".to_string()));
+        assert!(agent_names.contains(&"exec_stop".to_string()));
         assert!(!agent_names.contains(&"agent".to_string()));
         assert!(!agent_names.contains(&"branch".to_string()));
         assert!(!agent_names.contains(&"goal_update".to_string()));
         assert!(!agent_names.contains(&"member_approval_allow".to_string()));
         assert!(!agent_names.contains(&"member_approval_reject".to_string()));
 
-        // 3. Draft Minimal mode -> excludes exec, process, write_file, edit_text, and orchestration tools
+        // 3. Draft Minimal mode -> excludes exec, exec_stop, write, edit, and orchestration tools
         let minimal_res = core
-            .handle_route("tools.listDefinitions", &json!({ "toolMode": "minimal" }), 1)
+            .handle_route(
+                "tools.listDefinitions",
+                &json!({ "toolMode": "minimal" }),
+                1,
+            )
             .await
             .unwrap();
         let minimal_names = extract_names(&minimal_res);
-        assert!(minimal_names.contains(&"read_file".to_string()));
+        assert!(minimal_names.contains(&"read".to_string()));
         assert!(minimal_names.contains(&"ask_user".to_string()));
         for disallowed in [
             "exec",
-            "process",
-            "write_file",
-            "edit_text",
+            "exec_stop",
+            "execute",
+            "write",
+            "edit",
             "agent",
             "branch",
             "goal_update",
@@ -8617,7 +9402,7 @@ rl.on('line', (line) => {
         assert!(model_default_names.contains(&"agent".to_string()));
         assert!(model_default_names.contains(&"branch".to_string()));
 
-        // 6. Draft disabledAgentTools canonical filtering (`exec_stop` -> `process`)
+        // 6. Draft disabledAgentTools canonical filtering (`exec_stop`/`read_file` disable Dim `exec_stop`/`read`)
         let filtered_res = core
             .handle_route(
                 "tools.listDefinitions",
@@ -8627,8 +9412,8 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         let filtered_names = extract_names(&filtered_res);
-        assert!(!filtered_names.contains(&"process".to_string()));
-        assert!(!filtered_names.contains(&"read_file".to_string()));
+        assert!(!filtered_names.contains(&"exec_stop".to_string()));
+        assert!(!filtered_names.contains(&"read".to_string()));
         assert!(filtered_names.contains(&"agent".to_string()));
 
         core.shutdown_async().await;
@@ -8698,7 +9483,9 @@ rl.on('line', (line) => {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, mock_app).await;
@@ -8743,13 +9530,14 @@ rl.on('line', (line) => {
                 }
             }
         }
-        let snapshot_db_dir = |src_core: &DeepChatCore, src_dir: &std::path::Path, dst_dir: &std::path::Path| {
-            let _ = schema::with_main_db(&src_core.storage, &src_core.main_db_handle, |conn| {
-                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-                Ok(())
-            });
-            copy_dir_recursive(src_dir, dst_dir);
-        };
+        let snapshot_db_dir =
+            |src_core: &DeepChatCore, src_dir: &std::path::Path, dst_dir: &std::path::Path| {
+                let _ = schema::with_main_db(&src_core.storage, &src_core.main_db_handle, |conn| {
+                    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                    Ok(())
+                });
+                copy_dir_recursive(src_dir, dst_dir);
+            };
 
         // === Boot 1: Ask Plum or Lime, verify durable persistence on disk, then snapshot crash state ===
         let (core1, events1) = boot_core(&data_dir);
@@ -8782,7 +9570,11 @@ rl.on('line', (line) => {
             .to_string();
 
         let sent = core1
-            .handle_route("chat.sendMessage", &json!({ "sessionId": sid_waiting, "content": "Ask me fruit" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid_waiting, "content": "Ask me fruit" }),
+                1,
+            )
             .await
             .unwrap();
         let msg_waiting = sent["messageId"].as_str().unwrap().to_string();
@@ -8796,8 +9588,7 @@ rl.on('line', (line) => {
                     && p["sessionId"] == sid_waiting
                     && p["blocks"].as_array().is_some_and(|blks| {
                         blks.iter().any(|b| {
-                            b.get("action_type").and_then(Value::as_str)
-                                == Some("question_request")
+                            b.get("action_type").and_then(Value::as_str) == Some("question_request")
                                 && b["status"] == "pending"
                         })
                     })
@@ -8840,7 +9631,11 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         let restored2 = core2
-            .handle_route("sessions.listMessagesPage", &json!({ "sessionId": sid_waiting }), 1)
+            .handle_route(
+                "sessions.listMessagesPage",
+                &json!({ "sessionId": sid_waiting }),
+                1,
+            )
             .await
             .unwrap();
         assert_eq!(restored1["messages"], restored2["messages"]);
@@ -8870,7 +9665,10 @@ rl.on('line', (line) => {
         assert_eq!(q_blk.pointer("/extra/needsUserAction"), Some(&json!(false)));
         assert_eq!(q_blk.pointer("/extra/interrupted"), Some(&json!(true)));
         assert_eq!(q_blk.pointer("/extra/recoverable"), Some(&json!(true)));
-        assert_eq!(q_blk.pointer("/extra/questionResolution"), Some(&json!("interrupted")));
+        assert_eq!(
+            q_blk.pointer("/extra/questionResolution"),
+            Some(&json!("interrupted"))
+        );
 
         // T21: interrupted question_request carries retryable/interruptedReason cleanly without
         // appending a redundant English `type: "error"` block.
@@ -8881,7 +9679,9 @@ rl.on('line', (line) => {
         );
         let err_blks: Vec<&Value> = blks
             .iter()
-            .filter(|b| b["type"] == "error" && b.pointer("/extra/interrupted") == Some(&json!(true)))
+            .filter(|b| {
+                b["type"] == "error" && b.pointer("/extra/interrupted") == Some(&json!(true))
+            })
             .collect();
         assert!(err_blks.is_empty());
 
@@ -8906,7 +9706,10 @@ rl.on('line', (line) => {
         let res_recs = tape_results["records"].as_array().unwrap();
         assert_eq!(res_recs.len(), 1);
         assert_eq!(res_recs[0].pointer("/facts/isError"), Some(&json!(true)));
-        assert_eq!(res_recs[0].pointer("/facts/status"), Some(&json!("interrupted")));
+        assert_eq!(
+            res_recs[0].pointer("/facts/status"),
+            Some(&json!("interrupted"))
+        );
         assert!(
             res_recs[0]
                 .pointer("/facts/contentPreview")
@@ -8928,7 +9731,11 @@ rl.on('line', (line) => {
             .unwrap()
             .to_string();
         let sent_post = core2
-            .handle_route("chat.sendMessage", &json!({ "sessionId": sid_post, "content": "HANG_AFTER_SUBMIT" }), 1)
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid_post, "content": "HANG_AFTER_SUBMIT" }),
+                1,
+            )
             .await
             .unwrap();
         let mid_post = sent_post["messageId"].as_str().unwrap().to_string();
@@ -8937,7 +9744,11 @@ rl.on('line', (line) => {
         let dl = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < dl {
             let cur = core2.sessions.get_message(&mid_post).unwrap().unwrap();
-            if cur["content"].as_str().unwrap_or("").contains("question_request") {
+            if cur["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("question_request")
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -8990,7 +9801,10 @@ rl.on('line', (line) => {
             .iter()
             .find(|b| b["action_type"] == "question_request")
             .unwrap();
-        assert_eq!(post_q.pointer("/extra/questionResolution"), Some(&json!("replied")));
+        assert_eq!(
+            post_q.pointer("/extra/questionResolution"),
+            Some(&json!("replied"))
+        );
         assert_eq!(post_q.pointer("/extra/answerText"), Some(&json!("Plum")));
 
         let post_tape_results = core3
@@ -9007,7 +9821,10 @@ rl.on('line', (line) => {
             1,
             "post-submit restart MUST NOT duplicate ask_user tool_result"
         );
-        assert_eq!(post_recs[0].pointer("/facts/status"), Some(&json!("success")));
+        assert_eq!(
+            post_recs[0].pointer("/facts/status"),
+            Some(&json!("success"))
+        );
 
         core3.shutdown_async().await;
     }

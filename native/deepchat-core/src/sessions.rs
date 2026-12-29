@@ -82,6 +82,7 @@ pub struct SessionService {
     llm: RwLock<Option<Arc<NativeLlmEngine>>>,
     providers: RwLock<Option<Arc<ProviderCatalogService>>>,
     acp: RwLock<Option<Arc<AcpService>>>,
+    modality: RwLock<Option<Arc<crate::chat::dim::modality::ModalityFacade>>>,
 }
 
 /// Only an explicit final outcome authorizes a request-backed message for delivery.
@@ -161,6 +162,13 @@ impl SessionService {
             llm: RwLock::new(None),
             providers: RwLock::new(None),
             acp: RwLock::new(None),
+            modality: RwLock::new(None),
+        }
+    }
+
+    pub(crate) fn set_modality(&self, modality: Arc<crate::chat::dim::modality::ModalityFacade>) {
+        if let Ok(mut g) = self.modality.write() {
+            *g = Some(modality);
         }
     }
 
@@ -561,8 +569,16 @@ impl SessionService {
         .flatten();
         match found {
             Some((p, m)) => (
-                if provider_id.is_empty() { p } else { provider_id.to_string() },
-                if model_id.is_empty() { m } else { model_id.to_string() },
+                if provider_id.is_empty() {
+                    p
+                } else {
+                    provider_id.to_string()
+                },
+                if model_id.is_empty() {
+                    m
+                } else {
+                    model_id.to_string()
+                },
             ),
             None => (provider_id.to_string(), model_id.to_string()),
         }
@@ -662,7 +678,11 @@ impl SessionService {
                 params![session_id, now],
             );
             if let Some(sp) = system_prompt {
-                let _ = apply_generation_settings_patch(conn, session_id, &json!({ "systemPrompt": sp }));
+                let _ = apply_generation_settings_patch(
+                    conn,
+                    session_id,
+                    &json!({ "systemPrompt": sp }),
+                );
             }
             if let Some(skills) = active_skills {
                 let (agent, workspace): (String, Option<String>) = conn
@@ -725,10 +745,14 @@ impl SessionService {
                     let id: String = r.get(0)?;
                     let aid: String = r.get(1)?;
                     let pdir: Option<String> = r.get(3)?;
-                    let skind: String = r.get::<_, Option<String>>(6)?.unwrap_or_else(|| "regular".into());
+                    let skind: String = r
+                        .get::<_, Option<String>>(6)?
+                        .unwrap_or_else(|| "regular".into());
                     let parent_id: Option<String> = r.get(7)?;
                     let sub_meta_raw: Option<String> = r.get(8)?;
-                    let orch: String = r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "explicit".into());
+                    let orch: String = r
+                        .get::<_, Option<String>>(9)?
+                        .unwrap_or_else(|| "explicit".into());
                     let tmode: Option<String> = r.get(10)?;
                     let rev: i64 = r.get::<_, Option<i64>>(11)?.unwrap_or(0);
                     let meta_src: Option<String> = r.get(16)?;
@@ -913,10 +937,13 @@ impl SessionService {
                          ORDER BY order_seq DESC, id DESC LIMIT ?4",
                     )
                     .map_err(|e| e.to_string())?;
-                stmt.query_map(params![session_id, c_seq, cid, clamped + 1], read_raw_message_row)
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect()
+                stmt.query_map(
+                    params![session_id, c_seq, cid, clamped + 1],
+                    read_raw_message_row,
+                )
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect()
             } else {
                 let mut stmt = conn
                     .prepare(
@@ -1430,9 +1457,11 @@ impl SessionService {
         if !has_sub {
             return;
         }
-        if let Ok((incarnation, max_id)) = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            Ok(tape_incarnation_and_max(conn, session_id))
-        }) {
+        if let Ok((incarnation, max_id)) =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                Ok(tape_incarnation_and_max(conn, session_id))
+            })
+        {
             self.emit(
                 "sessions.tapeInspector.head.changed",
                 json!({
@@ -1504,8 +1533,8 @@ impl SessionService {
         if !meta_path.is_file() || !bin_path.is_file() {
             return Err(format!("artifact not found: {id}"));
         }
-        let meta_raw =
-            fs::read_to_string(&meta_path).map_err(|e| format!("read artifact meta failed: {e}"))?;
+        let meta_raw = fs::read_to_string(&meta_path)
+            .map_err(|e| format!("read artifact meta failed: {e}"))?;
         let meta: Value = serde_json::from_str(&meta_raw).map_err(|e| e.to_string())?;
         let bytes = fs::read(&bin_path).map_err(|e| format!("read artifact bin failed: {e}"))?;
         Ok((meta, bytes))
@@ -1519,8 +1548,8 @@ impl SessionService {
         if !meta_path.is_file() || !bin_path.is_file() {
             return Err(format!("artifact not found: {id}"));
         }
-        let meta_raw =
-            fs::read_to_string(&meta_path).map_err(|e| format!("read artifact meta failed: {e}"))?;
+        let meta_raw = fs::read_to_string(&meta_path)
+            .map_err(|e| format!("read artifact meta failed: {e}"))?;
         serde_json::from_str(&meta_raw).map_err(|e| e.to_string())
     }
 
@@ -1574,12 +1603,30 @@ impl SessionService {
                     "DELETE FROM deepchat_assistant_blocks WHERE message_id IN (SELECT id FROM deepchat_messages WHERE session_id = ?1)",
                     params![sid],
                 );
-                let _ = conn.execute("DELETE FROM deepchat_message_traces WHERE session_id = ?1", params![sid]);
-                let _ = conn.execute("DELETE FROM deepchat_message_search_results WHERE session_id = ?1", params![sid]);
-                let _ = conn.execute("DELETE FROM deepchat_pending_inputs WHERE session_id = ?1", params![sid]);
-                let _ = conn.execute("DELETE FROM deepchat_messages WHERE session_id = ?1", params![sid]);
-                let _ = conn.execute("DELETE FROM deepchat_tape_entries WHERE session_id = ?1", params![sid]);
-                let _ = conn.execute("DELETE FROM deepchat_session_metadata WHERE session_id = ?1", params![sid]);
+                let _ = conn.execute(
+                    "DELETE FROM deepchat_message_traces WHERE session_id = ?1",
+                    params![sid],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM deepchat_message_search_results WHERE session_id = ?1",
+                    params![sid],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM deepchat_pending_inputs WHERE session_id = ?1",
+                    params![sid],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM deepchat_messages WHERE session_id = ?1",
+                    params![sid],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM deepchat_tape_entries WHERE session_id = ?1",
+                    params![sid],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM deepchat_session_metadata WHERE session_id = ?1",
+                    params![sid],
+                );
                 let _ = conn.execute("DELETE FROM deepchat_sessions WHERE id = ?1", params![sid]);
                 let _ = conn.execute("DELETE FROM acp_sessions WHERE id = ?1", params![sid]);
                 let changes = conn
@@ -1654,16 +1701,43 @@ impl SessionService {
                 "DELETE FROM deepchat_assistant_blocks WHERE message_id IN (SELECT id FROM deepchat_messages WHERE session_id = ?1)",
                 params![session_id],
             );
-            let _ = conn.execute("DELETE FROM deepchat_message_traces WHERE session_id = ?1", params![session_id]);
-            let _ = conn.execute("DELETE FROM deepchat_message_search_results WHERE session_id = ?1", params![session_id]);
-            let _ = conn.execute("DELETE FROM deepchat_pending_inputs WHERE session_id = ?1", params![session_id]);
-            let _ = conn.execute("DELETE FROM deepchat_messages WHERE session_id = ?1", params![session_id]);
-            let _ = conn.execute("DELETE FROM deepchat_tape_entries WHERE session_id = ?1", params![session_id]);
-            let _ = conn.execute("DELETE FROM deepchat_session_metadata WHERE session_id = ?1", params![session_id]);
-            let _ = conn.execute("DELETE FROM deepchat_sessions WHERE id = ?1", params![session_id]);
-            let _ = conn.execute("DELETE FROM acp_sessions WHERE id = ?1", params![session_id]);
+            let _ = conn.execute(
+                "DELETE FROM deepchat_message_traces WHERE session_id = ?1",
+                params![session_id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM deepchat_message_search_results WHERE session_id = ?1",
+                params![session_id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM deepchat_pending_inputs WHERE session_id = ?1",
+                params![session_id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM deepchat_messages WHERE session_id = ?1",
+                params![session_id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM deepchat_tape_entries WHERE session_id = ?1",
+                params![session_id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM deepchat_session_metadata WHERE session_id = ?1",
+                params![session_id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM deepchat_sessions WHERE id = ?1",
+                params![session_id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM acp_sessions WHERE id = ?1",
+                params![session_id],
+            );
             let changes = conn
-                .execute("DELETE FROM new_sessions WHERE id = ?1", params![session_id])
+                .execute(
+                    "DELETE FROM new_sessions WHERE id = ?1",
+                    params![session_id],
+                )
                 .map_err(|e| e.to_string())?;
             Ok(changes > 0)
         })?;
@@ -1691,7 +1765,10 @@ impl SessionService {
         match route {
             // === Session creation & draft lifecycle ===
             "sessions.createDraft" => {
-                let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+                let agent_id = input
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("deepchat");
                 let project_dir = input.get("projectDir").and_then(Value::as_str);
                 Some(
                     self.create_session(agent_id, "New Chat", project_dir, "", "", true)
@@ -1711,8 +1788,14 @@ impl SessionService {
             }
             "sessions.create" => Some(self.handle_sessions_create(input, window_id)),
             "sessions.ensureAcpDraft" => {
-                let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("acp");
-                let project_dir = input.get("projectDir").and_then(Value::as_str).unwrap_or("");
+                let agent_id = input
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("acp");
+                let project_dir = input
+                    .get("projectDir")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let perm = input
                     .get("permissionMode")
                     .and_then(Value::as_str)
@@ -1777,7 +1860,11 @@ impl SessionService {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let parent_session_id = input.get("parentSessionId").and_then(Value::as_str);
-                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(200).clamp(1, 500);
+                let limit = input
+                    .get("limit")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(200)
+                    .clamp(1, 500);
                 Some(
                     self.list_sessions_filtered(
                         agent_id,
@@ -1794,7 +1881,12 @@ impl SessionService {
                 let ids: Vec<String> = input
                     .get("sessionIds")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 Some((|| {
                     let mut items = Vec::new();
@@ -1812,7 +1904,11 @@ impl SessionService {
             }
             "sessions.restore" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(100).clamp(1, 500);
+                let limit = input
+                    .get("limit")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(100)
+                    .clamp(1, 500);
                 Some((|| {
                     let session = self.get_session(sid)?;
                     if session.is_none() {
@@ -1834,7 +1930,11 @@ impl SessionService {
             }
             "sessions.listMessagesPage" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(100).clamp(1, 500);
+                let limit = input
+                    .get("limit")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(100)
+                    .clamp(1, 500);
                 let cursor_seq = input.pointer("/cursor/orderSeq").and_then(Value::as_i64);
                 let cursor_id = input.pointer("/cursor/id").and_then(Value::as_str);
                 Some(self.list_messages_page(sid, cursor_seq, cursor_id, limit))
@@ -1843,9 +1943,9 @@ impl SessionService {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(200);
                 let _ = self.reconcile_interrupted_pending_messages(Some(sid));
-                Some(self.list_messages(sid, limit).map(|msgs| {
-                    json!({ "messages": msgs, "hasMore": false, "nextCursor": Value::Null })
-                }))
+                Some(self.list_messages(sid, limit).map(
+                    |msgs| json!({ "messages": msgs, "hasMore": false, "nextCursor": Value::Null }),
+                ))
             }
             "sessions.getMessage" => {
                 let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
@@ -1895,7 +1995,10 @@ impl SessionService {
             // === Session metadata mutations (ALL return full `{ session }` per Zod!) ===
             "sessions.rename" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let title = input.get("title").and_then(Value::as_str).unwrap_or("Untitled");
+                let title = input
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Untitled");
                 Some((|| {
                     self.update_session_title(sid, title)?;
                     let sess = self
@@ -1936,7 +2039,10 @@ impl SessionService {
             }
             "sessions.setModel" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+                let pid = input
+                    .get("providerId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
                 Some((|| {
                     let now = now_ms();
@@ -2000,7 +2106,10 @@ impl SessionService {
             "sessions.setPermissionMode" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let mode = normalize_permission_mode(
-                    input.get("mode").and_then(Value::as_str).unwrap_or("full_access"),
+                    input
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("full_access"),
                 );
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     conn.execute(
@@ -2056,7 +2165,12 @@ impl SessionService {
                 let raw_tools: Vec<String> = input
                     .get("disabledAgentTools")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let tools = crate::tools::canonicalize_disabled_tool_names(&raw_tools);
                 let encoded = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into());
@@ -2071,9 +2185,8 @@ impl SessionService {
             }
             "sessions.setToolMode" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let ovr = normalize_tool_mode_override(
-                    input.get("override").and_then(Value::as_str),
-                );
+                let ovr =
+                    normalize_tool_mode_override(input.get("override").and_then(Value::as_str));
                 Some((|| {
                     with_main_db(&self.storage, &self.main_db_handle, |conn| {
                         conn.execute(
@@ -2108,7 +2221,10 @@ impl SessionService {
             }
             "sessions.setSubagentEnabled" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let en = input.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                let en = input
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     conn.execute(
                         "UPDATE new_sessions SET subagent_enabled = ?1, updated_at = ?2 WHERE id = ?3",
@@ -2291,7 +2407,9 @@ impl SessionService {
                 let content = input.get("content").unwrap_or(&Value::Null);
                 Some(self.update_pending_input_internal(sid, item_id, content))
             }
-            "sessions.moveQueuedInput" | "sessions.movePendingInput" | "sessions.reorderPendingInputs" => {
+            "sessions.moveQueuedInput"
+            | "sessions.movePendingInput"
+            | "sessions.reorderPendingInputs" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let item_id = input
                     .get("itemId")
@@ -2349,9 +2467,10 @@ impl SessionService {
             }
             "sessions.resumePendingQueue" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                Some(self.resume_pending_queue_internal(sid, None).map(|started| {
-                    json!({ "started": started })
-                }))
+                Some(
+                    self.resume_pending_queue_internal(sid, None)
+                        .map(|started| json!({ "started": started })),
+                )
             }
             "sessions.retryPendingQueueInput" | "sessions.consumePendingInput" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
@@ -2381,7 +2500,10 @@ impl SessionService {
             "sessions.resolveBlockedPendingInput" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let item_id = input.get("itemId").and_then(Value::as_str).unwrap_or("");
-                let action = input.get("action").and_then(Value::as_str).unwrap_or("retry");
+                let action = input
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("retry");
                 Some(self.resolve_blocked_pending_input_internal(sid, item_id, action))
             }
 
@@ -2394,7 +2516,11 @@ impl SessionService {
             // === References & history search ===
             "sessions.searchReferenceCandidates" | "sessions.listTapeReferences" => {
                 let project_dir = input.get("projectDir").and_then(Value::as_str);
-                let query = input.get("query").and_then(Value::as_str).unwrap_or("").trim();
+                let query = input
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
                 let exclude = input.get("excludeSessionId").and_then(Value::as_str);
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let q_lower = query.to_lowercase();
@@ -2408,15 +2534,18 @@ impl SessionService {
                         .map_err(|e| e.to_string())?;
                     let mut items = Vec::new();
                     let rows = stmt
-                        .query_map(params![project_dir, route == "sessions.listTapeReferences"], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, Option<String>>(2)?,
-                                r.get::<_, String>(3)?,
-                                r.get::<_, i64>(4)?,
-                            ))
-                        })
+                        .query_map(
+                            params![project_dir, route == "sessions.listTapeReferences"],
+                            |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    r.get::<_, String>(1)?,
+                                    r.get::<_, Option<String>>(2)?,
+                                    r.get::<_, String>(3)?,
+                                    r.get::<_, i64>(4)?,
+                                ))
+                            },
+                        )
                         .map_err(|e| e.to_string())?;
                     for (id, title, pdir, aid, updated_at) in rows.flatten() {
                         if exclude == Some(id.as_str()) {
@@ -2526,7 +2655,10 @@ impl SessionService {
                 Some(self.handle_agent_transfer_impact(aid))
             }
             "sessions.moveAgentSessions" => {
-                let from_id = input.get("fromAgentId").and_then(Value::as_str).unwrap_or("");
+                let from_id = input
+                    .get("fromAgentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let to_id = input.get("toAgentId").and_then(Value::as_str).unwrap_or("");
                 Some(self.handle_move_agent_sessions(from_id, to_id).await)
             }
@@ -2654,8 +2786,10 @@ impl SessionService {
                     );
                 }
                 Some((|| {
-                    let (state, agent_id, workdir) =
-                        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let (state, agent_id, workdir) = with_main_db(
+                        &self.storage,
+                        &self.main_db_handle,
+                        |conn| {
                             let row: Option<(String, Option<String>, String)> = conn
                                 .query_row(
                                     "SELECT agent_id, workdir, config_json FROM acp_sessions WHERE id = ?1",
@@ -2692,7 +2826,8 @@ impl SessionService {
                                 .filter(|v| v.is_object())
                                 .unwrap_or(Value::Null);
                             Ok((state, aid, wd.unwrap_or_default()))
-                        })?;
+                        },
+                    )?;
                     if state.is_object() {
                         self.emit(
                             "sessions.acp.configOptions.ready",
@@ -2725,11 +2860,17 @@ impl SessionService {
             // === Artifacts (S02 sandboxed strict ArtifactId routes!) ===
             "artifacts.describe" => {
                 let id = input.get("id").and_then(Value::as_str).unwrap_or("");
-                Some(self.describe_artifact(id).map(|artifact| json!({ "artifact": artifact })))
+                Some(
+                    self.describe_artifact(id)
+                        .map(|artifact| json!({ "artifact": artifact })),
+                )
             }
             "artifacts.read" => {
                 let id = input.get("id").and_then(Value::as_str).unwrap_or("");
-                Some(self.describe_artifact(id).map(|artifact| json!({ "artifact": artifact })))
+                Some(
+                    self.describe_artifact(id)
+                        .map(|artifact| json!({ "artifact": artifact })),
+                )
             }
             "artifacts.delete" => {
                 let id = input.get("id").and_then(Value::as_str).unwrap_or("");
@@ -2774,7 +2915,10 @@ impl SessionService {
     }
 
     fn handle_sessions_create(&self, input: &Value, window_id: i32) -> Result<Value, String> {
-        let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+        let agent_id = input
+            .get("agentId")
+            .and_then(Value::as_str)
+            .unwrap_or("deepchat");
         let draft_id = input
             .get("draftSessionId")
             .and_then(Value::as_str)
@@ -2786,13 +2930,21 @@ impl SessionService {
             .cloned()
             .unwrap_or_default();
         let project_dir = input.get("projectDir").and_then(Value::as_str);
-        let raw_pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let raw_pid = input
+            .get("providerId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let raw_mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
         let (provider_id, model_id) = self.resolve_default_model_pair(agent_id, raw_pid, raw_mid);
         let mut active_skills: Vec<String> = input
             .get("activeSkills")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
             .unwrap_or_default();
         if let Some(inlines) = input.get("inlineItems").and_then(Value::as_array) {
             for item in inlines {
@@ -2947,7 +3099,11 @@ impl SessionService {
     }
 
     fn handle_list_lightweight(&self, input: &Value) -> Result<Value, String> {
-        let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 100);
+        let limit = input
+            .get("limit")
+            .and_then(Value::as_i64)
+            .unwrap_or(50)
+            .clamp(1, 100);
         let include_subagents = input
             .get("includeSubagents")
             .and_then(Value::as_bool)
@@ -2996,10 +3152,12 @@ impl SessionService {
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, i64>(4)? != 0,
                         r.get::<_, i64>(5)? != 0,
-                        r.get::<_, Option<String>>(6)?.unwrap_or_else(|| "regular".into()),
+                        r.get::<_, Option<String>>(6)?
+                            .unwrap_or_else(|| "regular".into()),
                         r.get::<_, Option<String>>(7)?,
                         r.get::<_, Option<String>>(8)?,
-                        r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "explicit".into()),
+                        r.get::<_, Option<String>>(9)?
+                            .unwrap_or_else(|| "explicit".into()),
                         r.get::<_, Option<String>>(10)?,
                         r.get::<_, Option<i64>>(11)?.unwrap_or(0),
                         r.get::<_, i64>(12)?,
@@ -3329,15 +3487,27 @@ impl SessionService {
                 copy_session_settings(conn, src_id, new_id)?;
                 let mut rows = Self::read_messages(conn, src_id, i64::MIN, -1, true)?;
                 if let Some(target) = target_msg_id {
-                    let index = rows.iter().position(|row| row["id"] == target).ok_or("Fork target not found in source session")?;
+                    let index = rows
+                        .iter()
+                        .position(|row| row["id"] == target)
+                        .ok_or("Fork target not found in source session")?;
                     rows.truncate(index + 1);
                 }
                 for row in rows {
-                    let copy = Self::insert_message(conn, new_id, row["role"].as_str().unwrap_or("user"),
-                        row["content"].as_str().unwrap_or(""), row["status"].as_str().unwrap_or("sent"), &row["metadata"])?;
+                    let copy = Self::insert_message(
+                        conn,
+                        new_id,
+                        row["role"].as_str().unwrap_or("user"),
+                        row["content"].as_str().unwrap_or(""),
+                        row["status"].as_str().unwrap_or("sent"),
+                        &row["metadata"],
+                    )?;
                     if let Some(context) = row["dimContext"].as_str() {
-                        conn.execute("UPDATE deepchat_messages SET dim_context=?1 WHERE id=?2",
-                            params![context,copy["id"].as_str()]).map_err(|e|e.to_string())?;
+                        conn.execute(
+                            "UPDATE deepchat_messages SET dim_context=?1 WHERE id=?2",
+                            params![context, copy["id"].as_str()],
+                        )
+                        .map_err(|e| e.to_string())?;
                     }
                 }
                 Ok(())
@@ -3347,9 +3517,7 @@ impl SessionService {
     }
 
     fn emit_pending_inputs_changed(&self, session_id: &str) {
-        let items = self
-            .load_pending_input_rows(session_id)
-            .unwrap_or_default();
+        let items = self.load_pending_input_rows(session_id).unwrap_or_default();
         self.emit(
             "sessions.pendingInputs.changed",
             json!({
@@ -3465,7 +3633,9 @@ impl SessionService {
         if mode == "queue"
             && !has_blocking_ahead
             && self.get_session_status(session_id) != "generating"
-            && self.resume_pending_queue_internal(session_id, Some(&id)).unwrap_or(false)
+            && self
+                .resume_pending_queue_internal(session_id, Some(&id))
+                .unwrap_or(false)
         {
             item["state"] = json!("consumed");
         }
@@ -3657,14 +3827,17 @@ impl SessionService {
         // Capture the claimed value and its workspace under the same DB lock.
         let claimed = self.database(|conn| {
             let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-            let raw: Option<String> = tx.query_row(
-                "UPDATE deepchat_pending_inputs
+            let raw: Option<String> = tx
+                .query_row(
+                    "UPDATE deepchat_pending_inputs
                  SET state = 'claimed', claimed_at = ?1, updated_at = ?1
                  WHERE id = ?2 AND session_id = ?3 AND state IN ('pending', 'retry_required')
                  RETURNING payload_json",
-                params![claim_ts, item_id, session_id],
-                |r| r.get(0),
-            ).optional().map_err(|e| e.to_string())?;
+                    params![claim_ts, item_id, session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
             let Some(raw) = raw else { return Ok(None) };
             let input = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
             let payload = normalize_pending_payload(&tx, session_id, &input)?;
@@ -3832,7 +4005,11 @@ impl SessionService {
     }
 
     fn handle_search_history(&self, input: &Value) -> Result<Value, String> {
-        let query = input.get("query").and_then(Value::as_str).unwrap_or("").trim();
+        let query = input
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         let limit = input
             .pointer("/options/limit")
             .or_else(|| input.get("limit"))
@@ -3922,8 +4099,14 @@ impl SessionService {
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_i64).collect())
             .unwrap_or_default();
-        let before = input.pointer("/options/before").and_then(Value::as_i64).unwrap_or(2);
-        let after = input.pointer("/options/after").and_then(Value::as_i64).unwrap_or(2);
+        let before = input
+            .pointer("/options/before")
+            .and_then(Value::as_i64)
+            .unwrap_or(2);
+        let after = input
+            .pointer("/options/after")
+            .and_then(Value::as_i64)
+            .unwrap_or(2);
         let limit = input
             .pointer("/options/limit")
             .and_then(Value::as_i64)
@@ -4008,9 +4191,15 @@ impl SessionService {
 
     fn handle_list_tape_inspector_page(&self, input: &Value) -> Result<Value, String> {
         let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-        let expected_inc = input.get("expectedTapeIncarnationId").and_then(Value::as_str);
+        let expected_inc = input
+            .get("expectedTapeIncarnationId")
+            .and_then(Value::as_str);
         let mode = input.get("mode").and_then(Value::as_str).unwrap_or("tail");
-        let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 200) as usize;
+        let limit = input
+            .get("limit")
+            .and_then(Value::as_i64)
+            .unwrap_or(50)
+            .clamp(1, 200) as usize;
         let cursor_eid = input.pointer("/cursor/entryId").and_then(Value::as_i64);
         let filters = input.get("filters");
 
@@ -4106,27 +4295,21 @@ impl SessionService {
                     ("newer", Some(c)) => *eid > c,
                     _ => true,
                 })
-                .map(|(eid, kind, name, st, sid_val, sseq, payload, meta, created_at)| {
-                    let mut rec = build_tape_fact_record(
-                        eid,
-                        &kind,
-                        name,
-                        st,
-                        sid_val,
-                        sseq,
-                        &payload,
-                        &meta,
-                        created_at,
-                    );
-                    if is_assistant_message_tape_record(&rec) {
-                        if let Some(mid) = rec.get("messageId").and_then(Value::as_str) {
-                            if let Some(proj) = assistant_projections.get(mid) {
-                                apply_assistant_projection_to_fact_record(&mut rec, proj);
+                .map(
+                    |(eid, kind, name, st, sid_val, sseq, payload, meta, created_at)| {
+                        let mut rec = build_tape_fact_record(
+                            eid, &kind, name, st, sid_val, sseq, &payload, &meta, created_at,
+                        );
+                        if is_assistant_message_tape_record(&rec) {
+                            if let Some(mid) = rec.get("messageId").and_then(Value::as_str) {
+                                if let Some(proj) = assistant_projections.get(mid) {
+                                    apply_assistant_projection_to_fact_record(&mut rec, proj);
+                                }
                             }
                         }
-                    }
-                    rec
-                })
+                        rec
+                    },
+                )
                 .filter(|rec| {
                     let rec_kind = rec.get("kind").and_then(Value::as_str).unwrap_or("");
                     let rec_family = rec.get("family").and_then(Value::as_str).unwrap_or("");
@@ -4136,8 +4319,8 @@ impl SessionService {
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     if let Some(ref kinds) = filter_kinds {
-                        let matched_kind = kinds.contains(rec_kind)
-                            || (kinds.contains("error") && is_err);
+                        let matched_kind =
+                            kinds.contains(rec_kind) || (kinds.contains("error") && is_err);
                         if !matched_kind {
                             return false;
                         }
@@ -4212,7 +4395,11 @@ impl SessionService {
 
     fn handle_list_tape_inspector_evidence(&self, input: &Value) -> Result<Value, String> {
         let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-        let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 200);
+        let limit = input
+            .get("limit")
+            .and_then(Value::as_i64)
+            .unwrap_or(50)
+            .clamp(1, 200);
         let filter_mid = input.get("messageId").and_then(Value::as_str);
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut stmt = conn
@@ -4272,7 +4459,10 @@ impl SessionService {
         })
     }
 
-    fn handle_resolve_tape_inspector_evidence_entries(&self, input: &Value) -> Result<Value, String> {
+    fn handle_resolve_tape_inspector_evidence_entries(
+        &self,
+        input: &Value,
+    ) -> Result<Value, String> {
         let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
         let expected_inc = input
             .get("expectedTapeIncarnationId")
@@ -4295,7 +4485,10 @@ impl SessionService {
             for ident in &identities {
                 let mid = ident.get("messageId").and_then(Value::as_str).unwrap_or("");
                 let rseq = ident.get("requestSeq").and_then(Value::as_i64).unwrap_or(1);
-                let pa = ident.get("physicalAttempt").and_then(Value::as_i64).unwrap_or(0);
+                let pa = ident
+                    .get("physicalAttempt")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
                 let eid: Option<i64> = conn
                     .query_row(
                         "SELECT entry_id FROM deepchat_tape_entries WHERE session_id = ?1 AND source_id = ?2 LIMIT 1",
@@ -4357,7 +4550,8 @@ impl SessionService {
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some((eid, kind, name, st, sid_val, sseq, prov_key, payload, meta, created_at)) = row
+            let Some((eid, kind, name, st, sid_val, sseq, prov_key, payload, meta, created_at)) =
+                row
             else {
                 return Ok(json!({
                     "status": "not_found",
@@ -4365,16 +4559,7 @@ impl SessionService {
                 }));
             };
             let mut detail = build_tape_record_detail(
-                eid,
-                &kind,
-                name,
-                st,
-                sid_val,
-                sseq,
-                prov_key,
-                &payload,
-                &meta,
-                created_at,
+                eid, &kind, name, st, sid_val, sseq, prov_key, &payload, &meta, created_at,
             );
             if let Some(rec) = detail.get("record") {
                 if is_assistant_message_tape_record(rec) {
@@ -4529,8 +4714,14 @@ impl SessionService {
                 .query_map([], |r| {
                     let id: String = r.get(0)?;
                     let atype_raw: String = r.get(1)?;
-                    let atype = if atype_raw == "acp" { "acp" } else { "deepchat" };
-                    let src_raw: String = r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "builtin".into());
+                    let atype = if atype_raw == "acp" {
+                        "acp"
+                    } else {
+                        "deepchat"
+                    };
+                    let src_raw: String = r
+                        .get::<_, Option<String>>(2)?
+                        .unwrap_or_else(|| "builtin".into());
                     let src = match src_raw.as_str() {
                         "manual" | "registry" => src_raw,
                         _ => "builtin".into(),
@@ -4557,12 +4748,15 @@ impl SessionService {
                     if let Some(ic) = icon.filter(|s| !s.is_empty()) {
                         obj["icon"] = json!(ic);
                     }
-                    if let Some(av) = avatar_raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+                    if let Some(av) =
+                        avatar_raw.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    {
                         if av.is_object() {
                             obj["avatar"] = av;
                         }
                     }
-                    if let Some(cfg) = cfg_raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+                    if let Some(cfg) = cfg_raw.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    {
                         if cfg.is_object() {
                             obj["config"] = cfg;
                         }
@@ -4583,8 +4777,7 @@ impl SessionService {
             return Ok(json!({ "agents": db_agents }));
         };
 
-        let (acp_enabled, configured_acp_agents, known_acp_ids) =
-            acp.list_configured_acp_agents();
+        let (acp_enabled, configured_acp_agents, known_acp_ids) = acp.list_configured_acp_agents();
         let configured_map: HashMap<String, Value> = configured_acp_agents
             .iter()
             .filter_map(|a| {
@@ -4594,7 +4787,8 @@ impl SessionService {
             })
             .collect();
 
-        let mut merged: Vec<Value> = Vec::with_capacity(db_agents.len() + configured_acp_agents.len());
+        let mut merged: Vec<Value> =
+            Vec::with_capacity(db_agents.len() + configured_acp_agents.len());
         let mut seen_ids: HashSet<String> = HashSet::new();
 
         for entry in db_agents {
@@ -4616,7 +4810,10 @@ impl SessionService {
                         merged.push(live_acp.clone());
                     }
                 } else if !known_acp_ids.contains(&id)
-                    && entry.get("enabled").and_then(Value::as_bool).unwrap_or(false)
+                    && entry
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
                 {
                     // Legacy standalone `agents` ACP row not managed in ACP settings
                     if seen_ids.insert(id) {
@@ -4657,7 +4854,8 @@ impl SessionService {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
-                        r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "regular".into()),
+                        r.get::<_, Option<String>>(2)?
+                            .unwrap_or_else(|| "regular".into()),
                         r.get::<_, i64>(3)? != 0,
                         r.get::<_, Option<String>>(4)?,
                     ))
@@ -4673,7 +4871,11 @@ impl SessionService {
             let mut blocked = 0usize;
             let mut samples = Vec::new();
             for (id, title, kind, is_draft, pdir) in &rows {
-                let norm_kind = if kind == "subagent" { "subagent" } else { "regular" };
+                let norm_kind = if kind == "subagent" {
+                    "subagent"
+                } else {
+                    "regular"
+                };
                 if norm_kind == "subagent" {
                     subagent += 1;
                 } else {
@@ -4727,19 +4929,20 @@ impl SessionService {
     ) -> Result<Value, String> {
         let mut moved = Vec::new();
         let mut deleted = Vec::new();
-        let rows: Vec<(String, bool)> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let mut stmt = conn
-                .prepare("SELECT id, is_draft FROM new_sessions WHERE agent_id = ?1")
-                .map_err(|e| e.to_string())?;
-            let list = stmt
-                .query_map(params![from_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
-                })
-                .map_err(|e| e.to_string())?
-                .flatten()
-                .collect();
-            Ok(list)
-        })?;
+        let rows: Vec<(String, bool)> =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let mut stmt = conn
+                    .prepare("SELECT id, is_draft FROM new_sessions WHERE agent_id = ?1")
+                    .map_err(|e| e.to_string())?;
+                let list = stmt
+                    .query_map(params![from_id], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+                    })
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect();
+                Ok(list)
+            })?;
         let now = now_ms();
         for (sid, is_draft) in rows {
             if is_draft {
@@ -4783,7 +4986,11 @@ impl SessionService {
         })?;
         let mut deleted = Vec::new();
         for sid in ids {
-            if self.delete_session_internal_async(&sid).await.unwrap_or(false) {
+            if self
+                .delete_session_internal_async(&sid)
+                .await
+                .unwrap_or(false)
+            {
                 deleted.push(sid);
             }
         }
@@ -4800,7 +5007,10 @@ impl SessionService {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or("en");
-        let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+        let agent_id = input
+            .get("agentId")
+            .and_then(Value::as_str)
+            .unwrap_or("deepchat");
         let (pid, mid) = self.resolve_default_model_pair(agent_id, "", "");
         if pid.is_empty() || mid.is_empty() {
             return Ok(json!({ "text": text }));
@@ -4823,7 +5033,15 @@ impl SessionService {
                 ChatMessageInput::text("user", text),
             ];
             if let Ok(res) = llm
-                .stream_chat(&pid, &mid, &msgs, &[], &params, CancellationToken::new(), |_| {})
+                .stream_chat(
+                    &pid,
+                    &mid,
+                    &msgs,
+                    &[],
+                    &params,
+                    CancellationToken::new(),
+                    |_| {},
+                )
                 .await
             {
                 let translated = res.text.trim();
@@ -4999,7 +5217,11 @@ impl SessionService {
             let category_breakdown: Vec<Value> = cat_stmt
                 .query_map([], |r| {
                     let cat_raw: String = r.get(0)?;
-                    let id = if cat_raw == "compaction" { "compaction" } else { "chat" };
+                    let id = if cat_raw == "compaction" {
+                        "compaction"
+                    } else {
+                        "chat"
+                    };
                     Ok(json!({
                         "id": id,
                         "eventCount": r.get::<_, i64>(1)?.max(0),
@@ -5048,7 +5270,10 @@ impl SessionService {
 
     fn handle_export_session(&self, input: &Value) -> Result<Value, String> {
         let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-        let fmt = input.get("format").and_then(Value::as_str).unwrap_or("markdown");
+        let fmt = input
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("markdown");
         let sess = self
             .get_session(sid)?
             .ok_or_else(|| format!("session not found: {sid}"))?;
@@ -5065,7 +5290,10 @@ impl SessionService {
                     } else {
                         "ASSISTANT"
                     };
-                    out.push_str(&format!("[{role}]\n{}\n\n", extract_message_display_text(m)));
+                    out.push_str(&format!(
+                        "[{role}]\n{}\n\n",
+                        extract_message_display_text(m)
+                    ));
                 }
                 (format!("{slug}.txt"), out)
             }
@@ -5144,7 +5372,10 @@ impl SessionService {
             "sessionId": sid,
             "format": "markdown",
         }))?;
-        let filename = exported["filename"].as_str().unwrap_or("session.md").to_string();
+        let filename = exported["filename"]
+            .as_str()
+            .unwrap_or("session.md")
+            .to_string();
         let content = exported["content"].as_str().unwrap_or("");
         let target = Path::new(&vp).join(&filename);
         fs::write(&target, content).map_err(|e| format!("failed exporting to Obsidian: {e}"))?;
@@ -5234,7 +5465,10 @@ impl SessionService {
     fn handle_orchestration_set_policy(&self, input: &Value) -> Result<Value, String> {
         let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
         let policy = normalize_orchestration_policy(
-            input.get("policy").and_then(Value::as_str).unwrap_or("explicit"),
+            input
+                .get("policy")
+                .and_then(Value::as_str)
+                .unwrap_or("explicit"),
         );
         let capability = self.compute_orchestration_capability(Some(sid), None);
         let available = capability["available"].as_bool().unwrap_or(false);
@@ -5269,7 +5503,11 @@ impl SessionService {
             .get("parentSessionId")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 100);
+        let limit = input
+            .get("limit")
+            .and_then(Value::as_i64)
+            .unwrap_or(50)
+            .clamp(1, 100);
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut stmt = conn
                 .prepare(
@@ -5386,17 +5624,72 @@ impl SessionService {
         let secret = providers.resolve_outbound_bearer(&provider).await?;
         let base = provider.base_url.trim_end_matches('/').to_string();
         if base.is_empty() {
-            return Err(format!("Provider `{provider_id}` has no base URL configured"));
+            return Err(format!(
+                "Provider `{provider_id}` has no base URL configured"
+            ));
         }
         Ok((base, secret, provider.custom_headers))
     }
 
     async fn handle_images_generate(&self, input: &Value) -> Result<Value, String> {
         let started = std::time::Instant::now();
-        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let provider_id = input
+            .get("providerId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
         let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
         let options = input.get("options").filter(|v| v.is_object()).cloned();
+        if let Some(modality) = self.modality.read().ok().and_then(|g| g.clone()) {
+            let mut params = json!({ "prompt": prompt });
+            if let Some(ref opts) = options
+                && let Some(obj) = opts.as_object()
+                && let Some(map) = params.as_object_mut()
+            {
+                for (k, v) in obj {
+                    map.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(output) = modality
+                .try_run_aimux_job(
+                    provider_id,
+                    model_id,
+                    "image",
+                    "generate",
+                    params,
+                    Vec::new(),
+                    CancellationToken::new(),
+                )
+                .await?
+            {
+                let req_id = format!("img-{}", uuid::Uuid::new_v4().simple());
+                let mut artifacts = Vec::new();
+                for (idx, file) in output.files.iter().take(8).enumerate() {
+                    if let Ok(bytes) = tokio::fs::read(&file.path).await {
+                        let name = if file.name.trim().is_empty() {
+                            format!("image_{idx}.png")
+                        } else {
+                            file.name.clone()
+                        };
+                        let art =
+                            self.spool_artifact(&req_id, "human", &file.media_type, &name, &bytes)?;
+                        artifacts.push(art);
+                    }
+                }
+                if !artifacts.is_empty() {
+                    let mut out = json!({
+                        "providerId": provider_id,
+                        "modelId": model_id,
+                        "artifacts": artifacts,
+                        "durationMs": started.elapsed().as_millis() as u64,
+                    });
+                    if let Some(opts) = options {
+                        out["requestedOptions"] = opts;
+                    }
+                    return Ok(out);
+                }
+            }
+        }
         let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
 
         let mut body = json!({
@@ -5506,10 +5799,63 @@ impl SessionService {
 
     async fn handle_speech_generate(&self, input: &Value) -> Result<Value, String> {
         let started = std::time::Instant::now();
-        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let provider_id = input
+            .get("providerId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
         let text = input.get("text").and_then(Value::as_str).unwrap_or("");
         let options = input.get("options").filter(|v| v.is_object()).cloned();
+        if let Some(modality) = self.modality.read().ok().and_then(|g| g.clone()) {
+            let mut params = json!({ "text": text });
+            if let Some(ref opts) = options
+                && let Some(obj) = opts.as_object()
+                && let Some(map) = params.as_object_mut()
+            {
+                for (k, v) in obj {
+                    map.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(output) = modality
+                .try_run_aimux_job(
+                    provider_id,
+                    model_id,
+                    "speech",
+                    "synthesize",
+                    params,
+                    Vec::new(),
+                    CancellationToken::new(),
+                )
+                .await?
+            {
+                let req_id = format!("tts-{}", uuid::Uuid::new_v4().simple());
+                let mut artifacts = Vec::new();
+                for (idx, file) in output.files.iter().take(4).enumerate() {
+                    if let Ok(bytes) = tokio::fs::read(&file.path).await {
+                        let name = if file.name.trim().is_empty() {
+                            format!("speech_{idx}.mp3")
+                        } else {
+                            file.name.clone()
+                        };
+                        let art =
+                            self.spool_artifact(&req_id, "human", &file.media_type, &name, &bytes)?;
+                        artifacts.push(art);
+                    }
+                }
+                if !artifacts.is_empty() {
+                    let mut out = json!({
+                        "providerId": provider_id,
+                        "modelId": model_id,
+                        "artifacts": artifacts,
+                        "durationMs": started.elapsed().as_millis() as u64,
+                    });
+                    if let Some(opts) = options {
+                        out["requestedOptions"] = opts;
+                    }
+                    return Ok(out);
+                }
+            }
+        }
         let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
 
         let voice = options
@@ -5526,7 +5872,10 @@ impl SessionService {
             "voice": voice,
             "response_format": fmt,
         });
-        if let Some(sp) = options.as_ref().and_then(|o| o.get("speed").and_then(Value::as_f64)) {
+        if let Some(sp) = options
+            .as_ref()
+            .and_then(|o| o.get("speed").and_then(Value::as_f64))
+        {
             body["speed"] = json!(sp);
         }
         if let Some(inst) = options
@@ -5582,10 +5931,63 @@ impl SessionService {
 
     async fn handle_videos_generate(&self, input: &Value) -> Result<Value, String> {
         let started = std::time::Instant::now();
-        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let provider_id = input
+            .get("providerId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
         let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
         let options = input.get("options").filter(|v| v.is_object()).cloned();
+        if let Some(modality) = self.modality.read().ok().and_then(|g| g.clone()) {
+            let mut params = json!({ "prompt": prompt });
+            if let Some(ref opts) = options
+                && let Some(obj) = opts.as_object()
+                && let Some(map) = params.as_object_mut()
+            {
+                for (k, v) in obj {
+                    map.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(output) = modality
+                .try_run_aimux_job(
+                    provider_id,
+                    model_id,
+                    "video",
+                    "generate",
+                    params,
+                    Vec::new(),
+                    CancellationToken::new(),
+                )
+                .await?
+            {
+                let req_id = format!("vid-{}", uuid::Uuid::new_v4().simple());
+                let mut artifacts = Vec::new();
+                for (idx, file) in output.files.iter().take(4).enumerate() {
+                    if let Ok(bytes) = tokio::fs::read(&file.path).await {
+                        let name = if file.name.trim().is_empty() {
+                            format!("video_{idx}.mp4")
+                        } else {
+                            file.name.clone()
+                        };
+                        let art =
+                            self.spool_artifact(&req_id, "human", &file.media_type, &name, &bytes)?;
+                        artifacts.push(art);
+                    }
+                }
+                if !artifacts.is_empty() {
+                    let mut out = json!({
+                        "providerId": provider_id,
+                        "modelId": model_id,
+                        "artifacts": artifacts,
+                        "durationMs": started.elapsed().as_millis() as u64,
+                    });
+                    if let Some(opts) = options {
+                        out["requestedOptions"] = opts;
+                    }
+                    return Ok(out);
+                }
+            }
+        }
         let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
 
         let mut body = json!({
@@ -5691,6 +6093,73 @@ impl SessionService {
         {
             return Err("Invalid audio MIME type".into());
         }
+        if let Some(modality) = self.modality.read().ok().and_then(|g| g.clone()) {
+            let tmp_dir = self
+                .artifacts_dir()
+                .join("dim-modality-jobs")
+                .join(format!("stt_{}", uuid::Uuid::new_v4().simple()));
+            let _ = tokio::fs::create_dir_all(&tmp_dir).await;
+            let safe_name = Path::new(filename)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("audio.wav");
+            let audio_path = tmp_dir.join(safe_name);
+            if tokio::fs::write(&audio_path, bytes).await.is_ok() {
+                let job_file = dim_modality::JobFile {
+                    name: safe_name.to_owned(),
+                    media_type: mime_type.to_ascii_lowercase(),
+                    path: audio_path,
+                };
+                let aimux_res = modality
+                    .try_run_aimux_job(
+                        provider_id,
+                        model_id,
+                        "speech",
+                        "transcribe",
+                        json!({}),
+                        vec![job_file],
+                        CancellationToken::new(),
+                    )
+                    .await;
+                let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+                let aimux_output = match aimux_res {
+                    Ok(v) => v,
+                    Err(e) if e.contains("missing field `text`") || e.contains("missing text") => {
+                        return Err(format!("Transcription response missing text field: {e}"));
+                    }
+                    Err(e) => return Err(e),
+                };
+                if let Some(output) = aimux_output {
+                    let Some(extracted) = output
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("text").and_then(Value::as_str).or_else(|| d.as_str()))
+                    else {
+                        return Err("Transcription response missing text field".into());
+                    };
+                    let extracted = extracted.to_owned();
+                    let truncated = extracted.chars().count() > AUDIO_TRANSCRIPTION_MAX_TEXT_CHARS;
+                    let final_text: String = if truncated {
+                        extracted
+                            .chars()
+                            .take(AUDIO_TRANSCRIPTION_MAX_TEXT_CHARS)
+                            .collect()
+                    } else {
+                        extracted
+                    };
+                    return Ok(json!({
+                        "providerId": provider_id,
+                        "modelId": model_id,
+                        "text": final_text,
+                        "truncated": truncated,
+                        "inputBytes": bytes.len(),
+                        "mimeType": mime_type.to_ascii_lowercase(),
+                        "durationMs": started.elapsed().as_millis() as u64,
+                    }));
+                }
+            }
+        }
         let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
         let boundary = format!("----DeepChatBoundary{}", uuid::Uuid::new_v4().simple());
         let body = build_multipart_audio_body(&boundary, model_id, filename, mime_type, bytes);
@@ -5698,7 +6167,10 @@ impl SessionService {
         let url = format!("{base}/audio/transcriptions");
         let mut req = client
             .post(&url)
-            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
             .body(body);
         if !secret.is_empty() {
             req = req.bearer_auth(&secret);
@@ -5755,7 +6227,10 @@ impl SessionService {
     }
 
     async fn handle_audio_transcribe_upload(&self, input: &Value) -> Result<Value, String> {
-        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let provider_id = input
+            .get("providerId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
         let mime_type = input
             .get("mimeType")
@@ -5780,9 +6255,15 @@ impl SessionService {
     }
 
     async fn handle_audio_transcribe_artifact(&self, input: &Value) -> Result<Value, String> {
-        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let provider_id = input
+            .get("providerId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
-        let artifact_id = input.get("artifactId").and_then(Value::as_str).unwrap_or("");
+        let artifact_id = input
+            .get("artifactId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let (meta, bytes) = self.read_artifact_bytes(artifact_id)?;
         let mime_type = meta
             .get("mimeType")
@@ -6010,17 +6491,15 @@ impl SessionService {
             }
             other => other,
         };
-        let panel_id = if let Some(pid) = requested_panel_id.map(str::trim).filter(|s| !s.is_empty())
-        {
-            if !is_valid_html_render_id(pid) {
-                return Err(
-                    "html_render panelId must match ^[A-Za-z0-9_-]{1,64}$".into(),
-                );
-            }
-            pid.to_string()
-        } else {
-            format!("pnl_{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
-        };
+        let panel_id =
+            if let Some(pid) = requested_panel_id.map(str::trim).filter(|s| !s.is_empty()) {
+                if !is_valid_html_render_id(pid) {
+                    return Err("html_render panelId must match ^[A-Za-z0-9_-]{1,64}$".into());
+                }
+                pid.to_string()
+            } else {
+                format!("pnl_{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
+            };
 
         let now = now_ms();
         let replaced = with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -6113,7 +6592,15 @@ impl SessionService {
         let now = now_ms();
         let (sections, replaced) = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             ensure_html_render_panels_table(conn)?;
-            let row: Option<(String, Option<String>, Option<String>, String, String, Option<i64>, String)> = conn
+            let row: Option<(
+                String,
+                Option<String>,
+                Option<String>,
+                String,
+                String,
+                Option<i64>,
+                String,
+            )> = conn
                 .query_row(
                     "SELECT session_id, message_id, block_id, title, html, height, sections_json
                      FROM deepchat_html_render_panels WHERE panel_id = ?1",
@@ -6132,7 +6619,8 @@ impl SessionService {
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some((owner_sid, msg_id, blk_id, title, shell_html, height, sections_raw)) = row else {
+            let Some((owner_sid, msg_id, blk_id, title, shell_html, height, sections_raw)) = row
+            else {
                 return Err(format!(
                     "No panel `{pid}` in this session. Create one with html_render and use its panelId."
                 ));
@@ -6142,8 +6630,7 @@ impl SessionService {
                     "Access denied: panel `{pid}` belongs to another session"
                 ));
             }
-            let mut sections: Vec<Value> =
-                serde_json::from_str(&sections_raw).unwrap_or_default();
+            let mut sections: Vec<Value> = serde_json::from_str(&sections_raw).unwrap_or_default();
             let mut replaced = false;
             for item in &mut sections {
                 if item.get("id").and_then(Value::as_str) == Some(sid) {
@@ -6174,15 +6661,7 @@ impl SessionService {
             .map_err(|e| e.to_string())?;
             if let (Some(mid), Some(bid)) = (msg_id.as_deref(), blk_id.as_deref()) {
                 let _ = update_message_html_render_block(
-                    conn,
-                    session_id,
-                    mid,
-                    bid,
-                    &title,
-                    None,
-                    height,
-                    &sections,
-                    now,
+                    conn, session_id, mid, bid, &title, None, height, &sections, now,
                 );
             }
             Ok((sections, replaced))
@@ -6332,7 +6811,9 @@ impl SessionService {
         if !cap["available"].as_bool().unwrap_or(false) {
             let reason = cap["reason"].as_str().unwrap_or("agent_unavailable");
             if !(reason == "agent_unavailable" && aid == "deepchat") {
-                return Err(format!("Orchestration is forbidden for this agent ({reason})"));
+                return Err(format!(
+                    "Orchestration is forbidden for this agent ({reason})"
+                ));
             }
         }
         if effective_tool_mode == "minimal" {
@@ -6394,7 +6875,10 @@ impl SessionService {
                 let caps = p.resolve_model_capabilities(pid, mid);
                 let full = p.build_full_model_capabilities_json(pid, mid);
                 if caps.model_type == "imageGeneration"
-                    || full.pointer("/mediaSettings/image").and_then(Value::as_bool) == Some(true)
+                    || full
+                        .pointer("/mediaSettings/image")
+                        .and_then(Value::as_bool)
+                        == Some(true)
                 {
                     return Some((pid.to_string(), mid.to_string()));
                 }
@@ -6423,49 +6907,54 @@ impl SessionService {
             .unwrap_or_default();
 
         let now = now_ms();
-        let (reconciled_count, touched_sessions) =
-            with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let candidates: Vec<(String, String, String, String)> = if let Some(sid) =
-                    session_filter
-                {
-                    let mut stmt = conn
-                        .prepare(
-                            "SELECT id, session_id, content, metadata
+        let (reconciled_count, touched_sessions) = with_main_db(
+            &self.storage,
+            &self.main_db_handle,
+            |conn| {
+                let candidates: Vec<(String, String, String, String)> =
+                    if let Some(sid) = session_filter {
+                        let mut stmt = conn
+                            .prepare(
+                                "SELECT id, session_id, content, metadata
                              FROM deepchat_messages
                              WHERE session_id = ?1 AND role = 'assistant' AND status = 'pending'",
-                        )
-                        .map_err(|e| e.to_string())?;
-                    stmt.query_map(params![sid], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "[]".into()),
-                            r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "{}".into()),
-                        ))
-                    })
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect()
-                } else {
-                    let mut stmt = conn
-                        .prepare(
-                            "SELECT id, session_id, content, metadata
+                            )
+                            .map_err(|e| e.to_string())?;
+                        stmt.query_map(params![sid], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, Option<String>>(2)?
+                                    .unwrap_or_else(|| "[]".into()),
+                                r.get::<_, Option<String>>(3)?
+                                    .unwrap_or_else(|| "{}".into()),
+                            ))
+                        })
+                        .map_err(|e| e.to_string())?
+                        .flatten()
+                        .collect()
+                    } else {
+                        let mut stmt = conn
+                            .prepare(
+                                "SELECT id, session_id, content, metadata
                              FROM deepchat_messages
                              WHERE role = 'assistant' AND status = 'pending'",
-                        )
-                        .map_err(|e| e.to_string())?;
-                    stmt.query_map([], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "[]".into()),
-                            r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "{}".into()),
-                        ))
-                    })
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect()
-                };
+                            )
+                            .map_err(|e| e.to_string())?;
+                        stmt.query_map([], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, Option<String>>(2)?
+                                    .unwrap_or_else(|| "[]".into()),
+                                r.get::<_, Option<String>>(3)?
+                                    .unwrap_or_else(|| "{}".into()),
+                            ))
+                        })
+                        .map_err(|e| e.to_string())?
+                        .flatten()
+                        .collect()
+                    };
 
                 let mut count = 0usize;
                 let mut touched: HashSet<String> = HashSet::new();
@@ -6488,7 +6977,11 @@ impl SessionService {
                         stored_assistant_blocks(conn, &msg_id, &raw_content, &meta_val);
 
                     let recovery = crate::chat::recovery::reconcile(
-                        conn, &sid, &msg_id, &mut meta_val, &mut blocks,
+                        conn,
+                        &sid,
+                        &msg_id,
+                        &mut meta_val,
+                        &mut blocks,
                     )?;
                     if let Some(status) = recovery.terminal {
                         let serialized = json!(blocks).to_string();
@@ -6496,7 +6989,8 @@ impl SessionService {
                             "UPDATE deepchat_messages SET content=?1, status=?2, metadata=?3,
                                 updated_at=?4 WHERE id=?5 AND status='pending'",
                             params![serialized, status, meta_val.to_string(), now, msg_id],
-                        ).map_err(|e| e.to_string())?;
+                        )
+                        .map_err(|e| e.to_string())?;
                         sync_assistant_blocks(conn, &msg_id, &serialized, now)?;
                         Self::save_usage(conn, &msg_id, &sid, &meta_val, now)?;
                         Self::settle_delegation(conn, &sid, &meta_val, &serialized, now)?;
@@ -6576,9 +7070,8 @@ impl SessionService {
                                     .unwrap_or("")
                                     .to_string();
                                 if let Some(obj) = blk.as_object_mut() {
-                                    let ex = obj
-                                        .entry("extra".to_string())
-                                        .or_insert_with(|| json!({}));
+                                    let ex =
+                                        obj.entry("extra".to_string()).or_insert_with(|| json!({}));
                                     if let Some(ex_map) = ex.as_object_mut() {
                                         ex_map.insert("needsUserAction".into(), json!(false));
                                         ex_map.insert(
@@ -6626,9 +7119,8 @@ impl SessionService {
                                     .unwrap_or("")
                                     .to_string();
                                 if let Some(obj) = blk.as_object_mut() {
-                                    let ex = obj
-                                        .entry("extra".to_string())
-                                        .or_insert_with(|| json!({}));
+                                    let ex =
+                                        obj.entry("extra".to_string()).or_insert_with(|| json!({}));
                                     if let Some(ex_map) = ex.as_object_mut() {
                                         ex_map.insert("needsUserAction".into(), json!(false));
                                         ex_map.insert(
@@ -6706,9 +7198,8 @@ impl SessionService {
                                 }
                             }
                             if let Some(obj) = blk.as_object_mut() {
-                                let ex = obj
-                                    .entry("extra".to_string())
-                                    .or_insert_with(|| json!({}));
+                                let ex =
+                                    obj.entry("extra".to_string()).or_insert_with(|| json!({}));
                                 if let Some(ex_map) = ex.as_object_mut() {
                                     ex_map.insert("interrupted".into(), json!(true));
                                     ex_map.insert("recoverable".into(), json!(retryable));
@@ -6819,8 +7310,7 @@ impl SessionService {
                         if has_result > 0 {
                             continue;
                         }
-                        let prov_key =
-                            format!("tool:{sid}:{tc_run_id}:{tc_id}:tool_result");
+                        let prov_key = format!("tool:{sid}:{tc_run_id}:{tc_id}:tool_result");
                         let existing_prov: Option<i64> = conn
                             .query_row(
                                 "SELECT entry_id FROM deepchat_tape_entries
@@ -6886,7 +7376,8 @@ impl SessionService {
                     let _ = (had_interrupted_ask_user, had_interrupted_permission);
                     let has_interrupted_interaction_block = blocks.iter().any(|b| {
                         let btype = b.get("type").and_then(Value::as_str).unwrap_or("");
-                        let action_type = b.get("action_type").and_then(Value::as_str).unwrap_or("");
+                        let action_type =
+                            b.get("action_type").and_then(Value::as_str).unwrap_or("");
                         let is_interaction = (btype == "action"
                             && matches!(action_type, "question_request" | "tool_call_permission"))
                             || btype == "question";
@@ -6926,8 +7417,7 @@ impl SessionService {
                         m_obj.insert("interrupted".into(), json!(true));
                         m_obj.insert("recoverable".into(), json!(retryable));
                     }
-                    let serialized =
-                        serde_json::to_string(&blocks).unwrap_or_else(|_| "[]".into());
+                    let serialized = serde_json::to_string(&blocks).unwrap_or_else(|_| "[]".into());
                     let changed = conn
                         .execute(
                             "UPDATE deepchat_messages
@@ -6950,7 +7440,8 @@ impl SessionService {
                 }
                 tx.commit().map_err(|e| e.to_string())?;
                 Ok((count, touched))
-            })?;
+            },
+        )?;
 
         for sid in touched_sessions {
             self.notify_tape_head_if_subscribed(&sid);
@@ -6967,7 +7458,9 @@ impl SessionService {
         let cap = self.compute_orchestration_capability(Some(session_id), None);
         if !cap["available"].as_bool().unwrap_or(false) {
             let reason = cap["reason"].as_str().unwrap_or("session_unavailable");
-            return Err(format!("Orchestration is forbidden for this session ({reason})"));
+            return Err(format!(
+                "Orchestration is forbidden for this session ({reason})"
+            ));
         }
         if effective_tool_mode == "minimal" {
             return Err("Orchestration tools are not available in minimal mode".into());
@@ -7137,7 +7630,8 @@ impl SessionService {
                 let model_id = parent["modelId"].as_str().unwrap_or("");
                 let perm_mode = parent["permissionMode"].as_str().unwrap_or("full_access");
 
-                let delegation_id = format!("del_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+                let delegation_id =
+                    format!("del_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
                 let child_sid = format!("sess-sub-{}", uuid::Uuid::new_v4());
                 let now = now_ms();
                 let sub_meta = json!({
@@ -7267,7 +7761,13 @@ impl SessionService {
                     .unwrap_or("branch");
                 let slug: String = raw_name
                     .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '-'
+                        }
+                    })
                     .take(48)
                     .collect();
                 let slot_id = format!("branch:{}", if slug.is_empty() { "default" } else { &slug });
@@ -7380,7 +7880,11 @@ impl SessionService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "goal_update requires non-empty goal".to_string())?;
-        let status = match args.get("status").and_then(Value::as_str).unwrap_or("in_progress") {
+        let status = match args
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("in_progress")
+        {
             "completed" => "completed",
             "blocked" => "blocked",
             "cancelled" => "cancelled",
@@ -7908,7 +8412,9 @@ impl SessionService {
                         let caps = p.resolve_model_capabilities(&pid, &mid);
                         let full = p.build_full_model_capabilities_json(&pid, &mid);
                         if caps.model_type == "imageGeneration"
-                            || full.pointer("/mediaSettings/image").and_then(Value::as_bool)
+                            || full
+                                .pointer("/mediaSettings/image")
+                                .and_then(Value::as_bool)
                                 == Some(true)
                         {
                             return Some((pid, mid));
@@ -7976,7 +8482,9 @@ impl SessionService {
                     let caps = p.resolve_model_capabilities(&pid, &mid);
                     let full = p.build_full_model_capabilities_json(&pid, &mid);
                     caps.model_type == "imageGeneration"
-                        || full.pointer("/mediaSettings/image").and_then(Value::as_bool)
+                        || full
+                            .pointer("/mediaSettings/image")
+                            .and_then(Value::as_bool)
                             == Some(true)
                 } else {
                     looks_like_image_model_id(&mid)
@@ -8005,13 +8513,13 @@ impl SessionService {
         if prompt.chars().count() > 8000 {
             return Err("image_generate prompt must be at most 8000 characters".into());
         }
-        let Some((provider_id, model_id)) = self.resolve_image_generation_target(
-            if session_id.trim().is_empty() {
+        let Some((provider_id, model_id)) =
+            self.resolve_image_generation_target(if session_id.trim().is_empty() {
                 None
             } else {
                 Some(session_id)
-            },
-        ) else {
+            })
+        else {
             return Err(
                 "Image generation is unavailable: no image generation model is configured for this session or provider"
                     .into(),
@@ -8032,7 +8540,13 @@ impl SessionService {
                 }
             }
         }
-        for key in ["size", "quality", "outputFormat", "background", "moderation"] {
+        for key in [
+            "size",
+            "quality",
+            "outputFormat",
+            "background",
+            "moderation",
+        ] {
             if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
                 opts.insert(key.into(), v.clone());
             }
@@ -8085,6 +8599,226 @@ impl SessionService {
             "artifacts": enriched_artifacts,
         }))
     }
+
+    /// Resolves a configured video generation target (`agents.config_json.videoGenerationModel`,
+    /// session model with `model_type == "videoGeneration"`, `app_settings.videoGenerationModel`,
+    /// or any enabled provider with an enabled `videoGeneration` model).
+    pub fn resolve_video_generation_target(
+        &self,
+        session_id: Option<&str>,
+    ) -> Option<(String, String)> {
+        let providers = self.providers.read().ok().and_then(|g| g.clone());
+        let provider_ready = |pid: &str| -> bool {
+            if pid.is_empty() {
+                return false;
+            }
+            if let Some(ref p) = providers {
+                if let Ok(Some(rec)) = p.get_provider(pid) {
+                    return rec.enable && !rec.base_url.trim().is_empty();
+                }
+                return false;
+            }
+            true
+        };
+        let extract_pair = |val: &Value| -> Option<(String, String)> {
+            let pid = val.get("providerId").and_then(Value::as_str)?.trim();
+            let mid = val.get("modelId").and_then(Value::as_str)?.trim();
+            (!pid.is_empty() && !mid.is_empty()).then(|| (pid.to_owned(), mid.to_owned()))
+        };
+
+        if let Some(sid) = session_id {
+            let sess_info = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                conn.query_row(
+                    "SELECT COALESCE(d.provider_id, ''), COALESCE(d.model_id, ''), a.config_json
+                     FROM new_sessions s
+                     LEFT JOIN deepchat_sessions d ON d.id = s.id
+                     LEFT JOIN agents a ON a.id = s.agent_id
+                     WHERE s.id = ?1",
+                    params![sid],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| e.to_string())
+            })
+            .ok()
+            .flatten();
+
+            if let Some((pid, mid, cfg_raw)) = sess_info {
+                if let Some(cfg) = cfg_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                {
+                    for key in ["videoGenerationModel", "defaultVideoGenerationModel"] {
+                        if let Some((cfg_pid, cfg_mid)) = cfg.get(key).and_then(extract_pair)
+                            && provider_ready(&cfg_pid)
+                        {
+                            return Some((cfg_pid, cfg_mid));
+                        }
+                    }
+                }
+                if !pid.is_empty()
+                    && !mid.is_empty()
+                    && provider_ready(&pid)
+                    && let Some(ref p) = providers
+                {
+                    let caps = p.resolve_model_capabilities(&pid, &mid);
+                    if caps.model_type == "videoGeneration" {
+                        return Some((pid, mid));
+                    }
+                }
+            }
+        }
+
+        let app_pair = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            for key in ["videoGenerationModel", "defaultVideoGenerationModel"] {
+                if let Some(val) = get_app_setting(conn, key)
+                    && let Some(pair) = extract_pair(&val)
+                {
+                    return Ok(Some(pair));
+                }
+            }
+            Ok(None)
+        })
+        .ok()
+        .flatten();
+        if let Some((pid, mid)) = app_pair
+            && provider_ready(&pid)
+        {
+            return Some((pid, mid));
+        }
+
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.id, ms.model_id, p.base_url, p.api_key
+                     FROM providers p
+                     JOIN model_status ms ON ms.provider_id = p.id AND ms.enabled = 1
+                     WHERE p.enabled = 1
+                     ORDER BY p.sort_order ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for (pid, mid, base_url, api_key) in rows.flatten() {
+                if base_url.trim().is_empty() {
+                    continue;
+                }
+                let has_auth_or_local = !api_key.trim().is_empty()
+                    || base_url.starts_with("http://127.0.0.1")
+                    || base_url.starts_with("http://localhost");
+                if !has_auth_or_local {
+                    continue;
+                }
+                if let Some(ref p) = providers
+                    && p.resolve_model_capabilities(&pid, &mid).model_type == "videoGeneration"
+                {
+                    return Ok(Some((pid, mid)));
+                }
+            }
+            Ok(None)
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Executes the `video_generate` product tool, merging `video_generation_options_json`
+    /// session defaults with per-call overrides and routing through Dim's modality engine.
+    pub async fn execute_video_generate_tool(
+        &self,
+        session_id: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let prompt = args
+            .get("prompt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "video_generate requires a non-empty prompt".to_string())?;
+        if prompt.chars().count() > 4000 {
+            return Err("video_generate prompt must be at most 4000 characters".into());
+        }
+        let Some((provider_id, model_id)) =
+            self.resolve_video_generation_target(if session_id.trim().is_empty() {
+                None
+            } else {
+                Some(session_id)
+            })
+        else {
+            return Err(
+                "Video generation is unavailable: no video generation model is configured for this session or provider"
+                    .into(),
+            );
+        };
+
+        let mut opts = Map::new();
+        if !session_id.trim().is_empty()
+            && let Ok(Some(sess)) = self.get_session(session_id)
+            && let Some(defaults) = sess
+                .pointer("/generationSettings/videoGeneration")
+                .and_then(Value::as_object)
+        {
+            for (k, v) in defaults {
+                opts.insert(k.clone(), v.clone());
+            }
+        }
+        for key in ["duration", "aspectRatio", "resolution", "fps", "seed"] {
+            if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+                opts.insert(key.into(), v.clone());
+            }
+        }
+
+        let generated = self
+            .handle_videos_generate(&json!({
+                "providerId": provider_id,
+                "modelId": model_id,
+                "prompt": prompt,
+                "options": Value::Object(opts),
+            }))
+            .await?;
+
+        let gen_dir = self.artifacts_dir().join("generated");
+        let _ = fs::create_dir_all(&gen_dir);
+        let mut enriched_artifacts = Vec::new();
+        if let Some(arr) = generated.get("artifacts").and_then(Value::as_array) {
+            for art in arr {
+                let mut item = art.clone();
+                if let Some(id) = art.get("id").and_then(Value::as_str) {
+                    let out_path = gen_dir.join(format!("{id}.mp4"));
+                    if let Ok((_, bytes)) = self.read_artifact_bytes(id) {
+                        let _ = fs::write(&out_path, &bytes);
+                    }
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("path".into(), json!(out_path.display().to_string()));
+                    }
+                }
+                enriched_artifacts.push(item);
+            }
+        }
+
+        Ok(json!({
+            "ok": true,
+            "providerId": provider_id,
+            "modelId": model_id,
+            "prompt": prompt,
+            "durationMs": generated["durationMs"],
+            "videoCount": enriched_artifacts.len(),
+            "artifacts": enriched_artifacts,
+        }))
+    }
 }
 
 // ======================== Helpers ========================
@@ -8109,9 +8843,13 @@ fn read_raw_message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessageRow
         order_seq: r.get(2)?,
         role: r.get(3)?,
         content: r.get(4)?,
-        status: r.get::<_, Option<String>>(5)?.unwrap_or_else(|| "sent".into()),
+        status: r
+            .get::<_, Option<String>>(5)?
+            .unwrap_or_else(|| "sent".into()),
         is_context_edge: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
-        metadata: r.get::<_, Option<String>>(7)?.unwrap_or_else(|| "{}".into()),
+        metadata: r
+            .get::<_, Option<String>>(7)?
+            .unwrap_or_else(|| "{}".into()),
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
     })
@@ -8219,7 +8957,11 @@ fn stored_assistant_blocks(
 }
 
 fn finalize_message_record(conn: &Connection, mut row: RawMessageRow) -> Value {
-    let norm_role = if row.role == "user" { "user" } else { "assistant" };
+    let norm_role = if row.role == "user" {
+        "user"
+    } else {
+        "assistant"
+    };
     let norm_status = normalize_message_status(&row.status);
     let meta = message_metadata(&row.metadata);
     if meta.as_object().is_some_and(Map::is_empty) {
@@ -8368,7 +9110,12 @@ fn load_assistant_blocks(conn: &Connection, message_id: &str) -> Vec<Value> {
     out
 }
 
-fn sync_assistant_blocks(conn: &Connection, message_id: &str, content_json: &str, now: i64) -> Result<(), String> {
+fn sync_assistant_blocks(
+    conn: &Connection,
+    message_id: &str,
+    content_json: &str,
+    now: i64,
+) -> Result<(), String> {
     let Ok(Value::Array(blocks)) = serde_json::from_str::<Value>(content_json) else {
         return Ok(());
     };
@@ -8383,7 +9130,11 @@ fn sync_assistant_blocks(conn: &Connection, message_id: &str, content_json: &str
         .enumerate()
     {
         let btype = blk["type"].as_str().unwrap();
-        let status = normalize_block_status(blk.get("status").and_then(Value::as_str).unwrap_or("success"));
+        let status = normalize_block_status(
+            blk.get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("success"),
+        );
         let text = blk.get("content").and_then(Value::as_str);
         let tc = blk.get("tool_call");
         let tc_id = tc.and_then(|v| v.get("id")).and_then(Value::as_str);
@@ -8663,7 +9414,10 @@ fn build_generation_settings_json(
     model_caps: Option<&ModelCapabilities>,
 ) -> Value {
     let mut map = Map::new();
-    map.insert("systemPrompt".into(), json!(system_prompt.unwrap_or_default()));
+    map.insert(
+        "systemPrompt".into(),
+        json!(system_prompt.unwrap_or_default()),
+    );
     map.insert("temperature".into(), json!(temperature.unwrap_or(0.6)));
     if let Some(tp) = top_p.filter(|v| (0.1..=1.0).contains(v)) {
         map.insert("topP".into(), json!(tp));
@@ -8686,7 +9440,9 @@ fn build_generation_settings_json(
     map.insert("maxTokens".into(), json!(resolved_max_tokens));
     map.insert(
         "persistedMaxTokens".into(),
-        persisted_max_tokens.map(|v| json!(v)).unwrap_or(Value::Null),
+        persisted_max_tokens
+            .map(|v| json!(v))
+            .unwrap_or(Value::Null),
     );
     map.insert(
         "derivedMaxTokens".into(),
@@ -9078,15 +9834,32 @@ fn build_tape_fact_record(
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
         {
-            facts.insert("contentPreview".into(), json!(redact_tape_text(preview, 240)));
+            facts.insert(
+                "contentPreview".into(),
+                json!(redact_tape_text(preview, 240)),
+            );
         } else if let Some(tool_name) = payload.get("toolName").and_then(Value::as_str) {
-            let st = payload.get("status").and_then(Value::as_str).unwrap_or(norm_kind);
-            facts.insert("contentPreview".into(), json!(format!("{tool_name} ({st})")));
+            let st = payload
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or(norm_kind);
+            facts.insert(
+                "contentPreview".into(),
+                json!(format!("{tool_name} ({st})")),
+            );
         }
-        if let Some(pid) = payload.get("providerId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(pid) = payload
+            .get("providerId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             facts.insert("providerId".into(), json!(pid));
         }
-        if let Some(mid) = payload.get("modelId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(mid) = payload
+            .get("modelId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             facts.insert("modelId".into(), json!(mid));
         }
     }
@@ -9368,7 +10141,9 @@ fn map_pending_input_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let blocking: Value = blocking_raw
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
-    let msg_ids_raw: String = r.get::<_, Option<String>>(11)?.unwrap_or_else(|| "[]".into());
+    let msg_ids_raw: String = r
+        .get::<_, Option<String>>(11)?
+        .unwrap_or_else(|| "[]".into());
     let msg_ids: Value = serde_json::from_str(&msg_ids_raw).unwrap_or_else(|_| json!([]));
     Ok(json!({
         "id": r.get::<_, String>(0)?,
@@ -9489,8 +10264,14 @@ fn map_live_delegation_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value>
     let id: String = r.get(0)?;
     let parent_sid: String = r.get(1)?;
     let child_sid: Option<String> = r.get(2)?;
-    let slot_id: String = r.get::<_, Option<String>>(3)?.filter(|s| !s.is_empty()).unwrap_or_else(|| "default".into());
-    let target_aid: String = r.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty()).unwrap_or_else(|| "deepchat".into());
+    let slot_id: String = r
+        .get::<_, Option<String>>(3)?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "default".into());
+    let target_aid: String = r
+        .get::<_, Option<String>>(4)?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "deepchat".into());
     let title_raw: String = r.get(5)?;
     let title = if title_raw.trim().is_empty() {
         "Subagent".to_string()
@@ -9499,9 +10280,8 @@ fn map_live_delegation_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value>
     };
     let status_raw: String = r.get(6)?;
     let status = match status_raw.as_str() {
-        "queued" | "running" | "waiting_permission" | "waiting_question" | "idle" | "failed" | "interrupted" => {
-            status_raw
-        }
+        "queued" | "running" | "waiting_permission" | "waiting_question" | "idle" | "failed"
+        | "interrupted" => status_raw,
         _ => "idle".into(),
     };
     let last_turn_seq: i64 = r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0);
@@ -9572,7 +10352,10 @@ fn delegation_evaluation(evaluation: Value, reference: Value) -> Value {
     })
 }
 
-fn load_live_delegation_turns(conn: &Connection, delegation_id: &str) -> Result<Vec<Value>, String> {
+fn load_live_delegation_turns(
+    conn: &Connection,
+    delegation_id: &str,
+) -> Result<Vec<Value>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT turn_id, seq, kind, status, prompt, result_summary, error,
@@ -9950,7 +10733,10 @@ pub(crate) fn redact_tape_text(raw: &str, max_chars: usize) -> String {
         }
         if let Some((k, _)) = tok.split_once(':') {
             let kl = k.to_ascii_lowercase();
-            if matches!(kl.as_str(), "authorization" | "x-api-key" | "api-key" | "apikey") {
+            if matches!(
+                kl.as_str(),
+                "authorization" | "x-api-key" | "api-key" | "apikey"
+            ) {
                 out.push_str(k);
                 out.push_str(":[REDACTED]");
                 continue;
@@ -10131,7 +10917,10 @@ fn update_message_html_render_block(
                 if let Some(ht) = height {
                     params_obj.insert("height".into(), json!(ht));
                 }
-                tc.insert("params".into(), json!(Value::Object(params_obj).to_string()));
+                tc.insert(
+                    "params".into(),
+                    json!(Value::Object(params_obj).to_string()),
+                );
                 if let Some(hr) = tc.get_mut("htmlRender").and_then(Value::as_object_mut) {
                     hr.insert("title".into(), json!(title));
                     if let Some(ht) = height {
@@ -10142,10 +10931,7 @@ fn update_message_html_render_block(
         }
         let extra = blk
             .as_object_mut()
-            .map(|obj| {
-                obj.entry("extra".to_string())
-                    .or_insert_with(|| json!({}))
-            });
+            .map(|obj| obj.entry("extra".to_string()).or_insert_with(|| json!({})));
         if let Some(Value::Object(ex)) = extra {
             ex.insert("sections".into(), Value::Array(sections.to_vec()));
             if let Some(h) = new_html {
@@ -10645,22 +11431,25 @@ mod tests {
 
     #[test]
     fn handle_usage_dashboard_returns_dense_365_days_and_filters_chat_calendar() {
-        let dir = std::env::temp_dir().join(format!(
-            "deepchat-usage-cal-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("deepchat-usage-cal-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
-        let storage = Arc::new(
-            StorageRuntime::start_in_process(dir.clone()).expect("start storage runtime"),
-        );
+        let storage =
+            Arc::new(StorageRuntime::start_in_process(dir.clone()).expect("start storage runtime"));
         let db_handle = open_main_db_handle(&storage, None, None).expect("open main db");
         let events: CoreEventSink = Arc::new(|_, _| {});
         let svc = SessionService::new(Arc::clone(&storage), db_handle.clone(), events);
 
         let today = chrono::Local::now().date_naive();
-        let day_1 = (today - chrono::Duration::days(3)).format("%Y-%m-%d").to_string();
-        let day_2 = (today - chrono::Duration::days(2)).format("%Y-%m-%d").to_string();
-        let day_3 = (today - chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
+        let day_1 = (today - chrono::Duration::days(3))
+            .format("%Y-%m-%d")
+            .to_string();
+        let day_2 = (today - chrono::Duration::days(2))
+            .format("%Y-%m-%d")
+            .to_string();
+        let day_3 = (today - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
         let day_4 = today.format("%Y-%m-%d").to_string();
         let now = now_ms();
 
@@ -10698,7 +11487,9 @@ mod tests {
         .expect("seed usage rows");
 
         let res = svc.handle_usage_dashboard().expect("usage dashboard");
-        let cal = res["dashboard"]["calendar"].as_array().expect("calendar array");
+        let cal = res["dashboard"]["calendar"]
+            .as_array()
+            .expect("calendar array");
         assert_eq!(cal.len(), 365);
         assert_eq!(cal.last().unwrap()["date"].as_str(), Some(day_4.as_str()));
 
@@ -10714,9 +11505,15 @@ mod tests {
         let compaction_day = (today - chrono::Duration::days(10))
             .format("%Y-%m-%d")
             .to_string();
-        assert_eq!(by_date[compaction_day.as_str()]["messageCount"].as_i64(), Some(0));
+        assert_eq!(
+            by_date[compaction_day.as_str()]["messageCount"].as_i64(),
+            Some(0)
+        );
         assert_eq!(by_date[compaction_day.as_str()]["level"].as_u64(), Some(0));
-        assert_eq!(res["dashboard"]["summary"]["messageCount"].as_i64(), Some(4));
+        assert_eq!(
+            res["dashboard"]["summary"]["messageCount"].as_i64(),
+            Some(4)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10728,17 +11525,30 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).expect("create temp dir");
-        let storage = Arc::new(
-            StorageRuntime::start_in_process(dir.clone()).expect("start storage runtime"),
-        );
+        let storage =
+            Arc::new(StorageRuntime::start_in_process(dir.clone()).expect("start storage runtime"));
         let db_handle = open_main_db_handle(&storage, None, None).expect("open main db");
         let svc = SessionService::new(Arc::clone(&storage), db_handle, Arc::new(|_, _| {}));
 
         let s_lit = svc
-            .create_session("deepchat", "100% done_now \\path", None, "openai", "gpt-5", false)
+            .create_session(
+                "deepchat",
+                "100% done_now \\path",
+                None,
+                "openai",
+                "gpt-5",
+                false,
+            )
             .unwrap();
         let s_other = svc
-            .create_session("deepchat", "1000 doneXnow /path", None, "openai", "gpt-5", false)
+            .create_session(
+                "deepchat",
+                "1000 doneXnow /path",
+                None,
+                "openai",
+                "gpt-5",
+                false,
+            )
             .unwrap();
         let s_lit_id = s_lit["id"].as_str().unwrap();
         let s_other_id = s_other["id"].as_str().unwrap();
@@ -10773,7 +11583,8 @@ mod tests {
             let res = svc.handle_search_history(&json!({ "query": q })).unwrap();
             let hits = res["hits"].as_array().unwrap();
             assert!(
-                hits.iter().all(|h| h["sessionId"].as_str() == Some(s_lit_id)),
+                hits.iter()
+                    .all(|h| h["sessionId"].as_str() == Some(s_lit_id)),
                 "wildcard must not match s_other for query={q}: {hits:?}"
             );
             assert!(
@@ -10787,14 +11598,11 @@ mod tests {
 
     #[tokio::test]
     async fn generation_settings_defaults_persisted_max_tokens_and_dynamic_rederivation() {
-        let dir = std::env::temp_dir().join(format!(
-            "deepchat-gen-limits-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("deepchat-gen-limits-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
-        let storage = Arc::new(
-            StorageRuntime::start_in_process(dir.clone()).expect("start storage runtime"),
-        );
+        let storage =
+            Arc::new(StorageRuntime::start_in_process(dir.clone()).expect("start storage runtime"));
         let db_handle = open_main_db_handle(&storage, None, None).expect("open main db");
         let svc = SessionService::new(Arc::clone(&storage), db_handle, Arc::new(|_, _| {}));
 
@@ -10805,7 +11613,11 @@ mod tests {
 
         // 1. Fresh session defaults: 1_000_000 context, 32_000 derived output, persistedMaxTokens = null
         let initial = svc
-            .handle_route("sessions.getGenerationSettings", &json!({ "sessionId": sid }), 1)
+            .handle_route(
+                "sessions.getGenerationSettings",
+                &json!({ "sessionId": sid }),
+                1,
+            )
             .await
             .unwrap()
             .unwrap();
@@ -10914,10 +11726,7 @@ mod tests {
             forked_unset_gs["settings"]["persistedMaxTokens"].is_null(),
             "forking an unset session must NOT persist display default maxTokens"
         );
-        assert_eq!(
-            forked_unset_gs["settings"]["derivedMaxTokens"],
-            json!(true)
-        );
+        assert_eq!(forked_unset_gs["settings"]["derivedMaxTokens"], json!(true));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10943,7 +11752,10 @@ mod tests {
             .unwrap();
         let sid_code = s_code["session"]["id"].as_str().unwrap().to_string();
         assert_eq!(s_code["session"]["toolModeOverride"], json!("code"));
-        assert_eq!(svc.resolve_effective_tool_mode(&sid_code), ("code", "session"));
+        assert_eq!(
+            svc.resolve_effective_tool_mode(&sid_code),
+            ("code", "session")
+        );
 
         let s_min = svc
             .handle_route(
@@ -10956,7 +11768,10 @@ mod tests {
             .unwrap();
         let sid_min = s_min["session"]["id"].as_str().unwrap().to_string();
         assert_eq!(s_min["session"]["toolModeOverride"], json!("minimal"));
-        assert_eq!(svc.resolve_effective_tool_mode(&sid_min), ("minimal", "session"));
+        assert_eq!(
+            svc.resolve_effective_tool_mode(&sid_min),
+            ("minimal", "session")
+        );
 
         let s_legacy = svc
             .handle_route(
@@ -10979,7 +11794,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(updated_code["session"]["toolModeOverride"], json!("minimal"));
+        assert_eq!(
+            updated_code["session"]["toolModeOverride"],
+            json!("minimal")
+        );
         let updated_min = svc
             .handle_route(
                 "sessions.setToolMode",
@@ -11003,7 +11821,10 @@ mod tests {
             .unwrap();
         let forked_id = forked["session"]["id"].as_str().unwrap().to_string();
         assert_eq!(forked["session"]["toolModeOverride"], json!("code"));
-        assert_eq!(svc.resolve_effective_tool_mode(&forked_id), ("code", "session"));
+        assert_eq!(
+            svc.resolve_effective_tool_mode(&forked_id),
+            ("code", "session")
+        );
 
         // 4. Restoring model default clears tool_mode_override = NULL and falls back to model config / "agent"
         let reset = svc
@@ -11016,7 +11837,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(reset["session"]["toolModeOverride"].is_null());
-        assert_eq!(svc.resolve_effective_tool_mode(&sid_min), ("agent", "fallback"));
+        assert_eq!(
+            svc.resolve_effective_tool_mode(&sid_min),
+            ("agent", "fallback")
+        );
 
         // Model config default takes precedence over fallback when session override is NULL
         with_main_db(&storage, &handle, |conn| {
@@ -11258,7 +12082,10 @@ mod tests {
             .unwrap();
         assert_eq!(sec1_upd["replaced"], true);
         assert_eq!(sec1_upd["sectionCount"], 1);
-        let loaded = svc.get_html_render_panel(&sid1, &panel_id).unwrap().unwrap();
+        let loaded = svc
+            .get_html_render_panel(&sid1, &panel_id)
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded["sections"][0]["html"], "<section>KPI 2</section>");
 
         // T07: orchestration rejected in agent/minimal mode, allowed in code mode
@@ -11374,7 +12201,8 @@ mod tests {
             .to_string();
         svc.update_message_content(
             &m_sent,
-            &json!([{ "id": "c1", "type": "content", "content": "Hello", "status": "success" }]).to_string(),
+            &json!([{ "id": "c1", "type": "content", "content": "Hello", "status": "success" }])
+                .to_string(),
             "sent",
             Some(&json!({ "runOutcome": "completed" })),
         )
@@ -11436,7 +12264,8 @@ mod tests {
             .to_string();
         svc.update_message_content(
             &m_cancel,
-            &json!([{ "id": "c2", "type": "content", "content": "Partial", "status": "success" }]).to_string(),
+            &json!([{ "id": "c2", "type": "content", "content": "Partial", "status": "success" }])
+                .to_string(),
             "sent",
             Some(&json!({ "runOutcome": "cancelled" })),
         )
@@ -11449,9 +12278,17 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        assert_eq!(svc.reconcile_interrupted_pending_messages(Some(&sid)).unwrap(), 1);
+        assert_eq!(
+            svc.reconcile_interrupted_pending_messages(Some(&sid))
+                .unwrap(),
+            1
+        );
         // Second restart reconciliation is a no-op (zero duplicates)
-        assert_eq!(svc.reconcile_interrupted_pending_messages(Some(&sid)).unwrap(), 0);
+        assert_eq!(
+            svc.reconcile_interrupted_pending_messages(Some(&sid))
+                .unwrap(),
+            0
+        );
 
         // 6. One tool error (must NOT be duplicated)
         svc.record_tool_tape_entry(
@@ -11490,13 +12327,20 @@ mod tests {
             .filter(|r| r["name"] == "message.assistant")
             .filter_map(|r| r["messageId"].as_str())
             .collect();
-        assert_eq!(err_msg_ids.len(), 3, "expected empty, refusal, restart in errorsOnly: {err_recs:?}");
+        assert_eq!(
+            err_msg_ids.len(),
+            3,
+            "expected empty, refusal, restart in errorsOnly: {err_recs:?}"
+        );
         assert!(err_msg_ids.contains(&m_empty.as_str()));
         assert!(err_msg_ids.contains(&m_refusal.as_str()));
         assert!(err_msg_ids.contains(&m_restart.as_str()));
         assert!(!err_msg_ids.contains(&m_sent.as_str()));
         assert!(!err_msg_ids.contains(&m_cancel.as_str()));
-        let tool_err_count = err_recs.iter().filter(|r| r["kind"] == "tool_result").count();
+        let tool_err_count = err_recs
+            .iter()
+            .filter(|r| r["kind"] == "tool_result")
+            .count();
         assert_eq!(tool_err_count, 1, "tool error must not be duplicated");
 
         // Verify raw stderr never leaks into list preview
@@ -11504,7 +12348,10 @@ mod tests {
             .iter()
             .find(|r| r["messageId"] == m_refusal)
             .unwrap();
-        let preview = refusal_rec.pointer("/facts/contentPreview").and_then(Value::as_str).unwrap_or("");
+        let preview = refusal_rec
+            .pointer("/facts/contentPreview")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         assert!(preview.contains("请求参数 max_tokens 无效"));
         assert!(!preview.contains("RAW_STDERR_LINE"));
         assert!(!preview.contains("sk-topsecret123456"));
@@ -11541,9 +12388,18 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(detail_res.pointer("/detail/record/facts/status"), Some(&json!("error")));
-        assert_eq!(detail_res.pointer("/detail/record/facts/isError"), Some(&json!(true)));
-        assert_eq!(detail_res.pointer("/detail/data/status"), Some(&json!("error")));
+        assert_eq!(
+            detail_res.pointer("/detail/record/facts/status"),
+            Some(&json!("error"))
+        );
+        assert_eq!(
+            detail_res.pointer("/detail/record/facts/isError"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            detail_res.pointer("/detail/data/status"),
+            Some(&json!("error"))
+        );
 
         // Verify exportTapeInspectorSupportTrace has consistent statuses & zero duplicates
         let export = svc
@@ -11558,21 +12414,43 @@ mod tests {
         let exported_facts = export.pointer("/trace/facts").unwrap().as_array().unwrap();
         let exported_assistants: Vec<&Value> = exported_facts
             .iter()
-            .filter(|f| f.pointer("/record/name").and_then(Value::as_str) == Some("message.assistant"))
+            .filter(|f| {
+                f.pointer("/record/name").and_then(Value::as_str) == Some("message.assistant")
+            })
             .collect();
-        assert_eq!(exported_assistants.len(), 5, "zero duplicate message.assistant entries");
+        assert_eq!(
+            exported_assistants.len(),
+            5,
+            "zero duplicate message.assistant entries"
+        );
         let exp_sent = exported_assistants
             .iter()
-            .find(|f| f.pointer("/record/messageId").and_then(Value::as_str) == Some(m_sent.as_str()))
+            .find(|f| {
+                f.pointer("/record/messageId").and_then(Value::as_str) == Some(m_sent.as_str())
+            })
             .unwrap();
-        assert_eq!(exp_sent.pointer("/record/facts/status"), Some(&json!("sent")));
-        assert_eq!(exp_sent.pointer("/record/facts/isError"), Some(&json!(false)));
+        assert_eq!(
+            exp_sent.pointer("/record/facts/status"),
+            Some(&json!("sent"))
+        );
+        assert_eq!(
+            exp_sent.pointer("/record/facts/isError"),
+            Some(&json!(false))
+        );
         let exp_cancel = exported_assistants
             .iter()
-            .find(|f| f.pointer("/record/messageId").and_then(Value::as_str) == Some(m_cancel.as_str()))
+            .find(|f| {
+                f.pointer("/record/messageId").and_then(Value::as_str) == Some(m_cancel.as_str())
+            })
             .unwrap();
-        assert_eq!(exp_cancel.pointer("/record/facts/status"), Some(&json!("cancelled")));
-        assert_eq!(exp_cancel.pointer("/record/facts/isError"), Some(&json!(false)));
+        assert_eq!(
+            exp_cancel.pointer("/record/facts/status"),
+            Some(&json!("cancelled"))
+        );
+        assert_eq!(
+            exp_cancel.pointer("/record/facts/isError"),
+            Some(&json!(false))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -11608,7 +12486,13 @@ mod tests {
             }
         }]);
         let m_ask = svc
-            .append_message(&sid, "assistant", &ask_blocks.to_string(), "pending", &json!({ "requestId": "run-ask-1" }))
+            .append_message(
+                &sid,
+                "assistant",
+                &ask_blocks.to_string(),
+                "pending",
+                &json!({ "requestId": "run-ask-1" }),
+            )
             .unwrap()["id"]
             .as_str()
             .unwrap()
@@ -11630,7 +12514,13 @@ mod tests {
             }
         }]);
         let m_perm = svc
-            .append_message(&sid, "assistant", &perm_blocks.to_string(), "pending", &json!({ "requestId": "run-perm-1" }))
+            .append_message(
+                &sid,
+                "assistant",
+                &perm_blocks.to_string(),
+                "pending",
+                &json!({ "requestId": "run-perm-1" }),
+            )
             .unwrap()["id"]
             .as_str()
             .unwrap()
@@ -11644,32 +12534,56 @@ mod tests {
             "content": "Working..."
         }]);
         let m_plain = svc
-            .append_message(&sid, "assistant", &plain_blocks.to_string(), "pending", &json!({ "requestId": "run-plain-1" }))
+            .append_message(
+                &sid,
+                "assistant",
+                &plain_blocks.to_string(),
+                "pending",
+                &json!({ "requestId": "run-plain-1" }),
+            )
             .unwrap()["id"]
             .as_str()
             .unwrap()
             .to_string();
 
         // First restart reconciliation
-        assert_eq!(svc.reconcile_interrupted_pending_messages(Some(&sid)).unwrap(), 3);
+        assert_eq!(
+            svc.reconcile_interrupted_pending_messages(Some(&sid))
+                .unwrap(),
+            3
+        );
         // Second restart reconciliation -> strict idempotency
-        assert_eq!(svc.reconcile_interrupted_pending_messages(Some(&sid)).unwrap(), 0);
+        assert_eq!(
+            svc.reconcile_interrupted_pending_messages(Some(&sid))
+                .unwrap(),
+            0
+        );
 
         // Verify ask_user block: clean interrupted fields, ZERO duplicate English error block!
         let ask_msg = svc.get_message(&m_ask).unwrap().unwrap();
         assert_eq!(ask_msg["status"], "error");
-        let ask_blks: Vec<Value> = serde_json::from_str(ask_msg["content"].as_str().unwrap()).unwrap();
+        let ask_blks: Vec<Value> =
+            serde_json::from_str(ask_msg["content"].as_str().unwrap()).unwrap();
         assert_eq!(
             ask_blks.iter().filter(|b| b["type"] == "error").count(),
             0,
             "interrupted ask_user must NOT append duplicate English error block: {ask_blks:?}"
         );
-        let q = ask_blks.iter().find(|b| b["action_type"] == "question_request").unwrap();
+        let q = ask_blks
+            .iter()
+            .find(|b| b["action_type"] == "question_request")
+            .unwrap();
         assert_eq!(q.pointer("/extra/interrupted"), Some(&json!(true)));
         assert_eq!(q.pointer("/extra/recoverable"), Some(&json!(true)));
         assert_eq!(q.pointer("/extra/needsUserAction"), Some(&json!(false)));
-        assert_eq!(q.pointer("/extra/questionResolution"), Some(&json!("interrupted")));
-        assert_eq!(q.pointer("/extra/interactionStatus"), Some(&json!("interrupted")));
+        assert_eq!(
+            q.pointer("/extra/questionResolution"),
+            Some(&json!("interrupted"))
+        );
+        assert_eq!(
+            q.pointer("/extra/interactionStatus"),
+            Some(&json!("interrupted"))
+        );
         assert_eq!(
             q.pointer("/extra/interruptedReason"),
             Some(&json!("app_restarted_while_waiting_for_answer"))
@@ -11678,14 +12592,24 @@ mod tests {
         // Verify tool_call_permission block: clean interrupted fields, ZERO duplicate English error block!
         let perm_msg = svc.get_message(&m_perm).unwrap().unwrap();
         assert_eq!(perm_msg["status"], "error");
-        let perm_blks: Vec<Value> = serde_json::from_str(perm_msg["content"].as_str().unwrap()).unwrap();
+        let perm_blks: Vec<Value> =
+            serde_json::from_str(perm_msg["content"].as_str().unwrap()).unwrap();
         assert_eq!(perm_blks.iter().filter(|b| b["type"] == "error").count(), 0);
-        let p = perm_blks.iter().find(|b| b["action_type"] == "tool_call_permission").unwrap();
+        let p = perm_blks
+            .iter()
+            .find(|b| b["action_type"] == "tool_call_permission")
+            .unwrap();
         assert_eq!(p.pointer("/extra/interrupted"), Some(&json!(true)));
         assert_eq!(p.pointer("/extra/recoverable"), Some(&json!(true)));
         assert_eq!(p.pointer("/extra/needsUserAction"), Some(&json!(false)));
-        assert_eq!(p.pointer("/extra/permissionResolution"), Some(&json!("interrupted")));
-        assert_eq!(p.pointer("/extra/interactionStatus"), Some(&json!("interrupted")));
+        assert_eq!(
+            p.pointer("/extra/permissionResolution"),
+            Some(&json!("interrupted"))
+        );
+        assert_eq!(
+            p.pointer("/extra/interactionStatus"),
+            Some(&json!("interrupted"))
+        );
         assert_eq!(
             p.pointer("/extra/interruptedReason"),
             Some(&json!("permission_interrupted"))
@@ -11694,10 +12618,14 @@ mod tests {
         // Verify plain crashed message DOES receive 1 fallback error block with interruptedReason="turn_interrupted"
         let plain_msg = svc.get_message(&m_plain).unwrap().unwrap();
         assert_eq!(plain_msg["status"], "error");
-        let plain_blks: Vec<Value> = serde_json::from_str(plain_msg["content"].as_str().unwrap()).unwrap();
+        let plain_blks: Vec<Value> =
+            serde_json::from_str(plain_msg["content"].as_str().unwrap()).unwrap();
         let errs: Vec<&Value> = plain_blks.iter().filter(|b| b["type"] == "error").collect();
         assert_eq!(errs.len(), 1);
-        assert_eq!(errs[0].pointer("/extra/interruptedReason"), Some(&json!("turn_interrupted")));
+        assert_eq!(
+            errs[0].pointer("/extra/interruptedReason"),
+            Some(&json!("turn_interrupted"))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

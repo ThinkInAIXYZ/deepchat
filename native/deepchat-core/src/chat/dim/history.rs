@@ -194,13 +194,17 @@ impl TaskInput {
 }
 
 impl Host {
-    pub(super) async fn open(&self, id: &str, p: &Product) -> Result<runtime::Session, String> {
+    pub(super) async fn open(
+        &self,
+        id: &str,
+        p: &SessionBinding,
+    ) -> Result<runtime::Session, String> {
         let config = p.config(id);
         let model = config.model.clone();
         // Prompt state is recovered from the timeline independently of
         // SessionConfig. Adopt only the session source, including its removal.
         // A scheduled instruction applies to this run without changing the chat.
-        let body = match &p.task_input {
+        let body = match p.task_input() {
             Some(TaskInput::Job {
                 instruction: Some(text),
                 ..
@@ -239,12 +243,12 @@ impl Host {
     async fn restore(
         &self,
         id: &str,
-        p: &Product,
+        p: &SessionBinding,
         config: SessionConfig,
     ) -> Result<runtime::Session, String> {
         let encoded = serde_json::to_string(&config).map_err(|e| e.to_string())?;
         let through = p.input_order - 1;
-        let prior = p.sessions.database(|db| {
+        let prior = p.ports.sessions.database(|db| {
             db.query_row(
                 "SELECT through_order, invalidated, open_run
                  FROM deepchat_dim_sessions WHERE session_id=?1",
@@ -263,7 +267,7 @@ impl Host {
         if prior.as_ref().is_some_and(|(_, _, open)| open.is_some()) {
             return Err("Dim session is awaiting reconciliation".into());
         }
-        let retry = p.turn.pending_retry();
+        let retry = p.pending_retry();
         let reset = retry.is_some()
             || prior
                 .as_ref()
@@ -296,12 +300,13 @@ impl Host {
             // checks. Keep both the old timeline and transcript intact until
             // the matching input reaches the timeline store.
             let (history, prefix) = p
+                .ports
                 .sessions
                 .database(|db| Ok((p.history_snapshot(db)?, p.retry_prefix(db, id)?)))?;
             let retained = prefix.as_ref().map_or(0, Vec::len);
             let records = match prefix {
                 Some(prefix) => prefix,
-                None => import(&history, p)?,
+                None => import_async(&history, p).await?,
             };
             retry
                 .staged
@@ -314,14 +319,14 @@ impl Host {
             self.store.stage(id, records);
         } else {
             let imported = if reset {
-                let history = p.sessions.database(|db| p.history_snapshot(db))?;
-                let records = import(&history, p)?;
+                let history = p.ports.sessions.database(|db| p.history_snapshot(db))?;
+                let records = import_async(&history, p).await?;
                 self.store.forget(id);
                 Some((history, records))
             } else {
                 None
             };
-            p.sessions.database(|db| {
+            p.ports.sessions.database(|db| {
                 let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
                 p.bind_history(
                     &tx,
@@ -356,7 +361,7 @@ impl Host {
     }
 }
 
-impl Product {
+impl SessionBinding {
     // Input order is recorded only for an admitted desktop message. A clean
     // queue boundary preserves Dim's prompt, plugin, report and usage events.
     // A steer can interrupt a tool batch, so it needs a transcript import.
@@ -382,8 +387,12 @@ impl Product {
         let Some(EventKind::InputMessage(input)) = rows.get(keep).map(|r| &r.event.kind) else {
             return Ok(None);
         };
-        let valid = if matches!(self.task_input, Some(TaskInput::Report { .. })) {
-            input.user.is_none() && input.submission_id == self.turn.submission_id
+        let submission_id = self
+            .live
+            .as_ref()
+            .and_then(|l| l.turn.submission_id.as_ref());
+        let valid = if matches!(self.task_input(), Some(TaskInput::Report { .. })) {
+            input.user.is_none() && input.submission_id.as_ref() == submission_id
         } else {
             input.user.is_some() && input.effective_mode() == InputMode::Queue
         };
@@ -444,7 +453,7 @@ impl Product {
                     id,
                     encoded,
                     self.input_order - 1,
-                    self.turn.request_id,
+                    self.op_id,
                     imported.is_some() && retained == 0
                 ],
             )
@@ -469,8 +478,8 @@ impl Product {
         Ok(())
     }
 
-    pub(super) fn input(&self, payload: &Value, mode: InputMode) -> InputMessageData {
-        let mut content = self.user_content(payload);
+    pub(super) async fn input_async(&self, payload: &Value, mode: InputMode) -> InputMessageData {
+        let mut content = self.user_content_async(payload).await;
         if content.is_empty() {
             content.push(ContentBlock::Text {
                 text: "[Attachment unavailable]".into(),
@@ -483,9 +492,10 @@ impl Product {
         }
     }
 
-    // Resolve desktop attachments once, at admission or legacy import. Later
-    // requests use the committed content, even if the original file changes.
-    fn user_content(&self, payload: &Value) -> Vec<ContentBlock> {
+    // Resolve desktop attachments asynchronously at admission or legacy import
+    // using `DimOcrHost` directly on the Tokio runtime (zero blocking threads
+    // or nested Tokio runtimes!).
+    async fn user_content_async(&self, payload: &Value) -> Vec<ContentBlock> {
         let mut out = Vec::new();
         if let Some(text) = payload
             .as_str()
@@ -527,13 +537,14 @@ impl Product {
                         });
                         continue;
                     }
-                } else if let Some(ocr) = &self.ocr_extractor
-                    && path.is_file()
-                    && let Ok(text) = ocr(path)
-                    && !text.trim().is_empty()
-                {
-                    out.push(document(&format!("{name} (OCR)"), &text));
-                    continue;
+                } else if path.is_file() {
+                    let ocr = self.ports.ocr_host();
+                    if let Ok(text) = ocr.extract_path(path, self.cancel.clone()).await
+                        && !text.trim().is_empty()
+                    {
+                        out.push(document(&format!("{name} (OCR)"), &text));
+                        continue;
+                    }
                 }
                 out.push(ContentBlock::Text {
                     text: format!("\n[Image attached: {name}]"),
@@ -606,9 +617,9 @@ fn document(name: &str, text: &str) -> ContentBlock {
     }
 }
 
-fn import(
+async fn import_async(
     history: &crate::sessions::ConversationHistory,
-    product: &Product,
+    binding: &SessionBinding,
 ) -> Result<Vec<StoredEvent>, String> {
     let mut records = Vec::new();
     let mut push = |kind: EventKind| {
@@ -663,7 +674,7 @@ fn import(
                     .ok()
                     .filter(|v| v.is_object() || v.is_string())
                     .unwrap_or_else(|| json!(raw));
-                let content = product.user_content(&payload);
+                let content = binding.user_content_async(&payload).await;
                 if !content.is_empty() {
                     let task_input = TaskInput::from_row(row);
                     import_input(

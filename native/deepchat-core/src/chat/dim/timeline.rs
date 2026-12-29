@@ -104,13 +104,14 @@ impl Store {
         let rows = self.records(&mut cache, id)?;
         let head = rows.len() as u64;
         if let Some(p) = product.as_ref()
-            && let Some(retry) = p.turn.pending_retry()
+            && let Some(live) = p.live.as_ref()
+            && let Some(retry) = live.turn.pending_retry()
             && let Some(staged) = retry.staged.get()
         {
             let admitted = records.iter().any(|record| {
                 matches!(&record.event.kind, EventKind::InputMessage(data)
-                if data.submission_id == p.turn.submission_id
-                && if matches!(p.task_input, Some(TaskInput::Report { .. })) {
+                if data.submission_id == live.turn.submission_id
+                && if matches!(live.task_input, Some(TaskInput::Report { .. })) {
                     data.user.is_none() && data.effective_mode() == InputMode::Steer
                 } else {
                     data.user.is_some() && data.effective_mode() == InputMode::Queue
@@ -133,7 +134,7 @@ impl Store {
                 .sessions
                 .database(|db| {
                     let tx = db.unchecked_transaction().map_err(error)?;
-                    if p.turn.cancel.is_cancelled() {
+                    if live.turn.cancel.is_cancelled() {
                         return Err("Retry cancelled".into());
                     }
                     let encoded = serde_json::to_string(&staged.config).map_err(error)?;
@@ -147,13 +148,13 @@ impl Store {
                     let turn = SessionService::prepare_turn(
                         &tx,
                         &p.sid,
-                        &p.turn.first_assistant,
+                        &live.turn.first_assistant,
                         Some(&retry.input),
                         &Value::Null,
                         None,
                         &retry.meta,
                     )?;
-                    write_batch(&tx, id, Write::Retry(&p.turn.request_id), rows, &records)?;
+                    write_batch(&tx, id, Write::Retry(&live.turn.request_id), rows, &records)?;
                     tx.commit().map_err(error)?;
                     Ok(turn)
                 })
@@ -178,7 +179,7 @@ impl Store {
                 if !maintenance
                     && product
                         .as_ref()
-                        .is_none_or(|p| run.as_deref() != Some(&p.turn.request_id))
+                        .is_none_or(|p| run.as_deref() != Some(&p.op_id))
                 {
                     return Err("Dim run was superseded".into());
                 }
@@ -559,7 +560,7 @@ impl TimelineStore for Store {
                             p.sid,
                             id,
                             serde_json::to_string(config).map_err(error)?,
-                            p.turn.request_id
+                            p.op_id
                         ],
                     )
                     .map_err(error)?;
@@ -592,7 +593,7 @@ impl TimelineStore for Store {
     fn session_config<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<SessionConfig>>> {
         Box::pin(async move {
             if let Ok(p) = self.registry.current(id)
-                && let Some(retry) = p.turn.pending_retry()
+                && let Some(retry) = p.pending_retry()
                 && let Some(staged) = retry.staged.get()
             {
                 return Ok(Some(staged.config.clone()));

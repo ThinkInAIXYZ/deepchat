@@ -129,6 +129,10 @@ pub(crate) fn reconcile(
                         if !calls.insert(call.id.as_str()) {
                             corrupt = true;
                         }
+                        if crate::tools::is_dim_native_harness_tool(&call.name) {
+                            inflight.insert(call.id.as_str());
+                            dispatched = true;
+                        }
                     }
                 }
                 EventKind::Extension(ext) if ext.key() == "deepchat/tool-dispatch" => {
@@ -145,6 +149,7 @@ pub(crate) fn reconcile(
                 }
                 EventKind::ToolResult(data) => {
                     for result in &data.results {
+                        inflight.remove(result.call_id.as_str());
                         if let Some(block) = blocks.iter_mut().find(|b| {
                             b["type"] == "tool_call"
                                 && b["tool_call"]["id"] == result.call_id

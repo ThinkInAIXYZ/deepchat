@@ -8,13 +8,22 @@ use capabilities::{
         self, HookEvent, HookGroup, HookSourceId, HookSourceSnapshot, HookSourceState,
         HookSourcesSnapshot, HooksDocument, ReadHookSources, document::HookHandlerSetting,
     },
-    host_platform::{HostFacts, HostPlatform, OutputLimits, SpawnWithStdinRequest, resolve_shell},
+    host_platform::{
+        HostFacts, HostPlatform, OutputLimits, SpawnWithStdinRequest,
+        execution_settings::{ExecutionSettings, Switches},
+        resolve_shell,
+    },
 };
 use std::path::PathBuf;
 
 impl ChatService {
     pub(crate) fn set_plugins(&self, supervisor: &Arc<PluginSupervisor>) {
-        let _ = self.dim.registry.plugins.set(Arc::downgrade(supervisor));
+        let _ = self
+            .dim
+            .ports
+            .context_host
+            .plugins
+            .set(Arc::downgrade(supervisor));
     }
 }
 
@@ -48,6 +57,7 @@ pub(super) async fn install(builder: &mut AgentBuilder) -> Result<Arc<HostPlatfo
     let shell = resolve_shell(Ok(None), &env).await;
     let mut facts = HostFacts::from_process(shell).map_err(|e| e.to_string())?;
     facts.env = env;
+    facts.execution = Some(Arc::new(ExecutionSettings::fixed(Switches::default())));
     let platform = HostPlatform::from_facts(facts).map_err(|e| e.to_string())?;
     let platform = Arc::new(platform);
     builder.process_value(platform.clone());
@@ -110,7 +120,9 @@ impl ReadHookSources for Bridge {
         Box::pin(async move {
             if self
                 .current()
-                .is_ok_and(|p| !p.turn.first_assistant.is_empty())
+                .ok()
+                .and_then(|p| p.live.clone())
+                .is_some_and(|l| !l.turn.first_assistant.is_empty())
             {
                 self.hook_snapshot("UserPromptSubmit", "", &cancel).await
             } else {
@@ -127,14 +139,7 @@ impl Bridge {
         matcher: &str,
         cancel: &CancellationToken,
     ) -> Result<HookSourcesSnapshot, HostError> {
-        let Some(plugins) = self.registry.plugins.get().and_then(Weak::upgrade) else {
-            return Ok(HookSourcesSnapshot::default());
-        };
-        let installed = tokio::select! {
-            _ = cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
-            result = tokio::task::spawn_blocking(move || plugins.hook_sources()) =>
-                result.map_err(|_| HostError::failed("Cannot verify plugin hooks"))?,
-        };
+        let installed = self.ports.context_host.hook_sources(cancel.clone()).await?;
         let kind = if event == "UserPromptSubmit" {
             HookEvent::UserPromptSubmit
         } else {
@@ -166,11 +171,11 @@ impl Bridge {
     // including SubagentStart with its parent and member identities.
     pub(super) async fn startup(
         &self,
-        p: &Product,
+        p: &SessionBinding,
         platform: &HostPlatform,
     ) -> Result<Vec<types::InputBlock>, HostError> {
         use capabilities::context::block;
-        if p.turn.retry.is_some() || self.started.swap(true, Ordering::AcqRel) {
+        if p.pending_retry().is_some() || self.started.swap(true, Ordering::AcqRel) {
             return Ok(Vec::new());
         }
         let cwd = p.project_dir.as_deref().unwrap_or(".");
@@ -179,7 +184,7 @@ impl Bridge {
             "cwd": cwd, "model": p.model_id, "transcript_path": null,
         });
         let (event, matcher) = if p.parent.is_some() {
-            if !matches!(p.task_input, Some(TaskInput::Delegation { seq: 1, .. })) {
+            if !matches!(p.task_input(), Some(TaskInput::Delegation { seq: 1, .. })) {
                 return Ok(Vec::new());
             }
             payload["agent_id"] = json!(p.sid);
@@ -195,7 +200,7 @@ impl Bridge {
             ("SessionStart", source)
         };
         payload["hook_event_name"] = json!(event);
-        let cancel = &p.turn.cancel;
+        let cancel = &p.cancel;
         let snapshot = self.hook_snapshot(event, matcher, cancel).await?;
         let handlers = hooks::handlers(&snapshot, HookEvent::SessionStart, None, &[]);
         let mut verified = handlers.clone();

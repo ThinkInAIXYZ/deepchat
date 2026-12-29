@@ -3,7 +3,6 @@ use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{get_app_setting, now_ms, set_app_setting, with_main_db};
 use deepchat_storage::StorageRuntime;
 use dim_agent_capabilities::agent_loop::narrative;
-use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -24,7 +23,6 @@ use tokio_util::sync::CancellationToken;
 const MAX_EXEC_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_BATCH_STEPS: usize = 64;
 const MAX_SEARCH_RESULTS: usize = 32;
-const DEFAULT_READ_MAX_CHARS: usize = 64_000;
 const MAX_WEB_FETCH_BYTES: usize = 2 * 1024 * 1024;
 
 const EMBEDDED_RUNTIME_VERSIONS: &str = include_str!("../../../resources/runtime-versions.json");
@@ -104,11 +102,7 @@ impl RuntimeVersionsCatalog {
             "cloudflared" => self.cloudflared_artifacts.get(&target),
             _ => None,
         };
-        let version_matches = self
-            .artifact_versions
-            .get(kind)
-            .map(String::as_str)
-            == Some(version);
+        let version_matches = self.artifact_versions.get(kind).map(String::as_str) == Some(version);
         let Some(entry) = entry else {
             return Err(ToolchainDownloadErr::new(
                 "unsupported_platform",
@@ -271,11 +265,15 @@ impl StoredSelection {
     }
 }
 
-pub type WorkspaceBoundaryChecker =
-    Arc<dyn Fn(&Path) -> Result<PathBuf, String> + Send + Sync>;
+pub type WorkspaceBoundaryChecker = Arc<dyn Fn(&Path) -> Result<PathBuf, String> + Send + Sync>;
 
 pub type ExtraToolExecutor = Arc<
-    dyn Fn(String, Option<String>, String, Value) -> Pin<Box<dyn Future<Output = Option<Result<Value, String>>> + Send>>
+    dyn Fn(
+            String,
+            Option<String>,
+            String,
+            Value,
+        ) -> Pin<Box<dyn Future<Output = Option<Result<Value, String>>> + Send>>
         + Send
         + Sync,
 >;
@@ -310,14 +308,38 @@ struct BuiltinToolSpec {
     parameters: Value,
 }
 
+/// Standard workspace & shell harness tools owned natively by Dim (`WorkspaceTools` + `ShellTools`).
+pub(crate) const DIM_NATIVE_HARNESS_TOOLS: [&str; 9] = [
+    "read",
+    "write",
+    "edit",
+    "glob",
+    "grep",
+    "exec",
+    "exec_stop",
+    "execute",
+    "request_resource_access",
+];
+
+pub(crate) fn is_dim_native_harness_tool(name: &str) -> bool {
+    DIM_NATIVE_HARNESS_TOOLS.contains(&name.trim())
+}
+
+pub(crate) fn normalize_path_for_boundary(path: &Path) -> Result<PathBuf, String> {
+    normalize_for_boundary(path, true)
+}
+
 pub(crate) fn canonicalize_tool_name(raw: &str) -> String {
     let trimmed = raw.trim();
     match trimmed {
-        "exec_stop" | "processes" => "process".into(),
+        "processes" => "process".into(),
         "exec_command" | "run_command" | "shell" | "bash" => "exec".into(),
         "question" | "deepchat_question" => "ask_user".into(),
         "cronjob" => "schedule".into(),
         "deepchat_subagents" | "subagent_orchestrator" => "agent".into(),
+        "memory_search" => "memory_recall".into(),
+        "memory_save" | "memory_add" => "memory_remember".into(),
+        "knowledge_query" | "knowledge_search" => "query_knowledge".into(),
         other => {
             if let Some(rest) = other.strip_prefix("deepchat_mcp_cua_") {
                 format!("deepchat_mcp_freefall_{rest}")
@@ -339,11 +361,26 @@ static DISABLED_TOOL_ALIASES: LazyLock<HashMap<&str, Vec<&str>>> = LazyLock::new
 
 pub(crate) fn is_tool_disabled(raw_name: &str, disabled: &HashSet<String>) -> bool {
     let name = raw_name.trim();
-    disabled.contains(name)
-        || disabled.contains(&canonicalize_tool_name(name))
-        || DISABLED_TOOL_ALIASES
-            .get(name)
-            .is_some_and(|targets| targets.iter().any(|tool| disabled.contains(*tool)))
+    let canon = canonicalize_tool_name(name);
+    if disabled.contains(name) || disabled.contains(&canon) {
+        return true;
+    }
+    if name == "execute" && (disabled.contains("exec") || disabled.contains("execute")) {
+        return true;
+    }
+    // Forward expansion: e.g. disabling `read_file` disables Dim native `read`,
+    // disabling `process` disables Dim native `exec_stop`.
+    if DISABLED_TOOL_ALIASES
+        .get(name)
+        .is_some_and(|targets| targets.iter().any(|tool| disabled.contains(*tool)))
+    {
+        return true;
+    }
+    // Reverse expansion: e.g. disabling `read` also disables legacy preference `read_file`.
+    DISABLED_TOOL_ALIASES.iter().any(|(alias, targets)| {
+        (disabled.contains(*alias) && targets.iter().any(|t| *t == name || *t == canon))
+            || (*alias == name && targets.iter().any(|t| disabled.contains(*t)))
+    })
 }
 
 pub(crate) fn canonicalize_disabled_tool_names(raw: &[String]) -> Vec<String> {
@@ -369,11 +406,12 @@ pub(crate) fn is_orchestration_tool(name: &str) -> bool {
     )
 }
 
-pub(crate) fn is_builtin_tool_allowed_for_mode(
+pub(crate) fn is_builtin_tool_allowed_for_capabilities(
     name: &str,
     tool_mode: &str,
     allow_orchestration: bool,
     allow_image_generation: bool,
+    allow_video_generation: bool,
 ) -> bool {
     let canon = canonicalize_tool_name(name);
     if is_orchestration_tool(&canon) {
@@ -382,9 +420,23 @@ pub(crate) fn is_builtin_tool_allowed_for_mode(
     if canon == "image_generate" {
         return allow_image_generation;
     }
+    if canon == "video_generate" {
+        return allow_video_generation;
+    }
     if matches!(
         canon.as_str(),
-        "write_file" | "edit_text" | "exec" | "exec_command" | "process" | "skill_manage"
+        "write"
+            | "edit"
+            | "exec"
+            | "exec_stop"
+            | "execute"
+            | "write_file"
+            | "edit_text"
+            | "exec_command"
+            | "process"
+            | "skill_manage"
+            | "memory_remember"
+            | "memory_forget"
     ) {
         return tool_mode != "minimal";
     }
@@ -505,14 +557,32 @@ impl ToolsAndToolchainsService {
         allow_orchestration: bool,
         allow_image_generation: bool,
     ) -> Vec<Value> {
+        self.list_builtin_tool_definitions_for_capabilities(
+            tool_mode,
+            allow_orchestration,
+            allow_image_generation,
+            allow_image_generation,
+        )
+    }
+
+    /// Returns built-in Agent tools filtered by effective tool mode, orchestration,
+    /// image generation, and video generation capabilities.
+    pub fn list_builtin_tool_definitions_for_capabilities(
+        &self,
+        tool_mode: &str,
+        allow_orchestration: bool,
+        allow_image_generation: bool,
+        allow_video_generation: bool,
+    ) -> Vec<Value> {
         builtin_tool_specs()
             .into_iter()
             .filter(|spec| {
-                is_builtin_tool_allowed_for_mode(
+                is_builtin_tool_allowed_for_capabilities(
                     spec.name,
                     tool_mode,
                     allow_orchestration,
                     allow_image_generation,
+                    allow_video_generation,
                 )
             })
             .map(builtin_spec_to_mcp_definition)
@@ -560,8 +630,9 @@ impl ToolsAndToolchainsService {
                 .map(String::as_str),
         );
         #[cfg(windows)]
-        let resolved_program_buf = resolve_windows_program_with_path(program, Some(&effective_path))
-            .map_err(|e| format!("failed resolving `{program}`: {e}"))?;
+        let resolved_program_buf =
+            resolve_windows_program_with_path(program, Some(&effective_path))
+                .map_err(|e| format!("failed resolving `{program}`: {e}"))?;
         #[cfg(windows)]
         let mut cmd = Command::new(&resolved_program_buf);
         #[cfg(not(windows))]
@@ -764,7 +835,10 @@ impl ToolsAndToolchainsService {
                 }
             }
         }
-        let app_candidate = self.app_path.join("resources").join("runtime-versions.json");
+        let app_candidate = self
+            .app_path
+            .join("resources")
+            .join("runtime-versions.json");
         if let Ok(raw) = std::fs::read_to_string(&app_candidate) {
             if let Ok(cat) = RuntimeVersionsCatalog::parse(&raw) {
                 return cat;
@@ -808,7 +882,11 @@ impl ToolsAndToolchainsService {
         self.storage.user_data_dir.join("toolchains")
     }
 
-    fn managed_kind_root(&self, kind: &str, version: &str) -> Result<PathBuf, ToolchainDownloadErr> {
+    fn managed_kind_root(
+        &self,
+        kind: &str,
+        version: &str,
+    ) -> Result<PathBuf, ToolchainDownloadErr> {
         let safe_ver = assert_safe_toolchain_version(version)?;
         Ok(self.managed_root_dir().join(kind).join(safe_ver))
     }
@@ -906,7 +984,8 @@ impl ToolsAndToolchainsService {
         }
         // Legacy unversioned layout `<userData>/toolchains/uv/[bin/]uv`
         let legacy_dir = self.managed_root_dir().join("uv");
-        if has_direct_exe(&legacy_dir, uv_exe_name()) || has_direct_exe(&legacy_dir, uvx_exe_name()) {
+        if has_direct_exe(&legacy_dir, uv_exe_name()) || has_direct_exe(&legacy_dir, uvx_exe_name())
+        {
             match probe_uv_root(&legacy_dir) {
                 ProbeOutcome::Complete(r) => return ProbeOutcome::Complete(r),
                 ProbeOutcome::Incomplete => saw_incomplete = true,
@@ -920,7 +999,10 @@ impl ToolsAndToolchainsService {
         }
     }
 
-    fn probe_managed_cloudflared(&self, version: Option<&str>) -> ProbeOutcome<ResolvedCloudflared> {
+    fn probe_managed_cloudflared(
+        &self,
+        version: Option<&str>,
+    ) -> ProbeOutcome<ResolvedCloudflared> {
         let catalog = self.load_runtime_versions();
         let target_ver = version.unwrap_or(&catalog.cloudflared);
         if let Ok(ver_dir) = self.managed_kind_root("cloudflared", target_ver) {
@@ -983,7 +1065,10 @@ impl ToolsAndToolchainsService {
     fn parse_stored_selection(raw: Option<&Value>) -> Option<StoredSelection> {
         let obj = raw?.as_object()?;
         let src = obj.get("source")?.as_str()?;
-        if !matches!(src, "bundled" | "managed" | "system" | "custom" | "unconfigured") {
+        if !matches!(
+            src,
+            "bundled" | "managed" | "system" | "custom" | "unconfigured"
+        ) {
             return None;
         }
         let version = obj
@@ -1484,248 +1569,263 @@ impl ToolsAndToolchainsService {
             .as_deref()
             .or_else(|| catalog.version_for(kind));
 
-        let (bundled_available, managed_available, sys_json, availability, reason, resolved_path, resolved_version, ocr_compatible) =
-            match kind {
-                "node" => {
-                    let bundled_ok = matches!(self.probe_bundled_node(), ProbeOutcome::Complete(_));
-                    let managed_ok =
-                        matches!(self.probe_managed_node(managed_ver), ProbeOutcome::Complete(_));
-                    let sys = match probe_system_node(dirs) {
+        let (
+            bundled_available,
+            managed_available,
+            sys_json,
+            availability,
+            reason,
+            resolved_path,
+            resolved_version,
+            ocr_compatible,
+        ) = match kind {
+            "node" => {
+                let bundled_ok = matches!(self.probe_bundled_node(), ProbeOutcome::Complete(_));
+                let managed_ok = matches!(
+                    self.probe_managed_node(managed_ver),
+                    ProbeOutcome::Complete(_)
+                );
+                let sys = match probe_system_node(dirs) {
+                    ProbeOutcome::Complete(rn) => {
+                        let (v, _) = self.probe_cached_node(&rn.node);
+                        Some(json!({
+                            "path": rn.node.display().to_string(),
+                            "version": v,
+                        }))
+                    }
+                    _ => None,
+                };
+                if selection.source == "unconfigured" {
+                    (
+                        bundled_ok,
+                        managed_ok,
+                        sys,
+                        "unconfigured",
+                        Some("unconfigured"),
+                        None,
+                        None,
+                        json!(false),
+                    )
+                } else {
+                    match self.probe_node_for_selection(&selection, dirs) {
                         ProbeOutcome::Complete(rn) => {
-                            let (v, _) = self.probe_cached_node(&rn.node);
-                            Some(json!({
-                                "path": rn.node.display().to_string(),
-                                "version": v,
-                            }))
+                            let (mut ver, mut abi) = self.probe_cached_node(&rn.node);
+                            if selection.source == "bundled" {
+                                if ver.is_none() {
+                                    ver = Some(catalog.node.clone());
+                                }
+                                if abi.is_none() {
+                                    abi = Some(NODE_OCR_MODULE_ABI);
+                                }
+                            } else if selection.source == "managed" && ver.is_none() {
+                                ver = selection
+                                    .version
+                                    .clone()
+                                    .or_else(|| Some(catalog.node.clone()));
+                            }
+                            let ocr_ok = ver
+                                .as_deref()
+                                .is_some_and(|v| is_node_version_ocr_compatible(v, abi));
+                            (
+                                bundled_ok,
+                                managed_ok,
+                                sys,
+                                "ready",
+                                None,
+                                Some(rn.node),
+                                ver,
+                                json!(ocr_ok),
+                            )
                         }
-                        _ => None,
-                    };
-                    if selection.source == "unconfigured" {
-                        (
+                        ProbeOutcome::Incomplete => (
                             bundled_ok,
                             managed_ok,
                             sys,
-                            "unconfigured",
-                            Some("unconfigured"),
+                            "incomplete",
+                            Some("incomplete"),
                             None,
                             None,
                             json!(false),
-                        )
-                    } else {
-                        match self.probe_node_for_selection(&selection, dirs) {
-                            ProbeOutcome::Complete(rn) => {
-                                let (mut ver, mut abi) = self.probe_cached_node(&rn.node);
-                                if selection.source == "bundled" {
-                                    if ver.is_none() {
-                                        ver = Some(catalog.node.clone());
-                                    }
-                                    if abi.is_none() {
-                                        abi = Some(NODE_OCR_MODULE_ABI);
-                                    }
-                                } else if selection.source == "managed" && ver.is_none() {
-                                    ver = selection.version.clone().or_else(|| Some(catalog.node.clone()));
-                                }
-                                let ocr_ok = ver
-                                    .as_deref()
-                                    .is_some_and(|v| is_node_version_ocr_compatible(v, abi));
-                                (
-                                    bundled_ok,
-                                    managed_ok,
-                                    sys,
-                                    "ready",
-                                    None,
-                                    Some(rn.node),
-                                    ver,
-                                    json!(ocr_ok),
-                                )
-                            }
-                            ProbeOutcome::Incomplete => (
+                        ),
+                        ProbeOutcome::Missing => {
+                            let r = if selection.source == "custom" {
+                                "path_invalid"
+                            } else {
+                                "missing"
+                            };
+                            (
                                 bundled_ok,
                                 managed_ok,
                                 sys,
-                                "incomplete",
-                                Some("incomplete"),
+                                "missing",
+                                Some(r),
                                 None,
                                 None,
                                 json!(false),
-                            ),
-                            ProbeOutcome::Missing => {
-                                let r = if selection.source == "custom" {
-                                    "path_invalid"
-                                } else {
-                                    "missing"
-                                };
-                                (
-                                    bundled_ok,
-                                    managed_ok,
-                                    sys,
-                                    "missing",
-                                    Some(r),
-                                    None,
-                                    None,
-                                    json!(false),
-                                )
-                            }
+                            )
                         }
                     }
                 }
-                "uv" => {
-                    let bundled_ok = matches!(self.probe_bundled_uv(), ProbeOutcome::Complete(_));
-                    let managed_ok =
-                        matches!(self.probe_managed_uv(managed_ver), ProbeOutcome::Complete(_));
-                    let sys = match probe_system_uv(dirs) {
+            }
+            "uv" => {
+                let bundled_ok = matches!(self.probe_bundled_uv(), ProbeOutcome::Complete(_));
+                let managed_ok = matches!(
+                    self.probe_managed_uv(managed_ver),
+                    ProbeOutcome::Complete(_)
+                );
+                let sys = match probe_system_uv(dirs) {
+                    ProbeOutcome::Complete(ru) => {
+                        let v = self.probe_cached_version("uv", &ru.uv);
+                        Some(json!({
+                            "path": ru.uv.display().to_string(),
+                            "version": v,
+                        }))
+                    }
+                    _ => None,
+                };
+                if selection.source == "unconfigured" {
+                    (
+                        bundled_ok,
+                        managed_ok,
+                        sys,
+                        "unconfigured",
+                        Some("unconfigured"),
+                        None,
+                        None,
+                        Value::Null,
+                    )
+                } else {
+                    match self.probe_uv_for_selection(&selection, dirs) {
                         ProbeOutcome::Complete(ru) => {
-                            let v = self.probe_cached_version("uv", &ru.uv);
-                            Some(json!({
-                                "path": ru.uv.display().to_string(),
-                                "version": v,
-                            }))
-                        }
-                        _ => None,
-                    };
-                    if selection.source == "unconfigured" {
-                        (
-                            bundled_ok,
-                            managed_ok,
-                            sys,
-                            "unconfigured",
-                            Some("unconfigured"),
-                            None,
-                            None,
-                            Value::Null,
-                        )
-                    } else {
-                        match self.probe_uv_for_selection(&selection, dirs) {
-                            ProbeOutcome::Complete(ru) => {
-                                let ver = self
-                                    .probe_cached_version("uv", &ru.uv)
-                                    .or_else(|| selection.version.clone())
-                                    .or_else(|| {
-                                        (selection.source == "bundled" || selection.source == "managed")
-                                            .then(|| catalog.uv.clone())
-                                    });
-                                (
-                                    bundled_ok,
-                                    managed_ok,
-                                    sys,
-                                    "ready",
-                                    None,
-                                    Some(ru.uv),
-                                    ver,
-                                    Value::Null,
-                                )
-                            }
-                            ProbeOutcome::Incomplete => (
+                            let ver = self
+                                .probe_cached_version("uv", &ru.uv)
+                                .or_else(|| selection.version.clone())
+                                .or_else(|| {
+                                    (selection.source == "bundled" || selection.source == "managed")
+                                        .then(|| catalog.uv.clone())
+                                });
+                            (
                                 bundled_ok,
                                 managed_ok,
                                 sys,
-                                "incomplete",
-                                Some("incomplete"),
+                                "ready",
+                                None,
+                                Some(ru.uv),
+                                ver,
+                                Value::Null,
+                            )
+                        }
+                        ProbeOutcome::Incomplete => (
+                            bundled_ok,
+                            managed_ok,
+                            sys,
+                            "incomplete",
+                            Some("incomplete"),
+                            None,
+                            None,
+                            Value::Null,
+                        ),
+                        ProbeOutcome::Missing => {
+                            let r = if selection.source == "custom" {
+                                "path_invalid"
+                            } else {
+                                "missing"
+                            };
+                            (
+                                bundled_ok,
+                                managed_ok,
+                                sys,
+                                "missing",
+                                Some(r),
                                 None,
                                 None,
                                 Value::Null,
-                            ),
-                            ProbeOutcome::Missing => {
-                                let r = if selection.source == "custom" {
-                                    "path_invalid"
-                                } else {
-                                    "missing"
-                                };
-                                (
-                                    bundled_ok,
-                                    managed_ok,
-                                    sys,
-                                    "missing",
-                                    Some(r),
-                                    None,
-                                    None,
-                                    Value::Null,
-                                )
-                            }
+                            )
                         }
                     }
                 }
-                _ => {
-                    // cloudflared
-                    let bundled_ok =
-                        matches!(self.probe_bundled_cloudflared(), ProbeOutcome::Complete(_));
-                    let managed_ok = matches!(
-                        self.probe_managed_cloudflared(managed_ver),
-                        ProbeOutcome::Complete(_)
-                    );
-                    let sys = match probe_system_cloudflared(dirs) {
+            }
+            _ => {
+                // cloudflared
+                let bundled_ok =
+                    matches!(self.probe_bundled_cloudflared(), ProbeOutcome::Complete(_));
+                let managed_ok = matches!(
+                    self.probe_managed_cloudflared(managed_ver),
+                    ProbeOutcome::Complete(_)
+                );
+                let sys = match probe_system_cloudflared(dirs) {
+                    ProbeOutcome::Complete(rc) => {
+                        let v = self.probe_cached_version("cloudflared", &rc.cloudflared);
+                        Some(json!({
+                            "path": rc.cloudflared.display().to_string(),
+                            "version": v,
+                        }))
+                    }
+                    _ => None,
+                };
+                if selection.source == "unconfigured" {
+                    (
+                        bundled_ok,
+                        managed_ok,
+                        sys,
+                        "unconfigured",
+                        Some("unconfigured"),
+                        None,
+                        None,
+                        Value::Null,
+                    )
+                } else {
+                    match self.probe_cloudflared_for_selection(&selection, dirs) {
                         ProbeOutcome::Complete(rc) => {
-                            let v = self.probe_cached_version("cloudflared", &rc.cloudflared);
-                            Some(json!({
-                                "path": rc.cloudflared.display().to_string(),
-                                "version": v,
-                            }))
-                        }
-                        _ => None,
-                    };
-                    if selection.source == "unconfigured" {
-                        (
-                            bundled_ok,
-                            managed_ok,
-                            sys,
-                            "unconfigured",
-                            Some("unconfigured"),
-                            None,
-                            None,
-                            Value::Null,
-                        )
-                    } else {
-                        match self.probe_cloudflared_for_selection(&selection, dirs) {
-                            ProbeOutcome::Complete(rc) => {
-                                let ver = self
-                                    .probe_cached_version("cloudflared", &rc.cloudflared)
-                                    .or_else(|| selection.version.clone())
-                                    .or_else(|| {
-                                        (selection.source == "bundled" || selection.source == "managed")
-                                            .then(|| catalog.cloudflared.clone())
-                                    });
-                                (
-                                    bundled_ok,
-                                    managed_ok,
-                                    sys,
-                                    "ready",
-                                    None,
-                                    Some(rc.cloudflared),
-                                    ver,
-                                    Value::Null,
-                                )
-                            }
-                            ProbeOutcome::Incomplete => (
+                            let ver = self
+                                .probe_cached_version("cloudflared", &rc.cloudflared)
+                                .or_else(|| selection.version.clone())
+                                .or_else(|| {
+                                    (selection.source == "bundled" || selection.source == "managed")
+                                        .then(|| catalog.cloudflared.clone())
+                                });
+                            (
                                 bundled_ok,
                                 managed_ok,
                                 sys,
-                                "incomplete",
-                                Some("incomplete"),
+                                "ready",
+                                None,
+                                Some(rc.cloudflared),
+                                ver,
+                                Value::Null,
+                            )
+                        }
+                        ProbeOutcome::Incomplete => (
+                            bundled_ok,
+                            managed_ok,
+                            sys,
+                            "incomplete",
+                            Some("incomplete"),
+                            None,
+                            None,
+                            Value::Null,
+                        ),
+                        ProbeOutcome::Missing => {
+                            let r = if selection.source == "custom" {
+                                "path_invalid"
+                            } else {
+                                "missing"
+                            };
+                            (
+                                bundled_ok,
+                                managed_ok,
+                                sys,
+                                "missing",
+                                Some(r),
                                 None,
                                 None,
                                 Value::Null,
-                            ),
-                            ProbeOutcome::Missing => {
-                                let r = if selection.source == "custom" {
-                                    "path_invalid"
-                                } else {
-                                    "missing"
-                                };
-                                (
-                                    bundled_ok,
-                                    managed_ok,
-                                    sys,
-                                    "missing",
-                                    Some(r),
-                                    None,
-                                    None,
-                                    Value::Null,
-                                )
-                            }
+                            )
                         }
                     }
                 }
-            };
+            }
+        };
 
         let install = self
             .install_progress
@@ -1834,11 +1934,7 @@ impl ToolsAndToolchainsService {
         let mirror = mirror_url.clone();
 
         let probe_one = |client: reqwest::Client, url: String| async move {
-            let res = client
-                .get(&url)
-                .header("Range", "bytes=0-0")
-                .send()
-                .await;
+            let res = client.get(&url).header("Range", "bytes=0-0").send().await;
             match res {
                 Ok(resp) => {
                     let code = resp.status().as_u16();
@@ -2141,10 +2237,16 @@ impl ToolsAndToolchainsService {
         chmod_toolchain_executables(kind, &payload_root);
 
         let complete = match kind {
-            "node" => matches!(probe_node_root(&payload_root, true), ProbeOutcome::Complete(_)),
+            "node" => matches!(
+                probe_node_root(&payload_root, true),
+                ProbeOutcome::Complete(_)
+            ),
             "uv" => matches!(probe_uv_root(&payload_root), ProbeOutcome::Complete(_)),
             "cloudflared" => {
-                matches!(probe_cloudflared_path(&payload_root), ProbeOutcome::Complete(_))
+                matches!(
+                    probe_cloudflared_path(&payload_root),
+                    ProbeOutcome::Complete(_)
+                )
             }
             _ => false,
         };
@@ -2378,7 +2480,8 @@ impl ToolsAndToolchainsService {
                     keep_dirs.insert(p);
                 }
             }
-            if let Some(sel) = Self::parse_stored_selection(raw.as_ref().and_then(|v| v.get(kind))) {
+            if let Some(sel) = Self::parse_stored_selection(raw.as_ref().and_then(|v| v.get(kind)))
+            {
                 if sel.source == "managed" {
                     if let Some(ref v) = sel.version {
                         if let Ok(p) = self.managed_kind_root(kind, v) {
@@ -2396,7 +2499,12 @@ impl ToolsAndToolchainsService {
         let collect_download = skip_kinds.is_empty();
 
         tokio::task::spawn_blocking(move || {
-            gc_unreachable_toolchain_trees(&managed_root, &keep_dirs, &skip_kinds, collect_download);
+            gc_unreachable_toolchain_trees(
+                &managed_root,
+                &keep_dirs,
+                &skip_kinds,
+                collect_download,
+            );
         });
     }
 
@@ -2438,7 +2546,10 @@ impl ToolsAndToolchainsService {
                     .list_builtin_tool_definitions()
                     .into_iter()
                     .filter(|t| {
-                        let name = t.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
+                        let name = t
+                            .pointer("/function/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
                         !disabled.iter().any(|d| d == name)
                     })
                     .collect();
@@ -2504,10 +2615,7 @@ impl ToolsAndToolchainsService {
                     .or_else(|| input.get("name"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let args = input
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
+                let args = input.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let step = match self.execute_builtin_tool("", None, target, &args).await {
                     Ok(out) => json!({
                         "childOrdinal": 0,
@@ -2555,10 +2663,7 @@ impl ToolsAndToolchainsService {
                         .or_else(|| step.get("name"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    let mut args = step
-                        .get("arguments")
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
+                    let mut args = step.get("arguments").cloned().unwrap_or_else(|| json!({}));
                     // Apply RFC 6901 bindings from previous step outputs
                     if let Some(bindings) = step.get("bindings").and_then(Value::as_array) {
                         for b in bindings {
@@ -2702,10 +2807,7 @@ impl ToolsAndToolchainsService {
                     })
                 });
                 if let Some(res) = dialog_res {
-                    let canceled = res
-                        .get("canceled")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true);
+                    let canceled = res.get("canceled").and_then(Value::as_bool).unwrap_or(true);
                     let picked = res
                         .get("filePaths")
                         .and_then(Value::as_array)
@@ -2775,6 +2877,7 @@ impl ToolsAndToolchainsService {
     }
 
     /// Resolves and strictly validates a target path against workspace boundaries (closing S04).
+    #[cfg(test)]
     fn resolve_sandboxed_path(
         &self,
         raw_path: &str,
@@ -2791,9 +2894,7 @@ impl ToolsAndToolchainsService {
         } else if let Some(base) = project_dir.filter(|s| !s.trim().is_empty()) {
             PathBuf::from(base).join(&requested)
         } else {
-            return Err(
-                "relative path requires an active session projectDir / workspace".into(),
-            );
+            return Err("relative path requires an active session projectDir / workspace".into());
         };
 
         let normalized = normalize_for_boundary(&candidate, allow_create)?;
@@ -2846,570 +2947,100 @@ impl ToolsAndToolchainsService {
         if name == narrative::recall::RECALL_TOOL {
             return Err("recall requires an active Dim session".into());
         }
-        // Delegate non-builtin or cross-domain tools (html_render*, schedule/wait/wakeup,
-        // orchestration, image_generate, memory_*, knowledge_*, skill_*, browser_*, MCP) when executor wired.
-        if !matches!(
-            name,
-            "read_file"
-                | "write_file"
-                | "edit_text"
-                | "list_dir"
-                | "find_files"
-                | "grep_search"
-                | "exec"
-                | "exec_command"
-                | "process"
-                | "web_fetch"
-        ) {
+        if is_dim_native_harness_tool(name)
+            || matches!(
+                name,
+                "read_file"
+                    | "write_file"
+                    | "edit_text"
+                    | "list_dir"
+                    | "find_files"
+                    | "grep_search"
+                    | "process"
+            )
+        {
+            return Err(format!(
+                "Tool '{name}' is executed natively by Dim WorkspaceTools/ShellTools inside a Dim session"
+            ));
+        }
+
+        if name != "web_fetch" {
             let extra = self.extra_tool_executor.read().ok().and_then(|g| g.clone());
-            if let Some(exec) = extra {
-                if let Some(res) = exec(
+            if let Some(exec) = extra
+                && let Some(res) = exec(
                     session_id.to_string(),
                     project_dir.map(String::from),
                     name.to_string(),
                     args.clone(),
                 )
                 .await
-                {
-                    return res;
-                }
+            {
+                return res;
             }
             return Err(format!("unknown builtin tool: {name}"));
         }
 
-        match name {
-            "read_file" => {
-                let raw_path = require_non_empty_string_param("read_file", args, "path", &[])?;
-                let start_line = match parse_optional_positive_line_param(args, "startLine")? {
-                    Some(v) => Some(v),
-                    None => parse_optional_positive_line_param(args, "offset")?,
-                };
-                let end_line = parse_optional_positive_line_param(args, "endLine")?;
-                let limit = if end_line.is_none() {
-                    parse_optional_positive_line_param(args, "limit")?
-                } else {
-                    None
-                };
-                let has_range = start_line.is_some() || end_line.is_some() || limit.is_some();
-                if let Some(e) = end_line {
-                    let eff_start = start_line.unwrap_or(1);
-                    if e < eff_start {
-                        return Err(format!(
-                            "read_file invalid line range: endLine ({e}) must be >= startLine ({eff_start})"
-                        ));
-                    }
-                }
-                let safe_path = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
-                let content = std::fs::read_to_string(&safe_path)
-                    .map_err(|e| format!("read_file failed: {e}"))?;
-                let max_chars = character_budget(args, DEFAULT_READ_MAX_CHARS, 256_000)?;
-
-                let lines: Vec<&str> = content.lines().collect();
-                let total_lines = lines.len();
-                let (selected, line_sliced, returned_range) = if has_range {
-                    let eff_start = start_line.unwrap_or(1);
-                    let s_idx = eff_start.saturating_sub(1).min(total_lines);
-                    let e_idx = if let Some(e) = end_line {
-                        e.min(total_lines)
-                    } else if let Some(l) = limit {
-                        s_idx.saturating_add(l).min(total_lines)
-                    } else {
-                        total_lines
-                    };
-                    let e_idx = e_idx.max(s_idx);
-                    let sliced_flag = s_idx > 0 || e_idx < total_lines;
-                    let range = if e_idx > s_idx {
-                        Some((s_idx + 1, e_idx))
-                    } else {
-                        None
-                    };
-                    let slice = &lines[s_idx..e_idx];
-                    let text = if args.get("preserveLineEndings") == Some(&Value::Bool(true)) {
-                        let mut raw: String = content
-                            .split_inclusive('\n')
-                            .skip(s_idx)
-                            .take(slice.len())
-                            .collect();
-                        // Retain separators inside the selection, excluding its final line break.
-                        if raw.ends_with('\n') {
-                            raw.pop();
-                            if raw.ends_with('\r') {
-                                raw.pop();
-                            }
-                        }
-                        raw
-                    } else {
-                        slice.join("\n")
-                    };
-                    (text, sliced_flag, range)
-                } else {
-                    (content, false, None)
-                };
-                let offset = match args.get("charOffset") {
-                    None => 0,
-                    Some(v) => v
-                        .as_u64()
-                        .ok_or("read_file requires a nonnegative charOffset")?
-                        as usize,
-                };
-                let mut chars = selected.chars();
-                let mut first_line = returned_range.map_or(1, |(start, _)| start);
-                for _ in 0..offset {
-                    match chars.next() {
-                        None => return Err("read_file charOffset exceeds selected text".into()),
-                        Some('\n') => first_line += 1,
-                        _ => {}
-                    }
-                }
-                let final_text: String = chars.by_ref().take(max_chars).collect();
-                let next = chars.next();
-                let char_truncated = next.is_some();
-                let truncated = char_truncated || line_sliced || offset > 0;
-                let mut payload = json!({
-                    "path": safe_path.display().to_string(),
-                    "content": final_text,
-                    "totalLines": total_lines,
-                    "truncated": truncated,
-                    "sliced": line_sliced,
-                    "charTruncated": char_truncated,
-                });
-                if let Some((start_out, end_out)) = returned_range {
-                    payload["selectedStartLine"] = json!(start_out);
-                    payload["selectedEndLine"] = json!(end_out);
-                }
-                if (has_range || char_truncated || offset > 0) && !final_text.is_empty() {
-                    payload["startLine"] = json!(first_line);
-                    payload["endLine"] = json!(first_line + final_text.lines().count() - 1);
-                }
-                if char_truncated {
-                    payload["nextCharOffset"] = json!(offset + max_chars);
-                    let at_line_end = next == Some('\n')
-                        || (next == Some('\r') && chars.as_str().starts_with('\n'));
-                    payload["partialLastLine"] = json!(!final_text.ends_with('\n') && !at_line_end);
-                }
-                Ok(payload)
-            }
-            "write_file" => {
-                let raw_path = require_non_empty_string_param("write_file", args, "path", &[])?;
-                let content = require_string_param("write_file", args, "content", &[])?;
-                let safe_path = self.resolve_sandboxed_path(raw_path, project_dir, true)?;
-                if let Some(parent) = safe_path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("failed creating parent directory: {e}"))?;
-                }
-                write_file_nofollow(&safe_path, content.as_bytes())
-                    .map_err(|e| format!("write_file failed: {e}"))?;
-                Ok(json!({
-                    "path": safe_path.display().to_string(),
-                    "bytesWritten": content.len(),
-                    "written": true,
-                }))
-            }
-            "edit_text" => {
-                let raw_path = require_non_empty_string_param("edit_text", args, "path", &[])?;
-                let old_text =
-                    require_string_param("edit_text", args, "oldText", &["old_text"])?;
-                if old_text.is_empty() {
-                    return Err("edit_text parameter 'oldText' must not be empty".into());
-                }
-                let new_text =
-                    require_string_param("edit_text", args, "newText", &["new_text"])?;
-                let replace_all = args
-                    .get("replaceAll")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let safe_path = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
-                let existing = std::fs::read_to_string(&safe_path)
-                    .map_err(|e| format!("edit_text read failed: {e}"))?;
-                let match_count = existing.matches(old_text).count();
-                if match_count == 0 {
-                    return Err("oldText was not found in target file".into());
-                }
-                let updated = if replace_all {
-                    existing.replace(old_text, new_text)
-                } else {
-                    existing.replacen(old_text, new_text, 1)
-                };
-                write_file_nofollow(&safe_path, updated.as_bytes())
-                    .map_err(|e| format!("edit_text write failed: {e}"))?;
-                Ok(json!({
-                    "path": safe_path.display().to_string(),
-                    "replacements": if replace_all { match_count } else { 1 },
-                }))
-            }
-            "list_dir" => {
-                let raw_path = args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .or(project_dir)
-                    .unwrap_or("");
-                let max_entries = args
-                    .get("maxEntries")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(200)
-                    .clamp(1, 1000) as usize;
-                let safe_dir = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
-                let read = std::fs::read_dir(&safe_dir)
-                    .map_err(|e| format!("list_dir failed: {e}"))?;
-                let mut entries = Vec::new();
-                for entry in read.flatten() {
-                    let fname = entry.file_name().to_string_lossy().into_owned();
-                    if fname == ".DS_Store" {
-                        continue;
-                    }
-                    let meta = entry.metadata().ok();
-                    let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-                    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                    entries.push(json!({
-                        "name": fname,
-                        "path": entry.path().display().to_string(),
-                        "isDir": is_dir,
-                        "size": size,
-                    }));
-                    if entries.len() >= max_entries {
-                        break;
-                    }
-                }
-                entries.sort_by(|a, b| {
-                    let ad = a["isDir"].as_bool().unwrap_or(false);
-                    let bd = b["isDir"].as_bool().unwrap_or(false);
-                    bd.cmp(&ad)
-                        .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
-                });
-                Ok(json!({
-                    "path": safe_dir.display().to_string(),
-                    "entries": entries,
-                }))
-            }
-            "find_files" => {
-                let pattern = args
-                    .get("pattern")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_lowercase();
-                let raw_path = args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .or(project_dir)
-                    .unwrap_or("");
-                let max_results = args
-                    .get("maxResults")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(100)
-                    .clamp(1, 500) as usize;
-                let safe_root = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
-                let mut matches = Vec::new();
-                walk_find_files(&safe_root, &safe_root, &pattern, max_results, 0, &mut matches);
-                Ok(json!({
-                    "root": safe_root.display().to_string(),
-                    "files": matches,
-                }))
-            }
-            "grep_search" => {
-                let pattern = require_string_param("grep_search", args, "pattern", &[])?;
-                if pattern.is_empty() {
-                    return Err("grep_search parameter 'pattern' must not be empty".into());
-                }
-                let raw_path = args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .or(project_dir)
-                    .unwrap_or("");
-                let case_sensitive = args
-                    .get("caseSensitive")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let include = args
-                    .get("include")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_lowercase());
-                let max_results = args
-                    .get("maxResults")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(80)
-                    .clamp(1, 300) as usize;
-                let safe_target = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
-                let display_root = if safe_target.is_file() {
-                    safe_target
-                        .parent()
-                        .map(Path::to_path_buf)
-                        .unwrap_or_else(|| safe_target.clone())
-                } else {
-                    safe_target.clone()
-                };
-                let re = compile_grep_regex(pattern, case_sensitive)?;
-                let mut hits = Vec::new();
-                walk_grep_files(
-                    &display_root,
-                    &safe_target,
-                    &re,
-                    include.as_deref(),
-                    max_results,
-                    0,
-                    &mut hits,
-                );
-                Ok(json!({
-                    "root": display_root.display().to_string(),
-                    "matches": hits,
-                }))
-            }
-            "exec" | "exec_command" => {
-                let cmd = require_non_empty_string_param("exec", args, "command", &[])?.trim();
-                let cmd_args: Vec<String> = match args.get("args") {
-                    None | Some(Value::Null) => Vec::new(),
-                    Some(Value::Array(arr)) => {
-                        let mut out = Vec::with_capacity(arr.len());
-                        for item in arr {
-                            let Some(s) = item.as_str() else {
-                                return Err(
-                                    "exec parameter 'args' must be an array of strings".into(),
-                                );
-                            };
-                            out.push(s.to_string());
-                        }
-                        out
-                    }
-                    Some(_) => {
-                        return Err("exec parameter 'args' must be an array of strings".into());
-                    }
-                };
-                let cwd = if let Some(raw_cwd) = args
-                    .get("cwd")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    Some(self.resolve_sandboxed_path(raw_cwd, project_dir, false)?)
-                } else if let Some(pd) = project_dir.filter(|s| !s.trim().is_empty()) {
-                    let p = PathBuf::from(pd);
-                    if p.is_dir() { Some(p) } else { None }
-                } else {
-                    None
-                };
-                let extra_env: HashMap<String, String> = args
-                    .get("env")
-                    .and_then(Value::as_object)
-                    .map(|m| {
-                        m.iter()
-                            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let timeout = args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(30_000);
-                let effective_timeout_ms = timeout.clamp(100, 600_000);
-
-                let res = if cmd_args.is_empty()
-                    && (cmd.contains(' ')
-                        || cmd.contains('|')
-                        || cmd.contains('&')
-                        || cmd.contains(';')
-                        || cmd.contains('>')
-                        || cmd.contains('<'))
-                {
-                    #[cfg(windows)]
-                    let (prog, sh_args) = (
-                        resolve_windows_program("cmd.exe")?.to_string_lossy().into_owned(),
-                        vec!["/C".to_string(), cmd.to_string()],
-                    );
-                    #[cfg(not(windows))]
-                    let (prog, sh_args) = (
-                        "/bin/sh".to_string(),
-                        vec!["-c".to_string(), cmd.to_string()],
-                    );
-                    self.exec_direct(
-                        &prog,
-                        &sh_args,
-                        cwd.as_deref(),
-                        &extra_env,
-                        effective_timeout_ms,
-                    )
-                    .await?
-                } else {
-                    let rewritten = self.rewrite_command(cmd);
-                    self.exec_direct(
-                        &rewritten,
-                        &cmd_args,
-                        cwd.as_deref(),
-                        &extra_env,
-                        effective_timeout_ms,
-                    )
-                    .await?
-                };
-                if res.timed_out {
-                    Ok(json!({
-                        "ok": false,
-                        "isError": true,
-                        "reason": "exec_timeout",
-                        "error": format!("Command timed out after {} ms", effective_timeout_ms),
-                        "exitCode": -1,
-                        "stdout": res.stdout,
-                        "stderr": res.stderr,
-                        "timedOut": true,
-                        "truncated": res.truncated,
-                        "durationMs": res.duration_ms,
-                    }))
-                } else {
-                    Ok(json!({
-                        "ok": true,
-                        "isError": false,
-                        "exitCode": res.exit_code,
-                        "stdout": res.stdout,
-                        "stderr": res.stderr,
-                        "timedOut": false,
-                        "truncated": res.truncated,
-                        "durationMs": res.duration_ms,
-                    }))
-                }
-            }
-            "process" => {
-                let action =
-                    require_non_empty_string_param("process", args, "action", &[])?.trim();
-                match action {
-                    "list" => {
-                        let list: Vec<Value> = self
-                            .active_pids
-                            .lock()
-                            .map(|g| {
-                                g.iter()
-                                    .map(|(k, pid)| json!({ "id": k, "pid": pid }))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        Ok(json!({ "processes": list }))
-                    }
-                    "kill" => {
-                        let target_id = match args.get("id").or_else(|| args.get("processId")) {
-                            None | Some(Value::Null) => None,
-                            Some(v) => match v.as_str() {
-                                Some(s) if !s.trim().is_empty() => Some(s),
-                                Some(_) => {
-                                    return Err(
-                                        "process kill parameter 'id' must not be empty".into(),
-                                    );
-                                }
-                                None => {
-                                    return Err(
-                                        "process kill parameter 'id' must be a string".into(),
-                                    );
-                                }
-                            },
-                        };
-                        let target_pid = match args.get("pid") {
-                            None | Some(Value::Null) => None,
-                            Some(v) => match v.as_u64().and_then(|p| u32::try_from(p).ok()) {
-                                Some(p) if p > 0 => Some(p),
-                                _ => {
-                                    return Err(
-                                        "process kill parameter 'pid' must be a positive integer"
-                                            .into(),
-                                    );
-                                }
-                            },
-                        };
-                        if target_id.is_none() && target_pid.is_none() {
-                            return Err(
-                                "process kill requires string parameter 'id' (or 'processId') or integer parameter 'pid'"
-                                    .into(),
-                            );
-                        }
-                        let mut killed = false;
-                        if let Ok(mut g) = self.active_pids.lock() {
-                            let key = if let Some(id) = target_id {
-                                if g.contains_key(id) {
-                                    Some(id.to_string())
-                                } else {
-                                    None
-                                }
-                            } else if let Some(pid) = target_pid {
-                                g.iter()
-                                    .find(|(_, p)| **p == pid)
-                                    .map(|(k, _)| k.clone())
-                            } else {
-                                None
-                            };
-                            if let Some(k) = key {
-                                if let Some(pid) = g.remove(&k) {
-                                    #[cfg(unix)]
-                                    kill_process_tree(pid);
-                                    let _ = pid;
-                                    killed = true;
-                                }
-                            }
-                        }
-                        Ok(json!({ "killed": killed }))
-                    }
-                    _ => Err(format!("Unsupported process action: {action}")),
-                }
-            }
-            "web_fetch" => {
-                let raw_url = require_non_empty_string_param("web_fetch", args, "url", &[])?.trim();
-                let parsed = url::Url::parse(raw_url)
-                    .map_err(|e| format!("invalid URL: {e}"))?;
-                if !matches!(parsed.scheme(), "http" | "https") {
-                    return Err("web_fetch only allows http:// and https:// URLs".into());
-                }
-                if is_private_or_loopback_host(parsed.host_str().unwrap_or("")) {
-                    return Err("web_fetch blocks loopback and private network hosts".into());
-                }
-                let max_chars = character_budget(args, 32_000, 128_000)?;
-                let client = self
-                    .ctx
-                    .read()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|c| c.http_client(30)))
-                    .transpose()?
-                    .unwrap_or_default();
-                let resp = client
-                    .get(parsed.as_str())
-                    .header("User-Agent", "DeepChat/1.2")
-                    .send()
-                    .await
-                    .map_err(|e| format!("web_fetch failed: {e}"))?;
-                let status = resp.status().as_u16();
-                let content_type = resp
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                let bytes = resp
-                    .bytes()
-                    .await
-                    .map_err(|e| format!("web_fetch body read failed: {e}"))?;
-                let bounded = if bytes.len() > MAX_WEB_FETCH_BYTES {
-                    &bytes[..MAX_WEB_FETCH_BYTES]
-                } else {
-                    &bytes[..]
-                };
-                let raw_text = String::from_utf8_lossy(bounded);
-                let text = if content_type.contains("text/html")
-                    || raw_text.trim_start().starts_with("<!")
-                    || raw_text.trim_start().starts_with("<html")
-                {
-                    html_to_markdown(&raw_text)
-                } else {
-                    raw_text.into_owned()
-                };
-                let truncated = text.chars().count() > max_chars;
-                let mut result = json!({
-                    "url": parsed.as_str(),
-                    "status": status,
-                    "contentType": content_type,
-                    "content": truncate_chars(&text, max_chars),
-                    "truncated": truncated,
-                });
-                if status >= 400 {
-                    result["ok"] = json!(false);
-                    result["summary"] = json!(format!("web_fetch HTTP {status}"));
-                }
-                Ok(result)
-            }
-            _ => Err(format!("unknown builtin tool: {name}")),
+        // DeepChat product web_fetch (SSRF-guarded public HTTP/HTTPS reader)
+        let raw_url = require_non_empty_string_param("web_fetch", args, "url", &[])?.trim();
+        let parsed = url::Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("web_fetch only allows http:// and https:// URLs".into());
         }
+        if is_private_or_loopback_host(parsed.host_str().unwrap_or("")) {
+            return Err("web_fetch blocks loopback and private network hosts".into());
+        }
+        let max_chars = character_budget(args, 32_000, 128_000)?;
+        let client = self
+            .ctx
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|c| c.http_client(30)))
+            .transpose()?
+            .unwrap_or_default();
+        let resp = client
+            .get(parsed.as_str())
+            .header("User-Agent", "DeepChat/1.2")
+            .send()
+            .await
+            .map_err(|e| format!("web_fetch failed: {e}"))?;
+        let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("web_fetch body read failed: {e}"))?;
+        let bounded = if bytes.len() > MAX_WEB_FETCH_BYTES {
+            &bytes[..MAX_WEB_FETCH_BYTES]
+        } else {
+            &bytes[..]
+        };
+        let raw_text = String::from_utf8_lossy(bounded);
+        let text = if content_type.contains("text/html")
+            || raw_text.trim_start().starts_with("<!")
+            || raw_text.trim_start().starts_with("<html")
+        {
+            html_to_markdown(&raw_text)
+        } else {
+            raw_text.into_owned()
+        };
+        let truncated = text.chars().count() > max_chars;
+        let mut result = json!({
+            "url": parsed.as_str(),
+            "status": status,
+            "contentType": content_type,
+            "content": truncate_chars(&text, max_chars),
+            "truncated": truncated,
+        });
+        if status >= 400 {
+            result["ok"] = json!(false);
+            result["summary"] = json!(format!("web_fetch HTTP {status}"));
+        }
+        Ok(result)
     }
 }
 
@@ -3436,37 +3067,35 @@ fn builtin_spec_to_mcp_definition(spec: BuiltinToolSpec) -> Value {
 
 fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
     vec![
+        // Dim native workspace & shell tools (executed directly by Dim's WorkspaceTools + ShellTools)
         BuiltinToolSpec {
-            name: "read_file",
+            name: "read",
             server_name: "agent-filesystem",
             server_icon: "folder",
-            server_description: "Agent filesystem tools",
+            server_description: "Dim native workspace tools",
             effect: "read",
             mode: "parallel",
-            description: "Read text contents of a file inside the active workspace. Optionally slice by 1-indexed inclusive startLine and/or endLine (omitting startLine defaults to line 1; omitting endLine defaults to the last line).",
-            input_signature: "{ path: string, startLine?: number, endLine?: number, maxChars?: number, charOffset?: number, preserveLineEndings?: boolean }",
+            description: "Read a file inside the active workspace via Dim's native workspace tool.",
+            input_signature: "{ path: string, offset?: number, limit?: number }",
             call_example: "{\"path\":\"README.md\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "File path relative to workspace or absolute inside workspace" },
-                    "startLine": { "type": "integer", "minimum": 1, "description": "Optional 1-indexed start line (inclusive; defaults to 1 when endLine is provided)" },
-                    "endLine": { "type": "integer", "minimum": 1, "description": "Optional 1-indexed end line (inclusive; defaults to last line when startLine is provided)" },
-                    "charOffset": { "type": "integer", "minimum": 0, "description": "When charTruncated, pass nextCharOffset with the same original line range and line-ending settings to continue without gaps." },
-                    "preserveLineEndings": { "type": "boolean", "description": "Preserve original separators between selected lines for exact edit_text matching. Otherwise ranges normalize to LF. Whole-file reads always preserve line endings." },
-                    "maxChars": { "type": "integer", "minimum": 1, "description": "Maximum characters to return" }
+                    "offset": { "type": "integer", "minimum": 1, "description": "Optional 1-indexed starting line" },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Optional maximum line count" }
                 },
                 "required": ["path"]
             }),
         },
         BuiltinToolSpec {
-            name: "write_file",
+            name: "write",
             server_name: "agent-filesystem",
             server_icon: "folder",
-            server_description: "Agent filesystem tools",
+            server_description: "Dim native workspace tools",
             effect: "write",
             mode: "sequential",
-            description: "Create or overwrite a file inside the active workspace",
+            description: "Create or overwrite a file inside the active workspace via Dim's native workspace tool.",
             input_signature: "{ path: string, content: string }",
             call_example: "{\"path\":\"notes.txt\",\"content\":\"Hello\"}",
             parameters: json!({
@@ -3479,83 +3108,60 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             }),
         },
         BuiltinToolSpec {
-            name: "edit_text",
+            name: "edit",
             server_name: "agent-filesystem",
             server_icon: "folder",
-            server_description: "Agent filesystem tools",
+            server_description: "Dim native workspace tools",
             effect: "write",
             mode: "sequential",
-            description: "Replace an exact text snippet inside an existing workspace file",
-            input_signature: "{ path: string, oldText: string, newText: string, replaceAll?: boolean }",
-            call_example: "{\"path\":\"src/app.ts\",\"oldText\":\"foo\",\"newText\":\"bar\"}",
+            description: "Replace exact text inside an existing workspace file via Dim's native workspace tool.",
+            input_signature: "{ path: string, old_string: string, new_string: string }",
+            call_example: "{\"path\":\"src/app.ts\",\"old_string\":\"foo\",\"new_string\":\"bar\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Target file path inside workspace" },
-                    "oldText": { "type": "string", "description": "Exact text to replace" },
-                    "newText": { "type": "string", "description": "Replacement text" },
-                    "replaceAll": { "type": "boolean", "description": "Replace all occurrences instead of the first" }
+                    "old_string": { "type": "string", "description": "Exact text to replace" },
+                    "new_string": { "type": "string", "description": "Replacement text" }
                 },
-                "required": ["path", "oldText", "newText"]
+                "required": ["path", "old_string", "new_string"]
             }),
         },
         BuiltinToolSpec {
-            name: "list_dir",
+            name: "glob",
             server_name: "agent-filesystem",
             server_icon: "folder",
-            server_description: "Agent filesystem tools",
+            server_description: "Dim native workspace tools",
             effect: "read",
             mode: "parallel",
-            description: "List files and subdirectories in a workspace directory",
-            input_signature: "{ path?: string, maxEntries?: number }",
-            call_example: "{\"path\":\".\"}",
+            description: "Find files matching a glob pattern inside the workspace via Dim's native workspace tool.",
+            input_signature: "{ pattern: string, path?: string }",
+            call_example: "{\"pattern\":\"**/*.rs\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Directory path inside workspace (defaults to workspace root)" },
-                    "maxEntries": { "type": "integer", "description": "Maximum entries to return" }
-                },
-                "required": []
-            }),
-        },
-        BuiltinToolSpec {
-            name: "find_files",
-            server_name: "agent-filesystem",
-            server_icon: "folder",
-            server_description: "Agent filesystem tools",
-            effect: "read",
-            mode: "parallel",
-            description: "Recursively find files matching a filename or path substring in the workspace (literal substring match only; does not expand shell globs like *.txt — pass \".txt\" instead)",
-            input_signature: "{ pattern: string, path?: string, maxResults?: number }",
-            call_example: "{\"pattern\":\".ts\"}",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "pattern": { "type": "string", "description": "Case-insensitive filename or path substring to match (literal substring, NOT a shell glob; e.g. pass \".txt\" rather than \"*.txt\")" },
-                    "path": { "type": "string", "description": "Root directory inside workspace" },
-                    "maxResults": { "type": "integer", "description": "Maximum files to return" }
+                    "pattern": { "type": "string", "description": "Glob pattern to match workspace files" },
+                    "path": { "type": "string", "description": "Optional directory inside workspace" }
                 },
                 "required": ["pattern"]
             }),
         },
         BuiltinToolSpec {
-            name: "grep_search",
+            name: "grep",
             server_name: "agent-filesystem",
             server_icon: "folder",
-            server_description: "Agent filesystem tools",
+            server_description: "Dim native workspace tools",
             effect: "read",
             mode: "parallel",
-            description: "Search text content across workspace files using a regex or literal pattern",
-            input_signature: "{ pattern: string, path?: string, include?: string, caseSensitive?: boolean, maxResults?: number }",
+            description: "Search text across workspace files via Dim's native workspace tool.",
+            input_signature: "{ pattern: string, path?: string, glob?: string }",
             call_example: "{\"pattern\":\"TODO\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "Regular expression or literal string to search" },
-                    "path": { "type": "string", "description": "Root directory or file inside workspace" },
-                    "include": { "type": "string", "description": "Optional filename/extension substring filter" },
-                    "caseSensitive": { "type": "boolean", "description": "Match case sensitively" },
-                    "maxResults": { "type": "integer", "description": "Maximum matches to return" }
+                    "pattern": { "type": "string", "description": "Regular expression pattern to search" },
+                    "path": { "type": "string", "description": "Optional root path inside workspace" },
+                    "glob": { "type": "string", "description": "Optional glob filter" }
                 },
                 "required": ["pattern"]
             }),
@@ -3564,17 +3170,16 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             name: "exec",
             server_name: "agent-core",
             server_icon: "wrench",
-            server_description: "Agent core tools",
+            server_description: "Dim native execution tools",
             effect: "write",
             mode: "sequential",
-            description: "Execute a command in a bounded subprocess with scrubbed environment and process-tree cleanup",
-            input_signature: "{ command: string, args?: string[], cwd?: string, timeoutMs?: number }",
-            call_example: "{\"command\":\"echo\",\"args\":[\"hello\"]}",
+            description: "Execute a command inside the workspace via Dim's native execution tool.",
+            input_signature: "{ command: string, cwd?: string, timeoutMs?: number }",
+            call_example: "{\"command\":\"echo hello\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "Executable name or shell command line" },
-                    "args": { "type": "array", "items": { "type": "string" }, "description": "Optional direct argument list" },
+                    "command": { "type": "string", "description": "Shell command to execute" },
                     "cwd": { "type": "string", "description": "Working directory inside workspace" },
                     "timeoutMs": { "type": "integer", "description": "Execution timeout in milliseconds" }
                 },
@@ -3582,23 +3187,159 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             }),
         },
         BuiltinToolSpec {
-            name: "process",
+            name: "exec_stop",
             server_name: "agent-core",
             server_icon: "wrench",
-            server_description: "Agent core tools",
+            server_description: "Dim native execution tools",
             effect: "write",
             mode: "sequential",
-            description: "Inspect or terminate active subprocesses spawned by this runtime",
-            input_signature: "{ action: 'list' | 'kill', id?: string, pid?: number }",
-            call_example: "{\"action\":\"list\"}",
+            description: "Stop a background execution task started by Dim's exec tool.",
+            input_signature: "{ taskId: string }",
+            call_example: "{\"taskId\":\"task-1\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "kill"] },
-                    "id": { "type": "string" },
-                    "pid": { "type": "integer" }
+                    "taskId": { "type": "string", "description": "Background task ID to terminate" }
                 },
-                "required": ["action"]
+                "required": ["taskId"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "execute",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Dim native execution tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Run commands in Dim's persistent shell session.",
+            input_signature: "{ command: string, title: string, runInBackground?: boolean, timeoutMs?: number }",
+            call_example: "{\"command\":\"pwd\",\"title\":\"Check directory\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Shell command to execute" },
+                    "title": { "type": "string", "description": "Short 2-5 word label for the command" },
+                    "runInBackground": { "type": "boolean", "description": "Run without waiting for completion" },
+                    "timeoutMs": { "type": "integer", "description": "Optional timeout in milliseconds" }
+                },
+                "required": ["command", "title"]
+            }),
+        },
+        // DeepChat product tools: Memory, Knowledge Base, Skills, Media, Web, HTML, Session, Orchestration, YoBrowser
+        BuiltinToolSpec {
+            name: "memory_recall",
+            server_name: "deepchat-memory",
+            server_icon: "brain",
+            server_description: "DeepChat long-term memory tools",
+            effect: "read",
+            mode: "parallel",
+            description: "Search and recall relevant long-term memories (facts, preferences, prior decisions) stored for the current agent.",
+            input_signature: "{ query: string, limit?: number, agentId?: string }",
+            call_example: "{\"query\":\"preferred coding style\",\"limit\":5}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "minLength": 1, "description": "Natural-language query to search long-term memories." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum number of memory hits to return (default 5)." },
+                    "agentId": { "type": "string", "description": "Optional agent ID scope (defaults to the active agent)." }
+                },
+                "required": ["query"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "memory_remember",
+            server_name: "deepchat-memory",
+            server_icon: "brain",
+            server_description: "DeepChat long-term memory tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Save a durable memory (user preference, project convention, or important fact) to DeepChat's long-term memory store.",
+            input_signature: "{ content: string, kind?: 'semantic' | 'episodic' | 'procedural' | 'preference', agentId?: string }",
+            call_example: "{\"content\":\"User prefers concise Rust diffs without unnecessary abstractions.\",\"kind\":\"preference\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "content": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "Clear, concise memory content to store." },
+                    "kind": { "type": "string", "enum": ["semantic", "episodic", "procedural", "preference", "persona"], "description": "Memory category (defaults to 'semantic')." },
+                    "agentId": { "type": "string", "description": "Optional agent ID scope." }
+                },
+                "required": ["content"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "memory_forget",
+            server_name: "deepchat-memory",
+            server_icon: "brain",
+            server_description: "DeepChat long-term memory tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Forget (delete and tombstone) a specific long-term memory record by its memoryId.",
+            input_signature: "{ memoryId: string, agentId?: string }",
+            call_example: "{\"memoryId\":\"mem-123\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "memoryId": { "type": "string", "minLength": 1, "description": "Identifier of the memory record to remove." },
+                    "agentId": { "type": "string", "description": "Optional agent ID scope." }
+                },
+                "required": ["memoryId"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "query_knowledge",
+            server_name: "deepchat-knowledge",
+            server_icon: "book",
+            server_description: "DeepChat knowledge base retrieval",
+            effect: "read",
+            mode: "parallel",
+            description: "Retrieve relevant document chunks from enabled DeepChat knowledge bases using semantic and keyword search.",
+            input_signature: "{ query: string, knowledgeBaseId?: string, topK?: number }",
+            call_example: "{\"query\":\"deployment architecture\",\"topK\":5}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "minLength": 1, "description": "Search query for knowledge base retrieval." },
+                    "knowledgeBaseId": { "type": "string", "description": "Optional knowledge base ID when multiple knowledge bases are enabled." },
+                    "topK": { "type": "integer", "minimum": 1, "maximum": 30, "description": "Optional maximum number of chunks to return." }
+                },
+                "required": ["query"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "skill_list_active",
+            server_name: "deepchat-skills",
+            server_icon: "wrench",
+            server_description: "DeepChat active skills",
+            effect: "read",
+            mode: "parallel",
+            description: "Inspect the currently active DeepChat skills and instructions pinned to this conversation.",
+            input_signature: "{}",
+            call_example: "{}",
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        BuiltinToolSpec {
+            name: "video_generate",
+            server_name: "deepchat-media",
+            server_icon: "film",
+            server_description: "DeepChat media generation",
+            effect: "write",
+            mode: "sequential",
+            description: "Generate a video from a text prompt using the configured video generation model via Dim's modality engine.",
+            input_signature: "{ prompt: string, duration?: number, aspectRatio?: string, resolution?: string }",
+            call_example: "{\"prompt\":\"A serene sunset over mountain peaks, cinematic slow pan\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "Detailed video generation prompt." },
+                    "duration": { "type": "number", "description": "Optional clip duration in seconds." },
+                    "aspectRatio": { "type": "string", "description": "Optional aspect ratio (e.g. '16:9', '9:16', '1:1')." },
+                    "resolution": { "type": "string", "description": "Optional output resolution (e.g. '720p', '1080p')." }
+                },
+                "required": ["prompt"]
             }),
         },
         BuiltinToolSpec {
@@ -4140,7 +3881,10 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
 const O_NOFOLLOW: i32 = 0x0100;
 #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
 const O_NOFOLLOW: i32 = 0x10000;
-#[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))]
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
 const O_NOFOLLOW: i32 = 0x20000;
 #[cfg(all(
     unix,
@@ -4194,11 +3938,7 @@ pub(crate) fn is_fully_qualified_windows_path(value: &str) -> bool {
     };
     let bytes = plain.as_bytes();
     // Drive-qualified: `C:\...`
-    if bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && bytes[2] == b'\\'
-    {
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
         return true;
     }
     // UNC path: `\\server\share` (excluding device namespaces `\\?\` and `\\.\`)
@@ -4237,7 +3977,11 @@ pub(crate) fn resolve_windows_program_with_path(
     let system_root = std::env::var("SystemRoot")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("windir").ok().filter(|s| !s.trim().is_empty()));
+        .or_else(|| {
+            std::env::var("windir")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
     let env_path = path_override.map(String::from).or_else(|| {
         std::env::var("Path")
             .ok()
@@ -4371,7 +4115,10 @@ fn normalize_for_boundary(path: &Path, allow_create: bool) -> Result<PathBuf, St
                 cur = parent.to_path_buf();
             }
             Err(e) => {
-                return Err(format!("failed inspecting ancestor `{}`: {e}", cur.display()));
+                return Err(format!(
+                    "failed inspecting ancestor `{}`: {e}",
+                    cur.display()
+                ));
             }
         }
     }
@@ -4387,147 +4134,6 @@ fn normalize_for_boundary(path: &Path, allow_create: bool) -> Result<PathBuf, St
         }
     }
     Ok(resolved)
-}
-
-fn walk_find_files(
-    root: &Path,
-    dir: &Path,
-    pattern: &str,
-    max_results: usize,
-    depth: usize,
-    out: &mut Vec<String>,
-) {
-    if depth > 12 || out.len() >= max_results {
-        return;
-    }
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in read.flatten() {
-        if out.len() >= max_results {
-            break;
-        }
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if matches!(
-            name.as_str(),
-            ".git" | "node_modules" | "target" | ".DS_Store" | "dist" | ".next"
-        ) {
-            continue;
-        }
-        let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_symlink() {
-            continue;
-        }
-        if ft.is_dir() {
-            walk_find_files(root, &path, pattern, max_results, depth + 1, out);
-        } else if ft.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            if pattern.is_empty() || rel.to_lowercase().contains(pattern) {
-                out.push(rel);
-            }
-        }
-    }
-}
-
-fn walk_grep_files(
-    root: &Path,
-    target: &Path,
-    re: &Regex,
-    include: Option<&str>,
-    max_results: usize,
-    depth: usize,
-    out: &mut Vec<Value>,
-) {
-    if depth > 12 || out.len() >= max_results {
-        return;
-    }
-    if target.is_file() {
-        grep_single_file(root, target, re, include, max_results, out);
-        return;
-    }
-    let Ok(read) = std::fs::read_dir(target) else {
-        return;
-    };
-    for entry in read.flatten() {
-        if out.len() >= max_results {
-            break;
-        }
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if matches!(
-            name.as_str(),
-            ".git" | "node_modules" | "target" | ".DS_Store" | "dist" | ".next"
-        ) {
-            continue;
-        }
-        let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_symlink() {
-            continue;
-        }
-        if ft.is_dir() {
-            walk_grep_files(root, &path, re, include, max_results, depth + 1, out);
-        } else if ft.is_file() {
-            grep_single_file(root, &path, re, include, max_results, out);
-        }
-    }
-}
-
-fn grep_single_file(
-    root: &Path,
-    path: &Path,
-    re: &Regex,
-    include: Option<&str>,
-    max_results: usize,
-    out: &mut Vec<Value>,
-) {
-    if let Some(inc) = include.filter(|s| !s.is_empty()) {
-        let Some(file_name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
-            return;
-        };
-        if !file_name.contains(inc) {
-            return;
-        }
-    }
-    let Ok(meta) = std::fs::metadata(path) else {
-        return;
-    };
-    if meta.len() > 2 * 1024 * 1024 {
-        return;
-    }
-    let Ok(bytes) = std::fs::read(path) else {
-        return;
-    };
-    if bytes.iter().take(2048).any(|&b| b == 0) {
-        return;
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let rel = path
-        .strip_prefix(root)
-        .ok()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| {
-            path.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.display().to_string())
-        });
-    for (idx, line) in text.lines().enumerate() {
-        if out.len() >= max_results {
-            break;
-        }
-        if re.is_match(line) {
-            out.push(json!({
-                "file": rel,
-                "line": idx + 1,
-                "text": truncate_chars(line, 400),
-            }));
-        }
-    }
 }
 
 struct ActivePidGuard {
@@ -4592,42 +4198,10 @@ fn require_non_empty_string_param<'a>(
     Ok(val)
 }
 
-fn parse_optional_positive_line_param(args: &Value, key: &str) -> Result<Option<usize>, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => {
-            if let Some(u) = v.as_u64() {
-                if u == 0 {
-                    return Err(format!("read_file parameter '{key}' must be >= 1"));
-                }
-                return Ok(Some(usize::try_from(u).unwrap_or(usize::MAX)));
-            }
-            if let Some(i) = v.as_i64() {
-                if i <= 0 {
-                    return Err(format!("read_file parameter '{key}' must be >= 1"));
-                }
-                return Ok(Some(usize::try_from(i).unwrap_or(usize::MAX)));
-            }
-            Err(format!(
-                "read_file parameter '{key}' must be a positive integer"
-            ))
-        }
-    }
-}
-
-fn compile_grep_regex(pattern: &str, case_sensitive: bool) -> Result<Regex, String> {
-    let build = |src: &str| {
-        RegexBuilder::new(src)
-            .case_insensitive(!case_sensitive)
-            .build()
-    };
-    build(pattern)
-        .or_else(|_| build(&regex::escape(pattern)))
-        .map_err(|e| format!("invalid search pattern: {e}"))
-}
-
 fn is_private_or_loopback_host(host: &str) -> bool {
-    let lower = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    let lower = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
     if lower.is_empty()
         || lower == "localhost"
         || lower.ends_with(".localhost")
@@ -5457,7 +5031,9 @@ pub fn is_node_version_ocr_compatible(version: &str, module_abi: Option<u32>) ->
     let Some(triple) = parse_semver_triple(version) else {
         return false;
     };
-    triple >= NODE_OCR_MIN_VER && triple < NODE_OCR_MAX_VER && module_abi == Some(NODE_OCR_MODULE_ABI)
+    triple >= NODE_OCR_MIN_VER
+        && triple < NODE_OCR_MAX_VER
+        && module_abi == Some(NODE_OCR_MODULE_ABI)
 }
 
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
@@ -5504,7 +5080,10 @@ fn classify_reqwest_error(err: &reqwest::Error) -> ToolchainDownloadErr {
         cur = src.source();
     }
     if err.is_timeout() || full.contains("timed out") || full.contains("timeout") {
-        return ToolchainDownloadErr::new("timeout", format!("Toolchain download timed out: {err}"));
+        return ToolchainDownloadErr::new(
+            "timeout",
+            format!("Toolchain download timed out: {err}"),
+        );
     }
     if full.contains("proxy") || full.contains("407") {
         return ToolchainDownloadErr::new(
@@ -5619,7 +5198,10 @@ fn chmod_toolchain_executables(kind: &str, root_dir: &Path) {
     }
 }
 
-fn replace_directory_atomic(source_dir: &Path, dest_dir: &Path) -> Result<(), ToolchainDownloadErr> {
+fn replace_directory_atomic(
+    source_dir: &Path,
+    dest_dir: &Path,
+) -> Result<(), ToolchainDownloadErr> {
     let Some(parent) = dest_dir.parent() else {
         return Err(ToolchainDownloadErr::new(
             "activation_failed",
@@ -5633,7 +5215,10 @@ fn replace_directory_atomic(source_dir: &Path, dest_dir: &Path) -> Result<(), To
         ));
     };
     std::fs::create_dir_all(parent).map_err(|e| {
-        ToolchainDownloadErr::new("activation_failed", format!("Could not create target dir: {e}"))
+        ToolchainDownloadErr::new(
+            "activation_failed",
+            format!("Could not create target dir: {e}"),
+        )
     })?;
 
     let next_dir = parent.join(format!("{base_name}.next"));
@@ -5875,7 +5460,10 @@ mod tests {
 
         // Set up versioned managed `uv` at `<userData>/toolchains/uv/0.13.5/`
         let uv_ver_dir = tmp.path().join("toolchains/uv/0.13.5");
-        write_exec_script(&uv_ver_dir.join(uv_exe_name()), "#!/bin/sh\necho 'uv 0.13.5 (test)'\n");
+        write_exec_script(
+            &uv_ver_dir.join(uv_exe_name()),
+            "#!/bin/sh\necho 'uv 0.13.5 (test)'\n",
+        );
         write_exec_script(&uv_ver_dir.join(uvx_exe_name()), "#!/bin/sh\necho uvx\n");
 
         // Set up legacy unversioned `cloudflared` at `<userData>/toolchains/cloudflared/`
@@ -5997,7 +5585,9 @@ mod tests {
             }),
         );
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -6044,7 +5634,9 @@ mod tests {
         assert!(is_executable_file(&activated));
 
         // 3. Corrupt expected SHA-256 must fail with `checksum_mismatch` AND delete `.partial`!
-        let bad_dest = tmp.path().join("toolchains/download/bad-test/cloudflared-linux-amd64");
+        let bad_dest = tmp
+            .path()
+            .join("toolchains/download/bad-test/cloudflared-linux-amd64");
         let bad_partial = tmp
             .path()
             .join("toolchains/download/bad-test/cloudflared-linux-amd64.partial");
@@ -6076,22 +5668,19 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let svc = make_test_tools(tmp.path());
 
-        // 1. Dangling symlink pointing outside workspace MUST be rejected by normalize_for_boundary & write_file
+        // 1. Dangling symlink pointing outside workspace MUST be rejected by normalize_for_boundary & resolve_sandboxed_path
         let outside_new = outside.join("escaped.txt");
         let dangling_link = ws.join("dangling.txt");
         symlink(&outside_new, &dangling_link).unwrap();
 
         assert!(normalize_for_boundary(&dangling_link, true).is_err());
-        let write_res = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws.to_str().unwrap()),
-                "write_file",
-                &json!({ "path": "dangling.txt", "content": "pwned" }),
-            )
-            .await;
-        assert!(write_res.is_err(), "dangling symlink write must be rejected");
-        assert!(!outside_new.exists(), "must never create file outside workspace");
+        let sandbox_res =
+            svc.resolve_sandboxed_path("dangling.txt", Some(ws.to_str().unwrap()), true);
+        assert!(sandbox_res.is_err(), "dangling symlink must be rejected");
+        assert!(
+            !outside_new.exists(),
+            "must never create file outside workspace"
+        );
 
         // 2. Dangling directory symlink ancestor MUST also fail closed
         let dangling_dir = ws.join("dangling-dir");
@@ -6106,18 +5695,17 @@ mod tests {
         assert!(write_file_nofollow(&sym_inside, b"overwritten").is_err());
         assert_eq!(std::fs::read_to_string(&real_inside).unwrap(), "original");
 
-        // 4. Legitimate new file inside workspace still succeeds
-        let ok_res = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws.to_str().unwrap()),
-                "write_file",
-                &json!({ "path": "subdir/ok.txt", "content": "hello" }),
-            )
-            .await
-            .expect("legitimate write should succeed");
-        assert_eq!(ok_res["written"], json!(true));
-        assert_eq!(std::fs::read_to_string(ws.join("subdir/ok.txt")).unwrap(), "hello");
+        // 4. Legitimate new file inside workspace still resolves & writes safely via write_file_nofollow
+        let ok_target = svc
+            .resolve_sandboxed_path("subdir/ok.txt", Some(ws.to_str().unwrap()), true)
+            .expect("legitimate workspace path should resolve");
+        std::fs::create_dir_all(ok_target.parent().unwrap()).unwrap();
+        write_file_nofollow(&ok_target, b"hello")
+            .expect("legitimate write_file_nofollow should succeed");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("subdir/ok.txt")).unwrap(),
+            "hello"
+        );
     }
 
     #[test]
@@ -6126,12 +5714,9 @@ mod tests {
             .unwrap();
         assert_eq!(cmd, PathBuf::from("D:\\Windows\\System32\\cmd.exe"));
 
-        let ps = resolve_windows_program_with(
-            "powershell.exe",
-            Some("C:\\Windows"),
-            None,
-            |_| Ok(false),
-        )
+        let ps = resolve_windows_program_with("powershell.exe", Some("C:\\Windows"), None, |_| {
+            Ok(false)
+        })
         .unwrap();
         assert_eq!(
             ps,
@@ -6162,16 +5747,25 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(resolved, PathBuf::from("C:\\Program Files\\Git\\cmd\\git.exe"));
+        assert_eq!(
+            resolved,
+            PathBuf::from("C:\\Program Files\\Git\\cmd\\git.exe")
+        );
         assert_eq!(probed, vec!["C:\\Program Files\\Git\\cmd\\git.exe"]);
 
         // Invalid SystemRoot and bare path-traversal names are rejected
-        assert!(resolve_windows_program_with("cmd.exe", Some("relative"), None, |_| Ok(false)).is_err());
-        assert!(resolve_windows_program_with("..\\evil.exe", Some("C:\\Windows"), None, |_| Ok(true)).is_err());
+        assert!(
+            resolve_windows_program_with("cmd.exe", Some("relative"), None, |_| Ok(false)).is_err()
+        );
+        assert!(
+            resolve_windows_program_with("..\\evil.exe", Some("C:\\Windows"), None, |_| Ok(true))
+                .is_err()
+        );
     }
 
     #[tokio::test]
-    async fn coalesced_toolchain_install_propagates_failure_cancellation_and_immediate_completion() {
+    async fn coalesced_toolchain_install_propagates_failure_cancellation_and_immediate_completion()
+    {
         let tmp = tempfile::tempdir().unwrap();
         let svc = Arc::new(make_test_tools(tmp.path()));
 
@@ -6302,21 +5896,28 @@ mod tests {
         let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
         let svc = ToolsAndToolchainsService::new(storage, handle, dir.path().to_path_buf());
 
-        // T04-T08: all built-in tools registered in full catalog + find_files clarifies substring semantics
+        // T04-T08: Dim native workspace/shell tools + visible DeepChat product tools
         let all = svc.list_builtin_tool_definitions();
         let all_names: Vec<&str> = all
             .iter()
             .filter_map(|d| d.pointer("/function/name").and_then(Value::as_str))
             .collect();
         for expected in [
-            "read_file",
-            "write_file",
-            "edit_text",
-            "list_dir",
-            "find_files",
-            "grep_search",
+            "read",
+            "write",
+            "edit",
+            "glob",
+            "grep",
             "exec",
-            "process",
+            "exec_stop",
+            "execute",
+            "memory_recall",
+            "memory_remember",
+            "memory_forget",
+            "query_knowledge",
+            "skill_list_active",
+            "skill_manage",
+            "video_generate",
             "web_fetch",
             "html_render",
             "html_render_section",
@@ -6336,25 +5937,24 @@ mod tests {
                 "missing built-in tool `{expected}` in {all_names:?}"
             );
         }
-        assert!(!all_names.contains(&"exec_stop"));
-        let find_files = all
-            .iter()
-            .find(|d| d.pointer("/function/name").and_then(Value::as_str) == Some("find_files"))
-            .unwrap();
-        let ff_desc = find_files
-            .pointer("/function/description")
-            .and_then(Value::as_str)
-            .unwrap();
-        assert!(
-            ff_desc.contains("substring") && ff_desc.contains("glob"),
-            "find_files description should clarify substring vs glob: {ff_desc}"
-        );
+        // Bidirectional disabled tool alias checks (`process` <-> `exec_stop`, `read_file` <-> `read`)
+        let disabled_legacy: HashSet<String> = ["process", "read_file"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(is_tool_disabled("exec_stop", &disabled_legacy));
+        assert!(is_tool_disabled("read", &disabled_legacy));
+        assert!(!is_tool_disabled("write", &disabled_legacy));
 
         // T01: mode filtering produces distinct sets across minimal / agent / code
         let names_for = |mode: &str, orch: bool, img: bool| -> Vec<String> {
             svc.list_builtin_tool_definitions_for_context(mode, orch, img)
                 .into_iter()
-                .filter_map(|d| d.pointer("/function/name").and_then(Value::as_str).map(String::from))
+                .filter_map(|d| {
+                    d.pointer("/function/name")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                })
                 .collect()
         };
         let minimal = names_for("minimal", false, false);
@@ -6362,19 +5962,26 @@ mod tests {
         let code = names_for("code", true, false);
         let code_img = names_for("code", true, true);
 
-        assert!(minimal.contains(&"read_file".to_string()));
+        assert!(minimal.contains(&"read".to_string()));
+        assert!(minimal.contains(&"memory_recall".to_string()));
+        assert!(minimal.contains(&"query_knowledge".to_string()));
+        assert!(minimal.contains(&"skill_list_active".to_string()));
         assert!(minimal.contains(&"ask_user".to_string()));
         assert!(minimal.contains(&"html_render".to_string()));
-        assert!(!minimal.contains(&"write_file".to_string()));
-        assert!(!minimal.contains(&"edit_text".to_string()));
+        assert!(!minimal.contains(&"write".to_string()));
+        assert!(!minimal.contains(&"edit".to_string()));
         assert!(!minimal.contains(&"exec".to_string()));
-        assert!(!minimal.contains(&"process".to_string()));
+        assert!(!minimal.contains(&"exec_stop".to_string()));
+        assert!(!minimal.contains(&"execute".to_string()));
+        assert!(!minimal.contains(&"memory_remember".to_string()));
+        assert!(!minimal.contains(&"memory_forget".to_string()));
         assert!(!minimal.contains(&"agent".to_string()));
         assert!(!minimal.contains(&"image_generate".to_string()));
 
-        assert!(agent.contains(&"write_file".to_string()));
+        assert!(agent.contains(&"write".to_string()));
         assert!(agent.contains(&"exec".to_string()));
-        assert!(agent.contains(&"process".to_string()));
+        assert!(agent.contains(&"exec_stop".to_string()));
+        assert!(agent.contains(&"memory_remember".to_string()));
         assert!(!agent.contains(&"agent".to_string()));
         assert!(!agent.contains(&"image_generate".to_string()));
 
@@ -6385,716 +5992,7 @@ mod tests {
         assert!(code.contains(&"member_approval_reject".to_string()));
         assert!(!code.contains(&"image_generate".to_string()));
         assert!(code_img.contains(&"image_generate".to_string()));
-    }
-
-    #[tokio::test]
-    async fn t15_write_file_and_side_effect_tools_reject_missing_or_non_string_required_params() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("workspace");
-        std::fs::create_dir_all(&ws).unwrap();
-        let svc = make_test_tools(tmp.path());
-        let ws_str = ws.to_str().unwrap();
-
-        let specimen = ws.join("specimen.log");
-        let original = b"One\nTwo\nThree\nFour\n";
-        assert_eq!(original.len(), 19);
-        std::fs::write(&specimen, original).unwrap();
-
-        let invalid_payloads = [
-            json!({ "path": "specimen.log" }),
-            json!({ "path": "specimen.log", "content": null }),
-            json!({ "path": "specimen.log", "content": 123 }),
-            json!({ "path": "specimen.log", "content": {} }),
-            json!({ "path": "specimen.log", "content": [] }),
-            json!({ "path": "specimen.log", "content": true }),
-        ];
-        for payload in &invalid_payloads {
-            let err = svc
-                .execute_builtin_tool("s1", Some(ws_str), "write_file", payload)
-                .await
-                .unwrap_err();
-            assert!(
-                err.contains("content"),
-                "expected error mentioning 'content' for {payload}, got: {err}"
-            );
-            assert_eq!(
-                std::fs::read(&specimen).unwrap(),
-                original,
-                "existing 19-byte file must remain untouched for {payload}"
-            );
-        }
-
-        // Non-existent path and its parent directory must NOT be created when content is invalid
-        let absent_nested = ws.join("never-created/new.log");
-        for payload in [
-            json!({ "path": "never-created/new.log" }),
-            json!({ "path": "never-created/new.log", "content": null }),
-        ] {
-            let err = svc
-                .execute_builtin_tool("s1", Some(ws_str), "write_file", &payload)
-                .await
-                .unwrap_err();
-            assert!(err.contains("content"), "got: {err}");
-            assert!(!absent_nested.exists());
-            assert!(!ws.join("never-created").exists());
-        }
-
-        // Missing or non-string path fails cleanly
-        assert!(
-            svc.execute_builtin_tool("s1", Some(ws_str), "write_file", &json!({ "content": "x" }))
-                .await
-                .unwrap_err()
-                .contains("path")
-        );
-        assert!(
-            svc.execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "write_file",
-                &json!({ "path": 42, "content": "x" })
-            )
-            .await
-            .unwrap_err()
-            .contains("path")
-        );
-
-        // Explicit empty string "" is allowed per product policy
-        let empty_res = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "write_file",
-                &json!({ "path": "specimen.log", "content": "" }),
-            )
-            .await
-            .expect("explicit empty content should succeed");
-        assert_eq!(empty_res["written"], true);
-        assert_eq!(empty_res["bytesWritten"], 0);
-        assert_eq!(std::fs::read(&specimen).unwrap(), b"");
-
-        // Valid Unicode content writes exact UTF-8 bytes
-        let unicode = "你好世界\nDeepChat 🚀\n";
-        let uni_res = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "write_file",
-                &json!({ "path": "specimen.log", "content": unicode }),
-            )
-            .await
-            .expect("valid unicode content should succeed");
-        assert_eq!(uni_res["written"], true);
-        assert_eq!(uni_res["bytesWritten"], unicode.len());
-        assert_eq!(std::fs::read_to_string(&specimen).unwrap(), unicode);
-
-        // Audit other side-effecting built-in tools
-        assert!(
-            svc.execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "edit_text",
-                &json!({ "path": "specimen.log", "oldText": "你好" })
-            )
-            .await
-            .unwrap_err()
-            .contains("newText")
-        );
-        assert!(
-            svc.execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "edit_text",
-                &json!({ "path": "specimen.log", "oldText": "你好", "newText": 123 })
-            )
-            .await
-            .unwrap_err()
-            .contains("newText")
-        );
-        assert!(
-            svc.execute_builtin_tool("s1", Some(ws_str), "exec", &json!({}))
-                .await
-                .unwrap_err()
-                .contains("command")
-        );
-        assert!(
-            svc.execute_builtin_tool("s1", Some(ws_str), "exec", &json!({ "command": 123 }))
-                .await
-                .unwrap_err()
-                .contains("command")
-        );
-        assert!(
-            svc.execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "exec",
-                &json!({ "command": "echo", "args": [123] })
-            )
-            .await
-            .unwrap_err()
-            .contains("args")
-        );
-        assert!(
-            svc.execute_builtin_tool("s1", Some(ws_str), "process", &json!({}))
-                .await
-                .unwrap_err()
-                .contains("action")
-        );
-        assert!(
-            svc.execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "process",
-                &json!({ "action": "kill" })
-            )
-            .await
-            .unwrap_err()
-            .contains("processId")
-        );
-        assert!(
-            svc.execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "process",
-                &json!({ "action": "kill", "processId": 999 })
-            )
-            .await
-            .unwrap_err()
-            .contains("string")
-        );
-    }
-
-    #[tokio::test]
-    async fn range_pages_reconstruct_unicode_and_preserve_exact_edit_context() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("workspace");
-        std::fs::create_dir_all(&ws).unwrap();
-        let svc = make_test_tools(tmp.path());
-        let dir = ws.to_str();
-        let path = "Äö.txt";
-        std::fs::write(ws.join(path), "1\r\n🍎\r\npear\nend\r\n5").unwrap();
-        let files = svc
-            .execute_builtin_tool("s", dir, "find_files", &json!({"pattern":"äÖ"}))
-            .await
-            .unwrap();
-        assert_eq!(files["files"].as_array().unwrap().len(), 1);
-        let mut text = String::new();
-        let mut offset = 0;
-        loop {
-            let page = svc
-                .execute_builtin_tool(
-                    "s",
-                    dir,
-                    "read_file",
-                    &json!({
-                        "path":path,"startLine":2,"endLine":4,"maxChars":3,
-                        "preserveLineEndings":true,"charOffset":offset
-                    }),
-                )
-                .await
-                .unwrap();
-            let part = page["content"].as_str().unwrap();
-            assert!(part.chars().count() <= 3);
-            if offset == 0 {
-                assert_eq!(page["endLine"], 2);
-            }
-            text.push_str(part);
-            let Some(next) = page["nextCharOffset"].as_u64() else {
-                break;
-            };
-            assert!(next > offset);
-            offset = next;
-        }
-        assert_eq!(text, "🍎\r\npear\nend");
-        svc.execute_builtin_tool(
-            "s",
-            dir,
-            "edit_text",
-            &json!({
-                "path":path,"oldText":text,"newText":"OK"
-            }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(ws.join(path)).unwrap(),
-            "1\r\nOK\r\n5"
-        );
-    }
-
-    #[tokio::test]
-    async fn t16_read_file_line_slicing_handles_end_only_start_only_both_neither_empty_and_crlf() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("workspace");
-        std::fs::create_dir_all(&ws).unwrap();
-        let svc = make_test_tools(tmp.path());
-        let ws_str = ws.to_str().unwrap();
-
-        let lf_file = ws.join("specimen.log");
-        std::fs::write(&lf_file, "One\nTwo\nThree\nFour\n").unwrap();
-
-        // endLine only: endLine = 1 must strictly exclude line 2
-        let r_end1 = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "specimen.log", "endLine": 1 }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r_end1["content"], "One");
-        assert!(!r_end1["content"].as_str().unwrap().contains("Two"));
-        assert_eq!(r_end1["totalLines"], 4);
-        assert_eq!(r_end1["startLine"], 1);
-        assert_eq!(r_end1["endLine"], 1);
-        assert_eq!(r_end1["sliced"], true);
-        assert_eq!(r_end1["charTruncated"], false);
-        assert_eq!(r_end1["truncated"], true);
-
-        // endLine only: endLine = 2
-        let r_end2 = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "specimen.log", "endLine": 2 }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r_end2["content"], "One\nTwo");
-        assert_eq!(r_end2["sliced"], true);
-        assert_eq!(r_end2["charTruncated"], false);
-        assert_eq!(r_end2["truncated"], true);
-
-        // startLine only
-        let r_start3 = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "specimen.log", "startLine": 3 }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r_start3["content"], "Three\nFour");
-        assert_eq!(r_start3["startLine"], 3);
-        assert_eq!(r_start3["endLine"], 4);
-        assert_eq!(r_start3["sliced"], true);
-        assert_eq!(r_start3["truncated"], true);
-
-        // Both startLine and endLine
-        let r_both = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "specimen.log", "startLine": 2, "endLine": 3 }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r_both["content"], "Two\nThree");
-        assert_eq!(r_both["sliced"], true);
-        assert_eq!(r_both["charTruncated"], false);
-
-        // Neither -> preserves exact raw file content
-        let r_raw = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "specimen.log" }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r_raw["content"], "One\nTwo\nThree\nFour\n");
-        assert_eq!(r_raw["sliced"], false);
-        assert_eq!(r_raw["charTruncated"], false);
-        assert_eq!(r_raw["truncated"], false);
-
-        // Inverted and zero/invalid ranges error clearly
-        assert!(
-            svc.execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "specimen.log", "startLine": 3, "endLine": 2 }),
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            svc.execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "specimen.log", "startLine": 0 }),
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            svc.execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "specimen.log", "endLine": 0 }),
-            )
-            .await
-            .is_err()
-        );
-
-        // Empty file
-        std::fs::write(ws.join("empty.log"), "").unwrap();
-        let r_empty_raw = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "empty.log" }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r_empty_raw["content"], "");
-        assert_eq!(r_empty_raw["totalLines"], 0);
-        assert_eq!(r_empty_raw["truncated"], false);
-
-        let r_empty_end = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "empty.log", "endLine": 2 }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r_empty_end["content"], "");
-        assert_eq!(r_empty_end["totalLines"], 0);
-        assert_eq!(r_empty_end["sliced"], false);
-
-        // CRLF file: raw preserves CRLF, sliced strips CR cleanly
-        std::fs::write(ws.join("crlf.log"), "One\r\nTwo\r\nThree\r\nFour\r\n").unwrap();
-        let r_crlf_raw = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "crlf.log" }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r_crlf_raw["content"], "One\r\nTwo\r\nThree\r\nFour\r\n");
-
-        let r_crlf_end2 = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "read_file",
-                &json!({ "path": "crlf.log", "endLine": 2 }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r_crlf_end2["content"], "One\nTwo");
-        assert_eq!(r_crlf_end2["totalLines"], 4);
-        assert_eq!(r_crlf_end2["sliced"], true);
-        assert_eq!(r_crlf_end2["charTruncated"], false);
-    }
-
-    #[tokio::test]
-    async fn t17_grep_search_single_file_and_unicode_paths_return_non_empty_resolvable_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("workspace");
-        let unicode_dir = ws.join("中文 目录");
-        std::fs::create_dir_all(&unicode_dir).unwrap();
-        let svc = make_test_tools(tmp.path());
-        let ws_str = ws.to_str().unwrap();
-
-        let specimen = ws.join("specimen.log");
-        std::fs::write(&specimen, "One\nTwo\nThree\nFour\n").unwrap();
-        let unicode_file = unicode_dir.join("note 1.txt");
-        std::fs::write(&unicode_file, "alpha\nTwo unicode\nomega\n").unwrap();
-
-        // Single-file grep_search
-        let single_res = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "grep_search",
-                &json!({ "path": "specimen.log", "pattern": "Two" }),
-            )
-            .await
-            .unwrap();
-        let single_root = single_res["root"].as_str().unwrap();
-        let single_matches = single_res["matches"].as_array().unwrap();
-        assert_eq!(single_matches.len(), 1);
-        let single_file = single_matches[0]["file"].as_str().unwrap();
-        assert_eq!(single_file, "specimen.log");
-        assert_eq!(single_matches[0]["line"], 2);
-        assert_eq!(
-            Path::new(single_root).join(single_file),
-            std::fs::canonicalize(&specimen).unwrap()
-        );
-
-        // Single-file inside Unicode + spaces subdirectory
-        let uni_single = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "grep_search",
-                &json!({ "path": "中文 目录/note 1.txt", "pattern": "Two" }),
-            )
-            .await
-            .unwrap();
-        let uni_root = uni_single["root"].as_str().unwrap();
-        let uni_matches = uni_single["matches"].as_array().unwrap();
-        assert_eq!(uni_matches.len(), 1);
-        let uni_rel = uni_matches[0]["file"].as_str().unwrap();
-        assert_eq!(uni_rel, "note 1.txt");
-        assert_eq!(uni_matches[0]["line"], 2);
-        assert_eq!(
-            Path::new(uni_root).join(uni_rel),
-            std::fs::canonicalize(&unicode_file).unwrap()
-        );
-
-        // Directory grep_search across both files
-        let dir_res = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "grep_search",
-                &json!({ "path": ".", "pattern": "Two" }),
-            )
-            .await
-            .unwrap();
-        let dir_root = dir_res["root"].as_str().unwrap();
-        let dir_matches = dir_res["matches"].as_array().unwrap();
-        assert_eq!(dir_matches.len(), 2);
-        for m in dir_matches {
-            let f = m["file"].as_str().unwrap();
-            assert!(!f.is_empty(), "match file must never be empty");
-            assert_eq!(m["line"], 2);
-            let joined = Path::new(dir_root).join(f);
-            assert!(
-                joined.is_file(),
-                "Path::new(root).join(file) must resolve to real file: {}",
-                joined.display()
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn t18_grep_search_include_matches_only_file_name_never_parent_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("workspace.md");
-        let sub_md = ws.join("folder.md");
-        let sub_upper = ws.join("sub");
-        std::fs::create_dir_all(&sub_md).unwrap();
-        std::fs::create_dir_all(&sub_upper).unwrap();
-        let svc = make_test_tools(tmp.path());
-        let ws_str = ws.to_str().unwrap();
-
-        std::fs::write(sub_md.join("note.log"), "abc[ok\n").unwrap();
-        std::fs::write(ws.join("note.md"), "abc[ok\n").unwrap();
-        std::fs::write(sub_upper.join("UPPER.MD"), "abc[ok\n").unwrap();
-
-        let res = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "grep_search",
-                &json!({ "path": ".", "pattern": "abc", "include": ".md" }),
-            )
-            .await
-            .unwrap();
-        let mut matched_files: Vec<String> = res["matches"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["file"].as_str().unwrap().replace('\\', "/"))
-            .collect();
-        matched_files.sort();
-        assert_eq!(
-            matched_files,
-            vec!["note.md".to_string(), "sub/UPPER.MD".to_string()],
-            "folder.md/note.log inside workspace.md must never match include='.md'"
-        );
-    }
-
-    #[tokio::test]
-    async fn t19_grep_search_literal_fallback_preserves_case_sensitivity() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("workspace");
-        std::fs::create_dir_all(&ws).unwrap();
-        let svc = make_test_tools(tmp.path());
-        let ws_str = ws.to_str().unwrap();
-
-        std::fs::write(
-            ws.join("sample.txt"),
-            "abc[ok\nABC[OK\nfoo123bar\nFOO123BAR\n",
-        )
-        .unwrap();
-
-        // Unclosed-bracket literal fallback `ABC[`
-        let lit_default = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "grep_search",
-                &json!({ "path": "sample.txt", "pattern": "ABC[" }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(lit_default["matches"].as_array().unwrap().len(), 2);
-
-        let lit_ci = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "grep_search",
-                &json!({ "path": "sample.txt", "pattern": "ABC[", "caseSensitive": false }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(lit_ci["matches"].as_array().unwrap().len(), 2);
-
-        let lit_cs = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "grep_search",
-                &json!({ "path": "sample.txt", "pattern": "ABC[", "caseSensitive": true }),
-            )
-            .await
-            .unwrap();
-        let lit_cs_hits = lit_cs["matches"].as_array().unwrap();
-        assert_eq!(lit_cs_hits.len(), 1);
-        assert_eq!(lit_cs_hits[0]["line"], 2);
-        assert_eq!(lit_cs_hits[0]["text"], "ABC[OK");
-
-        // Valid regex `foo.*bar`
-        let re_default = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "grep_search",
-                &json!({ "path": "sample.txt", "pattern": "foo.*bar" }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(re_default["matches"].as_array().unwrap().len(), 2);
-
-        let re_cs = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "grep_search",
-                &json!({ "path": "sample.txt", "pattern": "foo.*bar", "caseSensitive": true }),
-            )
-            .await
-            .unwrap();
-        let re_cs_hits = re_cs["matches"].as_array().unwrap();
-        assert_eq!(re_cs_hits.len(), 1);
-        assert_eq!(re_cs_hits[0]["line"], 3);
-        assert_eq!(re_cs_hits[0]["text"], "foo123bar");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn t20_exec_timeout_returns_structured_failure_and_reaps_child() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("workspace");
-        std::fs::create_dir_all(&ws).unwrap();
-        let svc = make_test_tools(tmp.path());
-        let ws_str = ws.to_str().unwrap();
-
-        #[cfg(unix)]
-        {
-            let result = svc.execute_builtin_tool("s1", Some(ws_str), "exec", &json!({
-                "command":"/bin/sh", "args":["-c","head -c 2097152 /dev/zero && head -c 2097152 /dev/zero >&2 && echo done > marker"]
-            })).await.unwrap();
-            assert_eq!(result["exitCode"], 0);
-            assert_eq!(result["truncated"], true);
-            assert!(ws.join("marker").is_file());
-            let start = std::time::Instant::now();
-            let inherited = svc
-                .execute_builtin_tool(
-                    "s1",
-                    Some(ws_str),
-                    "exec",
-                    &json!({
-                        "command":"/bin/sh", "args":["-c","sleep 4 & echo done"], "timeoutMs":250
-                    }),
-                )
-                .await
-                .unwrap();
-            assert_eq!(inherited["timedOut"], true);
-            assert!(start.elapsed() < Duration::from_secs(3));
-        }
-        // Normal success: `true`
-        let ok_res = svc
-            .execute_builtin_tool("s1", Some(ws_str), "exec", &json!({ "command": "true" }))
-            .await
-            .unwrap();
-        assert_eq!(ok_res["ok"], true);
-        assert_eq!(ok_res["isError"], false);
-        assert_eq!(ok_res["timedOut"], false);
-        assert_eq!(ok_res["exitCode"], 0);
-
-        // Normal non-zero exit: `false`
-        let nonzero_res = svc
-            .execute_builtin_tool("s1", Some(ws_str), "exec", &json!({ "command": "false" }))
-            .await
-            .unwrap();
-        assert_eq!(nonzero_res["ok"], true);
-        assert_eq!(nonzero_res["isError"], false);
-        assert_eq!(nonzero_res["timedOut"], false);
-        assert_eq!(nonzero_res["exitCode"], 1);
-
-        // Timeout: `sleep 2` with timeoutMs: 250
-        let timeout_res = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "exec",
-                &json!({
-                    "command": "/bin/sh",
-                    "args": ["-c", "printf 'partial-out'; sleep 2"],
-                    "timeoutMs": 250
-                }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(timeout_res["ok"], false);
-        assert_eq!(timeout_res["isError"], true);
-        assert_eq!(timeout_res["timedOut"], true);
-        assert_eq!(timeout_res["reason"], "exec_timeout");
-        assert_eq!(timeout_res["exitCode"], -1);
-        assert!(
-            timeout_res["error"]
-                .as_str()
-                .unwrap_or("")
-                .contains("250 ms")
-        );
-        assert!(
-            timeout_res["stdout"]
-                .as_str()
-                .unwrap_or("")
-                .contains("partial-out")
-        );
-
-        // Active process list must be empty (child killed & reaped)
-        let proc_list = svc
-            .execute_builtin_tool(
-                "s1",
-                Some(ws_str),
-                "process",
-                &json!({ "action": "list" }),
-            )
-            .await
-            .unwrap();
-        assert!(
-            proc_list["processes"].as_array().unwrap().is_empty(),
-            "timed-out child must be removed from active process list"
-        );
+        assert!(code_img.contains(&"video_generate".to_string()));
     }
 
     #[test]

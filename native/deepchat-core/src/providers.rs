@@ -1,8 +1,6 @@
 use crate::oauth::{OAuthManager, sign_aws_sigv4};
 use crate::runtime_ctx::CoreRuntimeContext;
-use crate::schema::{
-    decrypt_secret, encrypt_secret, get_app_setting, now_ms, with_main_db,
-};
+use crate::schema::{decrypt_secret, encrypt_secret, get_app_setting, now_ms, with_main_db};
 use chrono::DateTime;
 use deepchat_storage::StorageRuntime;
 use regex::Regex;
@@ -18,8 +16,7 @@ use std::time::Duration;
 use url::Url;
 
 const MASKED_API_KEY: &str = "********";
-const PROVIDER_DB_REMOTE_URL: &str =
-    "https://raw.githubusercontent.com/ThinkInAIXYZ/PublicProviderConf/refs/heads/dev/dist/all.json";
+const PROVIDER_DB_REMOTE_URL: &str = "https://raw.githubusercontent.com/ThinkInAIXYZ/PublicProviderConf/refs/heads/dev/dist/all.json";
 const MAX_PROVIDER_DB_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 const PROVIDER_DB_SCHEMA_VERSION: u64 = 2;
 const MAX_PROVIDER_REDIRECTS: usize = 20;
@@ -287,7 +284,11 @@ const KEY_STATUS_CHECK_PROVIDERS: &[&str] = &[
 
 const PROVIDER_DB_BACKED_PROVIDERS: &[(&str, &str, &str)] = &[
     ("alibaba-token-plan", "alibaba-token-plan", "Token Plan"),
-    ("alibaba-token-plan-cn", "alibaba-token-plan-cn", "Token Plan"),
+    (
+        "alibaba-token-plan-cn",
+        "alibaba-token-plan-cn",
+        "Token Plan",
+    ),
     ("doubao", "doubao", "default"),
     ("fireworks", "fireworks-ai", "default"),
     ("huggingface", "huggingface", "default"),
@@ -303,8 +304,16 @@ const PROVIDER_DB_BACKED_PROVIDERS: &[(&str, &str, &str)] = &[
     ("upstage", "upstage", "default"),
     ("zhipu", "zhipuai", "zhipu"),
     ("xiaomi-token-plan-cn", "xiaomi-token-plan-cn", "token-plan"),
-    ("xiaomi-token-plan-sgp", "xiaomi-token-plan-sgp", "token-plan"),
-    ("xiaomi-token-plan-ams", "xiaomi-token-plan-ams", "token-plan"),
+    (
+        "xiaomi-token-plan-sgp",
+        "xiaomi-token-plan-sgp",
+        "token-plan",
+    ),
+    (
+        "xiaomi-token-plan-ams",
+        "xiaomi-token-plan-ams",
+        "token-plan",
+    ),
 ];
 
 const NON_CHAT_MODEL_ID_PATTERNS: &[&str] = &[
@@ -312,7 +321,14 @@ const NON_CHAT_MODEL_ID_PATTERNS: &[&str] = &[
 ];
 
 const ASTRAFLOW_NON_CHAT_PATTERNS: &[&str] = &[
-    "embedding", "reranker", "speech", "suno-", "whisper", "-codex", "tts-", "uploads",
+    "embedding",
+    "reranker",
+    "speech",
+    "suno-",
+    "whisper",
+    "-codex",
+    "tts-",
+    "uploads",
 ];
 
 const GREENPT_RECOMMENDED_MODEL_IDS: &[&str] = &[
@@ -324,8 +340,7 @@ const GREENPT_RECOMMENDED_MODEL_IDS: &[&str] = &[
 
 const GREENPT_NON_OPENAI_MODEL_IDS: &[&str] = &["green-s", "green-s-pro"];
 
-const WORKERS_AI_BASE_URL_ERROR: &str =
-    "Cloudflare base URL must look like https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1";
+const WORKERS_AI_BASE_URL_ERROR: &str = "Cloudflare base URL must look like https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1";
 const WORKERS_AI_JEV_MODEL_ID: &str = "typesafe/jev";
 const JEV_DEFAULT_BASE_URL: &str = "https://api.typesafe.ai/v1/systemone";
 const JEV_BASE_URL_ERROR: &str =
@@ -430,149 +445,1580 @@ const fn preset_with_key(
 }
 
 const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
-    preset("typesafe", "TypeSafe", "jev", "https://api.typesafe.ai/v1/systemone", "https://typesafe.ai/", "https://console.typesafe.ai/keys", "https://docs.typesafe.ai/introduction", "https://docs.typesafe.ai/models", "https://api.typesafe.ai/v1/systemone"),
-    preset("cloudflare", "Cloudflare", "workers-ai", "", "https://www.cloudflare.com/", "https://dash.cloudflare.com/?to=/:account/ai/workers-ai", "https://developers.cloudflare.com/workers-ai/", "https://developers.cloudflare.com/workers-ai/models/", "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1"),
-    preset("ollama", "Ollama", "ollama", "http://localhost:11434", "https://ollama.com/", "", "https://github.com/ollama/ollama/tree/main/docs", "https://ollama.com/library", "http://localhost:11434"),
-    preset("astrlink", "AstrLink", "openai-completions", "http://127.0.0.1:18317/v1", "https://github.com/Calcium-Ion/AstrLink", "https://github.com/Calcium-Ion/AstrLink#2-create-an-access-token", "https://github.com/Calcium-Ion/AstrLink#3-connect-your-ai-agent", "https://github.com/Calcium-Ion/AstrLink#3-connect-your-ai-agent", "http://127.0.0.1:18317/v1"),
-    preset_with_key("magpie", "Magpie", "openai-completions", "http://127.0.0.1:3425/v1", "magpie", "https://usemagpie.ai/", "https://usemagpie.ai/docs/zh/integrate#gateway", "https://usemagpie.ai/docs/zh/integrate#gateway", "https://usemagpie.ai/docs/zh/integrate#gateway", "http://127.0.0.1:3425/v1"),
-    preset("deepseek", "Deepseek", "deepseek", "https://api.deepseek.com/v1", "https://deepseek.com/", "https://platform.deepseek.com/api_keys", "https://platform.deepseek.com/api-docs/", "https://platform.deepseek.com/api-docs/", "https://api.deepseek.com/v1"),
-    preset("cheaper-inference", "Cheaper Inference", "openai-completions", "https://api.cheaperinference.com/v1", "https://www.cheaperinference.com/", "https://www.cheaperinference.com/dashboard/keys", "https://www.cheaperinference.com/docs", "https://www.cheaperinference.com/markets", "https://api.cheaperinference.com/v1"),
-    preset("futureinfra", "FutureInfra", "openai-completions", "https://futureinfra.ai/v1/ai", "https://futureinfra.ai/ai/", "https://futureinfra.ai/console/?screen=ai-router", "https://futureinfra.ai/docs/", "https://futureinfra.ai/ai/", "https://futureinfra.ai/v1/ai"),
-    preset("atmorouter", "AtmoRouter", "openai-completions", "https://atmorouter.dev/v1", "https://atmorouter.dev", "https://atmorouter.dev/dashboard/keys", "https://atmorouter.dev/docs", "https://atmorouter.dev/models", "https://atmorouter.dev/v1"),
-    preset("yapi", "Y-API", "openai-completions", "https://api.y-api.bestvirtualgoods.com/v1", "https://y-api.bestvirtualgoods.com/", "https://y-api.bestvirtualgoods.com/app/keys", "https://y-api.bestvirtualgoods.com/docs", "https://y-api.bestvirtualgoods.com/models", "https://api.y-api.bestvirtualgoods.com/v1"),
-    preset("xxapi", "xxapi", "openai-completions", "https://xxapi.ai/v1", "https://xxapi.ai/", "https://xxapi.ai/keys", "https://docs.xxapi.ai/getting-started", "https://xxapi.ai/pricing", "https://xxapi.ai/v1"),
-    preset("llmbuzz", "llm.buzz", "openai-completions", "https://api.llm.buzz/api/v1", "https://llm.buzz/", "https://app.llm.buzz", "https://llm.buzz", "https://api.llm.buzz/api/v1/models", "https://api.llm.buzz/api/v1"),
-    preset("apimodels", "apimodels.app", "openai-completions", "https://api.apimodels.app/v1", "https://apimodels.app/", "https://apimodels.app/console/api-keys", "https://apimodels.app/docs", "https://apimodels.app/models", "https://api.apimodels.app/v1"),
-    preset("api-route", "API Route", "openai-completions", "https://global.api-route.com/v1", "https://www.api-route.com/", "https://www.api-route.com/api-keys", "https://www.api-route.com/docs/quickstart", "https://www.api-route.com/pricing", "https://global.api-route.com/v1"),
-    preset("greenpt", "GreenPT", "openai-completions", "https://api.greenpt.ai/v1", "https://greenpt.com/", "https://account.greenpt.ai/api/keys", "https://docs.greenpt.ai/get-started", "https://api.greenpt.ai/v1/models", "https://api.greenpt.ai/v1"),
-    preset("amd-developer", "AMD GPU Cloud", "openai-completions", "https://developer.amd.com.cn/radeon/api/v1", "https://developer.amd.com.cn/radeon/", "https://developer.amd.com.cn/radeon/tokenfactory?source=deepchat", "https://developer.amd.com.cn/radeon/", "https://developer.amd.com.cn/radeon/tokenfactory?source=deepchat", "https://developer.amd.com.cn/radeon/api/v1"),
-    preset("apimart", "APIMart", "apimart", "https://api.apimart.ai/v1", "https://apimart.ai/zh", "https://apimart.ai/zh/keys", "https://docs.apimart.ai/cn", "https://docs.apimart.ai/cn/api-reference/texts/models/list", "https://api.apimart.ai/v1"),
-    preset("qiniu", "Qiniu", "openai-completions", "https://api.qnaigc.com/v1", "https://www.qiniu.com", "https://developer.qiniu.com/aitokenapi/12884/how-to-get-api-key", "https://developer.qiniu.com/aitokenapi", "https://developer.qiniu.com/aitokenapi/12883/model-list", "https://api.qnaigc.com/v1"),
-    preset("silicon", "SiliconFlow", "silicon", "https://api.siliconflow.cn/v1", "https://www.siliconflow.cn/", "https://cloud.siliconflow.cn/account/ak", "https://docs.siliconflow.cn/", "https://docs.siliconflow.cn/docs/model-names", "https://api.siliconflow.cn/v1"),
-    preset("ppio", "PPIO", "openai-completions", "https://api.ppinfra.com/v3/openai", "https://ppinfra.com/", "https://ppinfra.com/settings/key-management", "https://ppinfra.com/docs/get-started/quickstart.html", "https://ppinfra.com/model-api/console", "https://api.ppinfra.com/v3/openai"),
-    preset("jiekou", "JieKou.AI", "jiekou", "https://api.jiekou.ai/openai", "https://jiekou.ai?utm_source=github_deepchat", "https://jiekou.ai/settings/key-management?utm_source=github_deepchat", "https://docs.jiekou.ai/docs/support/quickstart?utm_source=github_deepchat", "https://jiekou.ai/?utm_source=github_deepchat", "https://api.jiekou.ai/openai"),
-    preset("zenmux", "ZenMux", "zenmux", "https://zenmux.ai/api/v1/", "https://zenmux.ai/", "https://zenmux.ai/settings/keys", "https://docs.zenmux.ai/api/openai/create-chat-completion.html", "https://docs.zenmux.ai/api/openai/create-chat-completion.html", "https://zenmux.ai/api/v1/"),
-    preset("tokenflux", "TokenFlux", "openai-completions", "https://tokenflux.ai/v1", "https://tokenflux.ai/", "https://tokenflux.ai/dashboard/api-keys", "https://docs.tokenflux.ai/", "https://docs.tokenflux.ai/api-reference", "https://tokenflux.ai/v1"),
-    preset("tokenlab", "TokenLab", "openai-completions", "https://api.tokenlab.sh/v1", "https://tokenlab.sh/", "https://tokenlab.sh/dashboard", "https://tokenlab.sh/docs", "https://api.tokenlab.sh/v1/models", "https://api.tokenlab.sh/v1"),
-    preset("burncloud", "BurnCloud", "openai-completions", "https://ai.burncloud.com", "https://www.burncloud.com/", "https://ai.burncloud.com/api/usage/token/", "https://docs.burncloud.com", "https://ai.burncloud.com/v1/models", "https://ai.burncloud.com"),
-    preset("openai-responses", "OpenAI Responses", "openai-responses", "https://api.openai.com/v1", "https://openai.com/", "https://platform.openai.com/api-keys", "https://platform.openai.com/docs/api-reference/responses", "https://platform.openai.com/docs/models", "https://api.openai.com/v1"),
-    preset("chatgpt", "ChatGPT", "chatgpt", "https://api.openai.com/v1", "https://chatgpt.com/", "https://chatgpt.com/settings/usage", "https://developers.openai.com/siwc", "https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference", "https://api.openai.com/v1"),
-    preset("acp", "ACP", "acp", "", "https://agentclientprotocol.com", "", "https://agentclientprotocol.com", "https://agentclientprotocol.com", ""),
-    preset("cherryin", "CherryIn", "cherryin", "https://open.cherryin.ai/v1", "https://open.cherryin.ai/console", "https://open.cherryin.ai/console", "https://docs.newapi.pro/api/openai-responses/", "https://docs.newapi.pro/api/openai-responses/", "https://open.cherryin.ai/v1"),
-    preset("new-api", "New API", "new-api", "https://www.newapi.ai", "https://www.newapi.ai/", "https://www.newapi.ai/token", "https://www.newapi.ai/zh/docs/api", "https://www.newapi.ai/zh/docs/api", "https://www.newapi.ai"),
-    preset("openai", "OpenAI", "openai", "https://api.openai.com/v1", "https://openai.com/", "https://platform.openai.com/api-keys", "https://platform.openai.com/docs", "https://platform.openai.com/docs/models", "https://api.openai.com/v1"),
-    preset("voiceai", "Voice.ai", "voiceai", "https://dev.voice.ai", "https://voice.ai/", "https://voice.ai/app/dashboard/developers", "https://voice.ai/docs/introduction", "https://voice.ai/docs/api-reference/text-to-speech/list-voices", "https://dev.voice.ai"),
-    preset("gemini", "Gemini", "gemini", "https://generativelanguage.googleapis.com", "https://gemini.google.com/", "https://aistudio.google.com/app/apikey", "https://ai.google.dev/gemini-api/docs", "https://ai.google.dev/gemini-api/docs/models/gemini", "https://generativelanguage.googleapis.com"),
-    preset("vertex", "Vertex AI", "vertex", "", "https://cloud.google.com/vertex-ai", "https://console.cloud.google.com/apis/credentials", "https://cloud.google.com/vertex-ai/generative-ai/docs", "https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/gemini", "https://aiplatform.googleapis.com"),
-    preset("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com", "https://www.anthropic.com/", "https://console.anthropic.com/settings/keys", "https://docs.anthropic.com/", "https://docs.anthropic.com/claude/docs/models-overview", "https://api.anthropic.com"),
-    preset("anonrouter", "AnonRouter", "openai-completions", "https://api.anonrouter.ai/v1", "https://anonrouter.ai/", "https://anonrouter.ai/home/api-keys", "https://docs.anonrouter.ai/quickstart", "https://anonrouter.ai/models", "https://api.anonrouter.ai/v1"),
-    preset("openrouter", "OpenRouter", "openai-completions", "https://openrouter.ai/api/v1/", "https://openrouter.ai/", "https://openrouter.ai/settings/keys", "https://openrouter.ai/docs/quick-start", "https://openrouter.ai/docs/models", "https://openrouter.ai/api/v1/"),
-    preset("atlascloud", "Atlas Cloud", "openai-completions", "https://api.atlascloud.ai/v1", ATLASCLOUD_WEBSITES.official, ATLASCLOUD_WEBSITES.api_key, ATLASCLOUD_WEBSITES.docs, ATLASCLOUD_WEBSITES.models, ATLASCLOUD_WEBSITES.default_base_url),
-    preset("requesty", "Requesty", "openai-completions", "https://router.requesty.ai/v1", "https://www.requesty.ai/", "https://app.requesty.ai/api-keys", "https://docs.requesty.ai", "https://www.requesty.ai/models", "https://router.requesty.ai/v1"),
-    preset("litellm", "LiteLLM", "openai-completions", "http://localhost:4000/v1", "https://www.litellm.ai/", "https://docs.litellm.ai/docs/proxy/virtual_keys", "https://docs.litellm.ai/docs/simple_proxy", "https://docs.litellm.ai/docs/providers", "http://localhost:4000/v1"),
-    preset("rapid-mlx", "Rapid-MLX", "openai-completions", "http://localhost:8000/v1", "https://rapidmlx.com", "https://github.com/raullenchai/Rapid-MLX/blob/main/docs/guides/server.md", "https://github.com/raullenchai/Rapid-MLX#readme", "https://github.com/raullenchai/Rapid-MLX#choose-your-model", "http://localhost:8000/v1"),
-    preset("dory2-metal", "dory2-metal", "openai-completions", "http://127.0.0.1:8427/v1", "https://github.com/maralski/dory2-metal", "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#security", "https://github.com/maralski/dory2-metal#start", "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#models-and-loops", "http://127.0.0.1:8427/v1"),
-    preset("openllm", "OpenLLM", "openai-completions", "http://127.0.0.1:8787/v1", "https://www.openllm.sh", "https://www.openllm.sh/sign-in", "https://docs.openllm.sh", "https://docs.openllm.sh/routing", "http://127.0.0.1:8787/v1"),
-    preset("opper", "Opper", "openai-completions", "https://api.opper.ai/v3/compat", "https://opper.ai/", "https://platform.opper.ai", "https://docs.opper.ai", "https://opper.ai/models", "https://api.opper.ai/v3/compat"),
-    preset("trustedrouter", "TrustedRouter", "openai-completions", "https://api.trustedrouter.com/v1", "https://trustedrouter.com/", "https://trustedrouter.com/keys", "https://trustedrouter.com/docs", "https://trustedrouter.com/models", "https://api.trustedrouter.com/v1"),
-    preset("standardcompute", "Standard Compute", "openai-completions", "https://api.stdcmpt.com/v1", "https://standardcompute.com/", "https://standardcompute.com/dashboard/api-keys", "https://docs.standardcompute.com/", "https://standardcompute.com/models", "https://api.stdcmpt.com/v1"),
-    preset("runcrate", "Runcrate", "openai-completions", "https://api.runcrate.ai/v1", "https://www.runcrate.ai/?utm_source=deepchat", "https://www.runcrate.ai/dashboard/api-keys?utm_source=deepchat", "https://www.runcrate.ai/docs?utm_source=deepchat", "https://www.runcrate.ai/inference?utm_source=deepchat", "https://api.runcrate.ai/v1"),
-    preset("cloudgpu", "CloudGPU", "openai-completions", "https://cloudgpu.app/v1", "https://cloudgpu.app/?utm_source=deepchat", "https://cloudgpu.app/api/console?utm_source=deepchat", "https://cloudgpu.app/api/docs?utm_source=deepchat", "https://cloudgpu.app/api?utm_source=deepchat", "https://cloudgpu.app/v1"),
-    preset("wally", "Wally", "openai-completions", "https://inference.runanywhere.ai/v1", "https://www.runwally.com/", "https://console.runanywhere.ai/", "https://docs.runanywhere.ai/wally-cloud/api", "https://www.runwally.com/pricing", "https://inference.runanywhere.ai/v1"),
-    preset("uberllm", "MartLLM", "openai-completions", "https://api.martllm.com/v1", "https://martllm.com/?ref=agent:deepchat", "https://martllm.com/signup?ref=agent:deepchat&next=/dashboard/keys", "https://martllm.com/docs/quickstart", "https://martllm.com/models", "https://api.martllm.com/v1"),
-    preset("wiro", "Wiro AI", "openai-completions", "https://llm.wiro.ai/v1", "https://wiro.ai/", "https://wiro.ai/panel/project/new", "https://wiro.ai/docs/completions-api", "https://wiro.ai/models?categories=llm-tool-call", "https://llm.wiro.ai/v1"),
-    preset("cheapaimodel", "cheapaimodel", "openai-completions", "https://api.cheapaimodel.ai/v1", "https://cheapaimodel.ai/?utm_source=deepchat", "https://console.cheapaimodel.ai/keys?utm_source=deepchat", "https://cheapaimodel.ai/docs?utm_source=deepchat", "https://cheapaimodel.ai/models?utm_source=deepchat", "https://api.cheapaimodel.ai/v1"),
-    preset("jembatanai", "JembatanAI", "openai-completions", "https://freeai.jembatanai.com/v1", "https://jembatanai.com/en/", "https://jembatanai.com/en/checkout.html", "https://jembatanai.com/en/docs.html", "https://jembatanai.com/en/models.html", "https://freeai.jembatanai.com/v1"),
-    preset("synap", "Synap", "openai-completions", "https://synap402.com/v1", "https://synap402.com/", "https://synap402.com/ai/account.html#keys", "https://synap402.com/docs.html", "https://synap402.com/models.html", "https://synap402.com/v1"),
-    preset("apistore", "API Store", "openai-completions", "https://api.apistore.cloud/v1", "https://apistore.cloud/", "https://apistore.cloud/keys", "https://apistore.cloud/docs", "https://apistore.cloud/models", "https://api.apistore.cloud/v1"),
-    preset("llmtr", "LLMTR", "openai-completions", "https://llmtr.com/v1", "https://llmtr.com/?utm_source=deepchat", "https://llmtr.com/dashboard/keys?utm_source=deepchat", "https://llmtr.com/docs/?utm_source=deepchat", "https://llmtr.com/models?utm_source=deepchat", "https://llmtr.com/v1"),
-    preset("teamorouter", "TeamoRouter", "openai-completions", "https://api.teamorouter.com/v1", "https://teamorouter.com/?utm_source=deepchat", "https://teamorouter.com/dashboard?utm_source=deepchat", "https://teamorouter.com/docs?utm_source=deepchat", "https://teamorouter.com/models?utm_source=deepchat", "https://api.teamorouter.com/v1"),
-    preset("straitly", "Straitly", "openai-completions", "https://api.straitly.ai/v1", "https://straitly.ai/", "https://straitly.ai/app/keys", "https://straitly.ai/docs/quickstart", "https://straitly.ai/models", "https://api.straitly.ai/v1"),
-    preset("morse", "Morse", "openai-completions", "https://inference.trymorse.ai/v1", "https://trymorse.ai/inference", "https://console.trymorse.ai", "https://trymorse.ai/inference/docs", "https://trymorse.ai/inference/models", "https://inference.trymorse.ai/v1"),
-    preset("impact-relay", "Impact Relay", "openai-completions", "https://api.impact-relay.com/v1", "https://impact-relay.com", "https://impact-relay.com/api-keys", "https://impact-relay.com/docs", "https://impact-relay.com/models", "https://api.impact-relay.com/v1"),
-    preset("brocoding", "Brocoding", "openai-completions", "https://brocod.ing/v1", "https://brocod.ing", "https://brocod.ing/keys", "https://brocod.ing/docs", "https://brocod.ing/models", "https://brocod.ing/v1"),
-    preset("ruapi", "RuAPI", "openai-completions", "https://www.ruapi.ai/v1", "https://www.ruapi.ai/?lng=en&utm_source=deepchat", "https://www.ruapi.ai/register?lng=en&utm_source=deepchat", "https://docs.ruapi.ai/en?utm_source=deepchat", "https://www.ruapi.ai/pricing?lng=en&utm_source=deepchat", "https://www.ruapi.ai/v1"),
-    preset("airub", "airub", "openai-completions", "https://api.airub.ru/v1", "https://airub.ru", "https://airub.ru/cabinet/keys", "https://airub.ru/docs", "https://airub.ru/models", "https://api.airub.ru/v1"),
-    preset("xiuai", "XiuAI", "openai-completions", "https://router-api.xiu.ai/v1", "https://xiu.ai", "https://router.xiu.ai/console/token", "https://docs.xiu.ai/en/router/integrations/", "https://xiu.ai/pricing", "https://router-api.xiu.ai/v1"),
-    preset("fluence", "Fluence", "openai-completions", "https://api.fluence.cloud/v1", "https://inference.fluence.cloud", "https://inference.fluence.cloud/app/keys", "https://inference.fluence.cloud/docs", "https://inference.fluence.cloud/docs#models", "https://api.fluence.cloud/v1"),
-    preset("heabsy", "Heabsy", "openai-completions", "https://api.heabsy.com/v1", "https://heabsy.com", "https://platform.heabsy.com/keys", "https://api.heabsy.com/docs", "https://heabsy.com/models", "https://api.heabsy.com/v1"),
-    preset("hopscotch", "Hopscotch", "openai-completions", "https://api.hopscotchlabs.ai/v1", "https://hopscotchlabs.ai", "https://platform.hopscotchlabs.ai/keys", "https://docs.hopscotchlabs.ai/integrations/overview", "https://hopscotchlabs.ai/models", "https://api.hopscotchlabs.ai/v1"),
-    preset("amuxai", "Amux AI", "openai-completions", "https://gateway.amux.ai/v1", "https://amux.ai", "https://amux.ai/keys", "https://amux.ai/docs", "https://amux.ai/models", "https://gateway.amux.ai/v1"),
-    preset("topxai", "TopxAI", "openai-completions", "https://api.topxai.xyz/v1", "https://api.topxai.xyz", "https://api.topxai.xyz/keys", "https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route", "https://api.topxai.xyz/pricing", "https://api.topxai.xyz/v1"),
-    preset("lunomi", "Lunomi", "openai-completions", "https://api.lunomi.io/v1", "https://lunomi.io", "https://lunomi.io/keys", "https://lunomi.io/docs", "https://lunomi.io/pricing", "https://api.lunomi.io/v1"),
-    preset("inferencenet", "Inference.net", "openai-completions", "https://api.inference.net/v1", "https://inference.net", "https://inference.net/dashboard/api-keys", "https://inference.net/docs", "https://inference.net/models", "https://api.inference.net/v1"),
-    preset("bf16", "bf16.ai", "openai-completions", "https://api.bf16.ai/v1", "https://bf16.ai", "https://bf16.ai/dashboard/keys", "https://bf16.ai/docs", "https://bf16.ai/models", "https://api.bf16.ai/v1"),
-    preset("kunavo", "Kunavo", "openai-completions", "https://api.kunavo.com/v1", "https://kunavo.com", "https://kunavo.com/app/keys", "https://kunavo.com/docs/chat", "https://kunavo.com/models", "https://api.kunavo.com/v1"),
-    preset("hopbase", "HopBase", "openai-completions", "https://api.hop-base.com/v1", "https://hop-base.com", "https://api.hop-base.com/login", "https://hop-base.com/en/docs", "https://hop-base.com/models", "https://api.hop-base.com/v1"),
-    preset("scrokroad", "Scrokroad", "openai-completions", "https://api.scrokroad.com/v1", "https://scrokroad.com/?utm_source=deepchat", "https://scrokroad.com/dashboard/keys?utm_source=deepchat", "https://scrokroad.com/docs?utm_source=deepchat", "https://scrokroad.com/models?utm_source=deepchat", "https://api.scrokroad.com/v1"),
-    preset("bullmodel", "BullModel", "openai-completions", "https://api.bullmodel.com/v1", "https://www.bullmodel.com", "https://www.bullmodel.com/console/", "https://www.bullmodel.com/docs", "https://www.bullmodel.com/models", "https://api.bullmodel.com/v1"),
-    preset("beatapi", "BeatAPI", "openai-completions", "https://api.beatapi.io/v1", "https://beatapi.io", "https://beatapi.io/dashboard/apikeys", "https://docs.beatapi.io", "https://beatapi.io/model", "https://api.beatapi.io/v1"),
-    preset("gutsverse", "Guts Verse", "openai-completions", "https://api.gutsverse.com/v1", "https://gutsverse.com", "https://gutsverse.com/console", "https://gutsverse.com/docs", "https://gutsverse.com/models", "https://api.gutsverse.com/v1"),
-    preset("ainestra", "Ainestra Cloud", "openai-completions", "https://api.ainestracloud.com/v1", "https://ainestracloud.com", "https://api.ainestracloud.com/home", "https://docs.ainestracloud.com", "https://ainestracloud.com/models/", "https://api.ainestracloud.com/v1"),
-    preset("xindu", "Xindu", "openai-completions", "https://xindu.xyz/v1", "https://xindu.xyz", "https://xindu.xyz/console/token", "https://xindu.xyz", "https://xindu.xyz/pricing", "https://xindu.xyz/v1"),
-    preset("scenepond", "Scenepond", "openai-completions", "https://open.scenepond.ai/v1", "https://open.scenepond.ai", "https://open.scenepond.ai/keys", "https://open.scenepond.ai/docs", "https://open.scenepond.ai/models", "https://open.scenepond.ai/v1"),
-    preset("droprouter", "DropRouter", "openai-completions", "https://droprouter.com/v1", "https://droprouter.com", "https://droprouter.com/#api-keys", "https://droprouter.com/docs", "https://droprouter.com/models", "https://droprouter.com/v1"),
-    preset("voight", "Voight", "openai-completions", "https://gateway.voight.xyz/v1", "https://voight.xyz", "https://dashboard.voight.xyz/keys", "https://docs.voight.xyz/gateway/quickstart", "https://voight.xyz/models", "https://gateway.voight.xyz/v1"),
-    preset("oaklm", "OakLM", "openai-completions", "https://api.oaklm.com/v1", "https://oaklm.com", "https://oaklm.com/#keys", "https://oaklm.com/docs", "https://oaklm.com/models", "https://api.oaklm.com/v1"),
-    preset("spicyapi", "SpicyAPI", "openai-completions", "https://api.spicyapi.ai/v1", "https://spicyapi.ai", "https://spicyapi.ai/console/keys", "https://docs.spicyapi.ai/docs/migrate-from-openai", "https://spicyapi.ai/models", "https://api.spicyapi.ai/v1"),
-    preset("haryai", "HaryAI", "openai-completions", "https://api.haryai.com/v1", "https://haryai.com/en", "https://haryai.com/en/dashboard", "https://haryai.com/en/docs/api", "https://haryai.com/en/pricing", "https://api.haryai.com/v1"),
-    preset("sidehop", "Sidehop", "openai-completions", "https://api.sidehop.com/v1", "https://sidehop.com", "https://sidehop.com/dashboard/keys/", "https://sidehop.com/docs/", "https://sidehop.com/models/", "https://api.sidehop.com/v1"),
-    preset("cysuo", "Cysuo", "openai-completions", "https://api.cysuo.com/v1", "https://cysuo.com", "https://cysuo.com/docs/userguide/apikey", "https://cysuo.com/docs/api-reference/guide", "https://cysuo.com/model-market", "https://api.cysuo.com/v1"),
-    preset("assetfeed", "AssetFeed", "openai-completions", "https://api.assetfeed.com/api/v1/models", "https://assetfeed.com", "https://assetfeed.com/api-keys", "https://assetfeed.com/models/embeddings/api", "https://assetfeed.com/models", "https://api.assetfeed.com/api/v1/models"),
-    preset("atlara", "Atlara", "openai-completions", "https://api.atlara.ai/v1", "https://atlara.ai", "https://cloud.atlara.ai", "https://cloud.atlara.ai/docs", "https://api.atlara.ai/v1/model-catalogue", "https://api.atlara.ai/v1"),
-    preset("genmagic", "GenMagic", "openai-completions", "https://www.genmagic.co/api/v1", "https://genmagic.co", "https://genmagic.co/get-api-key", "https://genmagic.co/developers", "https://genmagic.co/models", "https://www.genmagic.co/api/v1"),
-    preset("lazu", "Lazu", "openai-completions", "https://api.lazu.ai/v1", "https://lazu.ai", "https://lazu.ai/console/token", "https://lazu.ai/docs", "https://lazu.ai/models", "https://api.lazu.ai/v1"),
-    preset("uncensoredlabs", "UncensoredLabs", "openai-completions", "https://uncensoredlabs.dev/v1", "https://uncensoredlabs.dev", "https://uncensoredlabs.dev/dashboard/keys", "https://uncensoredlabs.dev/docs", "https://uncensoredlabs.dev/models", "https://uncensoredlabs.dev/v1"),
-    preset("infer", "Infer", "openai-responses", "https://infer.flow7.org/v1", "https://infer.flow7.org", "https://infer.flow7.org/app#/keys", "https://infer.flow7.org/docs", "https://infer.flow7.org/models", "https://infer.flow7.org/v1"),
-    preset("obscurify", "Obscurify.ai", "openai-completions", "https://obscurify.ai/v1", "https://obscurify.ai/?utm_source=deepchat", "https://obscurify.ai/account", "https://obscurify.ai/api-docs", "https://obscurify.ai/model_cards", "https://obscurify.ai/v1"),
-    preset("aistupidlevel", "AI Stupid Level", "openai-completions", "https://aistupidlevel.info/v1", "https://aistupidlevel.info/", "https://aistupidlevel.info/router/keys", "https://aistupidlevel.info/router/docs", "https://aistupidlevel.info/router/docs#strategies", "https://aistupidlevel.info/v1"),
-    preset("demonroute", "DemonRoute", "openai-completions", "https://api.demonroute.com/v1", "https://demonroute.com/", "https://demonroute.com/", "https://demonroute.com/integrations", "https://demonroute.com/models", "https://api.demonroute.com/v1"),
-    preset("orcarouter", "OrcaRouter", "openai-completions", "https://api.orcarouter.ai/v1", "https://www.orcarouter.ai/", "https://www.orcarouter.ai/console/token", "https://docs.orcarouter.ai", "https://www.orcarouter.ai/models", "https://api.orcarouter.ai/v1"),
-    preset("synthorai", "Synthorai", "openai-completions", "https://synthorai.io/v1", "https://synthorai.io/", "https://synthorai.io/console/api-keys", "https://synthorai.io/docs/", "https://synthorai.io/models/", "https://synthorai.io/v1"),
-    preset("opencode-go", "OpenCode Go", "openai-completions", "https://opencode.ai/zen/go/v1", "https://opencode.ai/auth", "https://opencode.ai/auth", "https://opencode.ai/docs/zh-cn/go/", "https://opencode.ai/zen/go/v1/models", "https://opencode.ai/zen/go/v1"),
-    preset("routerra", "Routerra", "openai-completions", "https://routerra.ai/v1", "https://routerra.ai/", "https://routerra.ai/", "", "https://routerra.ai/v1/models", "https://routerra.ai/v1"),
-    preset("modelsell", "Modelsell", "openai-completions", "https://modelsell.com/v1", "https://modelsell.com/", "https://modelsell.com/console/token", "https://modelsell.com/docs/api-reference", "https://modelsell.com/v1/models", "https://modelsell.com/v1"),
-    preset("poe", "Poe", "poe", "https://api.poe.com/v1", "https://poe.com/", "https://poe.com/api_key", "https://creator.poe.com/docs/external-applications/openai-compatible-api", "https://api.poe.com/v1/models", "https://api.poe.com/v1"),
-    preset("302ai", "302.AI", "openai-completions", "https://api.302.ai/v1", "https://302ai.cn/", "https://dash.302.ai/apis/list", "https://302ai.apifox.cn/doc-3704971", "https://302ai.cn/pricing/", "https://api.302.ai/v1"),
-    preset("nvidia", "NVIDIA", "openai-completions", "https://integrate.api.nvidia.com/v1", "https://build.nvidia.com/", "https://build.nvidia.com/settings/api-keys", "https://docs.api.nvidia.com/nim/", "https://build.nvidia.com/explore/discover", "https://integrate.api.nvidia.com/v1"),
-    preset("huggingface", "Hugging Face", "openai-completions", "https://router.huggingface.co/v1", "https://huggingface.co/", "https://huggingface.co/settings/tokens", "https://huggingface.co/docs/inference-providers", "https://huggingface.co/inference/models", "https://router.huggingface.co/v1"),
-    preset("vercel-ai-gateway", "Vercel AI Gateway", "vercel-ai-gateway", "https://ai-gateway.vercel.sh/v1", "https://vercel.com/ai", "https://vercel.com/dashboard", "https://vercel.com/docs/ai-gateway", "https://vercel.com/docs/ai-gateway/models-and-providers", "https://ai-gateway.vercel.sh/v1"),
-    preset("together", "Together", "together", "https://api.together.xyz/v1", "https://www.together.ai/", "https://api.together.ai/settings/api-keys", "https://docs.together.ai/docs/introduction", "https://docs.together.ai/docs/chat-models", "https://api.together.xyz/v1"),
-    preset("github-copilot", "GitHub Copilot", "github-copilot", "https://api.githubcopilot.com", "https://github.com/features/copilot", "https://github.com/settings/tokens", "https://docs.github.com/en/copilot", "https://docs.github.com/en/copilot/using-github-copilot/using-github-copilot-chat-in-your-ide", "https://api.githubcopilot.com"),
-    preset("doubao", "Doubao", "doubao", "https://ark.cn-beijing.volces.com/api/v3", "https://console.volcengine.com/ark/", "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", "https://www.volcengine.com/docs/82379/1182403", "https://console.volcengine.com/ark/region:ark+cn-beijing/endpoint", "https://ark.cn-beijing.volces.com/api/v3"),
-    preset("minimax", "MiniMax", "anthropic", "https://api.minimaxi.com/anthropic", "https://platform.minimaxi.com/", "https://platform.minimaxi.com/user-center/basic-information/interface-key", "https://platform.minimax.io/docs/api-reference/text-anthropic-api", "https://platform.minimaxi.com/document/Models", "https://api.minimax.io/anthropic"),
-    preset("minimax-global", "MiniMax Global", "anthropic", "https://api.minimax.io/anthropic/v1", "https://www.minimax.io/", "https://platform.minimax.io/user-center/basic-information/interface-key", "https://platform.minimax.io/docs/api-reference/text-anthropic-api", "https://platform.minimax.io/docs/api-reference/models/anthropic/list-models", "https://api.minimax.io/anthropic/v1"),
-    preset("fireworks", "Fireworks", "fireworks", "https://api.fireworks.ai/inference/v1", "https://fireworks.ai/", "https://fireworks.ai/account/api-keys", "https://docs.fireworks.ai/getting-started/introduction", "https://fireworks.ai/dashboard/models", "https://api.fireworks.ai/inference/v1"),
-    preset("zhipu", "Zhipu", "zhipu", "https://open.bigmodel.cn/api/paas/v4/", "https://open.bigmodel.cn/", "https://open.bigmodel.cn/usercenter/apikeys", "https://docs.bigmodel.cn", "https://open.bigmodel.cn/modelcenter/square", "https://open.bigmodel.cn/api/paas/v4/"),
-    preset("moonshot", "Moonshot", "openai-completions", "https://api.moonshot.cn/v1", "https://moonshot.ai/", "https://platform.moonshot.cn/console/api-keys", "https://platform.moonshot.cn/docs/", "https://platform.moonshot.cn/docs/intro#%E6%A8%A1%E5%9E%8B%E5%88%97%E8%A1%A8", "https://api.moonshot.cn/v1"),
-    preset("moonshot-ai", "Moonshot AI", "openai-completions", "https://api.moonshot.ai/v1", "https://www.moonshot.ai/", "https://platform.kimi.ai/console/api-keys", "https://platform.moonshot.ai/docs/api/chat", "https://platform.moonshot.ai/docs/models", "https://api.moonshot.ai/v1"),
-    preset("kimi-for-coding", "Kimi For Coding", "anthropic", "https://api.kimi.com/coding/", "https://www.kimi.com/code", "https://www.kimi.com/code/console", "https://www.kimi.com/code/docs/en/third-party-tools/other-coding-agents.html", "https://www.kimi.com/code/docs/en/third-party-tools/other-coding-agents.html", "https://api.kimi.com/coding/"),
-    preset("dashscope", "DashScope", "dashscope", "https://dashscope.aliyuncs.com/compatible-mode/v1/", "https://www.aliyun.com/product/bailian", "https://bailian.console.aliyun.com/?apiKey=1#/api-key", "https://help.aliyun.com/zh/model-studio/getting-started/", "https://bailian.console.aliyun.com/model-market#/model-market", "https://dashscope.aliyuncs.com/compatible-mode/v1/"),
-    preset("alibaba-token-plan", "Alibaba Token Plan", "openai-completions", "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", "https://www.alibabacloud.com/product/modelstudio", "https://modelstudio.console.alibabacloud.com/", "https://www.alibabacloud.com/help/en/model-studio/token-plan-overview", "https://www.alibabacloud.com/help/en/model-studio/token-plan-overview", "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"),
-    preset("alibaba-token-plan-cn", "Alibaba Token Plan (China)", "openai-completions", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "https://www.aliyun.com/product/bailian", "https://bailian.console.aliyun.com/?apiKey=1#/api-key", "https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview", "https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"),
-    preset("lmstudio", "LM Studio", "lmstudio", "http://127.0.0.1:1234/v1", "https://lmstudio.ai/docs/app", "https://lmstudio.ai/docs/app", "https://lmstudio.ai/docs/app", "https://lmstudio.ai/models", "http://127.0.0.1:1234/v1"),
-    preset("stepfun", "StepFun", "openai-completions", "https://api.stepfun.com/v1", "https://platform.stepfun.com/", "https://platform.stepfun.com/interface-key", "https://platform.stepfun.com/docs/zh/overview/concept", "https://platform.stepfun.com/docs/zh/llm/text", "https://api.stepfun.com/v1"),
-    preset("stepfun-step-plan", "StepFun Token Plan", "openai-completions", "https://api.stepfun.com/step_plan/v1", "https://platform.stepfun.com/step-plan", "https://platform.stepfun.com/interface-key", "https://platform.stepfun.com/docs/zh/step-plan/quick-start", "https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api", "https://api.stepfun.com/step_plan/v1"),
-    preset("groq", "Groq", "groq", "https://api.groq.com/openai/v1", "https://groq.com/", "https://console.groq.com/keys", "https://console.groq.com/docs/quickstart", "https://console.groq.com/docs/models", "https://api.groq.com/openai/v1"),
-    preset("mistral", "Mistral", "mistral", "https://api.mistral.ai/v1", "https://mistral.ai", "https://console.mistral.ai/api-keys/", "https://docs.mistral.ai/", "https://docs.mistral.ai/getting-started/models/", "https://api.mistral.ai/v1"),
-    preset("grok", "Grok", "grok", "https://api.x.ai/v1", "https://x.ai/", "https://console.x.ai", "https://docs.x.ai/", "https://docs.x.ai/docs#getting-started", "https://api.x.ai/v1"),
-    preset("upstage", "Upstage", "openai-completions", "https://api.upstage.ai/v1/solar", "https://www.upstage.ai/", "https://console.upstage.ai/api-keys?api=chat", "https://developers.upstage.ai/docs/apis/chat", "https://developers.upstage.ai/docs/getting-started/models", "https://api.upstage.ai/v1/solar"),
-    preset("aihubmix", "AIHubMix", "openai-completions", "https://aihubmix.com/v1", "https://aihubmix.com", "https://aihubmix.com/token", "https://doc.aihubmix.com/", "https://docs.aihubmix.com/cn/api/Model-Information", "https://aihubmix.com/v1"),
-    preset("hunyuan", "Hunyuan", "openai-completions", "https://api.hunyuan.cloud.tencent.com/v1", "https://cloud.tencent.com/product/hunyuan", "https://console.cloud.tencent.com/hunyuan/api-key", "https://cloud.tencent.com/document/product/1729/111007", "https://cloud.tencent.com/document/product/1729/104753", "https://api.hunyuan.cloud.tencent.com/v1"),
-    preset("azure-openai", "Azure OpenAI", "azure-openai", "", "https://azure.microsoft.com/en-us/products/ai-services/openai-service", "https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub/~/OpenAI", "https://learn.microsoft.com/en-us/azure/ai-services/openai/", "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models", "https://your-resource-name.openai.azure.com/openai/deployments/your-deployment-name"),
-    preset("modelscope", "ModelScope", "openai-completions", "https://api-inference.modelscope.cn/v1/", "https://modelscope.cn/", "https://modelscope.cn/my/myaccesstoken", "https://modelscope.cn/docs/modelscope_agent/api_service", "https://modelscope.cn/models", "https://api-inference.modelscope.cn/v1/"),
-    preset("aws-bedrock", "AWS Bedrock", "aws-bedrock", "", "https://aws.amazon.com/bedrock/", "https://console.aws.amazon.com/iam/", "https://docs.aws.amazon.com/bedrock/latest/userguide/what-is-bedrock.html", "https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html", ""),
-    preset("xiaomi", "Xiaomi", "openai-completions", "https://api.xiaomimimo.com/v1", "https://platform.xiaomimimo.com/#/docs/quick-start/first-api-call", "https://platform.xiaomimimo.com/#/console/api-keys", "https://platform.xiaomimimo.com/#/docs", "https://platform.xiaomimimo.com/#/docs", "https://api.xiaomimimo.com/v1"),
-    preset("xiaomi-token-plan-cn", "Xiaomi Token Plan (China)", "openai-completions", "https://token-plan-cn.xiaomimimo.com/v1", "https://platform.xiaomimimo.com/", "https://platform.xiaomimimo.com/#/console/plan-manage", "https://platform.xiaomimimo.com/#/docs", "https://platform.xiaomimimo.com/#/docs", "https://token-plan-cn.xiaomimimo.com/v1"),
-    preset("xiaomi-token-plan-sgp", "Xiaomi Token Plan (Singapore)", "openai-completions", "https://token-plan-sgp.xiaomimimo.com/v1", "https://platform.xiaomimimo.com/", "https://platform.xiaomimimo.com/#/console/plan-manage", "https://platform.xiaomimimo.com/#/docs", "https://platform.xiaomimimo.com/#/docs", "https://token-plan-sgp.xiaomimimo.com/v1"),
-    preset("xiaomi-token-plan-ams", "Xiaomi Token Plan (Europe)", "openai-completions", "https://token-plan-ams.xiaomimimo.com/v1", "https://platform.xiaomimimo.com/", "https://platform.xiaomimimo.com/#/console/plan-manage", "https://platform.xiaomimimo.com/#/docs", "https://platform.xiaomimimo.com/#/docs", "https://token-plan-ams.xiaomimimo.com/v1"),
-    preset("o3fan", "o3.fan", "o3fan", "https://api.o3.fan/v1", "https://o3.fan", "https://o3.fan/token", "https://o3.fan", "https://o3.fan/info/models", "https://api.o3.fan/v1"),
-    preset("novita", "Novita AI", "openai-completions", "https://api.novita.ai/openai", "https://novita.ai/", "https://novita.ai/", "https://novita.ai/docs", "https://novita.ai/models", "https://api.novita.ai/openai"),
-    preset("astraflow", "Astraflow (Global)", "openai-completions", "https://api-us-ca.umodelverse.ai/v1", "https://astraflow.ucloud.cn/", "https://astraflow.ucloud.cn/modelverse/api-keys", "https://astraflow.ucloud.cn/docs", "https://astraflow.ucloud.cn/modelverse/playground", "https://api-us-ca.umodelverse.ai/v1"),
-    preset("astraflow-cn", "Astraflow CN", "openai-completions", "https://api.modelverse.cn/v1", "https://astraflow.ucloud.cn/", "https://astraflow.ucloud.cn/modelverse/api-keys", "https://astraflow.ucloud.cn/docs", "https://astraflow.ucloud.cn/modelverse/playground", "https://api.modelverse.cn/v1"),
-    preset("worldrouter", "WorldRouter", "openai-completions", "https://inference-api.worldrouter.ai/v1", "https://www.worldrouter.ai/", "https://www.worldrouter.ai/", "https://www.worldrouter.ai/docs/quickstart", "https://www.worldrouter.ai/models", "https://inference-api.worldrouter.ai/v1"),
-    preset("aigrow", "AIGROW", "openai-completions", "https://aigrow.gg/v1", "https://aigrow.gg/ai-api", "https://aigrow.gg/dashboard/api", "https://aigrow.gg/ai-api/guide", "https://aigrow.gg/ai-api", "https://aigrow.gg/v1"),
-    preset("perplexity", "Perplexity", "openai-compatible", "https://api.perplexity.ai", "https://www.perplexity.ai/", "https://www.perplexity.ai/settings/api", "https://docs.perplexity.ai/", "https://docs.perplexity.ai/guides/model-cards", "https://api.perplexity.ai"),
+    preset(
+        "typesafe",
+        "TypeSafe",
+        "jev",
+        "https://api.typesafe.ai/v1/systemone",
+        "https://typesafe.ai/",
+        "https://console.typesafe.ai/keys",
+        "https://docs.typesafe.ai/introduction",
+        "https://docs.typesafe.ai/models",
+        "https://api.typesafe.ai/v1/systemone",
+    ),
+    preset(
+        "cloudflare",
+        "Cloudflare",
+        "workers-ai",
+        "",
+        "https://www.cloudflare.com/",
+        "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+        "https://developers.cloudflare.com/workers-ai/",
+        "https://developers.cloudflare.com/workers-ai/models/",
+        "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1",
+    ),
+    preset(
+        "ollama",
+        "Ollama",
+        "ollama",
+        "http://localhost:11434",
+        "https://ollama.com/",
+        "",
+        "https://github.com/ollama/ollama/tree/main/docs",
+        "https://ollama.com/library",
+        "http://localhost:11434",
+    ),
+    preset(
+        "astrlink",
+        "AstrLink",
+        "openai-completions",
+        "http://127.0.0.1:18317/v1",
+        "https://github.com/Calcium-Ion/AstrLink",
+        "https://github.com/Calcium-Ion/AstrLink#2-create-an-access-token",
+        "https://github.com/Calcium-Ion/AstrLink#3-connect-your-ai-agent",
+        "https://github.com/Calcium-Ion/AstrLink#3-connect-your-ai-agent",
+        "http://127.0.0.1:18317/v1",
+    ),
+    preset_with_key(
+        "magpie",
+        "Magpie",
+        "openai-completions",
+        "http://127.0.0.1:3425/v1",
+        "magpie",
+        "https://usemagpie.ai/",
+        "https://usemagpie.ai/docs/zh/integrate#gateway",
+        "https://usemagpie.ai/docs/zh/integrate#gateway",
+        "https://usemagpie.ai/docs/zh/integrate#gateway",
+        "http://127.0.0.1:3425/v1",
+    ),
+    preset(
+        "deepseek",
+        "Deepseek",
+        "deepseek",
+        "https://api.deepseek.com/v1",
+        "https://deepseek.com/",
+        "https://platform.deepseek.com/api_keys",
+        "https://platform.deepseek.com/api-docs/",
+        "https://platform.deepseek.com/api-docs/",
+        "https://api.deepseek.com/v1",
+    ),
+    preset(
+        "cheaper-inference",
+        "Cheaper Inference",
+        "openai-completions",
+        "https://api.cheaperinference.com/v1",
+        "https://www.cheaperinference.com/",
+        "https://www.cheaperinference.com/dashboard/keys",
+        "https://www.cheaperinference.com/docs",
+        "https://www.cheaperinference.com/markets",
+        "https://api.cheaperinference.com/v1",
+    ),
+    preset(
+        "futureinfra",
+        "FutureInfra",
+        "openai-completions",
+        "https://futureinfra.ai/v1/ai",
+        "https://futureinfra.ai/ai/",
+        "https://futureinfra.ai/console/?screen=ai-router",
+        "https://futureinfra.ai/docs/",
+        "https://futureinfra.ai/ai/",
+        "https://futureinfra.ai/v1/ai",
+    ),
+    preset(
+        "atmorouter",
+        "AtmoRouter",
+        "openai-completions",
+        "https://atmorouter.dev/v1",
+        "https://atmorouter.dev",
+        "https://atmorouter.dev/dashboard/keys",
+        "https://atmorouter.dev/docs",
+        "https://atmorouter.dev/models",
+        "https://atmorouter.dev/v1",
+    ),
+    preset(
+        "yapi",
+        "Y-API",
+        "openai-completions",
+        "https://api.y-api.bestvirtualgoods.com/v1",
+        "https://y-api.bestvirtualgoods.com/",
+        "https://y-api.bestvirtualgoods.com/app/keys",
+        "https://y-api.bestvirtualgoods.com/docs",
+        "https://y-api.bestvirtualgoods.com/models",
+        "https://api.y-api.bestvirtualgoods.com/v1",
+    ),
+    preset(
+        "xxapi",
+        "xxapi",
+        "openai-completions",
+        "https://xxapi.ai/v1",
+        "https://xxapi.ai/",
+        "https://xxapi.ai/keys",
+        "https://docs.xxapi.ai/getting-started",
+        "https://xxapi.ai/pricing",
+        "https://xxapi.ai/v1",
+    ),
+    preset(
+        "llmbuzz",
+        "llm.buzz",
+        "openai-completions",
+        "https://api.llm.buzz/api/v1",
+        "https://llm.buzz/",
+        "https://app.llm.buzz",
+        "https://llm.buzz",
+        "https://api.llm.buzz/api/v1/models",
+        "https://api.llm.buzz/api/v1",
+    ),
+    preset(
+        "apimodels",
+        "apimodels.app",
+        "openai-completions",
+        "https://api.apimodels.app/v1",
+        "https://apimodels.app/",
+        "https://apimodels.app/console/api-keys",
+        "https://apimodels.app/docs",
+        "https://apimodels.app/models",
+        "https://api.apimodels.app/v1",
+    ),
+    preset(
+        "api-route",
+        "API Route",
+        "openai-completions",
+        "https://global.api-route.com/v1",
+        "https://www.api-route.com/",
+        "https://www.api-route.com/api-keys",
+        "https://www.api-route.com/docs/quickstart",
+        "https://www.api-route.com/pricing",
+        "https://global.api-route.com/v1",
+    ),
+    preset(
+        "greenpt",
+        "GreenPT",
+        "openai-completions",
+        "https://api.greenpt.ai/v1",
+        "https://greenpt.com/",
+        "https://account.greenpt.ai/api/keys",
+        "https://docs.greenpt.ai/get-started",
+        "https://api.greenpt.ai/v1/models",
+        "https://api.greenpt.ai/v1",
+    ),
+    preset(
+        "amd-developer",
+        "AMD GPU Cloud",
+        "openai-completions",
+        "https://developer.amd.com.cn/radeon/api/v1",
+        "https://developer.amd.com.cn/radeon/",
+        "https://developer.amd.com.cn/radeon/tokenfactory?source=deepchat",
+        "https://developer.amd.com.cn/radeon/",
+        "https://developer.amd.com.cn/radeon/tokenfactory?source=deepchat",
+        "https://developer.amd.com.cn/radeon/api/v1",
+    ),
+    preset(
+        "apimart",
+        "APIMart",
+        "apimart",
+        "https://api.apimart.ai/v1",
+        "https://apimart.ai/zh",
+        "https://apimart.ai/zh/keys",
+        "https://docs.apimart.ai/cn",
+        "https://docs.apimart.ai/cn/api-reference/texts/models/list",
+        "https://api.apimart.ai/v1",
+    ),
+    preset(
+        "qiniu",
+        "Qiniu",
+        "openai-completions",
+        "https://api.qnaigc.com/v1",
+        "https://www.qiniu.com",
+        "https://developer.qiniu.com/aitokenapi/12884/how-to-get-api-key",
+        "https://developer.qiniu.com/aitokenapi",
+        "https://developer.qiniu.com/aitokenapi/12883/model-list",
+        "https://api.qnaigc.com/v1",
+    ),
+    preset(
+        "silicon",
+        "SiliconFlow",
+        "silicon",
+        "https://api.siliconflow.cn/v1",
+        "https://www.siliconflow.cn/",
+        "https://cloud.siliconflow.cn/account/ak",
+        "https://docs.siliconflow.cn/",
+        "https://docs.siliconflow.cn/docs/model-names",
+        "https://api.siliconflow.cn/v1",
+    ),
+    preset(
+        "ppio",
+        "PPIO",
+        "openai-completions",
+        "https://api.ppinfra.com/v3/openai",
+        "https://ppinfra.com/",
+        "https://ppinfra.com/settings/key-management",
+        "https://ppinfra.com/docs/get-started/quickstart.html",
+        "https://ppinfra.com/model-api/console",
+        "https://api.ppinfra.com/v3/openai",
+    ),
+    preset(
+        "jiekou",
+        "JieKou.AI",
+        "jiekou",
+        "https://api.jiekou.ai/openai",
+        "https://jiekou.ai?utm_source=github_deepchat",
+        "https://jiekou.ai/settings/key-management?utm_source=github_deepchat",
+        "https://docs.jiekou.ai/docs/support/quickstart?utm_source=github_deepchat",
+        "https://jiekou.ai/?utm_source=github_deepchat",
+        "https://api.jiekou.ai/openai",
+    ),
+    preset(
+        "zenmux",
+        "ZenMux",
+        "zenmux",
+        "https://zenmux.ai/api/v1/",
+        "https://zenmux.ai/",
+        "https://zenmux.ai/settings/keys",
+        "https://docs.zenmux.ai/api/openai/create-chat-completion.html",
+        "https://docs.zenmux.ai/api/openai/create-chat-completion.html",
+        "https://zenmux.ai/api/v1/",
+    ),
+    preset(
+        "tokenflux",
+        "TokenFlux",
+        "openai-completions",
+        "https://tokenflux.ai/v1",
+        "https://tokenflux.ai/",
+        "https://tokenflux.ai/dashboard/api-keys",
+        "https://docs.tokenflux.ai/",
+        "https://docs.tokenflux.ai/api-reference",
+        "https://tokenflux.ai/v1",
+    ),
+    preset(
+        "tokenlab",
+        "TokenLab",
+        "openai-completions",
+        "https://api.tokenlab.sh/v1",
+        "https://tokenlab.sh/",
+        "https://tokenlab.sh/dashboard",
+        "https://tokenlab.sh/docs",
+        "https://api.tokenlab.sh/v1/models",
+        "https://api.tokenlab.sh/v1",
+    ),
+    preset(
+        "burncloud",
+        "BurnCloud",
+        "openai-completions",
+        "https://ai.burncloud.com",
+        "https://www.burncloud.com/",
+        "https://ai.burncloud.com/api/usage/token/",
+        "https://docs.burncloud.com",
+        "https://ai.burncloud.com/v1/models",
+        "https://ai.burncloud.com",
+    ),
+    preset(
+        "openai-responses",
+        "OpenAI Responses",
+        "openai-responses",
+        "https://api.openai.com/v1",
+        "https://openai.com/",
+        "https://platform.openai.com/api-keys",
+        "https://platform.openai.com/docs/api-reference/responses",
+        "https://platform.openai.com/docs/models",
+        "https://api.openai.com/v1",
+    ),
+    preset(
+        "chatgpt",
+        "ChatGPT",
+        "chatgpt",
+        "https://api.openai.com/v1",
+        "https://chatgpt.com/",
+        "https://chatgpt.com/settings/usage",
+        "https://developers.openai.com/siwc",
+        "https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference",
+        "https://api.openai.com/v1",
+    ),
+    preset(
+        "acp",
+        "ACP",
+        "acp",
+        "",
+        "https://agentclientprotocol.com",
+        "",
+        "https://agentclientprotocol.com",
+        "https://agentclientprotocol.com",
+        "",
+    ),
+    preset(
+        "cherryin",
+        "CherryIn",
+        "cherryin",
+        "https://open.cherryin.ai/v1",
+        "https://open.cherryin.ai/console",
+        "https://open.cherryin.ai/console",
+        "https://docs.newapi.pro/api/openai-responses/",
+        "https://docs.newapi.pro/api/openai-responses/",
+        "https://open.cherryin.ai/v1",
+    ),
+    preset(
+        "new-api",
+        "New API",
+        "new-api",
+        "https://www.newapi.ai",
+        "https://www.newapi.ai/",
+        "https://www.newapi.ai/token",
+        "https://www.newapi.ai/zh/docs/api",
+        "https://www.newapi.ai/zh/docs/api",
+        "https://www.newapi.ai",
+    ),
+    preset(
+        "openai",
+        "OpenAI",
+        "openai",
+        "https://api.openai.com/v1",
+        "https://openai.com/",
+        "https://platform.openai.com/api-keys",
+        "https://platform.openai.com/docs",
+        "https://platform.openai.com/docs/models",
+        "https://api.openai.com/v1",
+    ),
+    preset(
+        "voiceai",
+        "Voice.ai",
+        "voiceai",
+        "https://dev.voice.ai",
+        "https://voice.ai/",
+        "https://voice.ai/app/dashboard/developers",
+        "https://voice.ai/docs/introduction",
+        "https://voice.ai/docs/api-reference/text-to-speech/list-voices",
+        "https://dev.voice.ai",
+    ),
+    preset(
+        "gemini",
+        "Gemini",
+        "gemini",
+        "https://generativelanguage.googleapis.com",
+        "https://gemini.google.com/",
+        "https://aistudio.google.com/app/apikey",
+        "https://ai.google.dev/gemini-api/docs",
+        "https://ai.google.dev/gemini-api/docs/models/gemini",
+        "https://generativelanguage.googleapis.com",
+    ),
+    preset(
+        "vertex",
+        "Vertex AI",
+        "vertex",
+        "",
+        "https://cloud.google.com/vertex-ai",
+        "https://console.cloud.google.com/apis/credentials",
+        "https://cloud.google.com/vertex-ai/generative-ai/docs",
+        "https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/gemini",
+        "https://aiplatform.googleapis.com",
+    ),
+    preset(
+        "anthropic",
+        "Anthropic",
+        "anthropic",
+        "https://api.anthropic.com",
+        "https://www.anthropic.com/",
+        "https://console.anthropic.com/settings/keys",
+        "https://docs.anthropic.com/",
+        "https://docs.anthropic.com/claude/docs/models-overview",
+        "https://api.anthropic.com",
+    ),
+    preset(
+        "anonrouter",
+        "AnonRouter",
+        "openai-completions",
+        "https://api.anonrouter.ai/v1",
+        "https://anonrouter.ai/",
+        "https://anonrouter.ai/home/api-keys",
+        "https://docs.anonrouter.ai/quickstart",
+        "https://anonrouter.ai/models",
+        "https://api.anonrouter.ai/v1",
+    ),
+    preset(
+        "openrouter",
+        "OpenRouter",
+        "openai-completions",
+        "https://openrouter.ai/api/v1/",
+        "https://openrouter.ai/",
+        "https://openrouter.ai/settings/keys",
+        "https://openrouter.ai/docs/quick-start",
+        "https://openrouter.ai/docs/models",
+        "https://openrouter.ai/api/v1/",
+    ),
+    preset(
+        "atlascloud",
+        "Atlas Cloud",
+        "openai-completions",
+        "https://api.atlascloud.ai/v1",
+        ATLASCLOUD_WEBSITES.official,
+        ATLASCLOUD_WEBSITES.api_key,
+        ATLASCLOUD_WEBSITES.docs,
+        ATLASCLOUD_WEBSITES.models,
+        ATLASCLOUD_WEBSITES.default_base_url,
+    ),
+    preset(
+        "requesty",
+        "Requesty",
+        "openai-completions",
+        "https://router.requesty.ai/v1",
+        "https://www.requesty.ai/",
+        "https://app.requesty.ai/api-keys",
+        "https://docs.requesty.ai",
+        "https://www.requesty.ai/models",
+        "https://router.requesty.ai/v1",
+    ),
+    preset(
+        "litellm",
+        "LiteLLM",
+        "openai-completions",
+        "http://localhost:4000/v1",
+        "https://www.litellm.ai/",
+        "https://docs.litellm.ai/docs/proxy/virtual_keys",
+        "https://docs.litellm.ai/docs/simple_proxy",
+        "https://docs.litellm.ai/docs/providers",
+        "http://localhost:4000/v1",
+    ),
+    preset(
+        "rapid-mlx",
+        "Rapid-MLX",
+        "openai-completions",
+        "http://localhost:8000/v1",
+        "https://rapidmlx.com",
+        "https://github.com/raullenchai/Rapid-MLX/blob/main/docs/guides/server.md",
+        "https://github.com/raullenchai/Rapid-MLX#readme",
+        "https://github.com/raullenchai/Rapid-MLX#choose-your-model",
+        "http://localhost:8000/v1",
+    ),
+    preset(
+        "dory2-metal",
+        "dory2-metal",
+        "openai-completions",
+        "http://127.0.0.1:8427/v1",
+        "https://github.com/maralski/dory2-metal",
+        "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#security",
+        "https://github.com/maralski/dory2-metal#start",
+        "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#models-and-loops",
+        "http://127.0.0.1:8427/v1",
+    ),
+    preset(
+        "openllm",
+        "OpenLLM",
+        "openai-completions",
+        "http://127.0.0.1:8787/v1",
+        "https://www.openllm.sh",
+        "https://www.openllm.sh/sign-in",
+        "https://docs.openllm.sh",
+        "https://docs.openllm.sh/routing",
+        "http://127.0.0.1:8787/v1",
+    ),
+    preset(
+        "opper",
+        "Opper",
+        "openai-completions",
+        "https://api.opper.ai/v3/compat",
+        "https://opper.ai/",
+        "https://platform.opper.ai",
+        "https://docs.opper.ai",
+        "https://opper.ai/models",
+        "https://api.opper.ai/v3/compat",
+    ),
+    preset(
+        "trustedrouter",
+        "TrustedRouter",
+        "openai-completions",
+        "https://api.trustedrouter.com/v1",
+        "https://trustedrouter.com/",
+        "https://trustedrouter.com/keys",
+        "https://trustedrouter.com/docs",
+        "https://trustedrouter.com/models",
+        "https://api.trustedrouter.com/v1",
+    ),
+    preset(
+        "standardcompute",
+        "Standard Compute",
+        "openai-completions",
+        "https://api.stdcmpt.com/v1",
+        "https://standardcompute.com/",
+        "https://standardcompute.com/dashboard/api-keys",
+        "https://docs.standardcompute.com/",
+        "https://standardcompute.com/models",
+        "https://api.stdcmpt.com/v1",
+    ),
+    preset(
+        "runcrate",
+        "Runcrate",
+        "openai-completions",
+        "https://api.runcrate.ai/v1",
+        "https://www.runcrate.ai/?utm_source=deepchat",
+        "https://www.runcrate.ai/dashboard/api-keys?utm_source=deepchat",
+        "https://www.runcrate.ai/docs?utm_source=deepchat",
+        "https://www.runcrate.ai/inference?utm_source=deepchat",
+        "https://api.runcrate.ai/v1",
+    ),
+    preset(
+        "cloudgpu",
+        "CloudGPU",
+        "openai-completions",
+        "https://cloudgpu.app/v1",
+        "https://cloudgpu.app/?utm_source=deepchat",
+        "https://cloudgpu.app/api/console?utm_source=deepchat",
+        "https://cloudgpu.app/api/docs?utm_source=deepchat",
+        "https://cloudgpu.app/api?utm_source=deepchat",
+        "https://cloudgpu.app/v1",
+    ),
+    preset(
+        "wally",
+        "Wally",
+        "openai-completions",
+        "https://inference.runanywhere.ai/v1",
+        "https://www.runwally.com/",
+        "https://console.runanywhere.ai/",
+        "https://docs.runanywhere.ai/wally-cloud/api",
+        "https://www.runwally.com/pricing",
+        "https://inference.runanywhere.ai/v1",
+    ),
+    preset(
+        "uberllm",
+        "MartLLM",
+        "openai-completions",
+        "https://api.martllm.com/v1",
+        "https://martllm.com/?ref=agent:deepchat",
+        "https://martllm.com/signup?ref=agent:deepchat&next=/dashboard/keys",
+        "https://martllm.com/docs/quickstart",
+        "https://martllm.com/models",
+        "https://api.martllm.com/v1",
+    ),
+    preset(
+        "wiro",
+        "Wiro AI",
+        "openai-completions",
+        "https://llm.wiro.ai/v1",
+        "https://wiro.ai/",
+        "https://wiro.ai/panel/project/new",
+        "https://wiro.ai/docs/completions-api",
+        "https://wiro.ai/models?categories=llm-tool-call",
+        "https://llm.wiro.ai/v1",
+    ),
+    preset(
+        "cheapaimodel",
+        "cheapaimodel",
+        "openai-completions",
+        "https://api.cheapaimodel.ai/v1",
+        "https://cheapaimodel.ai/?utm_source=deepchat",
+        "https://console.cheapaimodel.ai/keys?utm_source=deepchat",
+        "https://cheapaimodel.ai/docs?utm_source=deepchat",
+        "https://cheapaimodel.ai/models?utm_source=deepchat",
+        "https://api.cheapaimodel.ai/v1",
+    ),
+    preset(
+        "jembatanai",
+        "JembatanAI",
+        "openai-completions",
+        "https://freeai.jembatanai.com/v1",
+        "https://jembatanai.com/en/",
+        "https://jembatanai.com/en/checkout.html",
+        "https://jembatanai.com/en/docs.html",
+        "https://jembatanai.com/en/models.html",
+        "https://freeai.jembatanai.com/v1",
+    ),
+    preset(
+        "synap",
+        "Synap",
+        "openai-completions",
+        "https://synap402.com/v1",
+        "https://synap402.com/",
+        "https://synap402.com/ai/account.html#keys",
+        "https://synap402.com/docs.html",
+        "https://synap402.com/models.html",
+        "https://synap402.com/v1",
+    ),
+    preset(
+        "apistore",
+        "API Store",
+        "openai-completions",
+        "https://api.apistore.cloud/v1",
+        "https://apistore.cloud/",
+        "https://apistore.cloud/keys",
+        "https://apistore.cloud/docs",
+        "https://apistore.cloud/models",
+        "https://api.apistore.cloud/v1",
+    ),
+    preset(
+        "llmtr",
+        "LLMTR",
+        "openai-completions",
+        "https://llmtr.com/v1",
+        "https://llmtr.com/?utm_source=deepchat",
+        "https://llmtr.com/dashboard/keys?utm_source=deepchat",
+        "https://llmtr.com/docs/?utm_source=deepchat",
+        "https://llmtr.com/models?utm_source=deepchat",
+        "https://llmtr.com/v1",
+    ),
+    preset(
+        "teamorouter",
+        "TeamoRouter",
+        "openai-completions",
+        "https://api.teamorouter.com/v1",
+        "https://teamorouter.com/?utm_source=deepchat",
+        "https://teamorouter.com/dashboard?utm_source=deepchat",
+        "https://teamorouter.com/docs?utm_source=deepchat",
+        "https://teamorouter.com/models?utm_source=deepchat",
+        "https://api.teamorouter.com/v1",
+    ),
+    preset(
+        "straitly",
+        "Straitly",
+        "openai-completions",
+        "https://api.straitly.ai/v1",
+        "https://straitly.ai/",
+        "https://straitly.ai/app/keys",
+        "https://straitly.ai/docs/quickstart",
+        "https://straitly.ai/models",
+        "https://api.straitly.ai/v1",
+    ),
+    preset(
+        "morse",
+        "Morse",
+        "openai-completions",
+        "https://inference.trymorse.ai/v1",
+        "https://trymorse.ai/inference",
+        "https://console.trymorse.ai",
+        "https://trymorse.ai/inference/docs",
+        "https://trymorse.ai/inference/models",
+        "https://inference.trymorse.ai/v1",
+    ),
+    preset(
+        "impact-relay",
+        "Impact Relay",
+        "openai-completions",
+        "https://api.impact-relay.com/v1",
+        "https://impact-relay.com",
+        "https://impact-relay.com/api-keys",
+        "https://impact-relay.com/docs",
+        "https://impact-relay.com/models",
+        "https://api.impact-relay.com/v1",
+    ),
+    preset(
+        "brocoding",
+        "Brocoding",
+        "openai-completions",
+        "https://brocod.ing/v1",
+        "https://brocod.ing",
+        "https://brocod.ing/keys",
+        "https://brocod.ing/docs",
+        "https://brocod.ing/models",
+        "https://brocod.ing/v1",
+    ),
+    preset(
+        "ruapi",
+        "RuAPI",
+        "openai-completions",
+        "https://www.ruapi.ai/v1",
+        "https://www.ruapi.ai/?lng=en&utm_source=deepchat",
+        "https://www.ruapi.ai/register?lng=en&utm_source=deepchat",
+        "https://docs.ruapi.ai/en?utm_source=deepchat",
+        "https://www.ruapi.ai/pricing?lng=en&utm_source=deepchat",
+        "https://www.ruapi.ai/v1",
+    ),
+    preset(
+        "airub",
+        "airub",
+        "openai-completions",
+        "https://api.airub.ru/v1",
+        "https://airub.ru",
+        "https://airub.ru/cabinet/keys",
+        "https://airub.ru/docs",
+        "https://airub.ru/models",
+        "https://api.airub.ru/v1",
+    ),
+    preset(
+        "xiuai",
+        "XiuAI",
+        "openai-completions",
+        "https://router-api.xiu.ai/v1",
+        "https://xiu.ai",
+        "https://router.xiu.ai/console/token",
+        "https://docs.xiu.ai/en/router/integrations/",
+        "https://xiu.ai/pricing",
+        "https://router-api.xiu.ai/v1",
+    ),
+    preset(
+        "fluence",
+        "Fluence",
+        "openai-completions",
+        "https://api.fluence.cloud/v1",
+        "https://inference.fluence.cloud",
+        "https://inference.fluence.cloud/app/keys",
+        "https://inference.fluence.cloud/docs",
+        "https://inference.fluence.cloud/docs#models",
+        "https://api.fluence.cloud/v1",
+    ),
+    preset(
+        "heabsy",
+        "Heabsy",
+        "openai-completions",
+        "https://api.heabsy.com/v1",
+        "https://heabsy.com",
+        "https://platform.heabsy.com/keys",
+        "https://api.heabsy.com/docs",
+        "https://heabsy.com/models",
+        "https://api.heabsy.com/v1",
+    ),
+    preset(
+        "hopscotch",
+        "Hopscotch",
+        "openai-completions",
+        "https://api.hopscotchlabs.ai/v1",
+        "https://hopscotchlabs.ai",
+        "https://platform.hopscotchlabs.ai/keys",
+        "https://docs.hopscotchlabs.ai/integrations/overview",
+        "https://hopscotchlabs.ai/models",
+        "https://api.hopscotchlabs.ai/v1",
+    ),
+    preset(
+        "amuxai",
+        "Amux AI",
+        "openai-completions",
+        "https://gateway.amux.ai/v1",
+        "https://amux.ai",
+        "https://amux.ai/keys",
+        "https://amux.ai/docs",
+        "https://amux.ai/models",
+        "https://gateway.amux.ai/v1",
+    ),
+    preset(
+        "topxai",
+        "TopxAI",
+        "openai-completions",
+        "https://api.topxai.xyz/v1",
+        "https://api.topxai.xyz",
+        "https://api.topxai.xyz/keys",
+        "https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route",
+        "https://api.topxai.xyz/pricing",
+        "https://api.topxai.xyz/v1",
+    ),
+    preset(
+        "lunomi",
+        "Lunomi",
+        "openai-completions",
+        "https://api.lunomi.io/v1",
+        "https://lunomi.io",
+        "https://lunomi.io/keys",
+        "https://lunomi.io/docs",
+        "https://lunomi.io/pricing",
+        "https://api.lunomi.io/v1",
+    ),
+    preset(
+        "inferencenet",
+        "Inference.net",
+        "openai-completions",
+        "https://api.inference.net/v1",
+        "https://inference.net",
+        "https://inference.net/dashboard/api-keys",
+        "https://inference.net/docs",
+        "https://inference.net/models",
+        "https://api.inference.net/v1",
+    ),
+    preset(
+        "bf16",
+        "bf16.ai",
+        "openai-completions",
+        "https://api.bf16.ai/v1",
+        "https://bf16.ai",
+        "https://bf16.ai/dashboard/keys",
+        "https://bf16.ai/docs",
+        "https://bf16.ai/models",
+        "https://api.bf16.ai/v1",
+    ),
+    preset(
+        "kunavo",
+        "Kunavo",
+        "openai-completions",
+        "https://api.kunavo.com/v1",
+        "https://kunavo.com",
+        "https://kunavo.com/app/keys",
+        "https://kunavo.com/docs/chat",
+        "https://kunavo.com/models",
+        "https://api.kunavo.com/v1",
+    ),
+    preset(
+        "hopbase",
+        "HopBase",
+        "openai-completions",
+        "https://api.hop-base.com/v1",
+        "https://hop-base.com",
+        "https://api.hop-base.com/login",
+        "https://hop-base.com/en/docs",
+        "https://hop-base.com/models",
+        "https://api.hop-base.com/v1",
+    ),
+    preset(
+        "scrokroad",
+        "Scrokroad",
+        "openai-completions",
+        "https://api.scrokroad.com/v1",
+        "https://scrokroad.com/?utm_source=deepchat",
+        "https://scrokroad.com/dashboard/keys?utm_source=deepchat",
+        "https://scrokroad.com/docs?utm_source=deepchat",
+        "https://scrokroad.com/models?utm_source=deepchat",
+        "https://api.scrokroad.com/v1",
+    ),
+    preset(
+        "bullmodel",
+        "BullModel",
+        "openai-completions",
+        "https://api.bullmodel.com/v1",
+        "https://www.bullmodel.com",
+        "https://www.bullmodel.com/console/",
+        "https://www.bullmodel.com/docs",
+        "https://www.bullmodel.com/models",
+        "https://api.bullmodel.com/v1",
+    ),
+    preset(
+        "beatapi",
+        "BeatAPI",
+        "openai-completions",
+        "https://api.beatapi.io/v1",
+        "https://beatapi.io",
+        "https://beatapi.io/dashboard/apikeys",
+        "https://docs.beatapi.io",
+        "https://beatapi.io/model",
+        "https://api.beatapi.io/v1",
+    ),
+    preset(
+        "gutsverse",
+        "Guts Verse",
+        "openai-completions",
+        "https://api.gutsverse.com/v1",
+        "https://gutsverse.com",
+        "https://gutsverse.com/console",
+        "https://gutsverse.com/docs",
+        "https://gutsverse.com/models",
+        "https://api.gutsverse.com/v1",
+    ),
+    preset(
+        "ainestra",
+        "Ainestra Cloud",
+        "openai-completions",
+        "https://api.ainestracloud.com/v1",
+        "https://ainestracloud.com",
+        "https://api.ainestracloud.com/home",
+        "https://docs.ainestracloud.com",
+        "https://ainestracloud.com/models/",
+        "https://api.ainestracloud.com/v1",
+    ),
+    preset(
+        "xindu",
+        "Xindu",
+        "openai-completions",
+        "https://xindu.xyz/v1",
+        "https://xindu.xyz",
+        "https://xindu.xyz/console/token",
+        "https://xindu.xyz",
+        "https://xindu.xyz/pricing",
+        "https://xindu.xyz/v1",
+    ),
+    preset(
+        "scenepond",
+        "Scenepond",
+        "openai-completions",
+        "https://open.scenepond.ai/v1",
+        "https://open.scenepond.ai",
+        "https://open.scenepond.ai/keys",
+        "https://open.scenepond.ai/docs",
+        "https://open.scenepond.ai/models",
+        "https://open.scenepond.ai/v1",
+    ),
+    preset(
+        "droprouter",
+        "DropRouter",
+        "openai-completions",
+        "https://droprouter.com/v1",
+        "https://droprouter.com",
+        "https://droprouter.com/#api-keys",
+        "https://droprouter.com/docs",
+        "https://droprouter.com/models",
+        "https://droprouter.com/v1",
+    ),
+    preset(
+        "voight",
+        "Voight",
+        "openai-completions",
+        "https://gateway.voight.xyz/v1",
+        "https://voight.xyz",
+        "https://dashboard.voight.xyz/keys",
+        "https://docs.voight.xyz/gateway/quickstart",
+        "https://voight.xyz/models",
+        "https://gateway.voight.xyz/v1",
+    ),
+    preset(
+        "oaklm",
+        "OakLM",
+        "openai-completions",
+        "https://api.oaklm.com/v1",
+        "https://oaklm.com",
+        "https://oaklm.com/#keys",
+        "https://oaklm.com/docs",
+        "https://oaklm.com/models",
+        "https://api.oaklm.com/v1",
+    ),
+    preset(
+        "spicyapi",
+        "SpicyAPI",
+        "openai-completions",
+        "https://api.spicyapi.ai/v1",
+        "https://spicyapi.ai",
+        "https://spicyapi.ai/console/keys",
+        "https://docs.spicyapi.ai/docs/migrate-from-openai",
+        "https://spicyapi.ai/models",
+        "https://api.spicyapi.ai/v1",
+    ),
+    preset(
+        "haryai",
+        "HaryAI",
+        "openai-completions",
+        "https://api.haryai.com/v1",
+        "https://haryai.com/en",
+        "https://haryai.com/en/dashboard",
+        "https://haryai.com/en/docs/api",
+        "https://haryai.com/en/pricing",
+        "https://api.haryai.com/v1",
+    ),
+    preset(
+        "sidehop",
+        "Sidehop",
+        "openai-completions",
+        "https://api.sidehop.com/v1",
+        "https://sidehop.com",
+        "https://sidehop.com/dashboard/keys/",
+        "https://sidehop.com/docs/",
+        "https://sidehop.com/models/",
+        "https://api.sidehop.com/v1",
+    ),
+    preset(
+        "cysuo",
+        "Cysuo",
+        "openai-completions",
+        "https://api.cysuo.com/v1",
+        "https://cysuo.com",
+        "https://cysuo.com/docs/userguide/apikey",
+        "https://cysuo.com/docs/api-reference/guide",
+        "https://cysuo.com/model-market",
+        "https://api.cysuo.com/v1",
+    ),
+    preset(
+        "assetfeed",
+        "AssetFeed",
+        "openai-completions",
+        "https://api.assetfeed.com/api/v1/models",
+        "https://assetfeed.com",
+        "https://assetfeed.com/api-keys",
+        "https://assetfeed.com/models/embeddings/api",
+        "https://assetfeed.com/models",
+        "https://api.assetfeed.com/api/v1/models",
+    ),
+    preset(
+        "atlara",
+        "Atlara",
+        "openai-completions",
+        "https://api.atlara.ai/v1",
+        "https://atlara.ai",
+        "https://cloud.atlara.ai",
+        "https://cloud.atlara.ai/docs",
+        "https://api.atlara.ai/v1/model-catalogue",
+        "https://api.atlara.ai/v1",
+    ),
+    preset(
+        "genmagic",
+        "GenMagic",
+        "openai-completions",
+        "https://www.genmagic.co/api/v1",
+        "https://genmagic.co",
+        "https://genmagic.co/get-api-key",
+        "https://genmagic.co/developers",
+        "https://genmagic.co/models",
+        "https://www.genmagic.co/api/v1",
+    ),
+    preset(
+        "lazu",
+        "Lazu",
+        "openai-completions",
+        "https://api.lazu.ai/v1",
+        "https://lazu.ai",
+        "https://lazu.ai/console/token",
+        "https://lazu.ai/docs",
+        "https://lazu.ai/models",
+        "https://api.lazu.ai/v1",
+    ),
+    preset(
+        "uncensoredlabs",
+        "UncensoredLabs",
+        "openai-completions",
+        "https://uncensoredlabs.dev/v1",
+        "https://uncensoredlabs.dev",
+        "https://uncensoredlabs.dev/dashboard/keys",
+        "https://uncensoredlabs.dev/docs",
+        "https://uncensoredlabs.dev/models",
+        "https://uncensoredlabs.dev/v1",
+    ),
+    preset(
+        "infer",
+        "Infer",
+        "openai-responses",
+        "https://infer.flow7.org/v1",
+        "https://infer.flow7.org",
+        "https://infer.flow7.org/app#/keys",
+        "https://infer.flow7.org/docs",
+        "https://infer.flow7.org/models",
+        "https://infer.flow7.org/v1",
+    ),
+    preset(
+        "obscurify",
+        "Obscurify.ai",
+        "openai-completions",
+        "https://obscurify.ai/v1",
+        "https://obscurify.ai/?utm_source=deepchat",
+        "https://obscurify.ai/account",
+        "https://obscurify.ai/api-docs",
+        "https://obscurify.ai/model_cards",
+        "https://obscurify.ai/v1",
+    ),
+    preset(
+        "aistupidlevel",
+        "AI Stupid Level",
+        "openai-completions",
+        "https://aistupidlevel.info/v1",
+        "https://aistupidlevel.info/",
+        "https://aistupidlevel.info/router/keys",
+        "https://aistupidlevel.info/router/docs",
+        "https://aistupidlevel.info/router/docs#strategies",
+        "https://aistupidlevel.info/v1",
+    ),
+    preset(
+        "demonroute",
+        "DemonRoute",
+        "openai-completions",
+        "https://api.demonroute.com/v1",
+        "https://demonroute.com/",
+        "https://demonroute.com/",
+        "https://demonroute.com/integrations",
+        "https://demonroute.com/models",
+        "https://api.demonroute.com/v1",
+    ),
+    preset(
+        "orcarouter",
+        "OrcaRouter",
+        "openai-completions",
+        "https://api.orcarouter.ai/v1",
+        "https://www.orcarouter.ai/",
+        "https://www.orcarouter.ai/console/token",
+        "https://docs.orcarouter.ai",
+        "https://www.orcarouter.ai/models",
+        "https://api.orcarouter.ai/v1",
+    ),
+    preset(
+        "synthorai",
+        "Synthorai",
+        "openai-completions",
+        "https://synthorai.io/v1",
+        "https://synthorai.io/",
+        "https://synthorai.io/console/api-keys",
+        "https://synthorai.io/docs/",
+        "https://synthorai.io/models/",
+        "https://synthorai.io/v1",
+    ),
+    preset(
+        "opencode-go",
+        "OpenCode Go",
+        "openai-completions",
+        "https://opencode.ai/zen/go/v1",
+        "https://opencode.ai/auth",
+        "https://opencode.ai/auth",
+        "https://opencode.ai/docs/zh-cn/go/",
+        "https://opencode.ai/zen/go/v1/models",
+        "https://opencode.ai/zen/go/v1",
+    ),
+    preset(
+        "routerra",
+        "Routerra",
+        "openai-completions",
+        "https://routerra.ai/v1",
+        "https://routerra.ai/",
+        "https://routerra.ai/",
+        "",
+        "https://routerra.ai/v1/models",
+        "https://routerra.ai/v1",
+    ),
+    preset(
+        "modelsell",
+        "Modelsell",
+        "openai-completions",
+        "https://modelsell.com/v1",
+        "https://modelsell.com/",
+        "https://modelsell.com/console/token",
+        "https://modelsell.com/docs/api-reference",
+        "https://modelsell.com/v1/models",
+        "https://modelsell.com/v1",
+    ),
+    preset(
+        "poe",
+        "Poe",
+        "poe",
+        "https://api.poe.com/v1",
+        "https://poe.com/",
+        "https://poe.com/api_key",
+        "https://creator.poe.com/docs/external-applications/openai-compatible-api",
+        "https://api.poe.com/v1/models",
+        "https://api.poe.com/v1",
+    ),
+    preset(
+        "302ai",
+        "302.AI",
+        "openai-completions",
+        "https://api.302.ai/v1",
+        "https://302ai.cn/",
+        "https://dash.302.ai/apis/list",
+        "https://302ai.apifox.cn/doc-3704971",
+        "https://302ai.cn/pricing/",
+        "https://api.302.ai/v1",
+    ),
+    preset(
+        "nvidia",
+        "NVIDIA",
+        "openai-completions",
+        "https://integrate.api.nvidia.com/v1",
+        "https://build.nvidia.com/",
+        "https://build.nvidia.com/settings/api-keys",
+        "https://docs.api.nvidia.com/nim/",
+        "https://build.nvidia.com/explore/discover",
+        "https://integrate.api.nvidia.com/v1",
+    ),
+    preset(
+        "huggingface",
+        "Hugging Face",
+        "openai-completions",
+        "https://router.huggingface.co/v1",
+        "https://huggingface.co/",
+        "https://huggingface.co/settings/tokens",
+        "https://huggingface.co/docs/inference-providers",
+        "https://huggingface.co/inference/models",
+        "https://router.huggingface.co/v1",
+    ),
+    preset(
+        "vercel-ai-gateway",
+        "Vercel AI Gateway",
+        "vercel-ai-gateway",
+        "https://ai-gateway.vercel.sh/v1",
+        "https://vercel.com/ai",
+        "https://vercel.com/dashboard",
+        "https://vercel.com/docs/ai-gateway",
+        "https://vercel.com/docs/ai-gateway/models-and-providers",
+        "https://ai-gateway.vercel.sh/v1",
+    ),
+    preset(
+        "together",
+        "Together",
+        "together",
+        "https://api.together.xyz/v1",
+        "https://www.together.ai/",
+        "https://api.together.ai/settings/api-keys",
+        "https://docs.together.ai/docs/introduction",
+        "https://docs.together.ai/docs/chat-models",
+        "https://api.together.xyz/v1",
+    ),
+    preset(
+        "github-copilot",
+        "GitHub Copilot",
+        "github-copilot",
+        "https://api.githubcopilot.com",
+        "https://github.com/features/copilot",
+        "https://github.com/settings/tokens",
+        "https://docs.github.com/en/copilot",
+        "https://docs.github.com/en/copilot/using-github-copilot/using-github-copilot-chat-in-your-ide",
+        "https://api.githubcopilot.com",
+    ),
+    preset(
+        "doubao",
+        "Doubao",
+        "doubao",
+        "https://ark.cn-beijing.volces.com/api/v3",
+        "https://console.volcengine.com/ark/",
+        "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+        "https://www.volcengine.com/docs/82379/1182403",
+        "https://console.volcengine.com/ark/region:ark+cn-beijing/endpoint",
+        "https://ark.cn-beijing.volces.com/api/v3",
+    ),
+    preset(
+        "minimax",
+        "MiniMax",
+        "anthropic",
+        "https://api.minimaxi.com/anthropic",
+        "https://platform.minimaxi.com/",
+        "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+        "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+        "https://platform.minimaxi.com/document/Models",
+        "https://api.minimax.io/anthropic",
+    ),
+    preset(
+        "minimax-global",
+        "MiniMax Global",
+        "anthropic",
+        "https://api.minimax.io/anthropic/v1",
+        "https://www.minimax.io/",
+        "https://platform.minimax.io/user-center/basic-information/interface-key",
+        "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+        "https://platform.minimax.io/docs/api-reference/models/anthropic/list-models",
+        "https://api.minimax.io/anthropic/v1",
+    ),
+    preset(
+        "fireworks",
+        "Fireworks",
+        "fireworks",
+        "https://api.fireworks.ai/inference/v1",
+        "https://fireworks.ai/",
+        "https://fireworks.ai/account/api-keys",
+        "https://docs.fireworks.ai/getting-started/introduction",
+        "https://fireworks.ai/dashboard/models",
+        "https://api.fireworks.ai/inference/v1",
+    ),
+    preset(
+        "zhipu",
+        "Zhipu",
+        "zhipu",
+        "https://open.bigmodel.cn/api/paas/v4/",
+        "https://open.bigmodel.cn/",
+        "https://open.bigmodel.cn/usercenter/apikeys",
+        "https://docs.bigmodel.cn",
+        "https://open.bigmodel.cn/modelcenter/square",
+        "https://open.bigmodel.cn/api/paas/v4/",
+    ),
+    preset(
+        "moonshot",
+        "Moonshot",
+        "openai-completions",
+        "https://api.moonshot.cn/v1",
+        "https://moonshot.ai/",
+        "https://platform.moonshot.cn/console/api-keys",
+        "https://platform.moonshot.cn/docs/",
+        "https://platform.moonshot.cn/docs/intro#%E6%A8%A1%E5%9E%8B%E5%88%97%E8%A1%A8",
+        "https://api.moonshot.cn/v1",
+    ),
+    preset(
+        "moonshot-ai",
+        "Moonshot AI",
+        "openai-completions",
+        "https://api.moonshot.ai/v1",
+        "https://www.moonshot.ai/",
+        "https://platform.kimi.ai/console/api-keys",
+        "https://platform.moonshot.ai/docs/api/chat",
+        "https://platform.moonshot.ai/docs/models",
+        "https://api.moonshot.ai/v1",
+    ),
+    preset(
+        "kimi-for-coding",
+        "Kimi For Coding",
+        "anthropic",
+        "https://api.kimi.com/coding/",
+        "https://www.kimi.com/code",
+        "https://www.kimi.com/code/console",
+        "https://www.kimi.com/code/docs/en/third-party-tools/other-coding-agents.html",
+        "https://www.kimi.com/code/docs/en/third-party-tools/other-coding-agents.html",
+        "https://api.kimi.com/coding/",
+    ),
+    preset(
+        "dashscope",
+        "DashScope",
+        "dashscope",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+        "https://www.aliyun.com/product/bailian",
+        "https://bailian.console.aliyun.com/?apiKey=1#/api-key",
+        "https://help.aliyun.com/zh/model-studio/getting-started/",
+        "https://bailian.console.aliyun.com/model-market#/model-market",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+    ),
+    preset(
+        "alibaba-token-plan",
+        "Alibaba Token Plan",
+        "openai-completions",
+        "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        "https://www.alibabacloud.com/product/modelstudio",
+        "https://modelstudio.console.alibabacloud.com/",
+        "https://www.alibabacloud.com/help/en/model-studio/token-plan-overview",
+        "https://www.alibabacloud.com/help/en/model-studio/token-plan-overview",
+        "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+    ),
+    preset(
+        "alibaba-token-plan-cn",
+        "Alibaba Token Plan (China)",
+        "openai-completions",
+        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        "https://www.aliyun.com/product/bailian",
+        "https://bailian.console.aliyun.com/?apiKey=1#/api-key",
+        "https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview",
+        "https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview",
+        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    ),
+    preset(
+        "lmstudio",
+        "LM Studio",
+        "lmstudio",
+        "http://127.0.0.1:1234/v1",
+        "https://lmstudio.ai/docs/app",
+        "https://lmstudio.ai/docs/app",
+        "https://lmstudio.ai/docs/app",
+        "https://lmstudio.ai/models",
+        "http://127.0.0.1:1234/v1",
+    ),
+    preset(
+        "stepfun",
+        "StepFun",
+        "openai-completions",
+        "https://api.stepfun.com/v1",
+        "https://platform.stepfun.com/",
+        "https://platform.stepfun.com/interface-key",
+        "https://platform.stepfun.com/docs/zh/overview/concept",
+        "https://platform.stepfun.com/docs/zh/llm/text",
+        "https://api.stepfun.com/v1",
+    ),
+    preset(
+        "stepfun-step-plan",
+        "StepFun Token Plan",
+        "openai-completions",
+        "https://api.stepfun.com/step_plan/v1",
+        "https://platform.stepfun.com/step-plan",
+        "https://platform.stepfun.com/interface-key",
+        "https://platform.stepfun.com/docs/zh/step-plan/quick-start",
+        "https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api",
+        "https://api.stepfun.com/step_plan/v1",
+    ),
+    preset(
+        "groq",
+        "Groq",
+        "groq",
+        "https://api.groq.com/openai/v1",
+        "https://groq.com/",
+        "https://console.groq.com/keys",
+        "https://console.groq.com/docs/quickstart",
+        "https://console.groq.com/docs/models",
+        "https://api.groq.com/openai/v1",
+    ),
+    preset(
+        "mistral",
+        "Mistral",
+        "mistral",
+        "https://api.mistral.ai/v1",
+        "https://mistral.ai",
+        "https://console.mistral.ai/api-keys/",
+        "https://docs.mistral.ai/",
+        "https://docs.mistral.ai/getting-started/models/",
+        "https://api.mistral.ai/v1",
+    ),
+    preset(
+        "grok",
+        "Grok",
+        "grok",
+        "https://api.x.ai/v1",
+        "https://x.ai/",
+        "https://console.x.ai",
+        "https://docs.x.ai/",
+        "https://docs.x.ai/docs#getting-started",
+        "https://api.x.ai/v1",
+    ),
+    preset(
+        "upstage",
+        "Upstage",
+        "openai-completions",
+        "https://api.upstage.ai/v1/solar",
+        "https://www.upstage.ai/",
+        "https://console.upstage.ai/api-keys?api=chat",
+        "https://developers.upstage.ai/docs/apis/chat",
+        "https://developers.upstage.ai/docs/getting-started/models",
+        "https://api.upstage.ai/v1/solar",
+    ),
+    preset(
+        "aihubmix",
+        "AIHubMix",
+        "openai-completions",
+        "https://aihubmix.com/v1",
+        "https://aihubmix.com",
+        "https://aihubmix.com/token",
+        "https://doc.aihubmix.com/",
+        "https://docs.aihubmix.com/cn/api/Model-Information",
+        "https://aihubmix.com/v1",
+    ),
+    preset(
+        "hunyuan",
+        "Hunyuan",
+        "openai-completions",
+        "https://api.hunyuan.cloud.tencent.com/v1",
+        "https://cloud.tencent.com/product/hunyuan",
+        "https://console.cloud.tencent.com/hunyuan/api-key",
+        "https://cloud.tencent.com/document/product/1729/111007",
+        "https://cloud.tencent.com/document/product/1729/104753",
+        "https://api.hunyuan.cloud.tencent.com/v1",
+    ),
+    preset(
+        "azure-openai",
+        "Azure OpenAI",
+        "azure-openai",
+        "",
+        "https://azure.microsoft.com/en-us/products/ai-services/openai-service",
+        "https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub/~/OpenAI",
+        "https://learn.microsoft.com/en-us/azure/ai-services/openai/",
+        "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+        "https://your-resource-name.openai.azure.com/openai/deployments/your-deployment-name",
+    ),
+    preset(
+        "modelscope",
+        "ModelScope",
+        "openai-completions",
+        "https://api-inference.modelscope.cn/v1/",
+        "https://modelscope.cn/",
+        "https://modelscope.cn/my/myaccesstoken",
+        "https://modelscope.cn/docs/modelscope_agent/api_service",
+        "https://modelscope.cn/models",
+        "https://api-inference.modelscope.cn/v1/",
+    ),
+    preset(
+        "aws-bedrock",
+        "AWS Bedrock",
+        "aws-bedrock",
+        "",
+        "https://aws.amazon.com/bedrock/",
+        "https://console.aws.amazon.com/iam/",
+        "https://docs.aws.amazon.com/bedrock/latest/userguide/what-is-bedrock.html",
+        "https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html",
+        "",
+    ),
+    preset(
+        "xiaomi",
+        "Xiaomi",
+        "openai-completions",
+        "https://api.xiaomimimo.com/v1",
+        "https://platform.xiaomimimo.com/#/docs/quick-start/first-api-call",
+        "https://platform.xiaomimimo.com/#/console/api-keys",
+        "https://platform.xiaomimimo.com/#/docs",
+        "https://platform.xiaomimimo.com/#/docs",
+        "https://api.xiaomimimo.com/v1",
+    ),
+    preset(
+        "xiaomi-token-plan-cn",
+        "Xiaomi Token Plan (China)",
+        "openai-completions",
+        "https://token-plan-cn.xiaomimimo.com/v1",
+        "https://platform.xiaomimimo.com/",
+        "https://platform.xiaomimimo.com/#/console/plan-manage",
+        "https://platform.xiaomimimo.com/#/docs",
+        "https://platform.xiaomimimo.com/#/docs",
+        "https://token-plan-cn.xiaomimimo.com/v1",
+    ),
+    preset(
+        "xiaomi-token-plan-sgp",
+        "Xiaomi Token Plan (Singapore)",
+        "openai-completions",
+        "https://token-plan-sgp.xiaomimimo.com/v1",
+        "https://platform.xiaomimimo.com/",
+        "https://platform.xiaomimimo.com/#/console/plan-manage",
+        "https://platform.xiaomimimo.com/#/docs",
+        "https://platform.xiaomimimo.com/#/docs",
+        "https://token-plan-sgp.xiaomimimo.com/v1",
+    ),
+    preset(
+        "xiaomi-token-plan-ams",
+        "Xiaomi Token Plan (Europe)",
+        "openai-completions",
+        "https://token-plan-ams.xiaomimimo.com/v1",
+        "https://platform.xiaomimimo.com/",
+        "https://platform.xiaomimimo.com/#/console/plan-manage",
+        "https://platform.xiaomimimo.com/#/docs",
+        "https://platform.xiaomimimo.com/#/docs",
+        "https://token-plan-ams.xiaomimimo.com/v1",
+    ),
+    preset(
+        "o3fan",
+        "o3.fan",
+        "o3fan",
+        "https://api.o3.fan/v1",
+        "https://o3.fan",
+        "https://o3.fan/token",
+        "https://o3.fan",
+        "https://o3.fan/info/models",
+        "https://api.o3.fan/v1",
+    ),
+    preset(
+        "novita",
+        "Novita AI",
+        "openai-completions",
+        "https://api.novita.ai/openai",
+        "https://novita.ai/",
+        "https://novita.ai/",
+        "https://novita.ai/docs",
+        "https://novita.ai/models",
+        "https://api.novita.ai/openai",
+    ),
+    preset(
+        "astraflow",
+        "Astraflow (Global)",
+        "openai-completions",
+        "https://api-us-ca.umodelverse.ai/v1",
+        "https://astraflow.ucloud.cn/",
+        "https://astraflow.ucloud.cn/modelverse/api-keys",
+        "https://astraflow.ucloud.cn/docs",
+        "https://astraflow.ucloud.cn/modelverse/playground",
+        "https://api-us-ca.umodelverse.ai/v1",
+    ),
+    preset(
+        "astraflow-cn",
+        "Astraflow CN",
+        "openai-completions",
+        "https://api.modelverse.cn/v1",
+        "https://astraflow.ucloud.cn/",
+        "https://astraflow.ucloud.cn/modelverse/api-keys",
+        "https://astraflow.ucloud.cn/docs",
+        "https://astraflow.ucloud.cn/modelverse/playground",
+        "https://api.modelverse.cn/v1",
+    ),
+    preset(
+        "worldrouter",
+        "WorldRouter",
+        "openai-completions",
+        "https://inference-api.worldrouter.ai/v1",
+        "https://www.worldrouter.ai/",
+        "https://www.worldrouter.ai/",
+        "https://www.worldrouter.ai/docs/quickstart",
+        "https://www.worldrouter.ai/models",
+        "https://inference-api.worldrouter.ai/v1",
+    ),
+    preset(
+        "aigrow",
+        "AIGROW",
+        "openai-completions",
+        "https://aigrow.gg/v1",
+        "https://aigrow.gg/ai-api",
+        "https://aigrow.gg/dashboard/api",
+        "https://aigrow.gg/ai-api/guide",
+        "https://aigrow.gg/ai-api",
+        "https://aigrow.gg/v1",
+    ),
+    preset(
+        "perplexity",
+        "Perplexity",
+        "openai-compatible",
+        "https://api.perplexity.ai",
+        "https://www.perplexity.ai/",
+        "https://www.perplexity.ai/settings/api",
+        "https://docs.perplexity.ai/",
+        "https://docs.perplexity.ai/guides/model-cards",
+        "https://api.perplexity.ai",
+    ),
 ];
 
 fn websites_to_json(w: BuiltinProviderWebsites) -> Value {
@@ -587,7 +2033,9 @@ fn websites_to_json(w: BuiltinProviderWebsites) -> Value {
 
 /// Only provider and catalog values are capped. Explicit user settings can exceed this limit.
 pub fn resolve_derived_model_max_tokens(value: Option<u64>) -> Option<u64> {
-    value.filter(|&v| v >= 1).map(|v| v.min(DERIVED_MODEL_MAX_TOKENS_CAP))
+    value
+        .filter(|&v| v >= 1)
+        .map(|v| v.min(DERIVED_MODEL_MAX_TOKENS_CAP))
 }
 
 /// Resolves `(context_length, max_tokens)` using DeepChat defaults:
@@ -614,10 +2062,10 @@ pub fn normalize_new_api_openai_base_url(
     static VERSION_ONLY_PATH_RE: OnceLock<Regex> = OnceLock::new();
     static TRAILING_VERSION_RE: OnceLock<Regex> = OnceLock::new();
 
-    let version_only = VERSION_ONLY_PATH_RE
-        .get_or_init(|| Regex::new(r"(?i)^/(?:v1|v1beta\d*)?/*$").unwrap());
-    let trailing_version = TRAILING_VERSION_RE
-        .get_or_init(|| Regex::new(r"(?i)/(?:v1|v1beta\d*)$").unwrap());
+    let version_only =
+        VERSION_ONLY_PATH_RE.get_or_init(|| Regex::new(r"(?i)^/(?:v1|v1beta\d*)?/*$").unwrap());
+    let trailing_version =
+        TRAILING_VERSION_RE.get_or_init(|| Regex::new(r"(?i)/(?:v1|v1beta\d*)$").unwrap());
 
     let trimmed = base_url.unwrap_or("").trim();
     if trimmed.is_empty() || version_only.is_match(trimmed) {
@@ -627,8 +2075,7 @@ pub fn normalize_new_api_openai_base_url(
         return Err("New API gateway URL is required".to_string());
     }
 
-    let mut parsed =
-        Url::parse(trimmed).map_err(|_| "Invalid New API gateway URL".to_string())?;
+    let mut parsed = Url::parse(trimmed).map_err(|_| "Invalid New API gateway URL".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host_str().is_none()
         || !parsed.username().is_empty()
@@ -729,20 +2176,25 @@ pub fn resolve_workers_ai_api_root(base_url: &str) -> Result<String, String> {
         return Err(WORKERS_AI_BASE_URL_ERROR.to_string());
     }
     let parsed = Url::parse(raw).map_err(|_| WORKERS_AI_BASE_URL_ERROR.to_string())?;
-    let is_loopback = parsed
-        .host_str()
-        .is_some_and(|h| matches!(h.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1"));
+    let is_loopback = parsed.host_str().is_some_and(|h| {
+        matches!(
+            h.to_ascii_lowercase().as_str(),
+            "localhost" | "127.0.0.1" | "[::1]" | "::1"
+        )
+    });
     if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback) {
         return Err(WORKERS_AI_BASE_URL_ERROR.to_string());
     }
     let path = parsed.path().trim_end_matches('/');
-    let re = WORKERS_AI_PATH_RE
-        .get_or_init(|| Regex::new(r"/accounts/[^/]+/ai/v1$").unwrap());
+    let re = WORKERS_AI_PATH_RE.get_or_init(|| Regex::new(r"/accounts/[^/]+/ai/v1$").unwrap());
     if parsed.query().is_some() || parsed.fragment().is_some() || !re.is_match(path) {
         return Err(WORKERS_AI_BASE_URL_ERROR.to_string());
     }
     let root_path = path.strip_suffix("/v1").unwrap_or(path);
-    Ok(format!("{}{root_path}", parsed.origin().ascii_serialization()))
+    Ok(format!(
+        "{}{root_path}",
+        parsed.origin().ascii_serialization()
+    ))
 }
 
 pub fn resolve_jev_catalog_url(endpoint: &str) -> Option<String> {
@@ -776,7 +2228,10 @@ pub fn is_text_only_input_provider(provider_id: &str) -> bool {
 
 pub fn is_zenmux_anthropic_route(provider_id: &str, model_id: &str) -> bool {
     provider_id.trim().eq_ignore_ascii_case("zenmux")
-        && model_id.trim().to_ascii_lowercase().starts_with("anthropic/")
+        && model_id
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("anthropic/")
 }
 
 pub fn is_opencode_go_anthropic_route(provider_id: &str, model_id: &str) -> bool {
@@ -799,7 +2254,10 @@ pub fn is_apimart_responses_route(provider_id: &str, api_type: &str, model_id: &
         return false;
     }
     let lower = model_id.trim().to_ascii_lowercase();
-    let short = lower.rsplit_once('/').map(|(_, tail)| tail).unwrap_or(&lower);
+    let short = lower
+        .rsplit_once('/')
+        .map(|(_, tail)| tail)
+        .unwrap_or(&lower);
     short == "gpt-5" || short.starts_with("gpt-5-") || short.starts_with("gpt-5.")
 }
 
@@ -1008,7 +2466,8 @@ pub fn format_provider_http_error_text(
     static WS_RE: OnceLock<Regex> = OnceLock::new();
 
     if is_html_payload(error_text, content_type) {
-        let title_re = TITLE_RE.get_or_init(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+        let title_re =
+            TITLE_RE.get_or_init(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
         let tag_re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
         let ws_re = WS_RE.get_or_init(|| Regex::new(r"\s+").unwrap());
 
@@ -1356,8 +2815,11 @@ impl ProviderCatalogService {
             .as_ref()
             .and_then(|m| m.get("lastUpdated").and_then(Value::as_i64));
 
-        let prefer_bundle =
-            should_prefer_bundled_catalog(bundled_val.as_ref(), cached_val.as_ref(), meta_last_updated);
+        let prefer_bundle = should_prefer_bundled_catalog(
+            bundled_val.as_ref(),
+            cached_val.as_ref(),
+            meta_last_updated,
+        );
         let order: [(Option<&Value>, bool); 2] = if prefer_bundle {
             [(bundled_val.as_ref(), false), (cached_val.as_ref(), true)]
         } else {
@@ -1559,15 +3021,18 @@ impl ProviderCatalogService {
     fn db_models_for_provider(&self, provider_id: &str) -> Vec<Value> {
         let bundled = bundled_preset_models_for_provider(provider_id);
         let db = self.load_provider_db();
-        let (source_id, default_group) = provider_db_backed_config(provider_id)
-            .unwrap_or((provider_id, "default"));
+        let (source_id, default_group) =
+            provider_db_backed_config(provider_id).unwrap_or((provider_id, "default"));
         let lookup_id = self.resolve_db_provider_id(source_id);
         let entry = db
             .providers
             .get(source_id)
             .or_else(|| db.providers.get(provider_id))
             .or_else(|| db.providers.get(lookup_id));
-        let Some(models) = entry.and_then(|e| e.get("models")).and_then(Value::as_array) else {
+        let Some(models) = entry
+            .and_then(|e| e.get("models"))
+            .and_then(Value::as_array)
+        else {
             return bundled;
         };
         let text_only = is_text_only_input_provider(provider_id);
@@ -1775,11 +3240,8 @@ impl ProviderCatalogService {
                 )
                 .optional()
             {
-                let mut val: Value =
-                    serde_json::from_str(&raw_json).unwrap_or_else(|_| json!({}));
-                let needs_update = val
-                    .pointer("/websites/official")
-                    .and_then(Value::as_str)
+                let mut val: Value = serde_json::from_str(&raw_json).unwrap_or_else(|_| json!({}));
+                let needs_update = val.pointer("/websites/official").and_then(Value::as_str)
                     != Some(ATLASCLOUD_WEBSITES.official);
                 if needs_update {
                     if let Some(obj) = val.as_object_mut() {
@@ -1822,7 +3284,10 @@ impl ProviderCatalogService {
             return ModelCapabilities {
                 vision: !is_text_only_input_provider(provider_id)
                     && modalities.iter().any(|x| *x == "image"),
-                function_call: raw.get("tool_call").and_then(Value::as_bool).unwrap_or(true),
+                function_call: raw
+                    .get("tool_call")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
                 reasoning: raw
                     .pointer("/reasoning/supported")
                     .and_then(Value::as_bool)
@@ -1940,7 +3405,12 @@ impl ProviderCatalogService {
                     .collect()
             })
             .unwrap_or_else(|| {
-                if caps.reasoning && (lower.contains("o1") || lower.contains("o3") || lower.contains("o4") || lower.contains("gpt-5")) {
+                if caps.reasoning
+                    && (lower.contains("o1")
+                        || lower.contains("o3")
+                        || lower.contains("o4")
+                        || lower.contains("gpt-5"))
+                {
                     vec![json!("low"), json!("medium"), json!("high")]
                 } else {
                     Vec::new()
@@ -1949,10 +3419,7 @@ impl ProviderCatalogService {
         let supports_effort = !effort_options.is_empty();
 
         let identity = if let Some((cat_pid, raw)) = &matched {
-            let cat_mid = raw
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or(model_id);
+            let cat_mid = raw.get("id").and_then(Value::as_str).unwrap_or(model_id);
             json!({
                 "providerId": cat_pid,
                 "requestModelId": model_id,
@@ -1984,8 +3451,14 @@ impl ProviderCatalogService {
         };
 
         let ml = model_id.to_ascii_lowercase();
-        let supports_image_gen = ml.contains("image") || ml.contains("dall-e") || ml.contains("flux") || ml.contains("imagen");
-        let supports_video_gen = ml.contains("video") || ml.contains("sora") || ml.contains("veo") || ml.contains("kling");
+        let supports_image_gen = ml.contains("image")
+            || ml.contains("dall-e")
+            || ml.contains("flux")
+            || ml.contains("imagen");
+        let supports_video_gen = ml.contains("video")
+            || ml.contains("sora")
+            || ml.contains("veo")
+            || ml.contains("kling");
 
         let mut out = json!({
             "identity": identity,
@@ -2091,7 +3564,11 @@ impl ProviderCatalogService {
             saved_max_tokens.or(fallback_output),
         );
         let params = EffectiveGenerationParams {
-            temperature: if temperature_unsupported { None } else { saved_temp },
+            temperature: if temperature_unsupported {
+                None
+            } else {
+                saved_temp
+            },
             top_p: saved.get("topP").and_then(Value::as_f64),
             max_tokens,
             context_length,
@@ -2100,7 +3577,10 @@ impl ProviderCatalogService {
                 .get("reasoningEffort")
                 .and_then(Value::as_str)
                 .map(String::from),
-            verbosity: saved.get("verbosity").and_then(Value::as_str).map(String::from),
+            verbosity: saved
+                .get("verbosity")
+                .and_then(Value::as_str)
+                .map(String::from),
         };
         (caps, params)
     }
@@ -2196,6 +3676,10 @@ impl ProviderCatalogService {
         Ok(secret)
     }
 
+    pub(crate) fn decrypt_provider_secret(&self, value: &str) -> String {
+        decrypt_secret(self.ctx.master_key.as_ref(), value)
+    }
+
     pub(crate) async fn request_embeddings(
         &self,
         provider_id: &str,
@@ -2211,29 +3695,33 @@ impl ProviderCatalogService {
         }
         let base = crate::llm::resolve_openai_request_base_url(&provider)?;
         let secret = self.resolve_outbound_bearer(&provider).await?;
-        if base.is_empty() || model.trim().is_empty() {
+        if base.is_empty() && provider.api_type != "aws-bedrock" && provider.api_type != "gemini"
+            || model.trim().is_empty()
+        {
             return Err("Missing embedding endpoint or model".into());
         }
         if secret.trim().is_empty()
+            && provider.api_type != "aws-bedrock"
             && !is_loopback_http_url(&base)
             && provider.custom_headers.is_empty()
         {
             return Err("Missing embedding provider credentials".into());
         }
-        let url = if provider.api_type == "ollama" {
-            format!(
-                "{}/api/embed",
-                base.trim_end_matches("/v1").trim_end_matches("/api")
-            )
-        } else {
-            format!("{base}/embeddings")
-        };
-        let mut body = json!({"model": model, "input": texts});
-        if model.starts_with("text-embedding-3-")
-            && let Some(dim) = dimensions
+        // Standard embedding providers (OpenAI, OpenAI-compatible gateways, Google Gemini,
+        // AWS Bedrock) route through Dim's Aimux embedding engine (`aimux-core` + `aimux-providers`).
+        if let Some(vectors) = crate::chat::dim::provider::embed_with_aimux(
+            self, &provider, &secret, model, texts, dimensions,
+        )
+        .await?
         {
-            body["dimensions"] = json!(dim);
+            return Ok(vectors);
         }
+        // Native Ollama `/api/embed` fallback (when baseUrl does not end with `/v1`).
+        let url = format!(
+            "{}/api/embed",
+            base.trim_end_matches("/v1").trim_end_matches("/api")
+        );
+        let body = json!({"model": model, "input": texts});
         let mut req = self.ctx.http_client(60)?.post(url).json(&body);
         for (key, value) in default_provider_headers(provider_id) {
             req = req.header(*key, *value);
@@ -2258,9 +3746,9 @@ impl ProviderCatalogService {
             .json()
             .await
             .map_err(|_| "Invalid embedding response")?;
-        let items = value["data"]
+        let items = value["embeddings"]
             .as_array()
-            .or_else(|| value["embeddings"].as_array())
+            .or_else(|| value["data"].as_array())
             .filter(|items| items.len() == texts.len() && !items.is_empty())
             .ok_or("Incomplete embedding response")?;
         let indexed = items.iter().any(|item| item.get("index").is_some());
@@ -2368,9 +3856,12 @@ impl ProviderCatalogService {
                     m.insert("enabled".into(), json!(enabled));
                     m.insert("isCustom".into(), json!(source == "custom"));
                     m.entry("vision").or_insert_with(|| json!(caps.vision));
-                    m.entry("functionCall").or_insert_with(|| json!(caps.function_call));
-                    m.entry("reasoning").or_insert_with(|| json!(caps.reasoning));
-                    m.entry("enableSearch").or_insert_with(|| json!(caps.enable_search));
+                    m.entry("functionCall")
+                        .or_insert_with(|| json!(caps.function_call));
+                    m.entry("reasoning")
+                        .or_insert_with(|| json!(caps.reasoning));
+                    m.entry("enableSearch")
+                        .or_insert_with(|| json!(caps.enable_search));
                     let explicit_ctx = positive_u64(m.get("contextLength"));
                     let explicit_out = positive_u64(m.get("maxTokens"));
                     let fallback_out = if caps.derived_max_tokens {
@@ -2402,7 +3893,11 @@ impl ProviderCatalogService {
         })
     }
 
-    pub fn upsert_provider(&self, provider: &Value, explicit_key_action: Option<&str>) -> Result<Value, String> {
+    pub fn upsert_provider(
+        &self,
+        provider: &Value,
+        explicit_key_action: Option<&str>,
+    ) -> Result<Value, String> {
         let id = provider
             .get("id")
             .and_then(Value::as_str)
@@ -2443,7 +3938,11 @@ impl ProviderCatalogService {
             .get("capabilityProviderId")
             .and_then(Value::as_str)
             .map(String::from)
-            .or_else(|| existing.as_ref().and_then(|e| e.capability_provider_id.clone()));
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .and_then(|e| e.capability_provider_id.clone())
+            });
 
         // Determine the final encrypted api_key safely:
         // - explicit_key_action == Some("") clears the key!
@@ -2451,7 +3950,10 @@ impl ProviderCatalogService {
         // - never persist plaintext apiKey inside provider_json!
         let next_plain_key = match explicit_key_action {
             Some("") => String::new(),
-            Some(MASKED_API_KEY) => existing.as_ref().map(|e| e.api_key.clone()).unwrap_or_default(),
+            Some(MASKED_API_KEY) => existing
+                .as_ref()
+                .map(|e| e.api_key.clone())
+                .unwrap_or_default(),
             Some(raw) => raw.to_string(),
             None => match provider.get("apiKey").and_then(Value::as_str) {
                 Some("") => String::new(),
@@ -2540,7 +4042,11 @@ impl ProviderCatalogService {
         obj.insert("apiType".into(), json!(p.api_type));
         obj.insert(
             "apiKey".into(),
-            json!(if p.api_key.is_empty() { "" } else { MASKED_API_KEY }),
+            json!(if p.api_key.is_empty() {
+                ""
+            } else {
+                MASKED_API_KEY
+            }),
         );
         obj.insert("baseUrl".into(), json!(p.base_url));
         obj.insert("enable".into(), json!(p.enable));
@@ -2642,7 +4148,12 @@ impl ProviderCatalogService {
         Ok(resolved)
     }
 
-    fn build_models_url(&self, p: &ProviderRecord, base: &str, secret: &str) -> Result<String, String> {
+    fn build_models_url(
+        &self,
+        p: &ProviderRecord,
+        base: &str,
+        secret: &str,
+    ) -> Result<String, String> {
         let base_trimmed = base.trim_end_matches('/');
         if p.api_type == "azure-openai" || p.id == "azure-openai" {
             return Ok(format!(
@@ -2738,11 +4249,7 @@ impl ProviderCatalogService {
                                 "Copilot-Integration-Id",
                                 "vscode-chat".to_string(),
                             );
-                            set_header(
-                                &mut headers,
-                                "Editor-Version",
-                                "vscode/1.96.0".to_string(),
-                            );
+                            set_header(&mut headers, "Editor-Version", "vscode/1.96.0".to_string());
                         }
                     }
                 }
@@ -2884,7 +4391,10 @@ impl ProviderCatalogService {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let body_text = resp.text().await.map_err(|e| (Some(status_code), e.to_string()))?;
+        let body_text = resp
+            .text()
+            .await
+            .map_err(|e| (Some(status_code), e.to_string()))?;
         parse_provider_json_response(
             status_code,
             status_reason.as_deref(),
@@ -2944,7 +4454,10 @@ impl ProviderCatalogService {
         }
     }
 
-    pub async fn get_key_status_for_provider(&self, p: &ProviderRecord) -> Result<Option<Value>, String> {
+    pub async fn get_key_status_for_provider(
+        &self,
+        p: &ProviderRecord,
+    ) -> Result<Option<Value>, String> {
         let pid = p.id.trim().to_ascii_lowercase();
         let secret = self.resolve_outbound_bearer(p).await?;
         let base = self.resolve_provider_effective_base_url(p)?;
@@ -3019,7 +4532,10 @@ impl ProviderCatalogService {
                     })
                     .or_else(|| infos.first())
                     .ok_or_else(|| "No balance information available".to_string())?;
-                let currency = info.get("currency").and_then(Value::as_str).unwrap_or("CNY");
+                let currency = info
+                    .get("currency")
+                    .and_then(Value::as_str)
+                    .unwrap_or("CNY");
                 let total_balance: f64 = info
                     .get("total_balance")
                     .and_then(|v| {
@@ -3043,9 +4559,7 @@ impl ProviderCatalogService {
                 {
                     "https://api.ppinfra.com/v3/user".to_string()
                 } else {
-                    let root = base_trimmed
-                        .strip_suffix("/openai")
-                        .unwrap_or(base_trimmed);
+                    let root = base_trimmed.strip_suffix("/openai").unwrap_or(base_trimmed);
                     format!("{root}/user")
                 };
                 // PPIO expects raw `Authorization: <apiKey>` without a Bearer prefix.
@@ -3074,14 +4588,13 @@ impl ProviderCatalogService {
                 if secret.trim().is_empty() {
                     return Err("API key is required".to_string());
                 }
-                let url = if base_trimmed.is_empty()
-                    || base_trimmed.starts_with("https://api.302.ai")
-                {
-                    "https://api.302.ai/dashboard/balance".to_string()
-                } else {
-                    let root = base_trimmed.strip_suffix("/v1").unwrap_or(base_trimmed);
-                    format!("{root}/dashboard/balance")
-                };
+                let url =
+                    if base_trimmed.is_empty() || base_trimmed.starts_with("https://api.302.ai") {
+                        "https://api.302.ai/dashboard/balance".to_string()
+                    } else {
+                        let root = base_trimmed.strip_suffix("/v1").unwrap_or(base_trimmed);
+                        format!("{root}/dashboard/balance")
+                    };
                 let payload = self
                     .fetch_provider_json_checked(p, &secret, &url, 20)
                     .await?;
@@ -3149,9 +4662,14 @@ impl ProviderCatalogService {
                             .unwrap_or(0.0);
                         let mut status = Map::new();
                         status.insert("usage".into(), json!(Self::format_usd(spend)));
-                        if let Some(budget) = payload.pointer("/info/max_budget").and_then(Value::as_f64) {
+                        if let Some(budget) =
+                            payload.pointer("/info/max_budget").and_then(Value::as_f64)
+                        {
                             let remaining = budget - spend;
-                            status.insert("limit_remaining".into(), json!(Self::format_usd(remaining)));
+                            status.insert(
+                                "limit_remaining".into(),
+                                json!(Self::format_usd(remaining)),
+                            );
                             status.insert("remainNum".into(), json!(remaining));
                         }
                         Ok(Some(Value::Object(status)))
@@ -3299,13 +4817,14 @@ impl ProviderCatalogService {
     ) -> Result<(), String> {
         let base_trimmed = base.trim_end_matches('/');
         let (url, body) = if p.api_type == "anthropic" {
-            let url = if base_trimmed.ends_with("/v1/messages") || base_trimmed.ends_with("/messages") {
-                base_trimmed.to_string()
-            } else if base_trimmed.ends_with("/v1") {
-                format!("{base_trimmed}/messages")
-            } else {
-                format!("{base_trimmed}/v1/messages")
-            };
+            let url =
+                if base_trimmed.ends_with("/v1/messages") || base_trimmed.ends_with("/messages") {
+                    base_trimmed.to_string()
+                } else if base_trimmed.ends_with("/v1") {
+                    format!("{base_trimmed}/messages")
+                } else {
+                    format!("{base_trimmed}/v1/messages")
+                };
             let body = json!({
                 "model": check_model_id,
                 "messages": [{ "role": "user", "content": "Hello" }],
@@ -3362,7 +4881,10 @@ impl ProviderCatalogService {
                 .get("region")
                 .and_then(Value::as_str)
                 .unwrap_or("us-east-1");
-            let ak = cred.get("accessKeyId").and_then(Value::as_str).unwrap_or("");
+            let ak = cred
+                .get("accessKeyId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let sk = cred
                 .get("secretAccessKey")
                 .and_then(Value::as_str)
@@ -3378,14 +4900,28 @@ impl ProviderCatalogService {
                 req = req.header(k, v);
             }
             return match req.send().await {
-                Ok(r) if r.status().is_success() => Ok(json!({ "isOk": true, "errorMsg": Value::Null })),
-                Ok(r) => Ok(json!({ "isOk": false, "errorMsg": format!("HTTP {}", r.status().as_u16()) })),
+                Ok(r) if r.status().is_success() => {
+                    Ok(json!({ "isOk": true, "errorMsg": Value::Null }))
+                }
+                Ok(r) => Ok(
+                    json!({ "isOk": false, "errorMsg": format!("HTTP {}", r.status().as_u16()) }),
+                ),
                 Err(e) => Ok(json!({ "isOk": false, "errorMsg": e.to_string() })),
             };
         }
         if p.api_type == "vertex" || p.id == "vertex" {
-            let project_id = p.extra.get("projectId").and_then(Value::as_str).unwrap_or("").trim();
-            let location = p.extra.get("location").and_then(Value::as_str).unwrap_or("").trim();
+            let project_id = p
+                .extra
+                .get("projectId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let location = p
+                .extra
+                .get("location")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             let client_email = p
                 .extra
                 .get("accountClientEmail")
@@ -3399,8 +4935,8 @@ impl ProviderCatalogService {
                 .unwrap_or("")
                 .trim();
             let secret = self.resolve_provider_secret(p);
-            let has_creds = !secret.trim().is_empty()
-                || (!client_email.is_empty() && !private_key.is_empty());
+            let has_creds =
+                !secret.trim().is_empty() || (!client_email.is_empty() && !private_key.is_empty());
             if project_id.is_empty() || location.is_empty() || !has_creds {
                 return Ok(json!({
                     "isOk": false,
@@ -3622,7 +5158,9 @@ impl ProviderCatalogService {
 
     pub async fn test_connection(&self, provider_id: &str) -> Result<Value, String> {
         let Some(p) = self.get_provider(provider_id)? else {
-            return Ok(json!({ "isOk": false, "errorMsg": format!("Provider not found: {provider_id}") }));
+            return Ok(
+                json!({ "isOk": false, "errorMsg": format!("Provider not found: {provider_id}") }),
+            );
         };
         self.test_connection_for_provider(&p).await
     }
@@ -3787,11 +5325,17 @@ impl ProviderCatalogService {
             let arr = payload
                 .get("models")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "Invalid model list JSON response: expected a models array".to_string())?;
+                .ok_or_else(|| {
+                    "Invalid model list JSON response: expected a models array".to_string()
+                })?;
             let mut seen = HashSet::new();
             let mut out = Vec::new();
             for item in arr {
-                let raw_name = item.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                let raw_name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
                 let model_id = raw_name.trim_start_matches("models/").trim();
                 if model_id.is_empty() || !seen.insert(model_id.to_string()) {
                     continue;
@@ -4325,7 +5869,10 @@ impl ProviderCatalogService {
         if pid_lower == "oaklm" {
             return Ok(self.discover_openai_derived_models(provider_id, "openrouter", &records));
         }
-        if matches!(pid_lower.as_str(), "openrouter" | "ppio" | "groq" | "tokenflux" | "302ai") {
+        if matches!(
+            pid_lower.as_str(),
+            "openrouter" | "ppio" | "groq" | "tokenflux" | "302ai"
+        ) {
             return Ok(self.discover_openai_derived_models(provider_id, &pid_lower, &records));
         }
 
@@ -4343,8 +5890,7 @@ impl ProviderCatalogService {
         });
         let xiuai_exclude = XIUAI_EXCLUDE_RE
             .get_or_init(|| Regex::new(r"(?i)image|seedance|minimax-h\d|video|embed").unwrap());
-        let infer_allow =
-            INFER_ALLOW_RE.get_or_init(|| Regex::new(r"(?i)^infer/gpt-\d").unwrap());
+        let infer_allow = INFER_ALLOW_RE.get_or_init(|| Regex::new(r"(?i)^infer/gpt-\d").unwrap());
 
         let is_responses_transport = p.api_type == "openai-responses" || pid_lower == "infer";
         let supports_openai_embeddings = !NO_EMBEDDING_PRESET_IDS.contains(&pid_lower.as_str());
@@ -4394,7 +5940,8 @@ impl ProviderCatalogService {
                 continue;
             }
 
-            if pid_lower == "droprouter" && item.get("type").and_then(Value::as_str) != Some("chat") {
+            if pid_lower == "droprouter" && item.get("type").and_then(Value::as_str) != Some("chat")
+            {
                 continue;
             }
 
@@ -4448,7 +5995,10 @@ impl ProviderCatalogService {
             }
             if matches!(pid_lower.as_str(), "astraflow" | "astraflow-cn") {
                 let lower = model_id.to_ascii_lowercase();
-                if ASTRAFLOW_NON_CHAT_PATTERNS.iter().any(|pat| lower.contains(pat)) {
+                if ASTRAFLOW_NON_CHAT_PATTERNS
+                    .iter()
+                    .any(|pat| lower.contains(pat))
+                {
                     continue;
                 }
             }
@@ -4498,9 +6048,9 @@ impl ProviderCatalogService {
             }
 
             if pid_lower == "infer" {
-                let is_relay_gen = item
-                    .pointer("/relay/generation")
-                    .is_some_and(|v| !v.is_null() && v != &Value::Bool(false) && v != &json!(0) && v != &json!(""));
+                let is_relay_gen = item.pointer("/relay/generation").is_some_and(|v| {
+                    !v.is_null() && v != &Value::Bool(false) && v != &json!(0) && v != &json!("")
+                });
                 if !infer_allow.is_match(model_id) || is_relay_gen {
                     continue;
                 }
@@ -4543,7 +6093,12 @@ impl ProviderCatalogService {
             }
             if matches!(
                 pid_lower.as_str(),
-                "apistore" | "obscurify" | "demonroute" | "impact-relay" | "uncensoredlabs" | "wiro"
+                "apistore"
+                    | "obscurify"
+                    | "demonroute"
+                    | "impact-relay"
+                    | "uncensoredlabs"
+                    | "wiro"
             ) {
                 if let Some(ctx) = positive_u64(item.get("context_length"))
                     .or_else(|| positive_u64(item.get("context_window")))
@@ -4593,7 +6148,11 @@ impl ProviderCatalogService {
         Ok(out)
     }
 
-    fn discover_apimart_models(&self, provider_id: &str, payload: &Value) -> Result<Vec<Value>, String> {
+    fn discover_apimart_models(
+        &self,
+        provider_id: &str,
+        payload: &Value,
+    ) -> Result<Vec<Value>, String> {
         let Some(root) = payload.as_object() else {
             return Err("Invalid APIMart model catalog response".to_string());
         };
@@ -4616,7 +6175,10 @@ impl ProviderCatalogService {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
-            if id.is_empty() || id.to_ascii_lowercase().contains("moderation") || !seen.insert(id.to_string()) {
+            if id.is_empty()
+                || id.to_ascii_lowercase().contains("moderation")
+                || !seen.insert(id.to_string())
+            {
                 continue;
             }
             let lower = id.to_ascii_lowercase();
@@ -4647,17 +6209,23 @@ impl ProviderCatalogService {
 
             let model_type = if category == "image"
                 || operation.as_deref() == Some("image_generation")
-                || endpoint.as_deref().is_some_and(|e| e.ends_with("/images/generations"))
+                || endpoint
+                    .as_deref()
+                    .is_some_and(|e| e.ends_with("/images/generations"))
             {
                 "imageGeneration"
             } else if category == "video"
                 || operation.as_deref() == Some("video_generation")
-                || endpoint.as_deref().is_some_and(|e| e.ends_with("/videos/generations"))
+                || endpoint
+                    .as_deref()
+                    .is_some_and(|e| e.ends_with("/videos/generations"))
             {
                 "videoGeneration"
             } else if cap_tags.iter().any(|t| t == "embedding") || lower.contains("embedding") {
                 "embedding"
-            } else if endpoint.as_deref().is_some_and(|e| e.ends_with("/audio/speech"))
+            } else if endpoint
+                .as_deref()
+                .is_some_and(|e| e.ends_with("/audio/speech"))
                 || lower.contains("tts")
                 || lower.starts_with("speech-")
             {
@@ -4680,11 +6248,16 @@ impl ProviderCatalogService {
                 "video-generation"
             } else if model_type != "chat" {
                 "openai"
-            } else if endpoint.as_deref().is_some_and(|e| e.ends_with("/responses"))
+            } else if endpoint
+                .as_deref()
+                .is_some_and(|e| e.ends_with("/responses"))
                 || is_apimart_responses_route("apimart", "apimart", id)
             {
                 "openai-response"
-            } else if endpoint.as_deref().is_some_and(|e| e.ends_with("/messages")) {
+            } else if endpoint
+                .as_deref()
+                .is_some_and(|e| e.ends_with("/messages"))
+            {
                 "anthropic"
             } else if endpoint
                 .as_deref()
@@ -4778,11 +6351,17 @@ impl ProviderCatalogService {
 
             if let Some(existing) = by_id.get_mut(model_id) {
                 if let Some(c) = ctx {
-                    let prev = existing.get("contextLength").and_then(Value::as_u64).unwrap_or(c);
+                    let prev = existing
+                        .get("contextLength")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(c);
                     existing["contextLength"] = json!(prev.min(c));
                 }
                 if let Some(m) = mt {
-                    let prev = existing.get("maxTokens").and_then(Value::as_u64).unwrap_or(m);
+                    let prev = existing
+                        .get("maxTokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(m);
                     existing["maxTokens"] = json!(prev.min(m));
                 }
                 existing["vision"] = json!(
@@ -4837,7 +6416,10 @@ impl ProviderCatalogService {
             order.push(model_id.to_string());
             by_id.insert(model_id.to_string(), entry);
         }
-        order.into_iter().filter_map(|id| by_id.remove(&id)).collect()
+        order
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect()
     }
 
     fn discover_openai_derived_models(
@@ -4910,11 +6492,14 @@ impl ProviderCatalogService {
                     .map(|m| m.iter().any(|x| *x == "image")),
                 "ppio" | "groq" => features.as_ref().map(|f| f.iter().any(|x| *x == "vision")),
                 "tokenflux" => model.get("supports_vision").and_then(Value::as_bool),
-                _ => model.get("supports_vision").and_then(Value::as_bool).or_else(|| {
-                    input_modalities
-                        .as_ref()
-                        .map(|m| m.iter().any(|x| *x == "image"))
-                }),
+                _ => model
+                    .get("supports_vision")
+                    .and_then(Value::as_bool)
+                    .or_else(|| {
+                        input_modalities
+                            .as_ref()
+                            .map(|m| m.iter().any(|x| *x == "image"))
+                    }),
             };
             let reasoning = if strategy == "openrouter" {
                 supported_params.as_ref().map(|p| {
@@ -4979,10 +6564,7 @@ impl ProviderCatalogService {
             )
             .map_err(|e| e.to_string())?;
             for (idx, model_json) in discovered.iter().enumerate() {
-                let model_id = model_json
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let model_id = model_json.get("id").and_then(Value::as_str).unwrap_or("");
                 let name = model_json
                     .get("name")
                     .and_then(Value::as_str)
@@ -5020,10 +6602,8 @@ impl ProviderCatalogService {
             tx.commit().map_err(|e| e.to_string())?;
             Ok(())
         })?;
-        self.ctx.emit(
-            "models.changed",
-            json!({ "providerId": provider_id }),
-        );
+        self.ctx
+            .emit("models.changed", json!({ "providerId": provider_id }));
         self.ctx.emit(
             "providers.catalog.changed",
             json!({ "providerId": provider_id }),
@@ -5057,7 +6637,10 @@ impl ProviderCatalogService {
                     let mut all_records: Vec<Value> = Vec::new();
                     for page in 1..=5 {
                         let url = format!("{api_root}/models/search?per_page=100&page={page}");
-                        match self.fetch_provider_json_checked(&p, &secret, &url, 20).await {
+                        match self
+                            .fetch_provider_json_checked(&p, &secret, &url, 20)
+                            .await
+                        {
                             Ok(payload) => {
                                 if assert_workers_ai_success(&payload).is_err() {
                                     break;
@@ -5111,9 +6694,14 @@ impl ProviderCatalogService {
                 return Ok(self.list_models_for_provider(provider_id)?.0);
             }
             let discovered = match self.build_models_url(&p, &base, &secret) {
-                Ok(url) => match self.fetch_provider_json_checked(&p, &secret, &url, 20).await {
+                Ok(url) => match self
+                    .fetch_provider_json_checked(&p, &secret, &url, 20)
+                    .await
+                {
                     Ok(body) => {
-                        let parsed = self.discover_models_from_payload(&p, &body).unwrap_or_default();
+                        let parsed = self
+                            .discover_models_from_payload(&p, &body)
+                            .unwrap_or_default();
                         if parsed.is_empty() { fallback } else { parsed }
                     }
                     Err(_) => fallback,
@@ -5139,7 +6727,9 @@ impl ProviderCatalogService {
                 )
                 .await
             {
-                Ok(payload) => self.discover_models_from_payload(&p, &payload).unwrap_or_default(),
+                Ok(payload) => self
+                    .discover_models_from_payload(&p, &payload)
+                    .unwrap_or_default(),
                 Err((Some(401 | 403 | 404), _)) => Vec::new(),
                 Err((_, e)) => return Err(format!("fetch models failed: {e}")),
             };
@@ -5195,7 +6785,10 @@ impl ProviderCatalogService {
         }
 
         let url = self.build_models_url(&p, &base, &secret)?;
-        let body = match self.fetch_provider_json_checked(&p, &secret, &url, 20).await {
+        let body = match self
+            .fetch_provider_json_checked(&p, &secret, &url, 20)
+            .await
+        {
             Ok(b) => b,
             Err(e) => {
                 if !p.custom && matches!(pid_lower.as_str(), "anthropic" | "gemini" | "vertex") {
@@ -5237,7 +6830,8 @@ impl ProviderCatalogService {
                             .get("supported_endpoint_types")
                             .and_then(Value::as_array)
                             .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("openai")));
-                        let Some(model_name) = entry.get("model_name").and_then(Value::as_str) else {
+                        let Some(model_name) = entry.get("model_name").and_then(Value::as_str)
+                        else {
                             continue;
                         };
                         if !is_text || !has_openai {
@@ -5259,7 +6853,10 @@ impl ProviderCatalogService {
                             if let Some(mt) = positive_u64(entry.get("max_output")) {
                                 m["maxTokens"] = json!(mt);
                             }
-                            if let Some(vis) = entry.pointer("/capabilities/vision").and_then(Value::as_bool) {
+                            if let Some(vis) = entry
+                                .pointer("/capabilities/vision")
+                                .and_then(Value::as_bool)
+                            {
                                 m["vision"] = json!(vis);
                             }
                             filtered.push(m);
@@ -5283,8 +6880,10 @@ impl ProviderCatalogService {
             models = self.db_models_for_provider(provider_id);
         }
         models.extend(cm);
-        let (revision, fetched_at, source, last_error_code) =
-            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+        let (revision, fetched_at, source, last_error_code) = with_main_db(
+            &self.storage,
+            &self.main_db_handle,
+            |conn| {
                 let row: Option<(i64, Option<i64>, Option<String>, Option<String>)> = conn
                     .query_row(
                         "SELECT revision, fetched_at, source, last_error_code FROM provider_catalog_state WHERE provider_id = ?1",
@@ -5294,7 +6893,8 @@ impl ProviderCatalogService {
                     .optional()
                     .map_err(|e| e.to_string())?;
                 Ok(row.unwrap_or((1, None, Some("provider-db".into()), None)))
-            })?;
+            },
+        )?;
         let status = if last_error_code.is_some() {
             "error"
         } else if fetched_at.is_some() {
@@ -5379,7 +6979,8 @@ impl ProviderCatalogService {
                 base_context = Some(ctx);
             }
             if !(user_derived_max_tokens && *is_custom) {
-                if let Some(mt) = resolve_derived_model_max_tokens(positive_u64(facts.get("maxTokens")))
+                if let Some(mt) =
+                    resolve_derived_model_max_tokens(positive_u64(facts.get("maxTokens")))
                 {
                     base_output = Some(mt);
                 }
@@ -6296,13 +7897,8 @@ impl ProviderCatalogService {
 // P01: External Agent Provider Import (CC Switch, Alma, Cherry Studio, Hermes, OpenClaw)
 // ============================================================================
 
-const PROVIDER_IMPORT_SOURCE_IDS: [&str; 5] = [
-    "cc-switch",
-    "alma",
-    "cherry-studio",
-    "hermes",
-    "openclaw",
-];
+const PROVIDER_IMPORT_SOURCE_IDS: [&str; 5] =
+    ["cc-switch", "alma", "cherry-studio", "hermes", "openclaw"];
 
 const PROVIDER_IMPORT_CUSTOM_API_TYPES: [&str; 9] = [
     "openai-completions",
@@ -6516,11 +8112,8 @@ impl ProviderImportEnv {
         } else {
             home_env.clone().or(userprofile_env)
         };
-        let app_data_dir = appdata_env.or_else(|| {
-            home_dir
-                .as_ref()
-                .map(|h| h.join("AppData").join("Roaming"))
-        });
+        let app_data_dir =
+            appdata_env.or_else(|| home_dir.as_ref().map(|h| h.join("AppData").join("Roaming")));
 
         Self {
             home_dir,
@@ -6849,12 +8442,8 @@ fn normalize_import_source_api_type(value: &str) -> String {
         "openai-responses" | "openai-response" | "codex-responses" | "responses" => {
             "openai-responses".to_string()
         }
-        "chat-completions"
-        | "chat-completion"
-        | "openai-completions"
-        | "openai-compatible"
-        | "openai-chat"
-        | "openai" => "openai-completions".to_string(),
+        "chat-completions" | "chat-completion" | "openai-completions" | "openai-compatible"
+        | "openai-chat" | "openai" => "openai-completions".to_string(),
         "bedrock-converse" | "bedrock-converse-stream" | "aws-bedrock" => "aws-bedrock".to_string(),
         _ => norm,
     }
@@ -7001,7 +8590,10 @@ fn build_unix_display_path(rel: &str) -> String {
 }
 
 fn build_windows_display_path(base: &str, rel: &str) -> String {
-    format!("{base}\\{}", rel.replace('/', "\\").trim_start_matches('\\'))
+    format!(
+        "{base}\\{}",
+        rel.replace('/', "\\").trim_start_matches('\\')
+    )
 }
 
 fn relative_contained_path(base: &Path, target: &Path) -> Option<String> {
@@ -7052,7 +8644,10 @@ fn resolve_detected_path(home_dir: &Path, raw: &str) -> Option<PathBuf> {
     if trimmed == "~" {
         return Some(home_dir.to_path_buf());
     }
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
         return Some(home_dir.join(rest));
     }
     let candidate = PathBuf::from(trimmed);
@@ -7704,8 +9299,7 @@ fn read_leveldb_block_entries(block: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>, S
     if block.len() < 4 {
         return Err("truncated leveldb block".to_string());
     }
-    let num_restarts =
-        u32::from_le_bytes(block[block.len() - 4..].try_into().unwrap()) as usize;
+    let num_restarts = u32::from_le_bytes(block[block.len() - 4..].try_into().unwrap()) as usize;
     let restarts_bytes = num_restarts
         .checked_mul(4)
         .and_then(|n| n.checked_add(4))
@@ -7751,7 +9345,9 @@ fn read_leveldb_table_block(data: &[u8], offset: u64, size: u64) -> Result<Vec<u
     match compression {
         0 => Ok(raw.to_vec()),
         1 => snappy_decompress(raw),
-        _ => Err(format!("unsupported leveldb block compression: {compression}")),
+        _ => Err(format!(
+            "unsupported leveldb block compression: {compression}"
+        )),
     }
 }
 
@@ -7786,9 +9382,8 @@ fn parse_leveldb_sstable(
             if internal_key.len() < 8 {
                 continue;
             }
-            let tag = u64::from_le_bytes(
-                internal_key[internal_key.len() - 8..].try_into().unwrap(),
-            );
+            let tag =
+                u64::from_le_bytes(internal_key[internal_key.len() - 8..].try_into().unwrap());
             let val_type = (tag & 0xff) as u8;
             let seq = tag >> 8;
             let user_key = internal_key[..internal_key.len() - 8].to_vec();
@@ -8020,7 +9615,10 @@ fn read_cherry_studio_providers(
         if !key_text.contains("persist:cherry-studio") {
             continue;
         }
-        if best.as_ref().is_none_or(|(best_seq, _, _)| seq >= *best_seq) {
+        if best
+            .as_ref()
+            .is_none_or(|(best_seq, _, _)| seq >= *best_seq)
+        {
             best = Some((seq, val_type, val));
         }
     }
@@ -8350,9 +9948,7 @@ fn parse_yaml_map_entry_value(
     }
     if *idx < lines.len() {
         let next = &lines[*idx];
-        if next.indent > map_indent
-            || (next.indent == map_indent && is_yaml_seq_item(&next.text))
-        {
+        if next.indent > map_indent || (next.indent == map_indent && is_yaml_seq_item(&next.text)) {
             return parse_yaml_node(lines, idx);
         }
     }
@@ -8519,8 +10115,8 @@ fn read_hermes_providers(
     def: &ProviderImportSourceDef,
     config_path: &Path,
 ) -> Result<Vec<ProviderImportRawProvider>, String> {
-    let content =
-        fs::read_to_string(config_path).map_err(|e| format!("failed reading Hermes config: {e}"))?;
+    let content = fs::read_to_string(config_path)
+        .map_err(|e| format!("failed reading Hermes config: {e}"))?;
     let parsed = parse_simple_yaml(&content)?;
     if parsed.is_null() {
         return Ok(Vec::new());
@@ -8662,9 +10258,9 @@ fn has_required_import_credentials(
 const MODELSCOPE_MCP_DEFAULT_ENDPOINT: &str =
     "https://www.modelscope.cn/openapi/v1/mcp/servers/operational";
 const MODELSCOPE_MCP_EMOJIS: &[&str] = &[
-    "🔧", "⚡", "🚀", "🔨", "⚙️", "🛠️", "🔥", "💡", "⭐", "🎯", "🎨", "🔮", "💎", "🎪", "🎭",
-    "🔬", "📱", "💻", "🖥️", "⌨️", "🖱️", "📡", "📣", "🔔", "📻", "📷", "🔍", "💰", "🎮", "📝",
-    "📊", "📦", "✉️", "🗞️", "🔖",
+    "🔧", "⚡", "🚀", "🔨", "⚙️", "🛠️", "🔥", "💡", "⭐", "🎯", "🎨", "🔮", "💎", "🎪", "🎭", "🔬",
+    "📱", "💻", "🖥️", "⌨️", "🖱️", "📡", "📣", "🔔", "📻", "📷", "🔍", "💰", "🎮", "📝", "📊", "📦",
+    "✉️", "🗞️", "🔖",
 ];
 
 fn deterministic_modelscope_emoji(seed: &str) -> &'static str {
@@ -8690,8 +10286,7 @@ fn compute_mcp_binding_hash_local(cfg: &Value) -> String {
         .pointer("/authorization/clientId")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let raw =
-        format!("{server_type}|{base_url}|{command}|{args}|{auth_mode}|{issuer}|{client_id}");
+    let raw = format!("{server_type}|{base_url}|{command}|{args}|{auth_mode}|{issuer}|{client_id}");
     Sha256::digest(raw.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -8747,8 +10342,7 @@ fn resolve_modelscope_mcp_endpoint(
     if base.is_empty() {
         return Ok(MODELSCOPE_MCP_DEFAULT_ENDPOINT.to_string());
     }
-    let parsed =
-        Url::parse(base).map_err(|_| format!("Invalid ModelScope base URL: {base}"))?;
+    let parsed = Url::parse(base).map_err(|_| format!("Invalid ModelScope base URL: {base}"))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(format!("Invalid ModelScope base URL: {base}"));
     }
@@ -8776,7 +10370,8 @@ fn resolve_modelscope_mcp_endpoint(
 impl ProviderCatalogService {
     fn prune_import_sessions_locked(sessions: &mut HashMap<String, ProviderImportScanSession>) {
         let now = now_ms();
-        sessions.retain(|_, s| now.saturating_sub(s.created_at_ms) <= PROVIDER_IMPORT_SESSION_TTL_MS);
+        sessions
+            .retain(|_, s| now.saturating_sub(s.created_at_ms) <= PROVIDER_IMPORT_SESSION_TTL_MS);
         while sessions.len() >= PROVIDER_IMPORT_MAX_SESSIONS {
             let oldest_id = sessions
                 .iter()
@@ -8812,7 +10407,11 @@ impl ProviderCatalogService {
 
         let matched_id: Option<String> = detect_provider_id_from_base_url(&base_url_lower)
             .map(String::from)
-            .or_else(|| by_id.contains_key(&source_id_tok).then(|| source_id_tok.clone()))
+            .or_else(|| {
+                by_id
+                    .contains_key(&source_id_tok)
+                    .then(|| source_id_tok.clone())
+            })
             .or_else(|| resolve_provider_id_alias(&source_id_tok).map(String::from))
             .or_else(|| {
                 by_id
@@ -8954,8 +10553,8 @@ impl ProviderCatalogService {
         let mapping = self.map_import_provider(raw, existing_providers, None);
         let configured = self.is_import_target_configured(raw, &mapping, existing_providers);
         let has_creds = has_required_import_credentials(raw, &mapping);
-        let can_select_custom =
-            mapping.target_kind == ProviderImportTargetKind::Custom && !raw.base_url.trim().is_empty();
+        let can_select_custom = mapping.target_kind == ProviderImportTargetKind::Custom
+            && !raw.base_url.trim().is_empty();
         let selectable = mapping.target_kind != ProviderImportTargetKind::Unsupported
             && (has_creds || can_select_custom);
         let default_selected = has_creds && !configured;
@@ -9208,9 +10807,7 @@ impl ProviderCatalogService {
                     format!("Selection for source '{source_id}' is missing providerIds")
                 })?;
 
-            let entry = selected_by_source
-                .entry(source_id.to_string())
-                .or_default();
+            let entry = selected_by_source.entry(source_id.to_string()).or_default();
             for pid_val in provider_ids {
                 let pid = pid_val.as_str().map(str::trim).unwrap_or("");
                 if pid.is_empty() {
@@ -9327,13 +10924,16 @@ impl ProviderCatalogService {
             let target_provider_id = if mapping.target_kind == ProviderImportTargetKind::Custom {
                 let fp = import_custom_fingerprint(&raw.base_url, &raw.api_key);
                 if let Some(existing_match) = existing_providers.iter().find(|p| {
-                    p.custom && !fp.is_empty() && import_custom_fingerprint(&p.base_url, &p.api_key) == fp
+                    p.custom
+                        && !fp.is_empty()
+                        && import_custom_fingerprint(&p.base_url, &p.api_key) == fp
                 }) {
                     existing_match.id.clone()
                 } else if let Some(planned_id) = planned_custom_fingerprints.get(&fp) {
                     planned_id.clone()
                 } else {
-                    let unique = build_unique_provider_id(&mapping.target_provider_id, &reserved_ids);
+                    let unique =
+                        build_unique_provider_id(&mapping.target_provider_id, &reserved_ids);
                     reserved_ids.insert(unique.clone());
                     if !fp.is_empty() {
                         planned_custom_fingerprints.insert(fp, unique.clone());
@@ -9483,8 +11083,10 @@ impl ProviderCatalogService {
 
         if !winning_plans.is_empty() {
             let now = now_ms();
-            let applied_statuses: Vec<(String, &'static str, usize)> =
-                with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let applied_statuses: Vec<(String, &'static str, usize)> = with_main_db(
+                &self.storage,
+                &self.main_db_handle,
+                |conn| {
                     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
                     let mut next_sort_order: i64 = tx
                         .query_row(
@@ -9620,10 +11222,12 @@ impl ProviderCatalogService {
                         ));
                     }
 
-                    tx.commit()
-                        .map_err(|e| format!("failed committing provider import transaction: {e}"))?;
+                    tx.commit().map_err(|e| {
+                        format!("failed committing provider import transaction: {e}")
+                    })?;
                     Ok(statuses)
-                })?;
+                },
+            )?;
 
             for (plan, (_, status, model_count)) in winning_plans.iter().zip(applied_statuses) {
                 changed_provider_ids.push(plan.target_provider_id.clone());
@@ -9660,7 +11264,8 @@ impl ProviderCatalogService {
             );
         }
         for pid in providers_with_models {
-            self.ctx.emit("models.changed", json!({ "providerId": pid }));
+            self.ctx
+                .emit("models.changed", json!({ "providerId": pid }));
         }
 
         let mut ordered_results = Vec::with_capacity(selected_providers.len());
@@ -9675,11 +11280,13 @@ impl ProviderCatalogService {
                 match item.get("status").and_then(Value::as_str).unwrap_or("") {
                     "created" => {
                         created += 1;
-                        models += item.get("modelCount").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        models +=
+                            item.get("modelCount").and_then(Value::as_u64).unwrap_or(0) as usize;
                     }
                     "updated" => {
                         updated += 1;
-                        models += item.get("modelCount").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        models +=
+                            item.get("modelCount").and_then(Value::as_u64).unwrap_or(0) as usize;
                     }
                     "skipped" => skipped += 1,
                     "overwritten" => overwritten += 1,
@@ -9711,8 +11318,8 @@ impl ProviderCatalogService {
         page_size: usize,
         retry_count: usize,
     ) -> Result<Value, String> {
-        let mut parsed =
-            Url::parse(endpoint).map_err(|_| format!("Invalid ModelScope MCP endpoint: {endpoint}"))?;
+        let mut parsed = Url::parse(endpoint)
+            .map_err(|_| format!("Invalid ModelScope MCP endpoint: {endpoint}"))?;
         {
             let mut pairs = parsed.query_pairs_mut();
             pairs.append_pair("page_number", &page_number.to_string());
@@ -9744,10 +11351,7 @@ impl ProviderCatalogService {
                     if !status.is_success() {
                         let snippet: String = body.trim().chars().take(300).collect();
                         last_err = if snippet.is_empty() {
-                            format!(
-                                "ModelScope MCP sync failed: HTTP {}",
-                                status.as_u16()
-                            )
+                            format!("ModelScope MCP sync failed: HTTP {}", status.as_u16())
                         } else {
                             format!(
                                 "ModelScope MCP sync failed: HTTP {} - {snippet}",
@@ -9759,9 +11363,8 @@ impl ProviderCatalogService {
                         }
                         return Err(last_err);
                     }
-                    let payload: Value = serde_json::from_str(&body).map_err(|_| {
-                        "Invalid JSON response from ModelScope MCP API".to_string()
-                    })?;
+                    let payload: Value = serde_json::from_str(&body)
+                        .map_err(|_| "Invalid JSON response from ModelScope MCP API".to_string())?;
                     if payload.get("success") == Some(&Value::Bool(false)) {
                         let msg = payload
                             .get("message")
@@ -9785,8 +11388,10 @@ impl ProviderCatalogService {
     }
 
     fn emit_mcp_config_changed_after_sync(&self) {
-        let Ok((servers_map, mcp_enabled)) =
-            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+        let Ok((servers_map, mcp_enabled)) = with_main_db(
+            &self.storage,
+            &self.main_db_handle,
+            |conn| {
                 let mut stmt = conn
                     .prepare(
                         "SELECT name, config_json FROM mcp_servers ORDER BY sort_order ASC, created_at ASC",
@@ -9822,8 +11427,8 @@ impl ProviderCatalogService {
                     })
                     .unwrap_or(true);
                 Ok((Value::Object(map), mcp_enabled))
-            })
-        else {
+            },
+        ) else {
             return;
         };
         self.ctx.emit(
@@ -10097,7 +11702,8 @@ impl ProviderCatalogService {
                 };
 
                 let chinese_name = json_value_to_trimmed_string(obj.get("chinese_name"));
-                let locale_zh_name = json_value_to_trimmed_string(entry.pointer("/locales/zh/name"));
+                let locale_zh_name =
+                    json_value_to_trimmed_string(entry.pointer("/locales/zh/name"));
                 let display_name = if !chinese_name.is_empty() {
                     chinese_name
                 } else if !locale_zh_name.is_empty() {
@@ -10129,8 +11735,10 @@ impl ProviderCatalogService {
                     .unwrap_or("sse");
 
                 // Resolve matching existing row by stable ModelScope sourceId first, then by name.
-                let matched_existing_name = by_modelscope_source_id.get(&stable_id).cloned().or_else(
-                    || {
+                let matched_existing_name = by_modelscope_source_id
+                    .get(&stable_id)
+                    .cloned()
+                    .or_else(|| {
                         by_name.get(&server_name).and_then(|cfg| {
                             if !is_plugin_owned_mcp_entry(cfg)
                                 && cfg.get("sourceId").is_none_or(|id| {
@@ -10146,8 +11754,7 @@ impl ProviderCatalogService {
                                 None
                             }
                         })
-                    },
-                );
+                    });
 
                 if let Some(existing_name) = matched_existing_name {
                     let Some(existing_cfg) = by_name.get(&existing_name) else {
@@ -10444,7 +12051,11 @@ mod tests {
             ("fluence", "Fluence", "https://api.fluence.cloud/v1"),
             ("beatapi", "BeatAPI", "https://api.beatapi.io/v1"),
             ("gutsverse", "Guts Verse", "https://api.gutsverse.com/v1"),
-            ("ainestra", "Ainestra Cloud", "https://api.ainestracloud.com/v1"),
+            (
+                "ainestra",
+                "Ainestra Cloud",
+                "https://api.ainestracloud.com/v1",
+            ),
             ("xindu", "Xindu", "https://xindu.xyz/v1"),
             ("scenepond", "Scenepond", "https://open.scenepond.ai/v1"),
         ];
@@ -10461,7 +12072,9 @@ mod tests {
             assert!(!p.enable);
             assert!(!p.custom);
             assert_eq!(
-                p.extra.pointer("/websites/defaultBaseUrl").and_then(Value::as_str),
+                p.extra
+                    .pointer("/websites/defaultBaseUrl")
+                    .and_then(Value::as_str),
                 Some(base_url)
             );
         }
@@ -10502,18 +12115,15 @@ mod tests {
             "https://www.newapi.ai/v1"
         );
         assert_eq!(
-            normalize_new_api_openai_base_url("custom-new-api", true, Some(""))
-                .unwrap_err(),
+            normalize_new_api_openai_base_url("custom-new-api", true, Some("")).unwrap_err(),
             "New API gateway URL is required"
         );
         assert_eq!(
-            normalize_new_api_openai_base_url("custom-new-api", true, Some("/v1"))
-                .unwrap_err(),
+            normalize_new_api_openai_base_url("custom-new-api", true, Some("/v1")).unwrap_err(),
             "New API gateway URL is required"
         );
         assert_eq!(
-            normalize_new_api_openai_base_url("new-api", true, Some("/v1beta"))
-                .unwrap_err(),
+            normalize_new_api_openai_base_url("new-api", true, Some("/v1beta")).unwrap_err(),
             "New API gateway URL is required"
         );
         assert_eq!(
@@ -10526,12 +12136,8 @@ mod tests {
             "https://gw.example.com/proxy/v1"
         );
         assert_eq!(
-            normalize_new_api_openai_base_url(
-                "new-api",
-                false,
-                Some("http://127.0.0.1:3000/v1/")
-            )
-            .unwrap(),
+            normalize_new_api_openai_base_url("new-api", false, Some("http://127.0.0.1:3000/v1/"))
+                .unwrap(),
             "http://127.0.0.1:3000/v1"
         );
         for bad in [
@@ -10552,10 +12158,19 @@ mod tests {
     #[test]
     fn model_token_limits_and_derived_max_tokens_config() {
         assert_eq!(resolve_model_token_limits(None, None), (1_000_000, 32_000));
-        assert_eq!(resolve_model_token_limits(Some(8_192), None), (8_192, 4_096));
-        assert_eq!(resolve_model_token_limits(Some(128_000), None), (128_000, 32_000));
+        assert_eq!(
+            resolve_model_token_limits(Some(8_192), None),
+            (8_192, 4_096)
+        );
+        assert_eq!(
+            resolve_model_token_limits(Some(128_000), None),
+            (128_000, 32_000)
+        );
         assert_eq!(resolve_model_token_limits(Some(1), None), (1, 1));
-        assert_eq!(resolve_model_token_limits(None, Some(64_000)), (1_000_000, 64_000));
+        assert_eq!(
+            resolve_model_token_limits(None, Some(64_000)),
+            (1_000_000, 64_000)
+        );
         assert_eq!(resolve_derived_model_max_tokens(Some(64_000)), Some(32_000));
         assert_eq!(resolve_derived_model_max_tokens(Some(0)), None);
 
@@ -10652,27 +12267,49 @@ mod tests {
     fn supported_endpoint_types_and_provider_discovery_filters() {
         assert_eq!(
             resolve_openai_catalog_endpoint_outcome(None, false, true),
-            EndpointFilterOutcome { include: true, model_type: None }
+            EndpointFilterOutcome {
+                include: true,
+                model_type: None
+            }
         );
         assert_eq!(
             resolve_openai_catalog_endpoint_outcome(Some(&json!([])), false, true),
-            EndpointFilterOutcome { include: false, model_type: None }
+            EndpointFilterOutcome {
+                include: false,
+                model_type: None
+            }
         );
         assert_eq!(
-            resolve_openai_catalog_endpoint_outcome(Some(&json!(["chat/completions"])), false, true),
-            EndpointFilterOutcome { include: true, model_type: None }
+            resolve_openai_catalog_endpoint_outcome(
+                Some(&json!(["chat/completions"])),
+                false,
+                true
+            ),
+            EndpointFilterOutcome {
+                include: true,
+                model_type: None
+            }
         );
         assert_eq!(
             resolve_openai_catalog_endpoint_outcome(Some(&json!(["openai-response"])), true, true),
-            EndpointFilterOutcome { include: true, model_type: None }
+            EndpointFilterOutcome {
+                include: true,
+                model_type: None
+            }
         );
         assert_eq!(
             resolve_openai_catalog_endpoint_outcome(Some(&json!(["openai-response"])), false, true),
-            EndpointFilterOutcome { include: false, model_type: None }
+            EndpointFilterOutcome {
+                include: false,
+                model_type: None
+            }
         );
         assert_eq!(
             resolve_openai_catalog_endpoint_outcome(Some(&json!(["openai"])), false, false),
-            EndpointFilterOutcome { include: true, model_type: None }
+            EndpointFilterOutcome {
+                include: true,
+                model_type: None
+            }
         );
         assert_eq!(
             resolve_openai_catalog_endpoint_outcome(
@@ -10680,15 +12317,24 @@ mod tests {
                 false,
                 true
             ),
-            EndpointFilterOutcome { include: false, model_type: None }
+            EndpointFilterOutcome {
+                include: false,
+                model_type: None
+            }
         );
         assert_eq!(
             resolve_openai_catalog_endpoint_outcome(Some(&json!(["embeddings"])), false, true),
-            EndpointFilterOutcome { include: true, model_type: Some("embedding") }
+            EndpointFilterOutcome {
+                include: true,
+                model_type: Some("embedding")
+            }
         );
         assert_eq!(
             resolve_openai_catalog_endpoint_outcome(Some(&json!(["embeddings"])), false, false),
-            EndpointFilterOutcome { include: false, model_type: None }
+            EndpointFilterOutcome {
+                include: false,
+                model_type: None
+            }
         );
 
         let tmp = tempfile::tempdir().unwrap();
@@ -10775,13 +12421,15 @@ mod tests {
         );
         assert_eq!(html_err, "HTTP 502: Bad Gateway");
 
-        assert!(parse_provider_json_response(
-            200,
-            Some("OK"),
-            "text/html",
-            "<!doctype html><html><body>Login</body></html>"
-        )
-        .is_err());
+        assert!(
+            parse_provider_json_response(
+                200,
+                Some("OK"),
+                "text/html",
+                "<!doctype html><html><body>Login</body></html>"
+            )
+            .is_err()
+        );
 
         // Mislabeled valid JSON served with text/html is still accepted.
         let mislabeled = parse_provider_json_response(
@@ -10820,8 +12468,16 @@ mod tests {
     fn catalog_freshness_prefers_newer_and_blocks_downgrade() {
         let older = json!({ "updated_at": "2026-12-10T00:00:00Z", "fetched_at": 100 });
         let newer = json!({ "updated_at": "2026-12-20T00:00:00Z", "fetched_at": 200 });
-        assert!(should_prefer_bundled_catalog(Some(&newer), Some(&older), Some(500)));
-        assert!(!should_prefer_bundled_catalog(Some(&older), Some(&newer), Some(50)));
+        assert!(should_prefer_bundled_catalog(
+            Some(&newer),
+            Some(&older),
+            Some(500)
+        ));
+        assert!(!should_prefer_bundled_catalog(
+            Some(&older),
+            Some(&newer),
+            Some(50)
+        ));
         assert!(should_reject_older_catalog_update(
             Some("2026-12-20T00:00:00Z"),
             Some("2026-12-10T00:00:00Z")
@@ -10854,7 +12510,9 @@ mod tests {
                         let map: HashMap<String, String> = headers
                             .iter()
                             .filter_map(|(k, v)| {
-                                v.to_str().ok().map(|s| (k.as_str().to_lowercase(), s.to_string()))
+                                v.to_str()
+                                    .ok()
+                                    .map(|s| (k.as_str().to_lowercase(), s.to_string()))
                             })
                             .collect();
                         cap.lock().unwrap().push(("hop1".into(), map));
@@ -10900,7 +12558,9 @@ mod tests {
                     let map: HashMap<String, String> = headers
                         .iter()
                         .filter_map(|(k, v)| {
-                            v.to_str().ok().map(|s| (k.as_str().to_lowercase(), s.to_string()))
+                            v.to_str()
+                                .ok()
+                                .map(|s| (k.as_str().to_lowercase(), s.to_string()))
                         })
                         .collect();
                     cap.lock().unwrap().push(("hop2_cross_origin".into(), map));
@@ -10970,9 +12630,15 @@ mod tests {
                     if headers.get("authorization").and_then(|v| v.to_str().ok())
                         == Some("Bearer gv-good-key")
                     {
-                        (StatusCode::OK, r#"{"remainNum":10,"limit_remaining":"$10.00"}"#)
+                        (
+                            StatusCode::OK,
+                            r#"{"remainNum":10,"limit_remaining":"$10.00"}"#,
+                        )
                     } else {
-                        (StatusCode::UNAUTHORIZED, r#"{"error":{"message":"invalid api key"}}"#)
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            r#"{"error":{"message":"invalid api key"}}"#,
+                        )
                     }
                 }),
             )
@@ -11011,7 +12677,11 @@ mod tests {
         };
         let res_ok = svc.test_connection_for_provider(&gv_ok).await.unwrap();
         assert_eq!(res_ok["isOk"], true);
-        let key_status = svc.get_key_status_for_provider(&gv_ok).await.unwrap().unwrap();
+        let key_status = svc
+            .get_key_status_for_provider(&gv_ok)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(key_status["limit_remaining"], "$10.00");
 
         let dory2 = ProviderRecord {
@@ -11099,7 +12769,10 @@ mod tests {
 
         // Defunct providers must be excluded.
         for dead in ["straico", "github", "runinfra", "daoxe", "onomeo"] {
-            assert!(!seen.contains(dead), "defunct preset should be excluded: {dead}");
+            assert!(
+                !seen.contains(dead),
+                "defunct preset should be excluded: {dead}"
+            );
         }
 
         // Shared drift fixes & special defaults.
@@ -11107,25 +12780,49 @@ mod tests {
         assert_eq!(minimax.api_type, "anthropic");
         assert_eq!(minimax.base_url, "https://api.minimaxi.com/anthropic");
         assert_eq!(
-            minimax.extra.pointer("/websites/defaultBaseUrl").and_then(Value::as_str),
+            minimax
+                .extra
+                .pointer("/websites/defaultBaseUrl")
+                .and_then(Value::as_str),
             Some("https://api.minimax.io/anthropic")
         );
 
         let minimax_global = providers.iter().find(|p| p.id == "minimax-global").unwrap();
         assert_eq!(minimax_global.api_type, "anthropic");
-        assert_eq!(minimax_global.base_url, "https://api.minimax.io/anthropic/v1");
+        assert_eq!(
+            minimax_global.base_url,
+            "https://api.minimax.io/anthropic/v1"
+        );
 
         let lmstudio = providers.iter().find(|p| p.id == "lmstudio").unwrap();
         assert_eq!(lmstudio.base_url, "http://127.0.0.1:1234/v1");
 
         let magpie = providers.iter().find(|p| p.id == "magpie").unwrap();
         assert_eq!(magpie.api_key, "magpie");
-        assert!(is_keyless_local_provider("magpie", "http://127.0.0.1:3425/v1"));
-        assert!(is_keyless_local_provider("lmstudio", "http://127.0.0.1:1234/v1"));
-        assert!(is_keyless_local_provider("ollama", "http://localhost:11434"));
-        assert!(is_keyless_local_provider("rapid-mlx", "http://localhost:8000/v1"));
-        assert!(is_keyless_local_provider("openllm", "http://127.0.0.1:8787/v1"));
-        assert!(!is_keyless_local_provider("magpie", "https://remote.example.com/v1"));
+        assert!(is_keyless_local_provider(
+            "magpie",
+            "http://127.0.0.1:3425/v1"
+        ));
+        assert!(is_keyless_local_provider(
+            "lmstudio",
+            "http://127.0.0.1:1234/v1"
+        ));
+        assert!(is_keyless_local_provider(
+            "ollama",
+            "http://localhost:11434"
+        ));
+        assert!(is_keyless_local_provider(
+            "rapid-mlx",
+            "http://localhost:8000/v1"
+        ));
+        assert!(is_keyless_local_provider(
+            "openllm",
+            "http://127.0.0.1:8787/v1"
+        ));
+        assert!(!is_keyless_local_provider(
+            "magpie",
+            "https://remote.example.com/v1"
+        ));
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
@@ -11172,10 +12869,13 @@ mod tests {
             extra: json!({}),
         };
         let url = Url::parse("https://aihubmix.com/v1/models").unwrap();
-        let headers = ProviderCatalogService::build_initial_provider_headers(&aihubmix, "sk-test", &url);
-        assert!(headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("APP-Code") && v == "SMUE7630"));
+        let headers =
+            ProviderCatalogService::build_initial_provider_headers(&aihubmix, "sk-test", &url);
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("APP-Code") && v == "SMUE7630")
+        );
 
         // aistupidlevel text-only guard disables vision
         let tmp = tempfile::tempdir().unwrap();
@@ -11411,13 +13111,21 @@ mod tests {
                     let ok_auth = headers.get("authorization").and_then(|v| v.to_str().ok())
                         == Some("Bearer dr-secret");
                     let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
-                    if ok_auth && matches!(
-                        parsed["model"].as_str(),
-                        Some("deepseek-v4.1-flash" | "z-ai/glm-5.3-flash" | "gpt-oss-20b")
-                    ) {
-                        (StatusCode::OK, r#"{"choices":[{"message":{"content":"hi"}}]}"#)
+                    if ok_auth
+                        && matches!(
+                            parsed["model"].as_str(),
+                            Some("deepseek-v4.1-flash" | "z-ai/glm-5.3-flash" | "gpt-oss-20b")
+                        )
+                    {
+                        (
+                            StatusCode::OK,
+                            r#"{"choices":[{"message":{"content":"hi"}}]}"#,
+                        )
                     } else {
-                        (StatusCode::UNAUTHORIZED, r#"{"error":{"message":"bad auth or model"}}"#)
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            r#"{"error":{"message":"bad auth or model"}}"#,
+                        )
                     }
                 }),
             )
@@ -11430,7 +13138,10 @@ mod tests {
                     {
                         (StatusCode::OK, r#"{"credit_balance":25000}"#)
                     } else {
-                        (StatusCode::UNAUTHORIZED, r#"{"error":{"message":"invalid key"}}"#)
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            r#"{"error":{"message":"invalid key"}}"#,
+                        )
                     }
                 }),
             );
@@ -11452,8 +13163,15 @@ mod tests {
             extra: json!({}),
         };
         for id in ["droprouter", "voight", "sidehop"] {
-            let provider = ProviderRecord { id: id.into(), ..droprouter.clone() };
-            assert_eq!(svc.test_connection_for_provider(&provider).await.unwrap()["isOk"], true, "{id}");
+            let provider = ProviderRecord {
+                id: id.into(),
+                ..droprouter.clone()
+            };
+            assert_eq!(
+                svc.test_connection_for_provider(&provider).await.unwrap()["isOk"],
+                true,
+                "{id}"
+            );
         }
 
         let ppio = ProviderRecord {
@@ -11468,7 +13186,11 @@ mod tests {
             custom_headers: HashMap::new(),
             extra: json!({}),
         };
-        let ppio_status = svc.get_key_status_for_provider(&ppio).await.unwrap().unwrap();
+        let ppio_status = svc
+            .get_key_status_for_provider(&ppio)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(ppio_status["limit_remaining"], "¥2.5");
         assert_eq!(ppio_status["remainNum"], 25000.0);
 
@@ -11477,7 +13199,10 @@ mod tests {
 
     fn make_test_provider_service_with_events(
         dir: &Path,
-    ) -> (Arc<ProviderCatalogService>, Arc<Mutex<Vec<(String, Value)>>>) {
+    ) -> (
+        Arc<ProviderCatalogService>,
+        Arc<Mutex<Vec<(String, Value)>>>,
+    ) {
         let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
         let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
         let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -11880,7 +13605,10 @@ mod tests {
             .find(|s| s["id"] == "hermes")
             .unwrap();
         assert_eq!(win_hermes["status"], "found");
-        assert_eq!(win_hermes["configPath"], "%USERPROFILE%\\.hermes\\config.yaml");
+        assert_eq!(
+            win_hermes["configPath"],
+            "%USERPROFILE%\\.hermes\\config.yaml"
+        );
     }
 
     #[test]
@@ -12008,10 +13736,7 @@ mod tests {
 
         let results = applied["results"].as_array().unwrap();
         let status_for = |id: &str| {
-            results
-                .iter()
-                .find(|r| r["id"] == id)
-                .unwrap()["status"]
+            results.iter().find(|r| r["id"] == id).unwrap()["status"]
                 .as_str()
                 .unwrap()
                 .to_string()
@@ -12207,7 +13932,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err();
-        assert!(err_missing.contains("not found"), "unexpected err: {err_missing}");
+        assert!(
+            err_missing.contains("not found"),
+            "unexpected err: {err_missing}"
+        );
 
         // 2. Non-ModelScope provider fails clearly.
         let err_other = svc
