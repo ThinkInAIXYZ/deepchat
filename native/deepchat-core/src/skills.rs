@@ -51,19 +51,65 @@ fn disabled_skills(conn: &Connection) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-pub(crate) fn retain_assigned(conn: &Connection, agent_id: &str, names: &mut Vec<String>) {
+// Project packages are read-only and scoped to the session workspace. Resolve
+// their names without reading instruction bodies while holding the DB handle.
+fn project_packages(workspace: Option<&str>) -> BTreeMap<String, PathBuf> {
+    let mut packages = BTreeMap::new();
+    let Some(root) = workspace
+        .map(Path::new)
+        .filter(|p| p.is_absolute() && !p.is_symlink())
+    else {
+        return packages;
+    };
+    for folder in [".agents", ".deepchat", ".claude", ".codex", ".cursor"] {
+        let parent = root.join(folder);
+        let skills = parent.join("skills");
+        if parent.is_symlink() || skills.is_symlink() {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(skills) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let dir = entry.path();
+            let raw = entry.file_name();
+            let raw = raw.to_string_lossy();
+            let name = normalize_skill_name(&raw);
+            if !raw.starts_with('.')
+                && is_valid_skill_name(&name)
+                && std::fs::symlink_metadata(dir.join("SKILL.md"))
+                    .is_ok_and(|f| f.is_file() && f.len() <= MAX_SKILL_FILE_SIZE)
+            {
+                packages.entry(name).or_insert(dir);
+            }
+        }
+    }
+    packages
+}
+
+pub(crate) fn retain_assigned(
+    conn: &Connection,
+    agent_id: &str,
+    workspace: Option<&str>,
+    names: &mut Vec<String>,
+) {
     if names.is_empty() {
         return;
     }
-    let bindings = agent_bindings(conn);
+    let assigned = agent_bindings(conn).remove(agent_id).unwrap_or_default();
     let disabled = disabled_skills(conn);
+    let mut project = None;
     let mut seen = HashSet::new();
     names.retain(|name| {
-        bindings
-            .get(agent_id)
-            .is_some_and(|assigned| assigned.contains(name))
-            && !disabled.contains(name)
+        !disabled.contains(name)
             && seen.insert(name.clone())
+            && (assigned.contains(name)
+                || project
+                    .get_or_insert_with(|| project_packages(workspace))
+                    .contains_key(name))
     });
 }
 
@@ -658,23 +704,16 @@ impl SkillService {
             by_name.insert(sk.name.clone(), sk);
         }
 
-        // Layer 4: Workspace skills
-        if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
-            let ws_path = Path::new(ws);
-            for rel in [".deepchat/skills", ".claude/skills", ".agents/skills"] {
-                let dir = ws_path.join(rel);
-                if dir.is_dir() {
-                    for sk in scan_skills_directory(
-                        &dir,
-                        "project",
-                        "user",
-                        None,
-                        Some(ws.to_string()),
-                        true,
-                    ) {
-                        by_name.insert(sk.name.clone(), sk);
-                    }
-                }
+        for (name, dir) in project_packages(workspace_path) {
+            if let Some(sk) = discover_skill(
+                dir,
+                "project",
+                "user",
+                None,
+                workspace_path.map(str::to_owned),
+                false,
+            ) {
+                by_name.insert(name, sk);
             }
         }
 
@@ -1009,17 +1048,17 @@ impl SkillService {
             return None;
         }
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let row: Option<(String, String)> = conn
+            let row: Option<(String, String, Option<String>)> = conn
                 .query_row(
-                    "SELECT agent_id, active_skills FROM new_sessions WHERE id = ?1",
+                    "SELECT agent_id, active_skills, project_dir FROM new_sessions WHERE id = ?1",
                     params![conversation_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            Ok(row.map(|(agent, raw)| {
+            Ok(row.map(|(agent, raw, workspace)| {
                 let mut names = serde_json::from_str(&raw).unwrap_or_default();
-                retain_assigned(conn, &agent, &mut names);
+                retain_assigned(conn, &agent, workspace.as_deref(), &mut names);
                 names
             }))
         })
@@ -1033,14 +1072,14 @@ impl SkillService {
         skills: &mut Vec<String>,
     ) -> Result<(), String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let agent: String = conn
+            let (agent, workspace): (String, Option<String>) = conn
                 .query_row(
-                    "SELECT agent_id FROM new_sessions WHERE id = ?1",
+                    "SELECT agent_id, project_dir FROM new_sessions WHERE id = ?1",
                     [conversation_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .map_err(|e| e.to_string())?;
-            retain_assigned(conn, &agent, skills);
+            retain_assigned(conn, &agent, workspace.as_deref(), skills);
             conn.execute(
                 "UPDATE new_sessions SET active_skills = ?1, updated_at = ?2 WHERE id = ?3",
                 params![json!(skills).to_string(), now_ms(), conversation_id],
@@ -1055,30 +1094,30 @@ impl SkillService {
             if get_app_setting(conn, "enableSkills") == Some(Value::Bool(false)) {
                 return Ok(None);
             }
-            let (agent, raw): (String, String) = conn
+            let (agent, raw, workspace): (String, String, Option<String>) = conn
                 .query_row(
-                    "SELECT agent_id, active_skills FROM new_sessions WHERE id = ?1",
+                    "SELECT agent_id, active_skills, project_dir FROM new_sessions WHERE id = ?1",
                     [session_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?
                 .unwrap_or_default();
             let names: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
             let allowed = agent_bindings(conn).remove(&agent).unwrap_or_default();
-            Ok(Some((names, allowed, disabled_skills(conn))))
+            Ok(Some((names, allowed, disabled_skills(conn), workspace)))
         });
-        let Ok(Some((mut selected, assigned, disabled))) = access else {
+        let Ok(Some((mut selected, assigned, disabled, workspace))) = access else {
             return RunSkills::default();
         };
         let mut snapshot = RunSkills::default();
-        for sk in self.discover_all_skills(None) {
+        for sk in self.discover_all_skills(workspace.as_deref()) {
             if disabled.contains(&sk.name) {
                 continue;
             }
             if sk.managed_by == "plugin" && sk.name == "computer-use" {
                 selected.push(sk.name.clone());
-            } else if !assigned.contains(&sk.name) {
+            } else if sk.project_root.is_none() && !assigned.contains(&sk.name) {
                 continue;
             }
             snapshot
@@ -1127,7 +1166,7 @@ impl SkillService {
             .filter(|(_, list)| list.iter().any(|n| n == &sk.name))
             .map(|(aid, _)| aid.clone())
             .collect();
-        let assigned = assigned_agents.iter().any(|a| a == agent_id);
+        let assigned = sk.project_root.is_some() || assigned_agents.iter().any(|a| a == agent_id);
         let is_disabled = disabled_set.contains(&sk.name);
         let mut item = json!({
             "agentId": agent_id,
@@ -3396,6 +3435,66 @@ mod tests {
         let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
         let handle = open_main_db_handle(&storage, None, None).unwrap();
         SkillService::new(storage, handle)
+    }
+
+    #[tokio::test]
+    async fn project_skill_selection_is_read_only_and_stays_in_its_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(tmp.path());
+        let root = tmp.path().join("project");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        for (folder, body) in [(".agents", "Primary"), (".cursor", "Secondary")] {
+            let dir = root.join(folder).join("skills/notes");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), body).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join(".agents"), other.join(".agents")).unwrap();
+
+        for (project, in_scope) in [(&root, true), (&other, false)] {
+            let catalog = core
+                .handle_route(
+                    "skills.listCatalog",
+                    &json!({"agentId":"deepchat","workspacePath":project}),
+                    1,
+                )
+                .await
+                .unwrap();
+            let found = catalog["skills"].as_array().unwrap().iter().any(|item| {
+                item["name"] == "notes"
+                    && item["sourceType"] == "project"
+                    && item["assigned"] == true
+                    && item["mutable"] == false
+            });
+            assert_eq!(found, in_scope);
+            let record = core
+                .sessions
+                .create_session(
+                    "deepchat",
+                    "Project",
+                    project.to_str(),
+                    "local",
+                    "test",
+                    false,
+                )
+                .unwrap();
+            let sid = record["id"].as_str().unwrap();
+            assert!(!core.skills.run_skills(sid).prompt().contains("Primary"));
+            let result = core
+                .handle_route(
+                    "skills.setActive",
+                    &json!({"conversationId":sid,"skills":["notes"]}),
+                    1,
+                )
+                .await
+                .unwrap();
+            assert_eq!(result["skills"] == json!(["notes"]), in_scope);
+            let prompt = core.skills.run_skills(sid).prompt();
+            assert_eq!(prompt.contains("Primary"), in_scope);
+            assert!(!prompt.contains("Secondary"));
+        }
+        core.shutdown_async().await;
     }
 
     #[test]
