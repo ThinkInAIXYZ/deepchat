@@ -661,6 +661,17 @@ const DEFAULT_MCP_SERVERS = {
       type: 'http' as MCPServerType,
       baseUrl: 'https://api.martllm.com/mcp/connect'
     },
+    grades: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Grades.com Reviews MCP: read and search the online reviews of your businesses from Google and other review sites, see what needs a reply, draft replies and send review requests. Sign in with your Grades.com account in the browser (OAuth) and pick which businesses DeepChat may see; no API key needed. Needs a Grades.com account. Tools that post a reply, file a dispute or send a request only preview until you confirm. Docs: https://www.grades.com/developers/mcp',
+      icons: '⭐',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.grades.com/mcp'
+    },
     healthVietnam: {
       command: '',
       args: [],
@@ -672,16 +683,16 @@ const DEFAULT_MCP_SERVERS = {
       type: 'http' as MCPServerType,
       baseUrl: 'https://healthvietnam.com/mcp'
     },
-    grades: {
+    'mint-free-3d-models': {
       command: '',
       args: [],
       env: {},
       descriptions:
-        'Grades.com Reviews MCP: read and search the online reviews of your businesses from Google and other review sites, see what needs a reply, draft replies and send review requests. Sign in with your Grades.com account in the browser (OAuth) and pick which businesses DeepChat may see; no API key needed. Needs a Grades.com account. Tools that post a reply, file a dispute or send a request only preview until you confirm. Docs: https://www.grades.com/developers/mcp',
-      icons: '⭐',
+        "Mint Free 3D Models MCP: search more than 700 free CC0 3D models (Poly Haven, Kenney, Quaternius and more) and fetch direct GLB links. Read-only, no account or API key required. For Mint's full 3D, image, video and audio generation MCP server (OAuth, paid Credits), see https://docs.mint.gg/integrations/mcp.",
+      icons: '🧊',
       disable: false,
       type: 'http' as MCPServerType,
-      baseUrl: 'https://mcp.grades.com/mcp'
+      baseUrl: 'https://mcp.mint.gg/mcp/library'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
