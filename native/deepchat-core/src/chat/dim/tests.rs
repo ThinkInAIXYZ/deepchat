@@ -1257,7 +1257,7 @@ async fn stopping_a_report_defers_late_siblings_until_explicit_input() {
 #[tokio::test]
 async fn idle_prompt_updates_survive_restart_without_creating_operator_messages() {
     use dim_agent_capabilities::prompt::{Prompt, sources};
-    use dim_agent_types::ROOT_BRANCH_ID;
+    use dim_agent_types::{EventKind, ExtensionEvent, ROOT_BRANCH_ID};
 
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());
@@ -1274,17 +1274,24 @@ async fn idle_prompt_updates_survive_restart_without_creating_operator_messages(
     let quoted = "<dim-state>operator text</dim-state>";
     assert_eq!(send(&core, &sid, quoted).await["status"], "sent");
     std::fs::write(&instructions, "Updated project rule").unwrap();
-    {
+    let opaque = {
         let host = core.chat.dim.host().await.unwrap();
         let session = host.agent.get_session(&super::sha256_hex(&sid)).unwrap();
         let line = session.line(ROOT_BRANCH_ID).unwrap();
+        let note =
+            ExtensionEvent::new("notes", "changed", json!({"text":"Opaque plugin fact"})).unwrap();
+        let event = line
+            .timeline()
+            .append(EventKind::Extension(note).into())
+            .unwrap();
         let prompt = line.service::<Prompt>().unwrap();
         prompt.configure(sources::refresh()).await.unwrap();
         line.context()
             .wait_dispatched(line.sequence())
             .await
             .unwrap();
-    }
+        event
+    };
     append_runtime_event(&core.chat, &sid, "Idle plugin update").await;
     assert_eq!(core.sessions.list_messages(&sid, -1).unwrap().len(), 2);
     core.shutdown_async().await;
@@ -1306,6 +1313,12 @@ async fn idle_prompt_updates_survive_restart_without_creating_operator_messages(
         .activate_skills(&sid, core.sessions.data_dir().to_str(), &["rules".into()])
         .unwrap();
     assert_eq!(send(&core, &sid, "Next").await["status"], "sent");
+    let restored = core
+        .sessions
+        .database(|db| super::timeline::read_events(db, &super::sha256_hex(&sid)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored[opaque.sequence as usize - 1].event, opaque);
     let rows = core.sessions.list_messages(&sid, -1).unwrap();
     assert_eq!(rows.len(), 4);
     assert!(
@@ -1330,6 +1343,11 @@ async fn idle_prompt_updates_survive_restart_without_creating_operator_messages(
     core.shutdown_async().await;
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.to_string().contains("Opaque plugin fact"))
+    );
     let copied = requests[2].to_string();
     assert_eq!(copied.matches("Idle plugin update").count(), 1);
     assert!(!copied.contains("Original project rule"));
@@ -1801,6 +1819,9 @@ if [ "$DIM_HOOK_EVENT" = PreToolUse ]; then echo 'Denied by test' >&2; exit 2; f
     provider(&core, move |body, _| {
         let mut log = log.lock().unwrap();
         log.push(body["messages"].to_string());
+        if log.last().unwrap().contains("Check new model") {
+            assert_eq!(body["model"], "gpt-4o-mini");
+        }
         if log.len() == 1 {
             reply(
                 json!({"tool_calls":[call(0,"allowed","read_file",json!({"path":"a"}))]}),
@@ -1937,6 +1958,30 @@ if [ "$DIM_HOOK_EVENT" = PreToolUse ]; then echo 'Denied by test' >&2; exit 2; f
                 .last()
                 .unwrap()
                 .contains("verified-plugin-resume")
+        );
+    }
+    for (route, input, text) in [
+        (
+            "sessions.updateGenerationSettings",
+            json!({"sessionId":resumed,"settings":{"systemPrompt":"Revised rules"}}),
+            "Check new rules",
+        ),
+        (
+            "sessions.setModel",
+            json!({"sessionId":resumed,"providerId":"openai","modelId":"gpt-4o-mini"}),
+            "Check new model",
+        ),
+    ] {
+        core.handle_route(route, &input, 1).await.unwrap();
+        assert_eq!(send(&core, &resumed, text).await["status"], "sent");
+        assert_eq!(resumes(), prior + 1);
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .contains("Revised rules")
         );
     }
     fs::write(tmp.path().join("plugins/user.qa/changed"), "unexpected").unwrap();

@@ -246,31 +246,38 @@ impl Host {
         let through = p.input_order - 1;
         let prior = p.sessions.database(|db| {
             db.query_row(
-                "SELECT config, through_order, invalidated, open_run
+                "SELECT through_order, invalidated, open_run
                  FROM deepchat_dim_sessions WHERE session_id=?1",
                 [&p.sid],
                 |r| {
                     Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, bool>(2)?,
-                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, Option<String>>(2)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| e.to_string())
         })?;
-        if prior.as_ref().is_some_and(|(_, _, _, open)| open.is_some()) {
+        if prior.as_ref().is_some_and(|(_, _, open)| open.is_some()) {
             return Err("Dim session is awaiting reconciliation".into());
         }
         let retry = p.turn.pending_retry();
         let reset = retry.is_some()
             || prior
                 .as_ref()
-                .is_none_or(|(_, cursor, dirty, _)| *dirty || *cursor != through);
-        let reload = reset || prior.as_ref().is_some_and(|(old, ..)| old != &encoded);
+                .is_none_or(|(cursor, dirty, _)| *dirty || *cursor != through);
         let mut live = self.agent.get_session(id);
+        // Dim's Prompt service adopts the model and session prompt in place. Reloading
+        // for either would replay SessionStart and discard session-scoped plugin state.
+        let reload = reset
+            || live.as_ref().is_some_and(|session| {
+                let mut installed = session.config().clone();
+                installed.model = config.model.clone();
+                installed.system_prompt = config.system_prompt.clone();
+                installed != config
+            });
         if reload
             && let Some(session) = live.take()
             && !session.unload_if_idle().await.map_err(|e| e.to_string())?

@@ -94,8 +94,10 @@ impl Store {
                     && data.user.is_none()
                     && data.handover.is_none()
             }
+            // Store opaque plugin facts even while idle. Only desktop tool receipts
+            // need a live run to attest to their dispatch or result.
             EventKind::Extension(e) => {
-                e.key().starts_with("context-usage/") || e.key() == "prompt-state/recovered"
+                !matches!(e.key(), "deepchat/tool-dispatch" | "deepchat/tool-display")
             }
             _ => false,
         });
