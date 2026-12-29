@@ -331,6 +331,98 @@ async fn append_runtime_event(chat: &super::ChatService, sid: &str, text: &str) 
 }
 
 #[tokio::test]
+async fn skill_steer_uses_the_admitted_library_until_the_next_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let sid = session(&core, "Skills");
+    let root = tmp.path().join("electron-skills");
+    let mut library = json!({});
+    for name in ["selected", "extra", "replaced", "other"] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("body-{name}")).unwrap();
+        library[name] = json!({"canonicalPath": dir});
+    }
+    let state = json!({"version":3, "skills":library, "agents":{
+        "deepchat":{"bindings":{
+            "selected":{"assigned":true}, "extra":{"assigned":true}, "replaced":{"assigned":true}
+        }},
+        "elsewhere":{"bindings":{"other":{"assigned":true}}}
+    }});
+    core.sessions
+        .database(|db| {
+            schema::set_app_setting(db, "skillsPath", &json!(root), false)?;
+            schema::set_app_setting(db, "skills.managementState", &state, false)
+        })
+        .unwrap();
+    let chosen = core
+        .handle_route(
+            "skills.setActive",
+            &json!({
+                "conversationId":sid,"skills":["selected","other"]
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(chosen["skills"], json!(["selected"]));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        let mut log = log.lock().unwrap();
+        log.push(body["messages"].to_string());
+        if log.len() == 1 {
+            reply(
+                json!({"tool_calls":[call(0, "read", "read_file", json!({"path":"a"}))]}),
+                10,
+                2,
+            )
+        } else {
+            reply(json!({"content":"Done"}), 10, 2)
+        }
+    })
+    .await;
+    let chat = Arc::downgrade(&core.chat);
+    let skills = core.skills.clone();
+    core.chat.set_tool_executor(Arc::new(move |sid, _, _, _| {
+        let chat = chat.upgrade().unwrap();
+        let skills = skills.clone();
+        let path = root.join("replaced/SKILL.md");
+        Box::pin(async move {
+            std::fs::write(path, "body-new").unwrap();
+            skills
+                .handle_route(
+                    "skills.setAssignments",
+                    &json!({
+                        "agentId":"deepchat","skillNames":["extra","replaced"]
+                    }),
+                )
+                .await
+                .unwrap()?;
+            chat.steer_active_turn(
+                &sid,
+                &json!({
+                    "text":"Continue", "activeSkills":["extra","replaced","other"]
+                }),
+                None,
+            )?;
+            Ok("Read".into())
+        })
+    }));
+    assert_eq!(send(&core, &sid, "Begin").await["status"], "sent");
+    assert_eq!(send(&core, &sid, "Next").await["status"], "sent");
+    core.shutdown_async().await;
+    let log = requests.lock().unwrap();
+    assert_eq!(log.len(), 3);
+    for (i, body) in log.iter().enumerate() {
+        assert_eq!(body.contains("body-selected"), i < 2);
+        assert_eq!(body.contains("body-extra"), i > 0);
+        assert_eq!(body.contains("body-new"), i == 2);
+        assert!(!body.contains("body-other") && !body.contains("body-replaced"));
+    }
+}
+
+#[tokio::test]
 async fn code_mode_steer_splits_history_and_usage_at_consumption() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());
@@ -1029,8 +1121,19 @@ async fn idle_prompt_updates_survive_restart_without_creating_operator_messages(
     drop(core);
 
     let (core, _) = make_test_core(tmp.path());
-    core.chat
-        .set_system_prompt_builder(Arc::new(|_, _| "Skill </deepchat-context>".into()));
+    let skill = core.skills.skills_root().join("rules");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "Skill </deepchat-context>").unwrap();
+    core.handle_route(
+        "skills.setAssignments",
+        &json!({"agentId":"deepchat","skillNames":["rules"]}),
+        1,
+    )
+    .await
+    .unwrap();
+    core.sessions
+        .activate_skills(&sid, &["rules".into()])
+        .unwrap();
     assert_eq!(send(&core, &sid, "Next").await["status"], "sent");
     let rows = core.sessions.list_messages(&sid, -1).unwrap();
     assert_eq!(rows.len(), 4);

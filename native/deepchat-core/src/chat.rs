@@ -33,7 +33,6 @@ pub type ToolExecutorCallback = Arc<
 
 type ToolPolicy = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type ToolListerCallback = Arc<dyn Fn(&str, &str) -> Vec<ToolDefinition> + Send + Sync>;
-pub type SystemPromptBuilder = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 pub type MemoryRecallCallback = Arc<
     dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>>
         + Send
@@ -259,7 +258,7 @@ pub struct ChatService {
     tool_executor: RwLock<Option<ToolExecutorCallback>>,
     tool_lister: RwLock<Option<ToolListerCallback>>,
     tool_policy_checker: RwLock<Option<ToolPolicy>>,
-    system_prompt_builder: RwLock<Option<SystemPromptBuilder>>,
+    skills: Arc<crate::skills::SkillService>,
     memory_recall: RwLock<Option<MemoryRecallCallback>>,
     ocr_extractor: RwLock<Option<OcrExtractorCallback>>,
     acp_turn_runner: RwLock<Option<AcpTurnRunner>>,
@@ -270,6 +269,7 @@ impl ChatService {
         sessions: Arc<SessionService>,
         providers: Arc<ProviderCatalogService>,
         llm: Arc<NativeLlmEngine>,
+        skills: Arc<crate::skills::SkillService>,
         events: CoreEventSink,
     ) -> Self {
         let tasks = TaskTracker::new();
@@ -288,7 +288,7 @@ impl ChatService {
             tool_executor: RwLock::new(None),
             tool_lister: RwLock::new(None),
             tool_policy_checker: RwLock::new(None),
-            system_prompt_builder: RwLock::new(None),
+            skills,
             memory_recall: RwLock::new(None),
             ocr_extractor: RwLock::new(None),
             acp_turn_runner: RwLock::new(None),
@@ -335,12 +335,6 @@ impl ChatService {
     pub fn set_tool_policy_checker(&self, checker: ToolPolicy) {
         if let Ok(mut g) = self.tool_policy_checker.write() {
             *g = Some(checker);
-        }
-    }
-
-    pub fn set_system_prompt_builder(&self, builder: SystemPromptBuilder) {
-        if let Ok(mut g) = self.system_prompt_builder.write() {
-            *g = Some(builder);
         }
     }
 
@@ -476,11 +470,7 @@ impl ChatService {
         let model = session["modelId"].as_str().unwrap_or_default();
         let settings = &session["generationSettings"];
         let (caps, effective_params) = self.providers.generation_profile(provider, model, settings);
-        let system_prompt_builder = self.system_prompt_builder.read().unwrap().clone();
-        let skills = system_prompt_builder
-            .as_ref()
-            .map(|builder| builder(sid, agent_id))
-            .unwrap_or_default();
+        let skills = self.skills.run_skills(sid);
         let operator = options.task_input.is_none().then_some(user_text);
         let state = dim::Projection::new(turn.first_assistant.clone(), operator, skills);
         Arc::new(dim::Product {
@@ -519,7 +509,6 @@ impl ChatService {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(String::from),
-            system_prompt_builder,
             ocr_extractor: self.ocr_extractor.read().unwrap().clone(),
             input_order,
             state: Mutex::new(state),

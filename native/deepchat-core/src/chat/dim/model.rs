@@ -198,7 +198,7 @@ impl PrepareContext for Bridge {
             // These contributions belong only to this prepared request. Leave
             // Dim's system prompt, history, and operator messages intact.
             use capabilities::context::block;
-            let skills = p.state.lock().unwrap().skills.clone();
+            let skills = p.state.lock().unwrap().skills.prompt();
             for (source, content) in [
                 ("skills", skills.trim()),
                 ("memory", recall.as_deref().unwrap_or_default().trim()),

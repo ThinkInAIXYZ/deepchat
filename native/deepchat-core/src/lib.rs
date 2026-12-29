@@ -161,10 +161,17 @@ impl DeepChatCore {
         sessions.set_llm(Arc::clone(&llm));
         sessions.set_providers(Arc::clone(&providers));
 
+        let skills = Arc::new(SkillService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+        ));
+        skills.set_ctx(Arc::clone(&ctx));
+
         let chat = Arc::new(ChatService::new(
             Arc::clone(&sessions),
             Arc::clone(&providers),
             Arc::clone(&llm),
+            Arc::clone(&skills),
             Arc::clone(&events),
         ));
         chat.set_ctx(Arc::clone(&ctx));
@@ -206,12 +213,6 @@ impl DeepChatCore {
             Arc::clone(&chat),
         ));
         scheduler.set_ctx(Arc::clone(&ctx));
-
-        let skills = Arc::new(SkillService::new(
-            Arc::clone(&storage),
-            main_db_handle.clone(),
-        ));
-        skills.set_ctx(Arc::clone(&ctx));
 
         let plugins = Arc::new(PluginSupervisor::new(
             Arc::clone(&storage),
@@ -636,14 +637,6 @@ impl DeepChatCore {
                         serde_json::to_string(&out).unwrap_or_else(|_| out.to_string())
                     })
                 })
-            }));
-        }
-
-        // 6. Chat -> System prompt builder (active skills prompt injection)
-        {
-            let skills_ref = Arc::clone(&skills);
-            chat.set_system_prompt_builder(Arc::new(move |session_id: &str, _agent_id: &str| {
-                skills_ref.get_active_skills_prompt(session_id)
             }));
         }
 

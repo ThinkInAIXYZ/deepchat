@@ -366,7 +366,6 @@ pub(super) struct Product {
     pub caps: ModelCapabilities,
     pub memory_recall: Option<MemoryRecallCallback>,
     pub session_system_prompt: Option<String>,
-    pub system_prompt_builder: Option<SystemPromptBuilder>,
     pub ocr_extractor: Option<OcrExtractorCallback>,
     pub max_rounds: u64,
     pub input_order: i64,
@@ -394,7 +393,7 @@ pub(super) struct Projection {
     inputs: HashMap<String, PendingInput>,
     last_snapshot: Option<std::time::Instant>,
     operator_text: Option<String>,
-    skills: String,
+    skills: crate::skills::RunSkills,
     outcome: Option<TurnOutcome>,
     allowed: HashSet<String>,
     pending: HashMap<String, PendingCall>,
@@ -415,7 +414,11 @@ struct PendingCall {
 }
 
 impl Projection {
-    pub fn new(message_id: String, operator_text: Option<String>, skills: String) -> Self {
+    pub fn new(
+        message_id: String,
+        operator_text: Option<String>,
+        skills: crate::skills::RunSkills,
+    ) -> Self {
         Self {
             message_id,
             operator_text,

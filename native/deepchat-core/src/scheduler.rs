@@ -2551,6 +2551,10 @@ mod tests {
             Arc::clone(&sessions),
             providers,
             llm,
+            Arc::new(crate::skills::SkillService::new(
+                storage.clone(),
+                handle.clone(),
+            )),
             events,
         ));
         let sched = Arc::new(CronSchedulerService::new(

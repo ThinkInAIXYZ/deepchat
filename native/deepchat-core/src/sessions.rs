@@ -613,28 +613,23 @@ impl SessionService {
         }
         let now = now_ms();
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let existing_raw: Option<String> = conn
+            let existing: Option<(String, String)> = conn
                 .query_row(
-                    "SELECT active_skills FROM new_sessions WHERE id = ?1",
+                    "SELECT agent_id, active_skills FROM new_sessions WHERE id = ?1",
                     params![session_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some(raw) = existing_raw else {
+            let Some((agent, raw)) = existing else {
                 return Ok(());
             };
             let mut merged: Vec<String> =
                 serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
-            let mut changed = false;
-            for name in incoming {
-                if !merged.iter().any(|existing| existing == &name) {
-                    merged.push(name);
-                    changed = true;
-                }
-            }
-            if changed {
-                let encoded = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".into());
+            merged.extend(incoming);
+            crate::skills::retain_assigned(conn, &agent, &mut merged);
+            let encoded = json!(merged).to_string();
+            if encoded != raw {
                 conn.execute(
                     "UPDATE new_sessions SET active_skills = ?1, updated_at = ?2 WHERE id = ?3",
                     params![encoded, now, session_id],
@@ -663,7 +658,16 @@ impl SessionService {
                 let _ = apply_generation_settings_patch(conn, session_id, &json!({ "systemPrompt": sp }));
             }
             if let Some(skills) = active_skills {
-                let enc = serde_json::to_string(skills).unwrap_or_else(|_| "[]".into());
+                let agent: String = conn
+                    .query_row(
+                        "SELECT agent_id FROM new_sessions WHERE id = ?1",
+                        [session_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let mut selected = skills.to_vec();
+                crate::skills::retain_assigned(conn, &agent, &mut selected);
+                let enc = json!(selected).to_string();
                 let _ = conn.execute(
                     "UPDATE new_sessions SET active_skills = ?1, updated_at = ?2 WHERE id = ?3",
                     params![enc, now, session_id],
@@ -2792,10 +2796,10 @@ impl SessionService {
             .unwrap_or_else(|| derive_title_from_message(message));
 
         let now = now_ms();
-        let skills_json = serde_json::to_string(&active_skills).unwrap_or_else(|_| "[]".into());
-
         let session_id = self.database(|db| {
             let conn = db.unchecked_transaction().map_err(|e| e.to_string())?;
+            crate::skills::retain_assigned(&conn, agent_id, &mut active_skills);
+            let skills_json = json!(active_skills).to_string();
             let sid = if let Some(did) = draft_id {
                 let changed = conn.execute(
                     "UPDATE new_sessions

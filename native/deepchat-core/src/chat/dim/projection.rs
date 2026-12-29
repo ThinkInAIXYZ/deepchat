@@ -804,11 +804,7 @@ impl Product {
         );
         if !skills.is_empty() {
             self.sessions.activate_skills(&self.sid, &skills)?;
-            state.skills = self
-                .system_prompt_builder
-                .as_ref()
-                .map(|b| b(&self.sid, &self.agent_id))
-                .unwrap_or_default();
+            state.skills.activate(&skills);
         }
         (self.events)(
             "sessions.messages.changed".into(),

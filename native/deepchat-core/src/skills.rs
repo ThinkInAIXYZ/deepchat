@@ -2,7 +2,7 @@ use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{get_app_setting, now_ms, set_app_setting, with_main_db};
 use chrono::{DateTime, Utc};
 use deepchat_storage::StorageRuntime;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -15,6 +15,82 @@ use tokio::process::Command;
 
 const PUBLIC_SKILL_LIST_MAX_ITEMS: usize = 512;
 const MAX_SKILL_FILE_SIZE: u64 = 2 * 1024 * 1024;
+
+fn electron_skill_state(conn: &Connection) -> Option<Value> {
+    get_app_setting(conn, "skills.managementState").filter(|s| s["version"] == 3)
+}
+
+fn agent_bindings(conn: &Connection) -> HashMap<String, Vec<String>> {
+    let mut bindings: HashMap<String, Vec<String>> = get_app_setting(conn, "skills.agentBindings")
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    // An explicitly empty NSH assignment also supersedes the Electron entry.
+    if let Some(state) = electron_skill_state(conn)
+        && let Some(agents) = state["agents"].as_object()
+    {
+        for (agent, data) in agents {
+            bindings.entry(agent.clone()).or_insert_with(|| {
+                data["bindings"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(name, binding)| {
+                        is_valid_skill_name(name) && binding["assigned"] == true
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            });
+        }
+    }
+    bindings
+}
+
+fn disabled_skills(conn: &Connection) -> HashSet<String> {
+    get_app_setting(conn, "skills.disabled")
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn retain_assigned(conn: &Connection, agent_id: &str, names: &mut Vec<String>) {
+    if names.is_empty() {
+        return;
+    }
+    let bindings = agent_bindings(conn);
+    let disabled = disabled_skills(conn);
+    let mut seen = HashSet::new();
+    names.retain(|name| {
+        bindings
+            .get(agent_id)
+            .is_some_and(|assigned| assigned.contains(name))
+            && !disabled.contains(name)
+            && seen.insert(name.clone())
+    });
+}
+
+// Re-enabling a library entry must not silently reselect it in old sessions.
+// The current Dim run already owns its prepared skill content.
+fn deselect_skills(
+    conn: &Connection,
+    agent_id: Option<&str>,
+    names: &[&str],
+) -> Result<(), String> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE new_sessions SET active_skills = (
+             SELECT json_group_array(value) FROM json_each(active_skills)
+             WHERE value NOT IN (SELECT value FROM json_each(?1))
+         )
+         WHERE (?2 IS NULL OR agent_id = ?2) AND active_skills <> '[]'
+           AND json_valid(active_skills)
+           AND EXISTS (SELECT 1 FROM json_each(active_skills)
+                       WHERE value IN (SELECT value FROM json_each(?1)))",
+        params![json!(names).to_string(), agent_id],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,8 +116,45 @@ struct DiscoveredSkill {
     owner_plugin_id: Option<String>,
     skill_root: PathBuf,
     skill_md_path: PathBuf,
+    content_hash: [u8; 32],
     project_root: Option<String>,
     mutable: bool,
+}
+
+/// One Dim run owns its selection. A steer can add a skill available at
+/// admission, but cannot load a replacement installed while tools were running.
+#[derive(Default)]
+pub(crate) struct RunSkills {
+    available: HashMap<String, (PathBuf, [u8; 32])>,
+    sections: Vec<String>,
+}
+
+impl RunSkills {
+    pub(crate) fn activate(&mut self, names: &[String]) {
+        for name in names {
+            if let Some((path, expected)) = self.available.remove(name)
+                && let Ok(body) = std::fs::read_to_string(path)
+                && !body.trim().is_empty()
+                && <[u8; 32]>::from(Sha256::digest(&body)) == expected
+            {
+                self.sections.push(format!(
+                    "<skill name=\"{name}\">\n{}\n</skill>",
+                    body.trim()
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn prompt(&self) -> String {
+        if self.sections.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<active_skills>\n{}\n</active_skills>",
+                self.sections.join("\n\n")
+            )
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -299,6 +412,36 @@ impl SkillService {
         self.storage.user_data_dir.join("skills")
     }
 
+    // Electron can keep user packages outside the profile. Only expose previously
+    // registered children of its library, without redirecting NSH writes there.
+    fn electron_library(&self) -> Option<(PathBuf, HashMap<String, String>)> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let Some(state) = electron_skill_state(conn) else {
+                return Ok(None);
+            };
+            let root = get_app_setting(conn, "skillsPath")
+                .and_then(|v| v.as_str().map(PathBuf::from))
+                .or_else(|| std::env::home_dir().map(|home| home.join(".deepchat/skills")));
+            let Some(root) = root.filter(|p| p.is_absolute() && *p != self.skills_root()) else {
+                return Ok(None);
+            };
+            let mut packages = HashMap::new();
+            for (name, item) in state["skills"].as_object().into_iter().flatten() {
+                if is_valid_skill_name(name)
+                    && item["ownerPluginId"].is_null()
+                    && item["canonicalPath"].as_str().map(Path::new)
+                        == Some(root.join(name).as_path())
+                {
+                    let kind = item["source"]["type"].as_str().unwrap_or("folder-install");
+                    packages.insert(name.clone(), kind.to_string());
+                }
+            }
+            Ok((!packages.is_empty()).then_some((root, packages)))
+        })
+        .ok()
+        .flatten()
+    }
+
     fn resolve_bundled_skills_dir(&self) -> Option<PathBuf> {
         if let Some(ctx) = self.ctx.get() {
             if let Some(p) = ctx.resolve_resource("skills") {
@@ -367,9 +510,7 @@ impl SkillService {
 
     fn load_agent_bindings(&self) -> HashMap<String, Vec<String>> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            Ok(get_app_setting(conn, "skills.agentBindings")
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default())
+            Ok(agent_bindings(conn))
         })
         .unwrap_or_default()
     }
@@ -377,17 +518,23 @@ impl SkillService {
     fn save_agent_bindings(&self, bindings: &HashMap<String, Vec<String>>) -> Result<(), String> {
         let val = serde_json::to_value(bindings).map_err(|e| e.to_string())?;
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            set_app_setting(conn, "skills.agentBindings", &val, false)
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            for (agent, old) in agent_bindings(&tx) {
+                let removed: Vec<_> = old
+                    .iter()
+                    .filter(|name| !bindings.get(&agent).is_some_and(|list| list.contains(name)))
+                    .map(String::as_str)
+                    .collect();
+                deselect_skills(&tx, Some(&agent), &removed)?;
+            }
+            set_app_setting(&tx, "skills.agentBindings", &val, false)?;
+            tx.commit().map_err(|e| e.to_string())
         })
     }
 
     fn load_disabled_set(&self) -> HashSet<String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            Ok(get_app_setting(conn, "skills.disabled")
-                .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .collect())
+            Ok(disabled_skills(conn))
         })
         .unwrap_or_default()
     }
@@ -395,7 +542,12 @@ impl SkillService {
     fn save_disabled_set(&self, set: &HashSet<String>) -> Result<(), String> {
         let vec: Vec<&String> = set.iter().collect();
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            set_app_setting(conn, "skills.disabled", &json!(vec), false)
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let old = disabled_skills(&tx);
+            let removed: Vec<_> = set.difference(&old).map(String::as_str).collect();
+            deselect_skills(&tx, None, &removed)?;
+            set_app_setting(&tx, "skills.disabled", &json!(vec), false)?;
+            tx.commit().map_err(|e| e.to_string())
         })
     }
 
@@ -479,6 +631,20 @@ impl SkillService {
                     ) {
                         by_name.entry(sk.name.clone()).or_insert(sk);
                     }
+                }
+            }
+        }
+
+        // Do not substitute a bundled package for a missing registered user copy.
+        if let Some((root, packages)) = self.electron_library() {
+            for (name, kind) in packages {
+                by_name.remove(&name);
+                let dir = root.join(&name);
+                if !dir.is_symlink()
+                    && !dir.join("SKILL.md").is_symlink()
+                    && let Some(sk) = discover_skill(dir, &kind, "user", None, None, false)
+                {
+                    by_name.insert(name, sk);
                 }
             }
         }
@@ -843,83 +1009,88 @@ impl SkillService {
             return None;
         }
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let raw: Option<String> = conn
+            let row: Option<(String, String)> = conn
                 .query_row(
-                    "SELECT active_skills FROM new_sessions WHERE id = ?1",
+                    "SELECT agent_id, active_skills FROM new_sessions WHERE id = ?1",
                     params![conversation_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            Ok(raw.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()))
+            Ok(row.map(|(agent, raw)| {
+                let mut names = serde_json::from_str(&raw).unwrap_or_default();
+                retain_assigned(conn, &agent, &mut names);
+                names
+            }))
         })
         .ok()
         .flatten()
     }
 
-    fn save_session_active_skills_to_db(&self, conversation_id: &str, skills: &[String]) {
-        if conversation_id.is_empty() {
-            return;
-        }
-        let encoded = json!(skills).to_string();
-        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let _ = conn.execute(
+    fn save_session_active_skills_to_db(
+        &self,
+        conversation_id: &str,
+        skills: &mut Vec<String>,
+    ) -> Result<(), String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let agent: String = conn
+                .query_row(
+                    "SELECT agent_id FROM new_sessions WHERE id = ?1",
+                    [conversation_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            retain_assigned(conn, &agent, skills);
+            conn.execute(
                 "UPDATE new_sessions SET active_skills = ?1, updated_at = ?2 WHERE id = ?3",
-                params![encoded, now_ms(), conversation_id],
-            );
+                params![json!(skills).to_string(), now_ms(), conversation_id],
+            )
+            .map_err(|e| e.to_string())?;
             Ok(())
-        });
+        })
     }
 
-    /// Formats the active skills for `conversation_id` into a system-prompt injection block
-    /// for `ChatService`. Returns an empty string if no skills are active.
+    pub(crate) fn run_skills(&self, session_id: &str) -> RunSkills {
+        let access = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            if get_app_setting(conn, "enableSkills") == Some(Value::Bool(false)) {
+                return Ok(None);
+            }
+            let (agent, raw): (String, String) = conn
+                .query_row(
+                    "SELECT agent_id, active_skills FROM new_sessions WHERE id = ?1",
+                    [session_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            let names: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+            let allowed = agent_bindings(conn).remove(&agent).unwrap_or_default();
+            Ok(Some((names, allowed, disabled_skills(conn))))
+        });
+        let Ok(Some((mut selected, assigned, disabled))) = access else {
+            return RunSkills::default();
+        };
+        let mut snapshot = RunSkills::default();
+        for sk in self.discover_all_skills(None) {
+            if disabled.contains(&sk.name) {
+                continue;
+            }
+            if sk.managed_by == "plugin" && sk.name == "computer-use" {
+                selected.push(sk.name.clone());
+            } else if !assigned.contains(&sk.name) {
+                continue;
+            }
+            snapshot
+                .available
+                .insert(sk.name, (sk.skill_md_path, sk.content_hash));
+        }
+        snapshot.activate(&selected);
+        snapshot
+    }
+
     pub fn get_active_skills_prompt(&self, conversation_id: &str) -> String {
-        let mut active_names = self
-            .load_session_active_skills_from_db(conversation_id)
-            .or_else(|| {
-                self.session_snapshots
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.get(conversation_id).cloned())
-            })
-            .unwrap_or_default();
-        let all = self.discover_all_skills(None);
-        let disabled = self.load_disabled_set();
-
-        // Automatically attach enabled plugin agent-scoped skills (e.g. `computer-use` from
-        // Freefall/CUA) when the plugin is enabled and the user has not explicitly disabled the skill.
-        for sk in &all {
-            if sk.managed_by == "plugin"
-                && sk.name == "computer-use"
-                && !disabled.contains(&sk.name)
-                && !active_names.contains(&sk.name)
-            {
-                active_names.push(sk.name.clone());
-            }
-        }
-
-        if active_names.is_empty() {
-            return String::new();
-        }
-        let mut sections = Vec::new();
-        for name in active_names {
-            if let Some(sk) = all.iter().find(|s| s.name == name) {
-                if let Ok(body) = std::fs::read_to_string(&sk.skill_md_path) {
-                    let trimmed = body.trim();
-                    if !trimmed.is_empty() {
-                        sections.push(format!(
-                            "<skill name=\"{}\">\n{}\n</skill>",
-                            sk.name, trimmed
-                        ));
-                    }
-                }
-            }
-        }
-        if sections.is_empty() {
-            String::new()
-        } else {
-            format!("<active_skills>\n{}\n</active_skills>", sections.join("\n\n"))
-        }
+        self.run_skills(conversation_id).prompt()
     }
 
     /// Returns ACP-safe skill metadata summaries ONLY (strictly excludes full local `SKILL.md` bodies!).
@@ -2392,7 +2563,7 @@ impl SkillService {
                     .or_else(|| input.get("sessionId"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let names: Vec<String> = input
+                let mut names: Vec<String> = input
                     .get("skills")
                     .and_then(Value::as_array)
                     .map(|a| {
@@ -2402,10 +2573,12 @@ impl SkillService {
                             .collect()
                     })
                     .unwrap_or_default();
+                if let Err(e) = self.save_session_active_skills_to_db(cid, &mut names) {
+                    return Some(Err(e));
+                }
                 if let Ok(mut g) = self.session_snapshots.lock() {
                     g.insert(cid.to_string(), names.clone());
                 }
-                self.save_session_active_skills_to_db(cid, &names);
                 self.emit(
                     "skills.session.changed",
                     json!({
@@ -2438,10 +2611,12 @@ impl SkillService {
                     })
                     .unwrap_or_default();
                 current.retain(|s| s != name);
+                if let Err(e) = self.save_session_active_skills_to_db(cid, &mut current) {
+                    return Some(Err(e));
+                }
                 if let Ok(mut g) = self.session_snapshots.lock() {
                     g.insert(cid.to_string(), current.clone());
                 }
-                self.save_session_active_skills_to_db(cid, &current);
                 self.emit(
                     "skills.session.changed",
                     json!({
@@ -2668,45 +2843,59 @@ fn scan_skills_directory(
     project_root: Option<String>,
     mutable: bool,
 ) -> Vec<DiscoveredSkill> {
-    let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(root) else {
-        return out;
+        return Vec::new();
     };
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let skill_md = dir.join("SKILL.md");
-        if !skill_md.is_file() {
-            continue;
-        }
-        let raw_name = entry.file_name().to_string_lossy().into_owned();
-        if raw_name.starts_with('.') {
-            continue;
-        }
-        let norm = normalize_skill_name(&raw_name);
-        if !is_valid_skill_name(&norm) {
-            continue;
-        }
-        let content = std::fs::read_to_string(&skill_md).unwrap_or_default();
-        let fm = parse_skill_frontmatter(&content);
-        out.push(DiscoveredSkill {
-            name: norm,
-            description: fm.description,
-            category: fm.category,
-            platforms: fm.platforms,
-            allowed_tools: fm.allowed_tools,
-            source_type: source_type.to_string(),
-            managed_by: managed_by.to_string(),
-            owner_plugin_id: owner_plugin_id.clone(),
-            skill_root: dir,
-            skill_md_path: skill_md,
-            project_root: project_root.clone(),
-            mutable,
-        });
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            discover_skill(
+                entry.path(),
+                source_type,
+                managed_by,
+                owner_plugin_id.clone(),
+                project_root.clone(),
+                mutable,
+            )
+        })
+        .collect()
+}
+
+fn discover_skill(
+    dir: PathBuf,
+    source_type: &str,
+    managed_by: &str,
+    owner_plugin_id: Option<String>,
+    project_root: Option<String>,
+    mutable: bool,
+) -> Option<DiscoveredSkill> {
+    let raw_name = dir.file_name()?.to_string_lossy();
+    let name = normalize_skill_name(&raw_name);
+    if raw_name.starts_with('.') || !is_valid_skill_name(&name) {
+        return None;
     }
-    out
+    let skill_md = dir.join("SKILL.md");
+    let meta = skill_md.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_SKILL_FILE_SIZE {
+        return None;
+    }
+    let content = std::fs::read_to_string(&skill_md).ok()?;
+    let fm = parse_skill_frontmatter(&content);
+    Some(DiscoveredSkill {
+        name,
+        description: fm.description,
+        category: fm.category,
+        platforms: fm.platforms,
+        allowed_tools: fm.allowed_tools,
+        source_type: source_type.to_string(),
+        managed_by: managed_by.to_string(),
+        owner_plugin_id,
+        skill_root: dir,
+        skill_md_path: skill_md,
+        content_hash: Sha256::digest(&content).into(),
+        project_root,
+        mutable,
+    })
 }
 
 fn read_plugin_manifest_info(dir: &Path) -> Option<(String, Vec<String>)> {

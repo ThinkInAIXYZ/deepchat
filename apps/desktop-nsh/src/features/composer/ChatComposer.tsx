@@ -229,7 +229,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
   // Clear stale suggestions when switching session or project so old workspace files never leak (B05)
   let lastContextKey = ''
   effect(() => {
-    const key = `${activeSessionId() ?? '__new__'}::${currentProjectDir() ?? ''}`
+    const key = `${activeSessionId() ?? '__new__'}::${currentAgentId()}::${currentProjectDir() ?? ''}`
     if (key === lastContextKey) return
     lastContextKey = key
     queueMicrotask(() => clearSuggestions())
@@ -243,16 +243,11 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       return cachedSkills
     }
     const skillClient = createSkillClient()
-    let rawSkills: Array<{ name: string; description?: string; disabled?: boolean }> = []
-    try {
-      rawSkills = await skillClient.getUnifiedSkillCatalog(agentId, projectDir ?? undefined)
-    } catch {
-      rawSkills = await skillClient.getAllSkills()
-    }
+    const rawSkills = await skillClient.getUnifiedSkillCatalog(agentId, projectDir ?? undefined)
     const seen = new Set<string>()
     const mapped: ComposerSuggestionItem[] = []
     for (const s of rawSkills ?? []) {
-      if (!s?.name || s.disabled || seen.has(s.name)) continue
+      if (!s?.name || !s.assigned || s.disabled || seen.has(s.name)) continue
       seen.add(s.name)
       mapped.push({
         id: `skill-ref-${s.name}`,

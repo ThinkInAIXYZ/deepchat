@@ -582,7 +582,7 @@ impl Product {
                         continue;
                     };
                     ContentBlock::Text {
-                        text: format!("\n[Activated Skill: {name}]"),
+                        text: format!("\n[Requested Skill: {name}]"),
                     }
                 }
                 _ => continue,
