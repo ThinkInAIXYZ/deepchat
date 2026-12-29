@@ -387,6 +387,7 @@ export const SendMessageInputSchema = z.object({
   files: z.array(MessageFileSchema).optional(),
   search: z.boolean().optional(),
   activeSkills: z.array(z.string()).optional(),
+  skillProjectDir: z.string().nullable().optional(),
   inlineItems: z.array(UserMessageInlineItemSchema).optional(),
   attachmentFallbackPolicy: AttachmentFallbackPolicySchema.optional()
 })

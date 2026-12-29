@@ -422,11 +422,7 @@ async fn skill_steer_uses_the_admitted_library_until_the_next_run() {
     }
 }
 
-#[tokio::test]
-async fn retry_after_a_move_keeps_the_message_without_selecting_a_namesake() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (core, _) = make_test_core(tmp.path());
-    let sid = session(&core, "Retry");
+fn projects_with_notes(core: &DeepChatCore) -> std::path::PathBuf {
     let source = core.sessions.data_dir();
     let dest = source.join("other");
     for (root, body) in [(&source, "source-rules"), (&dest, "destination-rules")] {
@@ -434,6 +430,15 @@ async fn retry_after_a_move_keeps_the_message_without_selecting_a_namesake() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("SKILL.md"), body).unwrap();
     }
+    dest
+}
+
+#[tokio::test]
+async fn retry_after_a_move_keeps_the_message_without_selecting_a_namesake() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let sid = session(&core, "Retry");
+    let dest = projects_with_notes(&core);
     let requests = Arc::new(Mutex::new(Vec::new()));
     let log = requests.clone();
     provider(&core, move |body, _| {
@@ -465,6 +470,127 @@ async fn retry_after_a_move_keeps_the_message_without_selecting_a_namesake() {
     assert_eq!(requests.len(), 2);
     assert!(requests[0].contains("source-rules"));
     assert!(!requests[1].contains("source-rules") && !requests[1].contains("destination-rules"));
+}
+
+#[tokio::test]
+async fn steer_after_a_move_defers_the_new_project_skill_until_the_next_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let sid = session(&core, "Steer");
+    let dest = projects_with_notes(&core);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        let mut log = log.lock().unwrap();
+        log.push(body["messages"].to_string());
+        if log.len() == 1 {
+            reply(
+                json!({"tool_calls":[call(0,"read","read_file",json!({"path":"a"}))]}),
+                8,
+                2,
+            )
+        } else {
+            reply(json!({"content":"Done"}), 8, 2)
+        }
+    })
+    .await;
+    let weak = Arc::downgrade(&core);
+    core.chat.set_tool_executor(Arc::new(move |sid, _, _, _| {
+        let core = weak.upgrade().unwrap();
+        let dest = dest.clone();
+        Box::pin(async move {
+            core.handle_route(
+                "sessions.setProjectDir",
+                &json!({"sessionId":sid,"projectDir":dest}),
+                1,
+            )
+            .await?;
+            core.handle_route(
+                "skills.setActive",
+                &json!({"conversationId":sid,"skills":["notes"]}),
+                1,
+            )
+            .await?;
+            let queued = core
+                .handle_route(
+                    "sessions.queuePendingInput",
+                    &json!({
+                        "sessionId":sid, "content":{"text":"Steer now",
+                         "inlineItems":[{"type":"skill","skillName":"notes"}],
+                         "files":[{"name":"file.txt","content":"attachment-body"}]}
+                    }),
+                    1,
+                )
+                .await?;
+            core.handle_route(
+                "sessions.convertPendingInputToSteer",
+                &json!({
+                    "sessionId":sid,"itemId":queued["item"]["id"]
+                }),
+                1,
+            )
+            .await?;
+            Ok("Read".into())
+        })
+    }));
+    assert_eq!(send(&core, &sid, "Start").await["status"], "sent");
+    assert_eq!(send(&core, &sid, "Next").await["status"], "sent");
+    core.shutdown_async().await;
+    let log = requests.lock().unwrap();
+    assert_eq!(log.len(), 3);
+    assert!(log[1].contains("Steer now") && log[1].contains("attachment-body"));
+    for (i, body) in log.iter().enumerate() {
+        assert!(!body.contains("source-rules"));
+        assert_eq!(body.contains("destination-rules"), i == 2);
+    }
+}
+
+#[tokio::test]
+async fn move_after_claim_cannot_select_the_destination_skill() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let sid = session(&core, "Claim");
+    let dest = projects_with_notes(&core);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        log.lock().unwrap().push(body["messages"].to_string());
+        reply(json!({"content":"Done"}), 8, 2)
+    })
+    .await;
+    let weak = Arc::downgrade(&core);
+    core.sessions
+        .set_chat_trigger(Arc::new(move |sid, payload, _| {
+            let core = weak.upgrade().unwrap();
+            // Move exactly between the claim and the start of the turn.
+            core.sessions.database(|db| {
+                let tx = db.unchecked_transaction().unwrap();
+                crate::sessions::set_session_project_dir(&tx, &sid, dest.to_str(), 1)?;
+                tx.commit().map_err(|e| e.to_string())
+            })?;
+            core.chat.send_message(&sid, &payload, vec![])
+        }));
+    core.handle_route(
+        "sessions.queuePendingInput",
+        &json!({
+            "sessionId":sid, "content":{"text":"Queued body","activeSkills":["notes"],
+             "files":[{"name":"file.txt","content":"attachment-body"}]}
+        }),
+        1,
+    )
+    .await
+    .unwrap();
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    let active = core
+        .handle_route("skills.getActive", &json!({"conversationId":sid}), 1)
+        .await
+        .unwrap();
+    core.shutdown_async().await;
+    let log = requests.lock().unwrap();
+    assert_eq!(log.len(), 1);
+    assert!(log[0].contains("Queued body") && log[0].contains("attachment-body"));
+    assert!(!log[0].contains("destination-rules"));
+    assert_eq!(active["skills"], json!([]));
 }
 
 #[tokio::test]

@@ -1152,11 +1152,17 @@ impl SessionService {
     pub(crate) fn append_steer(
         &self,
         sid: &str,
-        content: &Value,
+        content: &mut Value,
         pending: Option<&str>,
+        turn_project: Option<&str>,
     ) -> Result<Value, String> {
         let row = self.database(|db| {
             let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+            // A steer can target a turn still running in the previous project.
+            // Filter before persisting the message and notifying Dim.
+            if has_input_skills(content) && skill_workspace(&tx, sid)?.as_deref() != turn_project {
+                retain_input_skills(content, |_| false);
+            }
             let meta = json!({"inputReceipt":{"mode":"steer","readAt":null,"delivery":"accepted"}});
             let row = Self::insert_message(&tx, sid, "user", &content.to_string(), "sent", &meta)?;
             if let Some(item) = pending {
@@ -2808,7 +2814,7 @@ impl SessionService {
             .unwrap_or_else(|| derive_title_from_message(message));
 
         let now = now_ms();
-        let session_id = self.database(|db| {
+        let (session_id, skill_project) = self.database(|db| {
             let conn = db.unchecked_transaction().map_err(|e| e.to_string())?;
             // An omitted workspace inherits the warmed draft. The composer
             // sends an explicit null when the user has left the project.
@@ -2868,7 +2874,7 @@ impl SessionService {
                 now,
             );
             conn.commit().map_err(|e|e.to_string())?;
-            Ok(sid)
+            Ok((sid, project_dir.map(str::to_owned)))
         })?;
 
         if let Ok(mut g) = self.active_session_by_window.lock() {
@@ -2893,6 +2899,9 @@ impl SessionService {
                 }
                 if let Some(skills) = input.get("activeSkills").filter(|v| v.is_array()) {
                     turn_payload["activeSkills"] = skills.clone();
+                }
+                if has_input_skills(&turn_payload) {
+                    turn_payload["skillProjectDir"] = json!(skill_project);
                 }
                 match trig(session_id.clone(), turn_payload, None) {
                     Ok(res) => {
@@ -3384,7 +3393,6 @@ impl SessionService {
         if starts.contains(session_id) {
             return Err("Session history is being cleared".into());
         }
-        let payload = normalize_pending_payload(content);
         let existing = self.load_pending_input_rows(session_id)?;
         let active_queue_count = existing
             .iter()
@@ -3402,6 +3410,7 @@ impl SessionService {
         let id = format!("pinp-{}", uuid::Uuid::new_v4());
         let now = now_ms();
         let mut item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let payload = normalize_pending_payload(conn, session_id, content)?;
             let next_order: i64 = conn
                 .query_row(
                     "SELECT COALESCE(MAX(queue_order), -1) + 1 FROM deepchat_pending_inputs WHERE session_id = ?1",
@@ -3458,9 +3467,9 @@ impl SessionService {
         item_id: &str,
         content: &Value,
     ) -> Result<Value, String> {
-        let payload = normalize_pending_payload(content);
         let now = now_ms();
         let item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let payload = normalize_pending_payload(conn, session_id, content)?;
             conn.execute(
                 "UPDATE deepchat_pending_inputs SET payload_json = ?1, updated_at = ?2 WHERE id = ?3 AND session_id = ?4",
                 params![payload.to_string(), now, item_id, session_id],
@@ -3513,16 +3522,16 @@ impl SessionService {
         session_id: &str,
         item_id: &str,
     ) -> Result<Value, String> {
-        let raw_payload: String = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            conn.query_row(
+        let payload = self.database(|conn| {
+            let raw: String = conn.query_row(
                 "SELECT payload_json FROM deepchat_pending_inputs WHERE id = ?1 AND session_id = ?2",
                 params![item_id, session_id],
                 |r| r.get(0),
             )
-            .map_err(|e| format!("pending input not found: {e}"))
+            .map_err(|e| format!("pending input not found: {e}"))?;
+            let input = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            normalize_pending_payload(conn, session_id, &input)
         })?;
-        let payload: Value =
-            serde_json::from_str(&raw_payload).unwrap_or_else(|_| json!({ "text": "" }));
 
         let steer = self.steer_trigger.read().ok().and_then(|g| g.clone());
         let accepted = match steer {
@@ -3625,11 +3634,6 @@ impl SessionService {
             return Ok(false);
         };
         let item_id = item["id"].as_str().unwrap_or("").to_string();
-        let payload = item
-            .get("payload")
-            .cloned()
-            .unwrap_or_else(|| json!({ "text": "" }));
-
         let trigger = self.chat_trigger.read().ok().and_then(|g| g.clone());
         let Some(trig) = trigger else {
             return Ok(false);
@@ -3638,17 +3642,27 @@ impl SessionService {
         // Transition pending -> claimed before launching so the UI removes it from the pending bar
         // cleanly and duplicate resume clicks cannot double-send it.
         let claim_ts = now_ms();
+        // An edit or a move can replace the payload after the FIFO lookup.
+        // Capture the claimed value and its workspace under the same DB lock.
         let claimed = self.database(|conn| {
-            conn.execute(
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let raw: Option<String> = tx.query_row(
                 "UPDATE deepchat_pending_inputs
                  SET state = 'claimed', claimed_at = ?1, updated_at = ?1
-                 WHERE id = ?2 AND session_id = ?3 AND state IN ('pending', 'retry_required')",
+                 WHERE id = ?2 AND session_id = ?3 AND state IN ('pending', 'retry_required')
+                 RETURNING payload_json",
                 params![claim_ts, item_id, session_id],
-            ).map_err(|e| e.to_string())
+                |r| r.get(0),
+            ).optional().map_err(|e| e.to_string())?;
+            let Some(raw) = raw else { return Ok(None) };
+            let input = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let payload = normalize_pending_payload(&tx, session_id, &input)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(Some(payload))
         })?;
-        if claimed != 1 {
+        let Some(payload) = claimed else {
             return Ok(false);
-        }
+        };
         self.emit_pending_inputs_changed(session_id);
 
         match trig(session_id.to_string(), payload, None) {
@@ -9362,14 +9376,59 @@ fn map_pending_input_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
-fn normalize_pending_payload(content: &Value) -> Value {
-    if let Some(s) = content.as_str() {
+fn skill_workspace(db: &Connection, sid: &str) -> Result<Option<String>, String> {
+    db.query_row(
+        "SELECT project_dir FROM new_sessions WHERE id=?1",
+        [sid],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn has_input_skills(input: &Value) -> bool {
+    input["activeSkills"]
+        .as_array()
+        .is_some_and(|names| !names.is_empty())
+        || input["inlineItems"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["type"] == "skill"))
+}
+
+fn retain_input_skills(input: &mut Value, keep: impl Fn(&str) -> bool) {
+    if let Some(names) = input.get_mut("activeSkills").and_then(Value::as_array_mut) {
+        names.retain(|name| name.as_str().is_some_and(&keep));
+    }
+    if let Some(items) = input.get_mut("inlineItems").and_then(Value::as_array_mut) {
+        items.retain(|item| {
+            item["type"] != "skill"
+                || item["skillName"]
+                    .as_str()
+                    .or_else(|| item["name"].as_str())
+                    .is_some_and(&keep)
+        });
+    }
+}
+
+fn normalize_pending_payload(db: &Connection, sid: &str, content: &Value) -> Result<Value, String> {
+    let mut input = if let Some(s) = content.as_str() {
         json!({ "text": s })
     } else if content.is_object() {
         content.clone()
     } else {
         json!({ "text": "" })
+    };
+    if has_input_skills(&input) {
+        let dir = skill_workspace(db, sid)?;
+        if input
+            .get("skillProjectDir")
+            .is_some_and(|v| v.as_str() != dir.as_deref())
+        {
+            retain_input_skills(&mut input, |_| false);
+        }
+        // Null is a real workspace choice. Missing means a legacy input.
+        input["skillProjectDir"] = json!(dir);
     }
+    Ok(input)
 }
 
 fn validate_delegation_prompt(prompt: &str) -> Result<(), String> {
@@ -9567,7 +9626,7 @@ pub(crate) fn set_session_project_dir(
     let pending = tx
         .prepare(
             "SELECT id, payload_json FROM deepchat_pending_inputs
-             WHERE session_id = ?1 AND state NOT IN ('claimed','consumed')",
+             WHERE session_id = ?1 AND state != 'consumed'",
         )
         .and_then(|mut stmt| {
             stmt.query_map([sid], |r| {
@@ -9583,24 +9642,9 @@ pub(crate) fn set_session_project_dir(
         // committed history and the active Dim run's snapshot untouched.
         for (id, raw) in pending {
             let mut input: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let mut changed = false;
-            for key in ["activeSkills", "inlineItems"] {
-                if let Some(items) = input.get_mut(key).and_then(Value::as_array_mut) {
-                    let before = items.len();
-                    items.retain(|item| {
-                        let name = if key == "activeSkills" {
-                            item.as_str()
-                        } else if item["type"] == "skill" {
-                            item["skillName"].as_str().or_else(|| item["name"].as_str())
-                        } else {
-                            return true;
-                        };
-                        name.is_some_and(|name| shared.contains(name))
-                    });
-                    changed |= items.len() != before;
-                }
-            }
-            if changed {
+            if has_input_skills(&input) {
+                retain_input_skills(&mut input, |name| shared.contains(name));
+                input["skillProjectDir"] = json!(dir);
                 tx.execute(
                     "UPDATE deepchat_pending_inputs SET payload_json=?1, updated_at=?2 WHERE id=?3",
                     params![input.to_string(), now, id],

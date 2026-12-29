@@ -210,6 +210,7 @@ type RetryReceipt = oneshot::Sender<Result<(), String>>;
 
 struct ActiveTurn {
     request_id: String,
+    project_dir: Option<String>,
     first_assistant: String,
     retry: Option<dim::Retry>,
     // Caller-supplied cancellation handles must not reserve Dim input identities.
@@ -470,7 +471,7 @@ impl ChatService {
         let model = session["modelId"].as_str().unwrap_or_default();
         let settings = &session["generationSettings"];
         let (caps, effective_params) = self.providers.generation_profile(provider, model, settings);
-        let skills = self.skills.run_skills(sid);
+        let skills = self.skills.run_skills(sid, Some(&session["projectDir"]));
         let operator = options.task_input.is_none().then_some(user_text);
         let state = dim::Projection::new(turn.first_assistant.clone(), operator, skills);
         Arc::new(dim::Product {
@@ -538,8 +539,12 @@ impl ChatService {
             Some(TaskInput::Report { event, .. }) => Some(*event),
             _ => None,
         };
+        let session = self
+            .sessions
+            .get_session(session_id)?
+            .ok_or_else(|| format!("Session not found: {session_id}"))?;
         let (user_text, files, inline_items, search_flag, active_skills) =
-            parse_send_message_content(raw_content);
+            parse_send_message_content(raw_content, session["projectDir"].as_str());
         if report.is_none()
             && user_text.trim().is_empty()
             && files.is_empty()
@@ -548,10 +553,6 @@ impl ChatService {
             return Err("message content cannot be empty".into());
         }
 
-        let session = self
-            .sessions
-            .get_session(session_id)?
-            .ok_or_else(|| format!("Session not found: {session_id}"))?;
         let provider_id = session["providerId"].as_str().unwrap_or("").to_string();
         if provider_id == "acp" && inline_items.iter().any(|item| item["type"] == "session") {
             return Err("Session references require the built-in read_session tool".into());
@@ -668,6 +669,7 @@ impl ChatService {
         let (steer_tx, mut steers) = tokio::sync::mpsc::unbounded_channel();
         let turn = Arc::new(ActiveTurn {
             request_id: request_id.clone(),
+            project_dir: session["projectDir"].as_str().map(String::from),
             first_assistant: assistant_msg_id.clone(),
             cancellation_id: options.submission_id.take(),
             submission_id: options
@@ -753,11 +755,6 @@ impl ChatService {
         content: &Value,
         pending_input_id: Option<&str>,
     ) -> Result<Value, String> {
-        let (text, files, inline_items, search_flag, active_skills) =
-            parse_send_message_content(content);
-        if text.trim().is_empty() && files.is_empty() && inline_items.is_empty() {
-            return Err("steer content cannot be empty".into());
-        }
         let turn = self
             .active_turns
             .lock()
@@ -767,6 +764,11 @@ impl ChatService {
             return Ok(json!({ "accepted": false, "message": Value::Null }));
         };
 
+        let (text, files, inline_items, search_flag, active_skills) =
+            parse_send_message_content(content, t.project_dir.as_deref());
+        if text.trim().is_empty() && files.is_empty() && inline_items.is_empty() {
+            return Err("steer content cannot be empty".into());
+        }
         let mut user_payload = json!({
             "text": text,
             "files": files,
@@ -789,9 +791,12 @@ impl ChatService {
         else {
             return Ok(json!({ "accepted": false, "message": Value::Null }));
         };
-        let msg = self
-            .sessions
-            .append_steer(session_id, &user_payload, pending_input_id)?;
+        let msg = self.sessions.append_steer(
+            session_id,
+            &mut user_payload,
+            pending_input_id,
+            t.project_dir.as_deref(),
+        )?;
         let message_id = msg["id"].as_str().unwrap_or("").to_string();
 
         inputs
@@ -3677,6 +3682,7 @@ fn extract_tool_result_images(tool_name: &str, raw_output: &str) -> (String, Vec
 
 fn parse_send_message_content(
     raw_content: &Value,
+    project_dir: Option<&str>,
 ) -> (String, Vec<Value>, Vec<Value>, bool, Vec<String>) {
     if let Some(s) = raw_content.as_str() {
         return (s.to_string(), Vec::new(), Vec::new(), false, Vec::new());
@@ -3691,7 +3697,7 @@ fn parse_send_message_content(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let inline_items = raw_content
+    let mut inline_items = raw_content
         .get("inlineItems")
         .and_then(Value::as_array)
         .cloned()
@@ -3700,11 +3706,25 @@ fn parse_send_message_content(
         .get("search")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let active_skills = raw_content
+    let mut active_skills: Vec<String> = raw_content
         .get("activeSkills")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
+    // A claimed queue item may have left storage before the move transaction.
+    // Apply the same check before a steer can reach the active Dim snapshot.
+    if raw_content
+        .get("skillProjectDir")
+        .is_some_and(|origin| origin.as_str() != project_dir)
+    {
+        active_skills.clear();
+        inline_items.retain(|item| item["type"] != "skill");
+    }
     (text, files, inline_items, search, active_skills)
 }
 

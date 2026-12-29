@@ -789,7 +789,8 @@ impl Product {
         state.rounds = 0;
         state.request_seq = 0;
         state.calls = 0;
-        let (text, _, items, _, mut skills) = parse_send_message_content(&entry.content);
+        let (text, _, items, _, mut skills) =
+            parse_send_message_content(&entry.content, self.project_dir.as_deref());
         state.operator_text = Some(text);
         skills.extend(
             items

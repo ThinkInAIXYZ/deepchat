@@ -310,6 +310,7 @@ impl Runtime {
         }
         let turn = Arc::new(ActiveTurn {
             request_id: format!("context-{}", uuid::Uuid::new_v4()),
+            project_dir: session["projectDir"].as_str().map(String::from),
             first_assistant: String::new(),
             cancellation_id: None,
             submission_id: None,

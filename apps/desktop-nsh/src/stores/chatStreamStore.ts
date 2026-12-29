@@ -2484,6 +2484,9 @@ export async function sendChatMessage(
       const payload = {
         text: trimmed,
         files: preparedFiles.length > 0 ? preparedFiles : undefined,
+        skillProjectDir: normalizedInlineItems.some((item) => item.type === 'skill')
+          ? (existingSessionMeta?.projectDir ?? null)
+          : undefined,
         inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined
       }
       try {

@@ -1110,7 +1110,7 @@ impl SkillService {
         })
     }
 
-    pub(crate) fn run_skills(&self, session_id: &str) -> RunSkills {
+    pub(crate) fn run_skills(&self, session_id: &str, project_dir: Option<&Value>) -> RunSkills {
         let access = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             if get_app_setting(conn, "enableSkills") == Some(Value::Bool(false)) {
                 return Ok(None);
@@ -1124,6 +1124,10 @@ impl SkillService {
                 .optional()
                 .map_err(|e| e.to_string())?
                 .unwrap_or_default();
+            // The session can move between admission and snapshot creation.
+            if project_dir.is_some_and(|dir| dir.as_str() != workspace.as_deref()) {
+                return Ok(None);
+            }
             let names: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
             let allowed = agent_bindings(conn).remove(&agent).unwrap_or_default();
             Ok(Some((names, allowed, disabled_skills(conn), workspace)))
@@ -1150,7 +1154,7 @@ impl SkillService {
     }
 
     pub fn get_active_skills_prompt(&self, conversation_id: &str) -> String {
-        self.run_skills(conversation_id).prompt()
+        self.run_skills(conversation_id, None).prompt()
     }
 
     /// Returns ACP-safe skill metadata summaries ONLY (strictly excludes full local `SKILL.md` bodies!).
@@ -3501,7 +3505,7 @@ mod tests {
                 )
                 .unwrap();
             let sid = record["id"].as_str().unwrap();
-            assert!(!core.skills.run_skills(sid).prompt().contains("Primary"));
+            assert!(!core.skills.run_skills(sid, None).prompt().contains("Primary"));
             let result = core
                 .handle_route(
                     "skills.setActive",
@@ -3511,7 +3515,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(result["skills"] == json!(["notes"]), in_scope);
-            let prompt = core.skills.run_skills(sid).prompt();
+            let prompt = core.skills.run_skills(sid, None).prompt();
             assert_eq!(prompt.contains("Primary"), in_scope);
             assert!(!prompt.contains("Secondary"));
         }
@@ -3554,7 +3558,7 @@ mod tests {
         core.handle_route("skills.setActive", &selection, 1)
             .await
             .unwrap();
-        let running = core.skills.run_skills(sid);
+        let running = core.skills.run_skills(sid, None);
         core.handle_route(
             "sessions.setProjectDir",
             &json!({"sessionId":sid,"projectDir":b}),
@@ -3572,7 +3576,7 @@ mod tests {
             .unwrap();
         assert_eq!(active["skills"], json!(["shared"]));
         assert!(running.prompt().contains("A instructions"));
-        let next = core.skills.run_skills(sid).prompt();
+        let next = core.skills.run_skills(sid, None).prompt();
         assert!(
             next.contains("Global")
                 && !next.contains("B instructions")
@@ -3583,7 +3587,7 @@ mod tests {
             .unwrap();
         assert!(
             core.skills
-                .run_skills(sid)
+                .run_skills(sid, None)
                 .prompt()
                 .contains("B instructions")
         );

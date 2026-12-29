@@ -299,6 +299,7 @@ export interface SendMessageInput {
   files?: MessageFile[]
   search?: boolean
   activeSkills?: string[]
+  skillProjectDir?: string | null
   inlineItems?: UserMessageInlineItem[]
   attachmentFallbackPolicy?: AttachmentFallbackPolicy
 }
