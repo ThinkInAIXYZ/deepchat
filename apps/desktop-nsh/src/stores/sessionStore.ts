@@ -3,6 +3,7 @@ import type { MessageFile, UserMessageInlineItem } from '@shared/types/agent-int
 import {
   coreStatus,
   createSessionClient,
+  createSkillClient,
   offlinePreviewMode,
   readUiPrefs,
   writeUiPrefs
@@ -114,6 +115,7 @@ export interface ComposerDraftState {
   text: string
   attachments: PendingAttachment[]
   inlineItems: UserMessageInlineItem[]
+  skillProjectDir?: string | null
 }
 
 const EMPTY_DRAFT: ComposerDraftState = { text: '', attachments: [], inlineItems: [] }
@@ -182,7 +184,8 @@ function collectPersistedNewThreadDrafts(): Record<string, ComposerDraftState> {
           previewUri:
             att.previewUri && att.previewUri.length <= 128_000 ? att.previewUri : undefined
         })),
-        inlineItems: v.inlineItems
+        inlineItems: v.inlineItems,
+        skillProjectDir: v.skillProjectDir
       }
     }
   }
@@ -248,7 +251,8 @@ function applyHydratedNewThreadDrafts(
       next[k] = {
         text: typeof v.text === 'string' ? v.text : '',
         attachments: Array.isArray(v.attachments) ? (v.attachments as PendingAttachment[]) : [],
-        inlineItems: Array.isArray(v.inlineItems) ? (v.inlineItems as UserMessageInlineItem[]) : []
+        inlineItems: Array.isArray(v.inlineItems) ? (v.inlineItems as UserMessageInlineItem[]) : [],
+        skillProjectDir: v.skillProjectDir
       }
     }
     return next
@@ -294,7 +298,17 @@ export function getComposerDraft(
   agentId?: string | null
 ): ComposerDraftState {
   const key = getComposerDraftKey(sessionId, agentId)
-  return composerDraftsByKey()[key] ?? EMPTY_DRAFT
+  const draft = composerDraftsByKey()[key] ?? EMPTY_DRAFT
+  // A new thread shares its draft across workspaces. A skill name is only
+  // meaningful in the workspace where the user picked it.
+  if (
+    !sessionId &&
+    draft.inlineItems.some((item) => item.type === 'skill') &&
+    draft.skillProjectDir !== selectedProjectPath()
+  ) {
+    return { ...draft, inlineItems: draft.inlineItems.filter((item) => item.type !== 'skill') }
+  }
+  return draft
 }
 
 export function updateComposerDraft(
@@ -303,13 +317,13 @@ export function updateComposerDraft(
   agentId?: string | null
 ): void {
   const key = getComposerDraftKey(sessionId, agentId)
-  composerDraftsByKey.update((map) => {
-    const prev = map[key] ?? EMPTY_DRAFT
-    const updated = updater(prev)
-    return { ...map, [key]: updated }
-  })
-  const latestText = composerDraftsByKey()[key]?.text ?? ''
-  draftBySession.update((map) => ({ ...map, [key]: latestText }))
+  const next = updater(getComposerDraft(sessionId, agentId))
+  const updated =
+    !sessionId && next.inlineItems.some((item) => item.type === 'skill')
+      ? { ...next, skillProjectDir: selectedProjectPath() }
+      : next
+  composerDraftsByKey.update((map) => ({ ...map, [key]: updated }))
+  draftBySession.update((map) => ({ ...map, [key]: updated.text }))
   if (key.startsWith('__new__::')) {
     schedulePersistNewThreadDrafts()
   }
@@ -1163,6 +1177,31 @@ export async function renameSession(sessionId: string, title: string): Promise<b
   return true
 }
 
+// Unsent chips can otherwise select a different package on the next send.
+async function retainDraftSkills(sessionId: string, active?: string[]): Promise<void> {
+  if (!getComposerDraft(sessionId).inlineItems.some((item) => item.type === 'skill')) return
+  const kept =
+    active ??
+    (await createSkillClient()
+      .getActiveSkills(sessionId)
+      .catch(() => []))
+  updateComposerDraft(sessionId, (draft) => ({
+    ...draft,
+    inlineItems: draft.inlineItems.filter(
+      (item) => item.type !== 'skill' || kept.includes(item.skillName)
+    )
+  }))
+}
+
+export async function clearRemovedProject(path: string, sessionIds: string[]): Promise<void> {
+  if (selectedProjectPath() === path) selectProject(null)
+  const cleared = new Set(sessionIds)
+  sessions.update((list) =>
+    list.map((s) => (cleared.has(s.id) && s.projectDir === path ? { ...s, projectDir: null } : s))
+  )
+  await Promise.all(sessionIds.map((id) => retainDraftSkills(id)))
+}
+
 export async function moveSessionToProject(
   sessionId: string,
   projectDir: string | null
@@ -1170,15 +1209,7 @@ export async function moveSessionToProject(
   if (coreStatus().state === 'ready') {
     try {
       const moved = await createSessionClient().setSessionProjectDir(sessionId, projectDir)
-      // An unsent $skill would otherwise reselect the destination's package on send.
-      if (getComposerDraft(sessionId).inlineItems.some((item) => item.type === 'skill')) {
-        updateComposerDraft(sessionId, (draft) => ({
-          ...draft,
-          inlineItems: draft.inlineItems.filter(
-            (item) => item.type !== 'skill' || moved.activeSkills?.includes(item.skillName)
-          )
-        }))
-      }
+      await retainDraftSkills(sessionId, moved.activeSkills)
     } catch (error) {
       pushToast({
         title: tr('common.error.operationFailed'),

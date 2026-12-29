@@ -8,6 +8,14 @@ import {
 } from '../../src/shared/contracts/routes/tools.routes'
 import { bootstrapNshCore, createNshDeepchatBridge, shutdownNshCore } from './src/api/bridge'
 import { ensureJitlessZod } from './src/api/sharedContracts'
+import { selectedProjectPath } from './src/stores/projectStore'
+import {
+  composerDraftsByKey,
+  flushPersistedNewThreadDrafts,
+  getComposerDraft,
+  hydrateComposerDrafts,
+  updateComposerDraft
+} from './src/stores/sessionStore'
 
 const SKIP_AUTO_ROUTES = new Set([
   'device.restartApp',
@@ -180,6 +188,25 @@ test('boots live Rust DeepChatCore with full Zod parity, core workflows, and sec
     expect((await bridge.invoke('knowledge.listFiles', kb)).files).toEqual([])
 
     // 4. Sessions CRUD + draft + generationSettings + tapeInspector + fork + export + search
+    selectedProjectPath.set(wsPath)
+    updateComposerDraft(null, () => ({
+      text: 'Use the attached file',
+      attachments: [],
+      inlineItems: [
+        { type: 'skill', offset: 0, skillName: 'notes' },
+        { type: 'file-reference', offset: 0, filePath, relativePath: 'test.txt' }
+      ]
+    }))
+    await flushPersistedNewThreadDrafts()
+    composerDraftsByKey.set({})
+    await hydrateComposerDrafts()
+    expect(getComposerDraft(null).inlineItems.length).toBe(2)
+    selectedProjectPath.set(null)
+    updateComposerDraft(null, (prev) => ({ ...prev, text: prev.text + '.' }))
+    expect(getComposerDraft(null).text).toBe('Use the attached file.')
+    expect(getComposerDraft(null).inlineItems.map((i) => i.type)).toEqual(['file-reference'])
+    await flushPersistedNewThreadDrafts()
+
     const draft = await bridge.invoke('sessions.createDraft', {
       agentId: 'deepchat',
       projectDir: wsPath

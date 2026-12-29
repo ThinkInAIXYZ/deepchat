@@ -2810,8 +2810,10 @@ impl SessionService {
         let now = now_ms();
         let session_id = self.database(|db| {
             let conn = db.unchecked_transaction().map_err(|e| e.to_string())?;
+            // An omitted workspace inherits the warmed draft. The composer
+            // sends an explicit null when the user has left the project.
             let draft_dir: Option<String> = if let Some(did) = draft_id
-                .filter(|_| project_dir.is_none() && !active_skills.is_empty())
+                .filter(|_| input.get("projectDir").is_none())
             {
                 conn.query_row(
                     "SELECT project_dir FROM new_sessions WHERE id=?1 AND agent_id=?2 AND is_draft=1",
@@ -2821,14 +2823,13 @@ impl SessionService {
             } else {
                 None
             };
-            crate::skills::retain_assigned(
-                &conn, agent_id, project_dir.or(draft_dir.as_deref()), &mut active_skills,
-            );
+            let project_dir = project_dir.or(draft_dir.as_deref());
+            crate::skills::retain_assigned(&conn, agent_id, project_dir, &mut active_skills);
             let skills_json = json!(active_skills).to_string();
             let sid = if let Some(did) = draft_id {
                 let changed = conn.execute(
                     "UPDATE new_sessions
-                     SET title=?1, project_dir=COALESCE(?2, project_dir), is_draft=0,
+                     SET title=?1, project_dir=?2, is_draft=0,
                          active_skills=?3, orchestration_policy=?4, updated_at=?5, revision=revision+1
                      WHERE id=?6 AND agent_id=?7 AND is_draft=1
                        AND NOT EXISTS (SELECT 1 FROM deepchat_messages WHERE session_id=?6)",
@@ -10361,21 +10362,34 @@ mod tests {
             parent["disabledAgentTools"],
             json!(["edit_text", "write_file"])
         );
-        let draft = svc
-            .create_session("deepchat", "Draft", None, "openai", "model", true)
-            .unwrap();
+        let draft = || {
+            svc.create_session(
+                "deepchat",
+                "Draft",
+                tmp.path().to_str(),
+                "openai",
+                "model",
+                true,
+            )
+            .unwrap()
+        };
         let input = json!({
-            "draftSessionId": draft["id"], "disabledAgentTools": [],
+            "draftSessionId": draft()["id"], "disabledAgentTools": [],
             "toolModeOverride": null, "permissionMode": "default",
             "generationSettings": { "systemPrompt": "" }
         });
         let created = svc.handle_sessions_create(&input, 1).unwrap()["session"].clone();
-        assert_eq!(created["id"], draft["id"]);
+        assert_eq!(created["id"], input["draftSessionId"]);
+        assert_eq!(created["projectDir"], json!(tmp.path()));
         assert_eq!(created["disabledAgentTools"], json!([]));
         assert!(created["toolModeOverride"].is_null());
         assert_eq!(created["generationSettings"]["systemPrompt"], "");
         assert_eq!(created["permissionMode"], "default");
         assert!(svc.handle_sessions_create(&input, 1).is_err());
+        let cleared = json!({"draftSessionId":draft()["id"], "projectDir":null});
+        assert!(
+            svc.handle_sessions_create(&cleared, 1).unwrap()["session"]["projectDir"].is_null()
+        );
 
         svc.set_chat_trigger(Arc::new(|_, _, _| Ok(json!({}))));
         let spawn = |target: &str| {

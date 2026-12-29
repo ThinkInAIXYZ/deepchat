@@ -8,6 +8,7 @@ import {
 } from '../../../api'
 import { currentLocale } from '../../../stores/app'
 import { basenameOfPath, loadProjectsAndAgents } from '../../../stores/projectStore'
+import { clearRemovedProject } from '../../../stores/sessionStore'
 import {
   Badge,
   Button,
@@ -232,7 +233,8 @@ export function EnvironmentsPage() {
       if (action.type === 'archive') {
         await client.archiveEnvironment(action.environment.path)
       } else {
-        await client.removeEnvironment(action.environment.path)
+        const { clearedSessionIds } = await client.removeEnvironment(action.environment.path)
+        await clearRemovedProject(action.environment.path, clearedSessionIds)
       }
       pendingAction.set(null)
       await refreshSnapshot()

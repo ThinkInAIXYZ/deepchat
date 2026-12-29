@@ -192,7 +192,8 @@ export function ChatComposer(props: ChatComposerProps = {}) {
   })
 
   const currentAgentId = () => activeSession()?.agentId ?? selectedAgentId() ?? 'deepchat'
-  const currentProjectDir = () => activeSession()?.projectDir ?? selectedProjectPath() ?? null
+  const currentProjectDir = () =>
+    activeSessionId() ? (activeSession()?.projectDir ?? null) : selectedProjectPath()
   const isAcpSession = () => {
     const sess = activeSession()
     if (sess?.providerId === 'acp') return true
@@ -673,8 +674,10 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       )
       if (sid && skillName && coreStatus().state === 'ready') {
         try {
+          const projectDir = currentProjectDir()
           const skillClient = createSkillClient()
           const active: string[] = await skillClient.getActiveSkills(sid).catch((): string[] => [])
+          if (activeSessionId() !== sid || currentProjectDir() !== projectDir) return
           if (!active.includes(skillName)) {
             await skillClient.setActiveSkills(sid, [...active, skillName])
           }
