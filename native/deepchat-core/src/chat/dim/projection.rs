@@ -803,7 +803,8 @@ impl Product {
                 }),
         );
         if !skills.is_empty() {
-            self.sessions.activate_skills(&self.sid, &skills)?;
+            self.sessions
+                .activate_skills(&self.sid, self.project_dir.as_deref(), &skills)?;
             state.skills.activate(&skills);
         }
         (self.events)(

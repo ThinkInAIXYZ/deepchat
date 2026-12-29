@@ -113,6 +113,27 @@ pub(crate) fn retain_assigned(
     });
 }
 
+// A project package shadows the global package of the same name. A selection
+// can follow a move only if it refers to the global package on both sides.
+pub(crate) fn shared_global_skills(
+    conn: &Connection,
+    agent: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> HashSet<String> {
+    let mut names = agent_bindings(conn).remove(agent).unwrap_or_default();
+    let disabled = disabled_skills(conn);
+    names.retain(|name| !disabled.contains(name));
+    for workspace in [from, to] {
+        if names.is_empty() {
+            break;
+        }
+        let local = project_packages(workspace);
+        names.retain(|name| !local.contains_key(name));
+    }
+    names.into_iter().collect()
+}
+
 // Re-enabling a library entry must not silently reselect it in old sessions.
 // The current Dim run already owns its prepared skill content.
 fn deselect_skills(
@@ -3494,6 +3515,78 @@ mod tests {
             assert_eq!(prompt.contains("Primary"), in_scope);
             assert!(!prompt.contains("Secondary"));
         }
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn moving_a_session_keeps_only_the_same_global_packages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(tmp.path());
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        let library = core.skills.skills_root();
+        for (root, name, body) in [
+            (&library, "shared", "Global"),
+            (&library, "notes", "Global notes"),
+            (&library, "guide", "Global guide"),
+            (&a.join(".agents/skills"), "notes", "A instructions"),
+            (&b.join(".agents/skills"), "notes", "B instructions"),
+            (&b.join(".agents/skills"), "guide", "B guide"),
+        ] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), body).unwrap();
+        }
+        let names = json!(["shared", "notes", "guide"]);
+        core.handle_route(
+            "skills.setAssignments",
+            &json!({"agentId":"deepchat","skillNames":names}),
+            1,
+        )
+        .await
+        .unwrap();
+        let row = core
+            .sessions
+            .create_session("deepchat", "Move", a.to_str(), "local", "test", false)
+            .unwrap();
+        let sid = row["id"].as_str().unwrap();
+        let selection = json!({"conversationId":sid,"skills":names});
+        core.handle_route("skills.setActive", &selection, 1)
+            .await
+            .unwrap();
+        let running = core.skills.run_skills(sid);
+        core.handle_route(
+            "sessions.setProjectDir",
+            &json!({"sessionId":sid,"projectDir":b}),
+            1,
+        )
+        .await
+        .unwrap();
+        // A late steer from A must not reselect B's notes.
+        core.sessions
+            .activate_skills(sid, a.to_str(), &["notes".into()])
+            .unwrap();
+        let active = core
+            .handle_route("skills.getActive", &json!({"conversationId":sid}), 1)
+            .await
+            .unwrap();
+        assert_eq!(active["skills"], json!(["shared"]));
+        assert!(running.prompt().contains("A instructions"));
+        let next = core.skills.run_skills(sid).prompt();
+        assert!(
+            next.contains("Global")
+                && !next.contains("B instructions")
+                && !next.contains("B guide")
+        );
+        core.handle_route("skills.setActive", &selection, 1)
+            .await
+            .unwrap();
+        assert!(
+            core.skills
+                .run_skills(sid)
+                .prompt()
+                .contains("B instructions")
+        );
         core.shutdown_async().await;
     }
 

@@ -601,7 +601,12 @@ impl SessionService {
         );
     }
 
-    pub fn activate_skills(&self, session_id: &str, skills: &[String]) -> Result<(), String> {
+    pub fn activate_skills(
+        &self,
+        session_id: &str,
+        workspace: Option<&str>,
+        skills: &[String],
+    ) -> Result<(), String> {
         let incoming: Vec<String> = skills
             .iter()
             .map(|s| s.trim())
@@ -613,21 +618,23 @@ impl SessionService {
         }
         let now = now_ms();
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let existing: Option<(String, String, Option<String>)> = conn
+            // A steer admitted in the old workspace must not select a replacement
+            // package in the new one when Dim consumes it after the move.
+            let existing: Option<(String, String)> = conn
                 .query_row(
-                    "SELECT agent_id, active_skills, project_dir FROM new_sessions WHERE id = ?1",
-                    params![session_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    "SELECT agent_id, active_skills FROM new_sessions WHERE id = ?1 AND project_dir IS ?2",
+                    params![session_id, workspace],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some((agent, raw, workspace)) = existing else {
+            let Some((agent, raw)) = existing else {
                 return Ok(());
             };
             let mut merged: Vec<String> =
                 serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
             merged.extend(incoming);
-            crate::skills::retain_assigned(conn, &agent, workspace.as_deref(), &mut merged);
+            crate::skills::retain_assigned(conn, &agent, workspace, &mut merged);
             let encoded = json!(merged).to_string();
             if encoded != raw {
                 conn.execute(
@@ -1944,14 +1951,12 @@ impl SessionService {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let dir = input.get("projectDir").and_then(Value::as_str);
                 Some((|| {
-                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        conn.execute(
-                            "UPDATE new_sessions SET project_dir = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
-                            params![dir, now_ms(), sid],
-                        )
-                        .map_err(|e| e.to_string())?;
-                        Ok(())
+                    self.database(|conn| {
+                        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                        set_session_project_dir(&tx, sid, dir, now_ms())?;
+                        tx.commit().map_err(|e| e.to_string())
                     })?;
+                    self.emit_pending_inputs_changed(sid);
                     self.emit(
                         "sessions.updated",
                         json!({ "sessionIds": [sid], "reason": "updated" }),
@@ -2560,16 +2565,15 @@ impl SessionService {
                 let wd = input.get("workdir").and_then(Value::as_str).unwrap_or("");
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let now = now_ms();
-                    let _ = conn.execute(
-                        "UPDATE new_sessions SET project_dir = ?1, updated_at = ?2 WHERE id = ?3",
-                        params![wd, now, sid],
-                    );
-                    let _ = conn.execute(
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                    set_session_project_dir(&tx, sid, Some(wd), now)?;
+                    tx.execute(
                         "INSERT INTO acp_sessions (id, agent_id, workdir, status, config_json, created_at, updated_at)
                          VALUES (?1, 'acp', ?2, 'idle', '{}', ?3, ?3)
                          ON CONFLICT(id) DO UPDATE SET workdir = excluded.workdir, updated_at = excluded.updated_at",
                         params![sid, wd, now],
-                    );
+                    ).map_err(|e| e.to_string())?;
+                    tx.commit().map_err(|e| e.to_string())?;
                     Ok(json!({ "workdir": wd }))
                 }))
             }
@@ -9542,6 +9546,77 @@ fn load_live_delegation_turns(conn: &Connection, delegation_id: &str) -> Result<
     .map_err(|e| e.to_string())
 }
 
+pub(crate) fn set_session_project_dir(
+    tx: &rusqlite::Transaction<'_>,
+    sid: &str,
+    dir: Option<&str>,
+    now: i64,
+) -> Result<(), String> {
+    let (agent, previous, raw): (String, Option<String>, String) = tx
+        .query_row(
+            "SELECT agent_id, project_dir, active_skills FROM new_sessions WHERE id = ?1",
+            [sid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    if previous.as_deref() == dir {
+        return Ok(());
+    }
+    let mut selected: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+    let pending = tx
+        .prepare(
+            "SELECT id, payload_json FROM deepchat_pending_inputs
+             WHERE session_id = ?1 AND state NOT IN ('claimed','consumed')",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([sid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|e| e.to_string())?;
+    if !selected.is_empty() || !pending.is_empty() {
+        let shared = crate::skills::shared_global_skills(tx, &agent, previous.as_deref(), dir);
+        selected.retain(|name| shared.contains(name));
+        // An unsent request can reselect a skill when the queue drains. Leave
+        // committed history and the active Dim run's snapshot untouched.
+        for (id, raw) in pending {
+            let mut input: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let mut changed = false;
+            for key in ["activeSkills", "inlineItems"] {
+                if let Some(items) = input.get_mut(key).and_then(Value::as_array_mut) {
+                    let before = items.len();
+                    items.retain(|item| {
+                        let name = if key == "activeSkills" {
+                            item.as_str()
+                        } else if item["type"] == "skill" {
+                            item["skillName"].as_str().or_else(|| item["name"].as_str())
+                        } else {
+                            return true;
+                        };
+                        name.is_some_and(|name| shared.contains(name))
+                    });
+                    changed |= items.len() != before;
+                }
+            }
+            if changed {
+                tx.execute(
+                    "UPDATE deepchat_pending_inputs SET payload_json=?1, updated_at=?2 WHERE id=?3",
+                    params![input.to_string(), now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    tx.execute(
+        "UPDATE new_sessions SET project_dir=?1, active_skills=?2, updated_at=?3,
+         revision=revision+1 WHERE id=?4",
+        params![dir, json!(selected).to_string(), now, sid],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 fn copy_session_settings(conn: &Connection, source: &str, destination: &str) -> Result<(), String> {
     conn.execute(
         "UPDATE new_sessions SET (active_skills, disabled_agent_tools, orchestration_policy, tool_mode_override) =
@@ -9566,7 +9641,7 @@ fn copy_session_settings(conn: &Connection, source: &str, destination: &str) -> 
 // Refresh the limits even for a restored child. A follow-up must not regain
 // actions the parent or the target agent no longer permits.
 fn apply_delegation_limits(
-    conn: &Connection,
+    conn: &rusqlite::Transaction<'_>,
     parent_id: &str,
     child_id: &str,
     first: bool,
@@ -9649,13 +9724,12 @@ fn apply_delegation_limits(
         params![mode, child_id],
     )
     .map_err(|e| e.to_string())?;
+    if parent["projectDir"] != child["projectDir"] {
+        set_session_project_dir(conn, child_id, parent["projectDir"].as_str(), now_ms())?;
+    }
     conn.execute(
-        "UPDATE new_sessions SET disabled_agent_tools=?1, project_dir=?2 WHERE id=?3",
-        params![
-            json!(tools).to_string(),
-            parent["projectDir"].as_str(),
-            child_id
-        ],
+        "UPDATE new_sessions SET disabled_agent_tools=?1 WHERE id=?2",
+        params![json!(tools).to_string(), child_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())

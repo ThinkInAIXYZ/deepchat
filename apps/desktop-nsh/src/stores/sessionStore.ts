@@ -1169,7 +1169,16 @@ export async function moveSessionToProject(
 ): Promise<boolean> {
   if (coreStatus().state === 'ready') {
     try {
-      await createSessionClient().setSessionProjectDir(sessionId, projectDir)
+      const moved = await createSessionClient().setSessionProjectDir(sessionId, projectDir)
+      // An unsent $skill would otherwise reselect the destination's package on send.
+      if (getComposerDraft(sessionId).inlineItems.some((item) => item.type === 'skill')) {
+        updateComposerDraft(sessionId, (draft) => ({
+          ...draft,
+          inlineItems: draft.inlineItems.filter(
+            (item) => item.type !== 'skill' || moved.activeSkills?.includes(item.skillName)
+          )
+        }))
+      }
     } catch (error) {
       pushToast({
         title: tr('common.error.operationFailed'),

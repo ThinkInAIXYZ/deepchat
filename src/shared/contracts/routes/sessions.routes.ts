@@ -1144,7 +1144,9 @@ export const sessionsSetProjectDirRoute = defineRouteContract({
     sessionId: EntityIdSchema,
     projectDir: z.string().nullable()
   }),
-  output: sessionResultSchema()
+  output: z.object({
+    session: SessionWithStateSchema.extend({ activeSkills: z.array(z.string()).optional() })
+  })
 })
 
 export const sessionsGetGenerationSettingsRoute = defineRouteContract({

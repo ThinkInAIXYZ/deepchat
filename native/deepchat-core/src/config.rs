@@ -1636,26 +1636,27 @@ impl ConfigWorkspaceService {
             }
             "project.removeEnvironment" => {
                 let p = input.get("path").and_then(Value::as_str).unwrap_or("");
-                let cleared: Vec<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let mut stmt = conn
+                let cleared = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                    let ids = tx
                         .prepare("SELECT id FROM new_sessions WHERE project_dir = ?1")
+                        .and_then(|mut stmt| {
+                            stmt.query_map([p], |r| r.get::<_, String>(0))?
+                                .collect::<rusqlite::Result<Vec<_>>>()
+                        })
                         .map_err(|e| e.to_string())?;
-                    let ids: Vec<String> = stmt
-                        .query_map(params![p], |r| r.get(0))
-                        .map_err(|e| e.to_string())?
-                        .flatten()
-                        .collect();
-                    let _ = conn.execute(
-                        "UPDATE new_sessions SET project_dir = NULL, updated_at = ?1 WHERE project_dir = ?2",
-                        params![now, p],
-                    );
-                    let _ = conn.execute("DELETE FROM new_projects WHERE path = ?1", params![p]);
-                    let _ = conn.execute(
+                    for sid in &ids {
+                        crate::sessions::set_session_project_dir(&tx, sid, None, now)?;
+                    }
+                    tx.execute("DELETE FROM new_projects WHERE path = ?1", params![p])
+                        .map_err(|e| e.to_string())?;
+                    tx.execute(
                         "INSERT INTO new_environment_preferences (path, status, removed_at, updated_at)
                          VALUES (?1, 'removed', ?2, ?2)
                          ON CONFLICT(path) DO UPDATE SET status='removed', removed_at=excluded.removed_at, updated_at=excluded.updated_at",
                         params![p, now],
-                    );
+                    ).map_err(|e| e.to_string())?;
+                    tx.commit().map_err(|e| e.to_string())?;
                     Ok(ids)
                 })?;
                 self.ctx.emit("project:environments-changed", json!({ "version": now }));

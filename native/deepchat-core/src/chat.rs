@@ -572,7 +572,11 @@ impl ChatService {
             }
         }
         if !turn_skills.is_empty() {
-            self.sessions.activate_skills(session_id, &turn_skills)?;
+            self.sessions.activate_skills(
+                session_id,
+                session["projectDir"].as_str(),
+                &turn_skills,
+            )?;
         }
 
         let model_id = session["modelId"].as_str().unwrap_or("").to_string();

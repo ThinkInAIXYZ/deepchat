@@ -1132,7 +1132,7 @@ async fn idle_prompt_updates_survive_restart_without_creating_operator_messages(
     .await
     .unwrap();
     core.sessions
-        .activate_skills(&sid, &["rules".into()])
+        .activate_skills(&sid, core.sessions.data_dir().to_str(), &["rules".into()])
         .unwrap();
     assert_eq!(send(&core, &sid, "Next").await["status"], "sent");
     let rows = core.sessions.list_messages(&sid, -1).unwrap();
