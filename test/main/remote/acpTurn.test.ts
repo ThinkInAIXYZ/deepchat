@@ -150,9 +150,18 @@ const createAcpSession = (answerMs = 5_000) => {
         }
       },
       projection: {
-        getSession: async () => ({ ...session }),
-        getMessages: async () => messages.map((message) => ({ ...message })),
+        getSession: async (id: string) =>
+          id === session.id ? { ...session } : { ...session, id, status: 'idle' },
+        getMessages: async (id: string) =>
+          id === session.id ? messages.map((message) => ({ ...message })) : [],
         getMessage: async (id: string) => messages.find((message) => message.id === id) ?? null
+      },
+      lifecycle: {
+        createDetachedSession: async () => ({
+          id: 'session-2',
+          title: 'New Chat',
+          agentId: 'acp-agent'
+        })
       },
       catalog: { getAgentType: async () => 'acp' },
       resolveDefaultAgentId: async () => 'acp-agent'
@@ -165,12 +174,15 @@ const createChat = (channel: keyof typeof channels, answerMs?: number) => {
   const endpointKey = endpointKeys[channel]
   const deliveries = new Map<string, unknown>()
   const buttons: unknown[] = []
+  let sessionId = 'session-1'
   let activeEvent: string | null = null
   let failingSends = 0
   const bindingStore = new Proxy(
     {
       getEndpointKey: () => endpointKey,
-      getBinding: () => ({ sessionId: 'session-1', updatedAt: 1 }),
+      getBinding: () => ({ sessionId, updatedAt: 1 }),
+      setBinding: (_key: string, id: string) => (sessionId = id),
+      getTelegramDefaultWorkdir: () => '/workspace',
       getActiveEvent: () => activeEvent,
       rememberActiveEvent: (_key: string, id: string) => (activeEvent = id),
       clearActiveEvent: () => (activeEvent = null),
@@ -525,6 +537,22 @@ describe.each(Object.keys(channels) as (keyof typeof channels)[])('ACP turns on 
     expect(answers.indexOf('task 1.')).toBeLessThan(answers.indexOf('task 2.'))
   })
 
+  it('drops a queued message if the channel disconnects during history lookup', async () => {
+    const chat = createChat(channel)
+    const turn = await chat.runner.sendText(endpointKeys[channel], 'delete it')
+    if (!('start' in turn)) throw new Error('Expected a queued ACP turn')
+    let connected = true
+    const submit = vi.spyOn(chat.acp.deps.turn, 'sendMessage')
+    vi.spyOn(chat.acp.deps.projection, 'getMessages').mockImplementationOnce(async () => {
+      connected = false
+      return []
+    })
+    const starting = turn.start(() => connected)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await starting
+    expect(submit).not.toHaveBeenCalled()
+  })
+
   it('sends nothing more after the runtime has stopped', async () => {
     const chat = createChat(channel)
     chat.send('delete it')
@@ -559,6 +587,29 @@ describe.each(Object.keys(channels) as (keyof typeof channels)[])('ACP turns on 
     await vi.advanceTimersByTimeAsync(5_000)
     expect(chat.all()).toMatch(/The agent did not start\.|internal error/i)
   })
+})
+
+it('cancels a queued Telegram message when /new switches sessions', async () => {
+  vi.useFakeTimers()
+  try {
+    const chat = createChat('telegram')
+    void chat.acp.deps.turn.sendMessage('session-1', 'desktop')
+    await vi.advanceTimersByTimeAsync(500)
+    chat.send('delete it')
+    await vi.advanceTimersByTimeAsync(500)
+    chat.send('/new')
+    await vi.advanceTimersByTimeAsync(6_000)
+
+    expect(chat.all()).toContain('Started a new session: New Chat [session-2]')
+    expect(chat.all()).toContain('Queued message cancelled')
+    expect(chat.acp.prompts).toEqual(['desktop'])
+    expect(chat.replyCode()).toBeUndefined()
+    chat.send('/pending')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(chat.all()).toContain('No pending interaction is waiting.')
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('takes a tap on the button while the next message waits for the agent', async () => {

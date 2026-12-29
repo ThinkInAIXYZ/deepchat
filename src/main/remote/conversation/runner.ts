@@ -415,7 +415,7 @@ export interface RemoteQueuedMessage {
    * Null while the agent still works, or gives the turn. An agent that cannot start gives a finished
    * turn with the error.
    */
-  start(): Promise<RemoteConversationExecution | null>
+  start(isCurrent: () => boolean): Promise<RemoteConversationExecution | null>
 }
 
 export interface RemoteConversationInput {
@@ -689,16 +689,22 @@ export class RemoteConversationRunner {
     const messageInput: string | SendMessageInput = files.length > 0 ? { text, files } : text
 
     if (!(await this.isSessionModelLocked(session))) {
-      return await this.sendToSession(endpointKey, session.id, messageInput, false)
+      return await this.sendToSession(endpointKey, session.id, messageInput)
     }
     return {
       sessionId: session.id,
-      start: async () => {
+      start: async (isCurrent) => {
+        const checkBinding = () => {
+          if (!isCurrent() || this.bindingStore.getBinding(endpointKey)?.sessionId !== session.id) {
+            throw new Error('Queued message cancelled because the chat or session changed.')
+          }
+        }
         try {
           const current = await this.deps.projection.getSession(session.id)
+          checkBinding()
           return current?.status === 'generating'
             ? null
-            : await this.sendToSession(endpointKey, session.id, messageInput, true)
+            : await this.sendToSession(endpointKey, session.id, messageInput, checkBinding)
         } catch (error) {
           const snapshot = createTextSnapshot(
             error instanceof Error ? error.message : String(error)
@@ -713,17 +719,23 @@ export class RemoteConversationRunner {
     endpointKey: string,
     sessionId: string,
     messageInput: string | SendMessageInput,
-    isAcpSession: boolean
+    checkAcpBinding?: () => void
   ): Promise<RemoteConversationExecution> {
     const beforeMessages = await this.deps.projection.getMessages(sessionId)
     const lastOrderSeq = beforeMessages.at(-1)?.orderSeq ?? 0
     const previousActiveEventId = this.bindingStore.getActiveEvent(endpointKey)
 
-    const started = await this.startTurn(
-      sessionId,
-      messageInput,
-      isAcpSession ? { afterOrderSeq: lastOrderSeq, ignoreMessageId: previousActiveEventId } : null
-    )
+    // Both the history lookup and the session operation gate can outlive the binding.
+    checkAcpBinding?.()
+    const started = checkAcpBinding
+      ? await this.startAcpTurn(
+          sessionId,
+          messageInput,
+          lastOrderSeq,
+          previousActiveEventId,
+          checkAcpBinding
+        )
+      : await this.deps.turn.sendMessage(sessionId, messageInput)
     if (started.attachmentPreparation?.status === 'needs_user_action') {
       throw new Error(
         'No usable image representation is available for the selected model. Switch to a vision-capable model, enable OCR when supported, or send a text caption.'
@@ -742,7 +754,7 @@ export class RemoteConversationRunner {
       afterOrderSeq: lastOrderSeq,
       preferredMessageId: seededMessage?.id ?? null,
       ignoreMessageId: previousActiveEventId,
-      isAcpSession
+      isAcpSession: Boolean(checkAcpBinding)
     })
   }
 
@@ -750,15 +762,14 @@ export class RemoteConversationRunner {
    * An ACP agent returns only when its whole answer is done. The chat has to follow the turn before
    * that, or it shows neither the progress nor a permission request that waits for an answer.
    */
-  private async startTurn(
+  private async startAcpTurn(
     sessionId: string,
     input: string | SendMessageInput,
-    follow: { afterOrderSeq: number; ignoreMessageId: string | null } | null
+    afterOrderSeq: number,
+    ignoreMessageId: string | null,
+    onBeforeSubmit: () => void
   ): Promise<MessageStartResult> {
-    const turn = this.deps.turn.sendMessage(sessionId, input)
-    if (!follow) {
-      return await turn
-    }
+    const turn = this.deps.turn.sendMessage(sessionId, input, { onBeforeSubmit })
 
     let returned = false
     const settled = turn.then(
@@ -768,8 +779,8 @@ export class RemoteConversationRunner {
     while (!returned) {
       const message = await this.findLatestAssistantMessageAfter(
         sessionId,
-        follow.afterOrderSeq,
-        follow.ignoreMessageId
+        afterOrderSeq,
+        ignoreMessageId
       ).catch(() => null)
       if (message && !returned) {
         // From here on the message holds the outcome, an error included.

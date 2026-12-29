@@ -199,7 +199,7 @@ export class EndpointOperationQueue {
       // A stop that came during the delivery of a rest was not meant for this message.
       await Promise.all(endpoint.operations[0]?.stops ?? [])
       if (!this.isCurrentRun(runId)) return false
-      const execution = await first.message.start()
+      const execution = await first.message.start(() => this.isCurrentRun(runId))
       if (!execution) return true
 
       endpoint.queued.shift()
