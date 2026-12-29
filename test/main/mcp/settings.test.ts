@@ -300,6 +300,23 @@ describe('McpSettings', () => {
     expect(servers['mint-free-3d-models'].customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled Prefectures Japan Trip preset without credentials for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers['prefectures-japan-trip']).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://www.prefecturestea.com/mcp/japan-trip',
+      enabled: false
+    })
+    expect(servers['prefectures-japan-trip'].customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled Wireseal Docs preset without credentials for existing users', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
