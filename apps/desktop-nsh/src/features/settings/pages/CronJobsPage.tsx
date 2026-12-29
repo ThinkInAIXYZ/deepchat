@@ -77,7 +77,7 @@ export function CronJobsPage() {
 
   // Editor dialog state
   const dialogOpen = signal(false)
-  const editingJobId = signal<string | null>(null)
+  const editingJob = signal<CronJobRow | null>(null)
   const draftName = signal('')
   const draftExpr = signal('0 9 * * 1-5')
   const draftTimezone = signal(getLocalTimezone())
@@ -335,7 +335,7 @@ export function CronJobsPage() {
   })
 
   const openCreate = () => {
-    editingJobId.set(null)
+    editingJob.set(null)
     draftName.set('')
     draftExpr.set('0 9 * * 1-5')
     draftTimezone.set(getLocalTimezone())
@@ -353,11 +353,11 @@ export function CronJobsPage() {
   }
 
   const openEdit = (job: CronJobRow) => {
-    editingJobId.set(job.id)
+    editingJob.set(job)
     draftName.set(job.name)
     draftExpr.set(job.cronExpr)
     draftTimezone.set(job.timezone)
-    draftAgentId.set(job.agentId ?? agentOptions()[0]?.value ?? 'deepchat')
+    draftAgentId.set(job.agentId ?? '')
     draftSessionMode.set(job.sessionMode)
     draftReuseSessionId.set(job.sessionMode === 'reuse_session' ? job.reuseSessionId : null)
     sessionQuery.set('')
@@ -402,10 +402,17 @@ export function CronJobsPage() {
       return
     }
 
+    const original = editingJob()
     const sessionMode = draftSessionMode()
     const reuseSessionId = sessionMode === 'reuse_session' ? draftReuseSessionId() : null
+    // A run can assign a session while the editor is open. Only send intentional changes.
+    const targetChanged =
+      !original ||
+      original.agentId !== (draftAgentId() || null) ||
+      original.sessionMode !== sessionMode ||
+      original.reuseSessionId !== reuseSessionId
 
-    if (sessionMode === 'reuse_session' && reuseSessionId) {
+    if (targetChanged && reuseSessionId) {
       const resolved = resolveJobReuseSession(reuseSessionId, draftAgentId())
       if (resolved.status === 'unavailable') {
         dialogError.set(tr('settings.cronJobs.fields.sessionUnavailable'))
@@ -425,9 +432,8 @@ export function CronJobsPage() {
     try {
       if (coreStatus().state === 'ready') {
         await createCronJobsClient().upsert({
-          id: editingJobId() ?? undefined,
+          id: original?.id,
           name,
-          description: null,
           enabled: draftEnabled(),
           cronExpr,
           timezone: draftTimezone().trim() || 'UTC',
@@ -435,11 +441,11 @@ export function CronJobsPage() {
           taskPrompt,
           delivery: draftDelivery(),
           sessionMode,
-          reuseSessionId
+          ...(targetChanged ? { reuseSessionId } : {})
         })
         await refresh()
       } else {
-        const id = editingJobId() ?? `cron-${Date.now()}`
+        const id = original?.id ?? `cron-${Date.now()}`
         const nextRow: CronJobRow = {
           id,
           name,
@@ -611,12 +617,15 @@ export function CronJobsPage() {
             ? {
                 ...item,
                 status: res.job.status,
+                sessionMode: res.job.sessionMode,
+                reuseSessionId: res.job.reuseSessionId,
                 nextRunAt: res.job.nextRunAt ?? null,
                 enabled: res.job.enabled
               }
             : item
         )
       )
+      if (res.job.reuseSessionId) void resolveSessionsByIds([res.job.reuseSessionId])
 
       if (res.run.status === 'failed' || res.run.status === 'cancelled') {
         const reason = res.run.error || res.run.status
@@ -913,7 +922,7 @@ export function CronJobsPage() {
         open={dialogOpen()}
         width={560}
         title={
-          editingJobId()
+          editingJob()
             ? tr('settings.cronJobs.detail.editTitle')
             : tr('settings.cronJobs.detail.createTitle')
         }

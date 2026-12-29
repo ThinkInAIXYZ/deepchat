@@ -3,7 +3,7 @@ use crate::config::resolved_agent_config;
 use crate::remote::RemoteControlService;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{now_ms, with_main_db};
-use crate::sessions::{DeliveryAnswer, SessionService};
+use crate::sessions::{DeliveryAnswer, SessionService, model_pair};
 use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
 use croner::Cron;
 use deepchat_storage::StorageRuntime;
@@ -183,7 +183,7 @@ impl CronSchedulerService {
     }
 
     /// Reconciles due jobs (including power-resume catch-up after sleep/suspend).
-    /// Returns the number of newly triggered runs.
+    /// Counts recorded runs, including failures that occurred before session creation.
     pub fn reconcile_due_jobs(&self, now: i64) -> Result<usize, String> {
         self.last_heartbeat_at.store(now as u64, Ordering::SeqCst);
         let due_jobs: Vec<(String, String, String, String, i64)> =
@@ -205,8 +205,8 @@ impl CronSchedulerService {
                         ))
                     })
                     .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect();
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| e.to_string())?;
                 Ok(rows)
             })?;
 
@@ -224,7 +224,7 @@ impl CronSchedulerService {
                         "UPDATE cron_jobs SET next_run_at = ?1, updated_at = ?2 WHERE id = ?3 AND next_run_at = ?4 AND enabled=1 AND status='ready'",
                         params![next_run, now, job_id, scheduled_at],
                     )
-                    .unwrap_or(0);
+                    .map_err(|e| e.to_string())?;
                 if changed == 0 {
                     return Ok(false);
                 }
@@ -235,23 +235,16 @@ impl CronSchedulerService {
                         |_| Ok(true),
                     )
                     .optional()
-                    .ok()
-                    .flatten()
+                    .map_err(|e| e.to_string())?
                     .unwrap_or(false);
                 Ok(!already_ran)
-            })
-            .unwrap_or(false);
+            })?;
             if should_fire && claimed {
-                // Strictly use Zod-valid enum value `"scheduled"` (never `"catch_up"`).
-                if self
-                    .record_and_trigger_run(&job_id, scheduled_at, "scheduled")
-                    .is_ok()
-                {
-                    triggered += 1;
-                }
+                self.record_and_trigger_run(&job_id, scheduled_at, "scheduled")?;
+                triggered += 1;
             }
         }
-        triggered += self.reconcile_due_triggers(now).unwrap_or(0);
+        triggered += self.reconcile_due_triggers(now)?;
         Ok(triggered)
     }
 
@@ -983,70 +976,128 @@ impl CronSchedulerService {
         })
     }
 
-    fn job_snapshot(
-        &self,
-        agent_id: &str,
-        capture: bool,
-        previous: &Value,
-    ) -> Result<Option<String>, String> {
-        // A tool-created job also carries its workspace and deduplication key.
-        if !capture && previous["sessionId"].is_null() {
-            return Ok(None);
+    fn job_snapshot(&self, job: &Value, previous: &Value, source: &Value) -> Result<Value, String> {
+        let capture = job["modelPolicy"] == "pin_current"
+            || job["toolPolicy"] == "snapshot"
+            || job["permissionPolicy"] == "snapshot";
+        let stored = &previous["agentSnapshot"];
+        // The schedule tool supplies ownership metadata. Only the database supplies saved limits.
+        let metadata = if source["sessionId"].is_string() {
+            source
+        } else {
+            stored
+        };
+        if !capture && metadata["sessionId"].is_null() {
+            return Ok(Value::Null);
         }
+        let with_metadata = |mut snapshot: Value| {
+            for key in ["workspace", "sessionId", "dedupKey"] {
+                if let Some(value) = metadata.get(key).and_then(Value::as_str) {
+                    snapshot[key] = json!(value);
+                }
+            }
+            snapshot
+        };
+        let same_agent = previous["agentId"] == job["agentId"];
+        let unchanged = same_agent
+            && ["modelPolicy", "toolPolicy", "permissionPolicy"]
+                .iter()
+                .all(|&key| previous[key] == job[key]);
+        if unchanged && stored.is_object() {
+            return Ok(with_metadata(stored.clone()));
+        }
+
+        let agent_id = job["agentId"].as_str().unwrap_or("");
         self.sessions.database(|db| {
             let agent = db
                 .query_row(
-                    "SELECT name, agent_type FROM agents WHERE id=?1 AND enabled=1",
+                    "SELECT name, agent_type FROM agents WHERE id=?1",
                     params![agent_id],
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
             let Some((name, kind)) = agent else {
-                return Ok(None);
+                return Ok(Value::Null);
             };
             let mut config = Value::Null;
             if capture && kind == "deepchat" {
                 let current = resolved_agent_config(db, agent_id)?;
-                // Only persist fields consumed by a scheduled session.
+                let model = [&current["defaultModelPreset"], &current["defaultModel"]]
+                    .into_iter()
+                    .find(|v| model_pair(v).is_some());
                 config = json!({
-                    "defaultModelPreset": current.get("defaultModelPreset")
-                        .filter(|preset| !preset.is_null()).unwrap_or(&current["defaultModel"]),
+                    "defaultModelPreset": model,
                     "permissionMode": current["permissionMode"].as_str().unwrap_or("full_access"),
                     "disabledAgentTools": current["disabledAgentTools"],
                     "defaultToolMode": current["defaultToolMode"],
                     "systemPrompt": current["systemPrompt"]
                 });
-            }
-            let mut snapshot = json!({
-                "version": 1, "capturedAt": now_ms(),
-                "agent":{"id":agent_id, "name":name,"type":kind}, "config":config
-            });
-            for key in ["workspace", "sessionId", "dedupKey"] {
-                if let Some(value) = previous.get(key).and_then(Value::as_str) {
-                    snapshot[key] = json!(value);
+                // Pinning one policy must not refresh another policy's saved values.
+                let saved = &stored["config"];
+                let keep = |key: &str| {
+                    same_agent && previous[key] == job[key] && job[key] != "follow_agent"
+                };
+                if keep("modelPolicy") {
+                    config["defaultModelPreset"] = saved
+                        .get("defaultModelPreset")
+                        .unwrap_or(&saved["defaultModel"])
+                        .clone();
+                }
+                if keep("permissionPolicy") {
+                    config["permissionMode"] = saved["permissionMode"].clone();
+                }
+                if keep("toolPolicy") {
+                    config["defaultToolMode"] = saved["defaultToolMode"].clone();
+                    config["disabledAgentTools"] = saved["disabledAgentTools"].clone();
+                }
+                if same_agent && saved.is_object() {
+                    config["systemPrompt"] = saved["systemPrompt"].clone();
                 }
             }
-            Ok(Some(snapshot.to_string()))
+            Ok(with_metadata(json!({
+                "version": 1, "capturedAt": now_ms(),
+                "agent":{"id":agent_id, "name":name,"type":kind}, "config":config
+            })))
         })
     }
 
-    fn validate_enabled_job(&self, agent: Option<&str>, prompt: &str) -> Result<(), String> {
-        if prompt.trim().is_empty() {
+    fn validate_enabled_job<'a>(&self, job: &'a Value) -> Result<(&'a str, &'a str), String> {
+        if job["taskPrompt"].as_str().unwrap_or("").trim().is_empty() {
             return Err("Cron job task prompt is required".into());
         }
-        self.sessions.database(|db| {
-            let enabled: bool = db
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND enabled=1)",
-                    params![agent],
-                    |r| r.get(0),
-                )
-                .map_err(|e| e.to_string())?;
-            enabled
-                .then_some(())
-                .ok_or_else(|| "Cron job requires an enabled agent".into())
-        })
+        let agent = job["agentId"].as_str();
+        let kind = self.sessions.database(|db| {
+            db.query_row(
+                "SELECT agent_type FROM agents WHERE id=?1 AND enabled=1",
+                params![agent],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Cron job requires an enabled agent".to_string())
+        })?;
+        let snap = &job["agentSnapshot"];
+        if !snap.is_null()
+            && (snap["agent"]["id"].as_str() != agent || snap["agent"]["type"] != kind)
+        {
+            return Err("Scheduled agent snapshot belongs to another agent".into());
+        }
+        let cfg = &snap["config"];
+        if kind == "deepchat" {
+            if job["permissionPolicy"] == "snapshot" && !cfg["permissionMode"].is_string() {
+                return Err("Scheduled permission snapshot is unavailable".into());
+            }
+            if job["toolPolicy"] == "snapshot" && !cfg["disabledAgentTools"].is_array() {
+                return Err("Scheduled tool snapshot is unavailable".into());
+            }
+            if job["modelPolicy"] == "pin_current" {
+                return model_pair(&cfg["defaultModelPreset"])
+                    .or_else(|| model_pair(&cfg["defaultModel"]))
+                    .ok_or_else(|| "Scheduled model snapshot is unavailable".to_string());
+            }
+        }
+        Ok(("", ""))
     }
 
     fn record_and_trigger_run(
@@ -1060,20 +1111,52 @@ impl CronSchedulerService {
             return Err("Cron job is not runnable".into());
         }
         let prompt = job["taskPrompt"].as_str().unwrap_or("");
-        self.validate_enabled_job(job["agentId"].as_str(), prompt)?;
-        let session = self.sessions.scheduled_session(&job)?;
-        let sid = session["id"]
-            .as_str()
-            .ok_or("Missing scheduled session")?
-            .to_owned();
-        let safe_reason = if reason == "manual" {
-            "manual"
-        } else {
-            "scheduled"
-        };
         let run_id = format!("crun-{}", uuid::Uuid::new_v4());
         let now = now_ms();
         let job_name = job["name"].as_str().unwrap_or("Scheduled Task").to_owned();
+        let delivery = job["delivery"].clone();
+        let remote = self.remote.get().and_then(std::sync::Weak::upgrade);
+        let prepared = self
+            .validate_enabled_job(&job)
+            .and_then(|model| self.sessions.scheduled_session(&job, model))
+            .and_then(|session| {
+                let sid = session["id"]
+                    .as_str()
+                    .ok_or("Missing scheduled session")?
+                    .to_owned();
+                Ok((session, sid))
+            });
+        let (session, sid) = match prepared {
+            Ok(pair) => pair,
+            Err(err) if reason == "manual" => return Err(err),
+            Err(err) => {
+                // The due time was claimed. Keep the failure visible without inventing a session.
+                with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    conn.execute(
+                        "INSERT INTO cron_job_runs (id, job_id, scheduled_at, queued_at, completed_at,
+                         status, reason, error, claimed_at, claim_owner, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?4, 'failed', 'scheduled', ?5, ?4, 'rust-core', ?4, ?4)",
+                        params![run_id, job_id, scheduled_at, now, err],
+                    ).map_err(|e| e.to_string())?;
+                    Ok(())
+                })?;
+                dispatch_deliveries(
+                    &self.storage,
+                    &self.main_db_handle,
+                    remote,
+                    job_id,
+                    &run_id,
+                    &job_name,
+                    "",
+                    scheduled_at,
+                    &delivery,
+                    CronNotice::Failed,
+                );
+                return self
+                    .load_run(&run_id)?
+                    .ok_or("Failed cron run missing".into());
+            }
+        };
         let sys_instruction = job["taskSystemInstruction"]
             .as_str()
             .map(str::trim)
@@ -1083,8 +1166,6 @@ impl CronSchedulerService {
             .as_i64()
             .unwrap_or(DEFAULT_MAX_DURATION_MS)
             .clamp(5_000, DEFAULT_MAX_DURATION_MS) as u64;
-        let delivery = job["delivery"].clone();
-        let remote = self.remote.get().and_then(std::sync::Weak::upgrade);
         let source = TaskInput::Job {
             job: job_id.into(),
             run: run_id.clone(),
@@ -1095,7 +1176,7 @@ impl CronSchedulerService {
             conn.execute(
                 "INSERT INTO cron_job_runs (id, job_id, session_id, scheduled_at, queued_at, started_at, completed_at, status, reason, output_message_id, output_preview, error, claimed_at, claim_owner, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5, NULL, 'running', ?6, NULL, NULL, NULL, ?5, 'rust-core', ?5, ?5)",
-                params![run_id, job_id, sid, scheduled_at, now, safe_reason],
+                params![run_id, job_id, sid, scheduled_at, now, reason],
             )
             .map_err(|e| e.to_string())?;
             Ok(())
@@ -1465,8 +1546,7 @@ impl CronSchedulerService {
                 } else {
                     existing
                         .as_ref()
-                        .and_then(|j| j.get("agentId").and_then(Value::as_str))
-                        .or(Some("deepchat"))
+                        .map_or(Some("deepchat"), |j| j["agentId"].as_str())
                 };
                 let misfire = normalize_misfire_policy(
                     input
@@ -1527,12 +1607,16 @@ impl CronSchedulerService {
                         .or_else(|| existing.as_ref().and_then(|j| j.get("sessionMode").and_then(Value::as_str)))
                         .unwrap_or("new_session"),
                 );
+                // The conflict update also preserves a binding created after load_job.
                 let reuse_sid = if sess_mode != "reuse_session" {
                     None
                 } else if input.get("reuseSessionId").is_some() {
                     input["reuseSessionId"].as_str()
                 } else {
-                    existing.as_ref().and_then(|j| j["reuseSessionId"].as_str())
+                    existing
+                        .as_ref()
+                        .filter(|j| j["agentId"].as_str() == agent_id)
+                        .and_then(|j| j["reuseSessionId"].as_str())
                 };
                 if let Some(id) = reuse_sid {
                     self.sessions
@@ -1544,14 +1628,17 @@ impl CronSchedulerService {
                         .or_else(|| existing.as_ref().and_then(|j| j.get("runtime"))),
                     input.get("timeoutMs").and_then(Value::as_i64),
                 );
-                let capture =
-                    model_pol == "pin_current" || tool_pol == "snapshot" || perm_pol == "snapshot";
-                let previous = input
-                    .get("agentSnapshot")
-                    .or_else(|| existing.as_ref().map(|job| &job["agentSnapshot"]))
-                    .unwrap_or(&Value::Null);
-                let agent_snap_str =
-                    self.job_snapshot(agent_id.unwrap_or(""), capture, previous)?;
+                let mut assignment = json!({
+                    "agentId":agent_id, "taskPrompt":prompt, "modelPolicy":model_pol,
+                    "toolPolicy":tool_pol, "permissionPolicy":perm_pol
+                });
+                let snapshot = self.job_snapshot(
+                    &assignment,
+                    existing.as_ref().unwrap_or(&Value::Null),
+                    &input["agentSnapshot"],
+                )?;
+                let agent_snap_str = (!snapshot.is_null()).then(|| snapshot.to_string());
+                assignment["agentSnapshot"] = snapshot;
                 let delivery_json = normalize_delivery_settings(
                     input
                         .get("delivery")
@@ -1560,7 +1647,7 @@ impl CronSchedulerService {
 
                 let now = now_ms();
                 if enabled {
-                    self.validate_enabled_job(agent_id, prompt)?;
+                    self.validate_enabled_job(&assignment)?;
                 }
                 let (next_run_at, sched_err) =
                     match Self::compute_next_run_at_in_tz(cron_expr, timezone, now) {
@@ -1603,7 +1690,10 @@ impl CronSchedulerService {
                            tool_policy = excluded.tool_policy,
                            permission_policy = excluded.permission_policy,
                            session_mode = excluded.session_mode,
-                           reuse_session_id = excluded.reuse_session_id,
+                           reuse_session_id = CASE
+                             WHEN ?25 AND excluded.session_mode = 'reuse_session'
+                               AND cron_jobs.agent_id IS excluded.agent_id THEN cron_jobs.reuse_session_id
+                             ELSE excluded.reuse_session_id END,
                            runtime_json = excluded.runtime_json,
                            agent_snapshot_json = excluded.agent_snapshot_json,
                            delivery_json = excluded.delivery_json,
@@ -1612,6 +1702,7 @@ impl CronSchedulerService {
                             id, name, desc, if enabled { 1 } else { 0 }, status, cron_expr, timezone, agent_id, next_run_at,
                             misfire, max_catch, sched_err, prompt, sys_inst, out_mode, model_pol, tool_pol, perm_pol,
                             sess_mode, reuse_sid, runtime_json.to_string(), agent_snap_str, delivery_json.to_string(), now,
+                            input.get("reuseSessionId").is_none(),
                         ],
                     )
                     .map_err(|e| e.to_string())?;
@@ -1646,10 +1737,7 @@ impl CronSchedulerService {
                     let expr = cur["cronExpr"].as_str().unwrap_or("0 * * * *");
                     let tz = cur["timezone"].as_str().unwrap_or("UTC");
                     let next_run = if enabled {
-                        self.validate_enabled_job(
-                            cur["agentId"].as_str(),
-                            cur["taskPrompt"].as_str().unwrap_or(""),
-                        )?;
+                        self.validate_enabled_job(&cur)?;
                         Some(Self::compute_next_run_at_in_tz(expr, tz, now)?)
                     } else {
                         None
@@ -2006,9 +2094,10 @@ pub(crate) fn dispatch_deliveries(
             let at = DateTime::from_timestamp_millis(scheduled_at)
                 .map(|t| t.to_rfc3339())
                 .unwrap_or_else(|| scheduled_at.to_string());
-            message.push_str(&format!(
-                "\n\nRun ID: {run_id}\nScheduled at: {at}\nSession ID: {session}"
-            ));
+            message.push_str(&format!("\n\nRun ID: {run_id}\nScheduled at: {at}"));
+            if !session.is_empty() {
+                message.push_str(&format!("\nSession ID: {session}"));
+            }
         }
         let storage = storage.clone();
         let db = db.to_owned();
@@ -2490,6 +2579,7 @@ mod tests {
                 .is_err()
         );
         input["reuseSessionId"] = Value::Null;
+        input["sessionMode"] = json!("new_session");
         let created = scheduler
             .handle_route("cronJobs.upsert", &input)
             .await
@@ -2498,11 +2588,41 @@ mod tests {
         let job = &created["job"];
         assert_eq!(job["agentSnapshot"]["agent"]["id"], "deepchat");
         save(
-            json!({"disabledAgentTools":[], "defaultToolMode":"minimal", "permissionMode":"full_access"}),
+            json!({"disabledAgentTools":[], "defaultToolMode":"minimal",
+                "permissionMode":"full_access", "systemPrompt":"Changed after capture"}),
         );
         let key = json!({"id":job["id"]});
+        let mut edit = json!({
+            "id":job["id"], "name":"Renamed", "agentId":"deepchat",
+            "agentSnapshot":{"config":{"permissionMode":"full_access"}}
+        });
+        let renamed = scheduler
+            .handle_route("cronJobs.upsert", &edit)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renamed["job"]["agentSnapshot"], job["agentSnapshot"]);
+        let run = scheduler
+            .handle_route("cronJobs.runNow", &key)
+            .await
+            .unwrap()
+            .unwrap();
+        let sid = run["run"]["sessionId"].as_str().unwrap();
+        let first = sessions.get_session(sid).unwrap().unwrap();
+        assert_eq!(first["permissionMode"], "default");
+        assert_eq!(first["toolModeOverride"], "code");
+        assert_eq!(first["disabledAgentTools"], json!(["process"]));
+        assert_eq!(first["generationSettings"]["systemPrompt"], "");
+        edit["sessionMode"] = json!("reuse_session");
         let mut last = Value::Null;
-        for _ in 0..2 {
+        for name in ["Auto", "After assignment"] {
+            edit["name"] = json!(name);
+            let updated = scheduler
+                .handle_route("cronJobs.upsert", &edit)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(updated["job"]["reuseSessionId"], last);
             let result = scheduler
                 .handle_route("cronJobs.runNow", &key)
                 .await
@@ -2536,6 +2656,86 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+        edit["reuseSessionId"] = Value::Null;
+        edit["toolPolicy"] = json!("follow_agent");
+        let reset = scheduler
+            .handle_route("cronJobs.upsert", &edit)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(reset["job"]["reuseSessionId"].is_null());
+        edit["toolPolicy"] = json!("snapshot");
+        let updated = scheduler
+            .handle_route("cronJobs.upsert", &edit)
+            .await
+            .unwrap()
+            .unwrap();
+        let saved = &updated["job"]["agentSnapshot"]["config"];
+        assert_eq!(saved["defaultToolMode"], "minimal");
+        assert_eq!(saved["disabledAgentTools"], json!([]));
+        assert_eq!(saved["permissionMode"], "default");
+    }
+
+    #[tokio::test]
+    async fn cron_rejects_missing_model_pins_and_records_legacy_failures_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, sessions, _, _) = make_temp_scheduler(dir.path());
+        let mut input = json!({
+            "name":"Annual", "agentId":"deepchat", "enabled":true, "taskPrompt":"Check",
+            "cronExpr":"0 0 1 1 *", "timezone":"UTC", "modelPolicy":"pin_current"
+        });
+        let error = "Scheduled model snapshot is unavailable";
+        let save = scheduler
+            .handle_route("cronJobs.upsert", &input)
+            .await
+            .unwrap();
+        assert_eq!(save.unwrap_err(), error);
+
+        input["enabled"] = json!(false);
+        let draft = scheduler
+            .handle_route("cronJobs.upsert", &input)
+            .await
+            .unwrap()
+            .unwrap();
+        let id = draft["job"]["id"].as_str().unwrap();
+        let toggle = scheduler
+            .handle_route("cronJobs.toggle", &json!({"id":id,"enabled":true}))
+            .await
+            .unwrap();
+        assert_eq!(toggle.unwrap_err(), error);
+        assert_eq!(
+            scheduler.load_job(id).unwrap().unwrap()["status"],
+            "disabled"
+        );
+
+        // Older profiles can already have an enabled job with an empty model pin.
+        let due = now_ms();
+        sessions
+            .database(|db| {
+                db.execute(
+                    "UPDATE cron_jobs SET enabled=1, status='ready', next_run_at=?1 WHERE id=?2",
+                    params![due, id],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(scheduler.reconcile_due_jobs(due).unwrap(), 1);
+        assert_eq!(scheduler.reconcile_due_jobs(due).unwrap(), 0);
+        let history = scheduler
+            .handle_route("cronJobs.listRuns", &json!({"jobId":id}))
+            .await
+            .unwrap()
+            .unwrap();
+        let runs = history["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["status"], "failed");
+        assert_eq!(runs[0]["reason"], "scheduled");
+        assert_eq!(runs[0]["scheduledAt"], due);
+        assert!(runs[0]["sessionId"].is_null());
+        assert!(runs[0]["startedAt"].is_null());
+        assert!(runs[0]["completedAt"].is_number());
+        assert_eq!(runs[0]["error"], error);
     }
 
     #[test]

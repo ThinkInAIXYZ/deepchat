@@ -388,7 +388,11 @@ impl SessionService {
         Ok(session)
     }
 
-    pub(crate) fn scheduled_session(&self, job: &Value) -> Result<Value, String> {
+    pub(crate) fn scheduled_session(
+        &self,
+        job: &Value,
+        (provider, model): (&str, &str),
+    ) -> Result<Value, String> {
         let agent = job["agentId"]
             .as_str()
             .ok_or("Cron job requires an agent")?;
@@ -397,29 +401,18 @@ impl SessionService {
             return self.reusable_session(id, agent);
         }
         let snap = &job["agentSnapshot"];
-        if snap["agent"]["id"].as_str().is_some_and(|id| id != agent) {
-            return Err("Scheduled agent snapshot belongs to another agent".into());
-        }
         let cfg = &snap["config"];
-        let (provider, model) =
-            if job["modelPolicy"] == "pin_current" && snap["agent"]["type"] != "acp" {
-                model_pair(&cfg["defaultModelPreset"])
-                    .ok_or("Scheduled model snapshot is unavailable")?
-            } else {
-                ("", "")
-            };
         let mut overrides = json!({});
         if job["toolPolicy"] == "snapshot" {
             overrides["disabledAgentTools"] = cfg["disabledAgentTools"].clone();
-            if let Some(mode) = cfg.get("defaultToolMode") {
-                overrides["toolModeOverride"] = mode.clone();
-            }
+            overrides["toolModeOverride"] = cfg["defaultToolMode"].clone();
         }
         if job["permissionPolicy"] == "snapshot" {
             overrides["permissionMode"] = cfg["permissionMode"].clone();
         }
-        if let Some(prompt) = cfg["systemPrompt"].as_str() {
-            overrides["generationSettings"] = json!({"systemPrompt":prompt});
+        if cfg.is_object() {
+            overrides["generationSettings"] =
+                json!({"systemPrompt": cfg["systemPrompt"].as_str().unwrap_or("")});
         }
         self.create_populated_session(
             agent,
@@ -9664,7 +9657,7 @@ fn apply_delegation_limits(
     Ok(())
 }
 
-fn model_pair(preset: &Value) -> Option<(&str, &str)> {
+pub(crate) fn model_pair(preset: &Value) -> Option<(&str, &str)> {
     let provider = preset["providerId"].as_str()?.trim();
     let model = preset["modelId"].as_str()?.trim();
     (!provider.is_empty() && !model.is_empty()).then_some((provider, model))
