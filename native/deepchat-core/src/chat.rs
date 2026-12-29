@@ -571,7 +571,9 @@ impl ChatService {
                 turn_skills.push(name.to_owned());
             }
         }
-        if !turn_skills.is_empty() {
+        // Retries use the session's current selection. A historical skill name
+        // may refer to a different package after a workspace change.
+        if retry.is_none() && !turn_skills.is_empty() {
             self.sessions.activate_skills(
                 session_id,
                 session["projectDir"].as_str(),

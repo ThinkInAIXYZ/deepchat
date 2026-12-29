@@ -423,6 +423,51 @@ async fn skill_steer_uses_the_admitted_library_until_the_next_run() {
 }
 
 #[tokio::test]
+async fn retry_after_a_move_keeps_the_message_without_selecting_a_namesake() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let sid = session(&core, "Retry");
+    let source = core.sessions.data_dir();
+    let dest = source.join("other");
+    for (root, body) in [(&source, "source-rules"), (&dest, "destination-rules")] {
+        let dir = root.join(".agents/skills/notes");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), body).unwrap();
+    }
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        log.lock().unwrap().push(body["messages"].to_string());
+        reply(json!({"content":"Done"}), 8, 2)
+    })
+    .await;
+    let input = json!({"text":"Read", "inlineItems":[{"type":"skill","skillName":"notes"}]});
+    core.chat.send_message(&sid, &input, vec![]).unwrap();
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    let before = core.sessions.list_messages(&sid, -1).unwrap();
+    core.handle_route(
+        "sessions.setProjectDir",
+        &json!({"sessionId":sid,"projectDir":dest}),
+        1,
+    )
+    .await
+    .unwrap();
+    core.chat
+        .regenerate_turn(&sid, before[1]["id"].as_str())
+        .await
+        .unwrap();
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    let after = core.sessions.list_messages(&sid, -1).unwrap();
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1]["status"], "sent");
+    core.shutdown_async().await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].contains("source-rules"));
+    assert!(!requests[1].contains("source-rules") && !requests[1].contains("destination-rules"));
+}
+
+#[tokio::test]
 async fn code_mode_steer_splits_history_and_usage_at_consumption() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());
