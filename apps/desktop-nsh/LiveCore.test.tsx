@@ -297,6 +297,13 @@ test('boots live Rust DeepChatCore with full Zod parity, core workflows, and sec
       }
     })
     expect(job.job.delivery.targets[0].mode).toBe('full')
+    const disabledRun = await bridge.invoke('cronJobs.runNow', { id: job.job.id }).then(
+      () => 'started',
+      () => 'rejected'
+    )
+    expect(disabledRun).toBe('rejected')
+    expect((await bridge.invoke('cronJobs.listRuns', { jobId: job.job.id })).runs).toEqual([])
+    await bridge.invoke('cronJobs.toggle', { id: job.job.id, enabled: true })
     const manual = await bridge.invoke('cronJobs.runNow', { id: job.job.id })
     const receipts = await bridge.invoke('cronJobs.listDeliveries', { runId: manual.run.id })
     expect(receipts.deliveries.some((r) => r.status === 'success')).toBe(false)

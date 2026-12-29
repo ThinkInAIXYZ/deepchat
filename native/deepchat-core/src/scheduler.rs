@@ -1,4 +1,5 @@
 use crate::chat::{ChatService, TaskInput};
+use crate::config::resolved_agent_config;
 use crate::remote::RemoteControlService;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{now_ms, with_main_db};
@@ -185,12 +186,12 @@ impl CronSchedulerService {
     /// Returns the number of newly triggered runs.
     pub fn reconcile_due_jobs(&self, now: i64) -> Result<usize, String> {
         self.last_heartbeat_at.store(now as u64, Ordering::SeqCst);
-        let due_jobs: Vec<(String, String, String, String, String, Option<i64>, i64)> =
+        let due_jobs: Vec<(String, String, String, String, i64)> =
             with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, cron_expr, timezone, misfire_policy, task_prompt, max_catch_up_runs, COALESCE(next_run_at, 0)
-                         FROM cron_jobs WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1",
+                        "SELECT id, cron_expr, timezone, misfire_policy, next_run_at
+                         FROM cron_jobs WHERE enabled=1 AND status='ready' AND next_run_at <= ?1",
                     )
                     .map_err(|e| e.to_string())?;
                 let rows = stmt
@@ -200,9 +201,7 @@ impl CronSchedulerService {
                             r.get::<_, String>(1)?,
                             r.get::<_, String>(2)?,
                             r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, Option<i64>>(5)?,
-                            r.get::<_, i64>(6)?,
+                            r.get::<_, i64>(4)?,
                         ))
                     })
                     .map_err(|e| e.to_string())?
@@ -212,7 +211,7 @@ impl CronSchedulerService {
             })?;
 
         let mut triggered = 0usize;
-        for (job_id, expr, timezone, misfire_policy, prompt, _max_catch_up, scheduled_at) in due_jobs {
+        for (job_id, expr, timezone, misfire_policy, scheduled_at) in due_jobs {
             let should_fire = if misfire_policy == "run_once" {
                 true
             } else {
@@ -222,7 +221,7 @@ impl CronSchedulerService {
             let claimed = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 let changed = conn
                     .execute(
-                        "UPDATE cron_jobs SET next_run_at = ?1, updated_at = ?2 WHERE id = ?3 AND next_run_at = ?4",
+                        "UPDATE cron_jobs SET next_run_at = ?1, updated_at = ?2 WHERE id = ?3 AND next_run_at = ?4 AND enabled=1 AND status='ready'",
                         params![next_run, now, job_id, scheduled_at],
                     )
                     .unwrap_or(0);
@@ -245,7 +244,7 @@ impl CronSchedulerService {
             if should_fire && claimed {
                 // Strictly use Zod-valid enum value `"scheduled"` (never `"catch_up"`).
                 if self
-                    .record_and_trigger_run(&job_id, scheduled_at, "scheduled", &prompt)
+                    .record_and_trigger_run(&job_id, scheduled_at, "scheduled")
                     .is_ok()
                 {
                     triggered += 1;
@@ -605,6 +604,10 @@ impl CronSchedulerService {
                     .or_else(|| args.get("projectDir"))
                     .and_then(Value::as_str)
                     .or(project_dir);
+                let owner = self
+                    .sessions
+                    .get_session(session_id)?
+                    .ok_or("Schedule owner is missing")?;
                 let mut snap = json!({
                     "sessionId": session_id,
                     "workspace": workspace,
@@ -615,6 +618,7 @@ impl CronSchedulerService {
 
                 let mut upsert_payload = json!({
                     "name": name,
+                    "agentId": owner["agentId"],
                     "enabled": enabled,
                     "cronExpr": expr,
                     "timezone": tz,
@@ -979,55 +983,70 @@ impl CronSchedulerService {
         })
     }
 
-    fn resolve_execution_model(&self, agent_id: &str) -> (String, String) {
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            // 1. Check agent's defaultModelPreset if configured
-            let cfg_raw: Option<String> = conn
+    fn job_snapshot(
+        &self,
+        agent_id: &str,
+        capture: bool,
+        previous: &Value,
+    ) -> Result<Option<String>, String> {
+        // A tool-created job also carries its workspace and deduplication key.
+        if !capture && previous["sessionId"].is_null() {
+            return Ok(None);
+        }
+        self.sessions.database(|db| {
+            let agent = db
                 .query_row(
-                    "SELECT config_json FROM agents WHERE id = ?1",
+                    "SELECT name, agent_type FROM agents WHERE id=?1 AND enabled=1",
                     params![agent_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                 )
                 .optional()
-                .ok()
-                .flatten()
-                .flatten();
-            if let Some(raw) = cfg_raw {
-                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                    let pid = v
-                        .pointer("/defaultModelPreset/providerId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let mid = v
-                        .pointer("/defaultModelPreset/modelId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if !pid.is_empty() && !mid.is_empty() {
-                        return Ok((pid.to_string(), mid.to_string()));
-                    }
+                .map_err(|e| e.to_string())?;
+            let Some((name, kind)) = agent else {
+                return Ok(None);
+            };
+            let mut config = Value::Null;
+            if capture && kind == "deepchat" {
+                let current = resolved_agent_config(db, agent_id)?;
+                // Only persist fields consumed by a scheduled session.
+                config = json!({
+                    "defaultModelPreset": current.get("defaultModelPreset")
+                        .filter(|preset| !preset.is_null()).unwrap_or(&current["defaultModel"]),
+                    "permissionMode": current["permissionMode"].as_str().unwrap_or("full_access"),
+                    "disabledAgentTools": current["disabledAgentTools"],
+                    "defaultToolMode": current["defaultToolMode"],
+                    "systemPrompt": current["systemPrompt"]
+                });
+            }
+            let mut snapshot = json!({
+                "version": 1, "capturedAt": now_ms(),
+                "agent":{"id":agent_id, "name":name,"type":kind}, "config":config
+            });
+            for key in ["workspace", "sessionId", "dedupKey"] {
+                if let Some(value) = previous.get(key).and_then(Value::as_str) {
+                    snapshot[key] = json!(value);
                 }
             }
-
-            // 2. Fallback: first enabled provider that has an API key (or local Ollama) + an enabled model
-            let row: Option<(String, String)> = conn
-                .query_row(
-                    "SELECT p.id, ms.model_id
-                     FROM providers p
-                     JOIN model_status ms ON ms.provider_id = p.id AND ms.enabled = 1
-                     WHERE p.enabled = 1 AND (p.api_key != '' OR p.api_type = 'ollama')
-                     ORDER BY p.sort_order ASC LIMIT 1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .ok()
-                .flatten();
-            if let Some(pair) = row {
-                return Ok(pair);
-            }
-            Ok((String::new(), String::new()))
+            Ok(Some(snapshot.to_string()))
         })
-        .unwrap_or_else(|_| (String::new(), String::new()))
+    }
+
+    fn validate_enabled_job(&self, agent: Option<&str>, prompt: &str) -> Result<(), String> {
+        if prompt.trim().is_empty() {
+            return Err("Cron job task prompt is required".into());
+        }
+        self.sessions.database(|db| {
+            let enabled: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND enabled=1)",
+                    params![agent],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            enabled
+                .then_some(())
+                .ok_or_else(|| "Cron job requires an enabled agent".into())
+        })
     }
 
     fn record_and_trigger_run(
@@ -1035,337 +1054,251 @@ impl CronSchedulerService {
         job_id: &str,
         scheduled_at: i64,
         reason: &str,
-        prompt_override: &str,
     ) -> Result<Value, String> {
-        let safe_reason = if reason == "manual" { "manual" } else { "scheduled" };
+        let job = self.load_job(job_id)?.ok_or("Cron job no longer exists")?;
+        if job["enabled"] != true || job["status"] != "ready" || !job["scheduleError"].is_null() {
+            return Err("Cron job is not runnable".into());
+        }
+        let prompt = job["taskPrompt"].as_str().unwrap_or("");
+        self.validate_enabled_job(job["agentId"].as_str(), prompt)?;
+        let session = self.sessions.scheduled_session(&job)?;
+        let sid = session["id"]
+            .as_str()
+            .ok_or("Missing scheduled session")?
+            .to_owned();
+        let safe_reason = if reason == "manual" {
+            "manual"
+        } else {
+            "scheduled"
+        };
         let run_id = format!("crun-{}", uuid::Uuid::new_v4());
         let now = now_ms();
-
-        let job_opt = self.load_job(job_id)?;
-        let job_name = job_opt
-            .as_ref()
-            .and_then(|j| j.get("name").and_then(Value::as_str))
-            .unwrap_or("Scheduled Task")
-            .to_string();
-        let agent_id = job_opt
-            .as_ref()
-            .and_then(|j| j.get("agentId").and_then(Value::as_str))
-            .unwrap_or("deepchat")
-            .to_string();
-        let prompt = if !prompt_override.is_empty() {
-            prompt_override.to_string()
-        } else {
-            job_opt
-                .as_ref()
-                .and_then(|j| j.get("taskPrompt").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string()
-        };
-        let sys_instruction = job_opt
-            .as_ref()
-            .and_then(|j| j.get("taskSystemInstruction").and_then(Value::as_str))
+        let job_name = job["name"].as_str().unwrap_or("Scheduled Task").to_owned();
+        let sys_instruction = job["taskSystemInstruction"]
+            .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
-        let session_mode = job_opt
-            .as_ref()
-            .and_then(|j| j.get("sessionMode").and_then(Value::as_str))
-            .unwrap_or("new_session")
-            .to_string();
-        let reuse_sid = job_opt
-            .as_ref()
-            .and_then(|j| j.get("reuseSessionId").and_then(Value::as_str))
-            .map(String::from);
-        let max_duration_ms = job_opt
-            .as_ref()
-            .and_then(|j| j.pointer("/runtime/maxDurationMs").and_then(Value::as_i64))
+        let max_duration_ms = job["runtime"]["maxDurationMs"]
+            .as_i64()
             .unwrap_or(DEFAULT_MAX_DURATION_MS)
             .clamp(5_000, DEFAULT_MAX_DURATION_MS) as u64;
-        let delivery = job_opt
-            .as_ref()
-            .and_then(|j| j.get("delivery").cloned())
-            .unwrap_or_else(|| json!({ "targets": [], "suppressSuccessNotification": false, "notifyOnFailure": true }));
-
+        let delivery = job["delivery"].clone();
         let remote = self.remote.get().and_then(std::sync::Weak::upgrade);
-        let (provider_id, model_id) = self.resolve_execution_model(&agent_id);
-
-        let workspace = job_opt
-            .as_ref()
-            .and_then(|job| job.pointer("/agentSnapshot/workspace"))
-            .and_then(Value::as_str);
-        let existing = reuse_sid.filter(|_| session_mode == "reuse_session");
-        let sid = if let Some(id) = existing
-            && self.sessions.get_session(&id)?.is_some()
-        {
-            id
-        } else {
-            let session = self.sessions.create_session(
-                &agent_id,
-                &format!("Cron: {job_name}"),
-                workspace,
-                &provider_id,
-                &model_id,
-                false,
-            )?;
-            session["id"].as_str().unwrap_or("").to_string()
-        };
-
         let source = TaskInput::Job {
             job: job_id.into(),
             run: run_id.clone(),
             name: job_name.clone(),
             instruction: sys_instruction,
         };
-        // Execute via real ChatService when a provider/model & Tokio runtime are active
-        let can_run_live = !provider_id.is_empty()
-            && !model_id.is_empty()
-            && !prompt.trim().is_empty()
-            && tokio::runtime::Handle::try_current().is_ok();
-
-        if can_run_live {
-            with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                conn.execute(
-                    "INSERT INTO cron_job_runs (id, job_id, session_id, scheduled_at, queued_at, started_at, completed_at, status, reason, output_message_id, output_preview, error, claimed_at, claim_owner, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?5, NULL, 'running', ?6, NULL, NULL, NULL, ?5, 'rust-core', ?5, ?5)",
-                    params![run_id, job_id, sid, scheduled_at, now, safe_reason],
-                )
-                .map_err(|e| e.to_string())?;
-                Ok(())
-            })?;
-
-            let max_turns = job_opt
-                .as_ref()
-                .and_then(|job| job.pointer("/runtime/maxTurns"))
-                .and_then(Value::as_u64)
-                .filter(|&limit| limit > 0)
-                .unwrap_or(DEFAULT_MAX_TURNS as u64);
-            match self
-                .chat
-                .send_task(&sid, &prompt, source, Some(max_turns))
-                .and_then(|sent| sent.ok_or_else(|| "Scheduled session is busy".to_owned()))
-            {
-                Ok(sent) => {
-                    let assistant_msg_id = sent
-                        .get("messageId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if let Ok(mut g) = self.active_runs.lock() {
-                        g.insert(run_id.clone(), sid.clone());
-                    }
-
-                    // Watch assistant message completion asynchronously and update run + deliveries
-                    let storage = Arc::clone(&self.storage);
-                    let db_handle = self.main_db_handle.clone();
-                    let sessions = Arc::clone(&self.sessions);
-                    let active_runs = Arc::clone(&self.active_runs);
-                    let rid_bg = run_id.clone();
-                    let jid_bg = job_id.to_string();
-                    let sid_bg = sid.clone();
-
-                    tokio::spawn(async move {
-                        let deadline =
-                            std::time::Instant::now() + Duration::from_millis(max_duration_ms);
-                        let mut final_status = "failed";
-                        let mut output_preview: Option<String> = None;
-                        let mut output = String::new();
-                        let mut terminal_id = None;
-                        let mut error_msg: Option<String> = Some("Cron run timed out".into());
-                        let mut announced = HashMap::new();
-
-                        while std::time::Instant::now() < deadline {
-                            // Stop watching if cancelled externally
-                            let still_running = with_main_db(&storage, &db_handle, |conn| {
-                                let st: Option<String> = conn
-                                    .query_row(
-                                        "SELECT status FROM cron_job_runs WHERE id = ?1",
-                                        params![rid_bg],
-                                        |r| r.get(0),
-                                    )
-                                    .optional()
-                                    .map_err(|e| e.to_string())?;
-                                Ok(st.as_deref() == Some("running"))
-                            })
-                            .unwrap_or(false);
-                            if !still_running {
-                                if let Ok(mut g) = active_runs.lock() {
-                                    g.remove(&rid_bg);
-                                }
-                                return;
-                            }
-
-                            match sessions.delivery_answer(&sid_bg, &assistant_msg_id) {
-                                Ok((message, DeliveryAnswer::Pending { actions, .. })) => {
-                                    let mut pending = HashMap::new();
-                                    for action in actions {
-                                        // Tool IDs may repeat on a later message or step.
-                                        let key =
-                                            json!([message, action["id"], action["timestamp"]]);
-                                        if let Some(guard) = announced.remove(&key) {
-                                            pending.insert(key, guard);
-                                            continue;
-                                        }
-                                        let Some(request) = waiting_request(&action) else {
-                                            continue;
-                                        };
-                                        let cancel = CancellationToken::new();
-                                        pending.insert(key.clone(), cancel.clone().drop_guard());
-                                        dispatch_deliveries(
-                                            &storage,
-                                            &db_handle,
-                                            remote.clone(),
-                                            &jid_bg,
-                                            &rid_bg,
-                                            &job_name,
-                                            &sid_bg,
-                                            scheduled_at,
-                                            &delivery,
-                                            CronNotice::Waiting {
-                                                key,
-                                                request,
-                                                cancel,
-                                            },
-                                        );
-                                    }
-                                    // Stop queued or rate-limited deliveries when the action settles.
-                                    announced = pending;
-                                }
-                                Ok((id, answer)) => {
-                                    terminal_id = Some(id);
-                                    match answer {
-                                        DeliveryAnswer::Completed(text)
-                                            if !text.trim().is_empty() =>
-                                        {
-                                            final_status = "completed";
-                                            output_preview = Some(text.chars().take(500).collect());
-                                            output = text;
-                                            error_msg = None;
-                                        }
-                                        DeliveryAnswer::Cancelled => {
-                                            final_status = "cancelled";
-                                            error_msg = None;
-                                        }
-                                        DeliveryAnswer::Completed(_) => {
-                                            error_msg = Some("No answer text was generated".into())
-                                        }
-                                        _ => error_msg = Some("LLM generation error".into()),
-                                    }
-                                    break;
-                                }
-                                Err(_) => {
-                                    error_msg = Some("Scheduled response unavailable".into());
-                                    break;
-                                }
-                            }
-                            tokio::time::sleep(Duration::from_millis(300)).await;
-                        }
-
-                        drop(announced);
-                        let done_at = now_ms();
-                        let updated = with_main_db(&storage, &db_handle, |conn| {
-                            conn.execute(
-                                "UPDATE cron_job_runs
-                                 SET status = ?1, completed_at = ?2, output_message_id = ?3, output_preview = ?4, error = ?5, updated_at = ?2
-                                 WHERE id = ?6 AND status = 'running'",
-                                params![
-                                    final_status,
-                                    done_at,
-                                    terminal_id,
-                                    output_preview,
-                                    error_msg,
-                                    rid_bg,
-                                ],
-                            ).map_err(|e|e.to_string())
-                        });
-                        if let Ok(mut g) = active_runs.lock() {
-                            g.remove(&rid_bg);
-                        }
-                        if matches!(updated, Ok(1)) && final_status != "cancelled" {
-                            dispatch_deliveries(
-                                &storage,
-                                &db_handle,
-                                remote,
-                                &jid_bg,
-                                &rid_bg,
-                                &job_name,
-                                &sid_bg,
-                                scheduled_at,
-                                &delivery,
-                                if final_status == "completed" {
-                                    CronNotice::Completed(&output)
-                                } else {
-                                    CronNotice::Failed
-                                },
-                            );
-                        }
-                    });
-
-                    return self
-                        .load_run(&run_id)?
-                        .ok_or_else(|| "created cron run missing".to_string());
-                }
-                Err(err) => {
-                    let done_at = now_ms();
-                    let updated = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        conn.execute("UPDATE cron_job_runs SET status='failed',completed_at=?1,error=?2,updated_at=?1 WHERE id=?3 AND status='running'",
-                            params![done_at,err,run_id]).map_err(|e|e.to_string())
-                    })?;
-                    if updated == 1 {
-                        dispatch_deliveries(
-                            &self.storage,
-                            &self.main_db_handle,
-                            remote,
-                            job_id,
-                            &run_id,
-                            &job_name,
-                            &sid,
-                            scheduled_at,
-                            &delivery,
-                            CronNotice::Failed,
-                        );
-                    }
-                    return self
-                        .load_run(&run_id)?
-                        .ok_or_else(|| "failed cron run missing".to_string());
-                }
-            }
-        }
-
-        // Offline / unconfigured-provider path: record prompt in session and mark run completed cleanly
-        if !prompt.trim().is_empty() {
-            let _ = self.sessions.append_message(
-                &sid,
-                "user",
-                &json!({ "text": prompt }).to_string(),
-                "sent",
-                &source.metadata(),
-            );
-        }
-        let preview: String = prompt.chars().take(120).collect();
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             conn.execute(
                 "INSERT INTO cron_job_runs (id, job_id, session_id, scheduled_at, queued_at, started_at, completed_at, status, reason, output_message_id, output_preview, error, claimed_at, claim_owner, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?5, 'completed', ?6, NULL, ?7, NULL, ?5, 'rust-core', ?5, ?5)",
-                params![run_id, job_id, sid, scheduled_at, now, safe_reason, preview],
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, NULL, 'running', ?6, NULL, NULL, NULL, ?5, 'rust-core', ?5, ?5)",
+                params![run_id, job_id, sid, scheduled_at, now, safe_reason],
             )
             .map_err(|e| e.to_string())?;
             Ok(())
         })?;
-        // An offline prompt is not model output. Never forward it as the result.
-        dispatch_deliveries(
-            &self.storage,
-            &self.main_db_handle,
-            None,
-            job_id,
-            &run_id,
-            &job_name,
-            &sid,
-            scheduled_at,
-            &delivery,
-            CronNotice::Completed(""),
-        );
-        self.load_run(&run_id)?
-            .ok_or_else(|| "recorded cron run missing".to_string())
+
+        let max_turns = job["runtime"]["maxTurns"]
+            .as_u64()
+            .filter(|&limit| limit > 0)
+            .unwrap_or(DEFAULT_MAX_TURNS as u64);
+        let start = if ["providerId", "modelId"].iter().any(|&key| {
+            session[key]
+                .as_str()
+                .is_none_or(|value| value.trim().is_empty())
+        }) {
+            Err("No model configured for scheduled session".into())
+        } else if tokio::runtime::Handle::try_current().is_err() {
+            Err("Scheduled runtime is unavailable".into())
+        } else {
+            self.chat
+                .send_task(&sid, prompt, source, Some(max_turns))
+                .and_then(|sent| sent.ok_or_else(|| "Scheduled session is busy".to_owned()))
+        };
+        match start {
+            Ok(sent) => {
+                let assistant_msg_id = sent
+                    .get("messageId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if let Ok(mut g) = self.active_runs.lock() {
+                    g.insert(run_id.clone(), sid.clone());
+                }
+
+                // Watch assistant message completion asynchronously and update run + deliveries
+                let storage = Arc::clone(&self.storage);
+                let db_handle = self.main_db_handle.clone();
+                let sessions = Arc::clone(&self.sessions);
+                let active_runs = Arc::clone(&self.active_runs);
+                let rid_bg = run_id.clone();
+                let jid_bg = job_id.to_string();
+                let sid_bg = sid.clone();
+
+                tokio::spawn(async move {
+                    let deadline =
+                        std::time::Instant::now() + Duration::from_millis(max_duration_ms);
+                    let mut final_status = "failed";
+                    let mut output_preview: Option<String> = None;
+                    let mut output = String::new();
+                    let mut terminal_id = None;
+                    let mut error_msg: Option<String> = Some("Cron run timed out".into());
+                    let mut announced = HashMap::new();
+
+                    while std::time::Instant::now() < deadline {
+                        // Stop watching if cancelled externally
+                        let still_running = with_main_db(&storage, &db_handle, |conn| {
+                            let st: Option<String> = conn
+                                .query_row(
+                                    "SELECT status FROM cron_job_runs WHERE id = ?1",
+                                    params![rid_bg],
+                                    |r| r.get(0),
+                                )
+                                .optional()
+                                .map_err(|e| e.to_string())?;
+                            Ok(st.as_deref() == Some("running"))
+                        })
+                        .unwrap_or(false);
+                        if !still_running {
+                            if let Ok(mut g) = active_runs.lock() {
+                                g.remove(&rid_bg);
+                            }
+                            return;
+                        }
+
+                        match sessions.delivery_answer(&sid_bg, &assistant_msg_id) {
+                            Ok((message, DeliveryAnswer::Pending { actions, .. })) => {
+                                let mut pending = HashMap::new();
+                                for action in actions {
+                                    // Tool IDs may repeat on a later message or step.
+                                    let key = json!([message, action["id"], action["timestamp"]]);
+                                    if let Some(guard) = announced.remove(&key) {
+                                        pending.insert(key, guard);
+                                        continue;
+                                    }
+                                    let Some(request) = waiting_request(&action) else {
+                                        continue;
+                                    };
+                                    let cancel = CancellationToken::new();
+                                    pending.insert(key.clone(), cancel.clone().drop_guard());
+                                    dispatch_deliveries(
+                                        &storage,
+                                        &db_handle,
+                                        remote.clone(),
+                                        &jid_bg,
+                                        &rid_bg,
+                                        &job_name,
+                                        &sid_bg,
+                                        scheduled_at,
+                                        &delivery,
+                                        CronNotice::Waiting {
+                                            key,
+                                            request,
+                                            cancel,
+                                        },
+                                    );
+                                }
+                                // Stop queued or rate-limited deliveries when the action settles.
+                                announced = pending;
+                            }
+                            Ok((id, answer)) => {
+                                terminal_id = Some(id);
+                                match answer {
+                                    DeliveryAnswer::Completed(text) if !text.trim().is_empty() => {
+                                        final_status = "completed";
+                                        output_preview = Some(text.chars().take(500).collect());
+                                        output = text;
+                                        error_msg = None;
+                                    }
+                                    DeliveryAnswer::Cancelled => {
+                                        final_status = "cancelled";
+                                        error_msg = None;
+                                    }
+                                    DeliveryAnswer::Completed(_) => {
+                                        error_msg = Some("No answer text was generated".into())
+                                    }
+                                    _ => error_msg = Some("LLM generation error".into()),
+                                }
+                                break;
+                            }
+                            Err(_) => {
+                                error_msg = Some("Scheduled response unavailable".into());
+                                break;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+
+                    drop(announced);
+                    let done_at = now_ms();
+                    let updated = with_main_db(&storage, &db_handle, |conn| {
+                        conn.execute(
+                            "UPDATE cron_job_runs
+                             SET status = ?1, completed_at = ?2, output_message_id = ?3, output_preview = ?4, error = ?5, updated_at = ?2
+                             WHERE id = ?6 AND status = 'running'",
+                            params![
+                                final_status,
+                                done_at,
+                                terminal_id,
+                                output_preview,
+                                error_msg,
+                                rid_bg,
+                            ],
+                        ).map_err(|e|e.to_string())
+                    });
+                    if let Ok(mut g) = active_runs.lock() {
+                        g.remove(&rid_bg);
+                    }
+                    if matches!(updated, Ok(1)) && final_status != "cancelled" {
+                        dispatch_deliveries(
+                            &storage,
+                            &db_handle,
+                            remote,
+                            &jid_bg,
+                            &rid_bg,
+                            &job_name,
+                            &sid_bg,
+                            scheduled_at,
+                            &delivery,
+                            if final_status == "completed" {
+                                CronNotice::Completed(&output)
+                            } else {
+                                CronNotice::Failed
+                            },
+                        );
+                    }
+                });
+
+                self.load_run(&run_id)?
+                    .ok_or("Created cron run missing".into())
+            }
+            Err(err) => {
+                let done_at = now_ms();
+                let updated = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    conn.execute("UPDATE cron_job_runs SET status='failed',completed_at=?1,error=?2,updated_at=?1 WHERE id=?3 AND status='running'",
+                        params![done_at,err,run_id]).map_err(|e|e.to_string())
+                })?;
+                if updated == 1 {
+                    dispatch_deliveries(
+                        &self.storage,
+                        &self.main_db_handle,
+                        remote,
+                        job_id,
+                        &run_id,
+                        &job_name,
+                        &sid,
+                        scheduled_at,
+                        &delivery,
+                        CronNotice::Failed,
+                    );
+                }
+                self.load_run(&run_id)?
+                    .ok_or("Failed cron run missing".into())
+            }
+        }
     }
 
     pub fn scheduler_status(&self) -> Result<Value, String> {
@@ -1594,32 +1527,31 @@ impl CronSchedulerService {
                         .or_else(|| existing.as_ref().and_then(|j| j.get("sessionMode").and_then(Value::as_str)))
                         .unwrap_or("new_session"),
                 );
-                let reuse_sid = if input.get("reuseSessionId").is_some() {
-                    input.get("reuseSessionId").and_then(Value::as_str)
+                let reuse_sid = if sess_mode != "reuse_session" {
+                    None
+                } else if input.get("reuseSessionId").is_some() {
+                    input["reuseSessionId"].as_str()
                 } else {
-                    existing
-                        .as_ref()
-                        .and_then(|j| j.get("reuseSessionId").and_then(Value::as_str))
+                    existing.as_ref().and_then(|j| j["reuseSessionId"].as_str())
                 };
+                if let Some(id) = reuse_sid {
+                    self.sessions
+                        .reusable_session(id, agent_id.ok_or("Select a scheduled agent")?)?;
+                }
                 let runtime_json = normalize_runtime_settings(
                     input
                         .get("runtime")
                         .or_else(|| existing.as_ref().and_then(|j| j.get("runtime"))),
                     input.get("timeoutMs").and_then(Value::as_i64),
                 );
-                let agent_snap_str = if let Some(snap) = input.get("agentSnapshot") {
-                    if snap.is_null() {
-                        None
-                    } else {
-                        Some(snap.to_string())
-                    }
-                } else {
-                    existing
-                        .as_ref()
-                        .and_then(|j| j.get("agentSnapshot"))
-                        .filter(|v| !v.is_null())
-                        .map(|v| v.to_string())
-                };
+                let capture =
+                    model_pol == "pin_current" || tool_pol == "snapshot" || perm_pol == "snapshot";
+                let previous = input
+                    .get("agentSnapshot")
+                    .or_else(|| existing.as_ref().map(|job| &job["agentSnapshot"]))
+                    .unwrap_or(&Value::Null);
+                let agent_snap_str =
+                    self.job_snapshot(agent_id.unwrap_or(""), capture, previous)?;
                 let delivery_json = normalize_delivery_settings(
                     input
                         .get("delivery")
@@ -1627,8 +1559,12 @@ impl CronSchedulerService {
                 );
 
                 let now = now_ms();
+                if enabled {
+                    self.validate_enabled_job(agent_id, prompt)?;
+                }
                 let (next_run_at, sched_err) =
                     match Self::compute_next_run_at_in_tz(cron_expr, timezone, now) {
+                        Err(e) if enabled => return Err(e),
                         Ok(ts) => (if enabled { Some(ts) } else { None }, None),
                         Err(e) => (None, Some(e)),
                     };
@@ -1709,19 +1645,20 @@ impl CronSchedulerService {
                         .ok_or_else(|| format!("cron job not found: {id}"))?;
                     let expr = cur["cronExpr"].as_str().unwrap_or("0 * * * *");
                     let tz = cur["timezone"].as_str().unwrap_or("UTC");
-                    let (next_run, sched_err) = if enabled {
-                        match Self::compute_next_run_at_in_tz(expr, tz, now) {
-                            Ok(ts) => (Some(ts), None),
-                            Err(e) => (None, Some(e)),
-                        }
+                    let next_run = if enabled {
+                        self.validate_enabled_job(
+                            cur["agentId"].as_str(),
+                            cur["taskPrompt"].as_str().unwrap_or(""),
+                        )?;
+                        Some(Self::compute_next_run_at_in_tz(expr, tz, now)?)
                     } else {
-                        (None, None)
+                        None
                     };
                     let status = if enabled { "ready" } else { "disabled" };
                     with_main_db(&self.storage, &self.main_db_handle, |conn| {
                         conn.execute(
-                            "UPDATE cron_jobs SET enabled = ?1, status = ?2, next_run_at = ?3, schedule_error = ?4, updated_at = ?5 WHERE id = ?6",
-                            params![if enabled { 1 } else { 0 }, status, next_run, sched_err, now, id],
+                            "UPDATE cron_jobs SET enabled = ?1, status = ?2, next_run_at = ?3, schedule_error = NULL, updated_at = ?4 WHERE id = ?5",
+                            params![if enabled { 1 } else { 0 }, status, next_run, now, id],
                         )
                         .map_err(|e| e.to_string())?;
                         Ok(())
@@ -1735,12 +1672,8 @@ impl CronSchedulerService {
             "cronJobs.runNow" => {
                 let id = input.get("id").and_then(Value::as_str).unwrap_or("");
                 Some((|| {
-                    let job = self
-                        .load_job(id)?
-                        .ok_or_else(|| format!("cron job not found: {id}"))?;
-                    let prompt = job["taskPrompt"].as_str().unwrap_or("");
-                    let run = self.record_and_trigger_run(id, now_ms(), "manual", prompt)?;
-                    let updated_job = self.load_job(id)?.unwrap_or(job);
+                    let run = self.record_and_trigger_run(id, now_ms(), "manual")?;
+                    let updated_job = self.load_job(id)?.ok_or("Cron job no longer exists")?;
                     Ok(json!({
                         "job": updated_job,
                         "run": run,
@@ -2519,6 +2452,90 @@ mod tests {
             chat,
         ));
         (sched, sessions, storage, handle)
+    }
+
+    #[tokio::test]
+    async fn cron_reuses_only_the_assigned_session_and_honors_saved_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, sessions, _, _) = make_temp_scheduler(dir.path());
+        let save = |config: Value| {
+            sessions
+                .database(|db| {
+                    db.execute(
+                        "UPDATE agents SET config_json=?1 WHERE id='deepchat'",
+                        params![config.to_string()],
+                    )
+                    .unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        };
+        save(
+            json!({"disabledAgentTools":["exec_stop"], "defaultToolMode":"code", "permissionMode":"default"}),
+        );
+        let mut input = json!({
+            "agentId":"deepchat", "name":"Review", "enabled":true,
+            "cronExpr":"0 0 1 1 *", "timezone":"UTC", "taskPrompt":"Check",
+            "toolPolicy":"snapshot","permissionPolicy":"snapshot","sessionMode":"reuse_session"
+        });
+        let draft = sessions
+            .create_session("deepchat", "Draft", None, "", "", true)
+            .unwrap();
+        input["reuseSessionId"] = draft["id"].clone();
+        assert!(
+            scheduler
+                .handle_route("cronJobs.upsert", &input)
+                .await
+                .unwrap()
+                .is_err()
+        );
+        input["reuseSessionId"] = Value::Null;
+        let created = scheduler
+            .handle_route("cronJobs.upsert", &input)
+            .await
+            .unwrap()
+            .unwrap();
+        let job = &created["job"];
+        assert_eq!(job["agentSnapshot"]["agent"]["id"], "deepchat");
+        save(
+            json!({"disabledAgentTools":[], "defaultToolMode":"minimal", "permissionMode":"full_access"}),
+        );
+        let key = json!({"id":job["id"]});
+        let mut last = Value::Null;
+        for _ in 0..2 {
+            let result = scheduler
+                .handle_route("cronJobs.runNow", &key)
+                .await
+                .unwrap()
+                .unwrap();
+            let sid = &result["run"]["sessionId"];
+            assert_eq!(result["job"]["reuseSessionId"], *sid);
+            if !last.is_null() {
+                assert_eq!(*sid, last);
+            }
+            last = sid.clone();
+            let session = sessions
+                .get_session(sid.as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(session["disabledAgentTools"], json!(["process"]));
+            assert_eq!(session["toolModeOverride"], "code");
+            assert_eq!(session["permissionMode"], "default");
+            assert_eq!(result["run"]["status"], "failed");
+            assert!(result["run"]["outputPreview"].is_null());
+        }
+        sessions
+            .handle_route("sessions.delete", &json!({"sessionId":last}), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            scheduler
+                .handle_route("cronJobs.runNow", &key)
+                .await
+                .unwrap()
+                .is_err()
+        );
     }
 
     #[test]

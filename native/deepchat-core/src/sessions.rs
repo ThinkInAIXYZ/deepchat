@@ -375,6 +375,76 @@ impl SessionService {
         )
     }
 
+    pub(crate) fn reusable_session(&self, id: &str, agent: &str) -> Result<Value, String> {
+        let session = self
+            .get_session(id)?
+            .ok_or("Scheduled session no longer exists")?;
+        if session["isDraft"] == true
+            || session["sessionKind"] == "subagent"
+            || session["agentId"] != agent
+        {
+            return Err("Scheduled session must be a regular session of the selected agent".into());
+        }
+        Ok(session)
+    }
+
+    pub(crate) fn scheduled_session(&self, job: &Value) -> Result<Value, String> {
+        let agent = job["agentId"]
+            .as_str()
+            .ok_or("Cron job requires an agent")?;
+        let reuse = job["sessionMode"] == "reuse_session";
+        if reuse && let Some(id) = job["reuseSessionId"].as_str() {
+            return self.reusable_session(id, agent);
+        }
+        let snap = &job["agentSnapshot"];
+        if snap["agent"]["id"].as_str().is_some_and(|id| id != agent) {
+            return Err("Scheduled agent snapshot belongs to another agent".into());
+        }
+        let cfg = &snap["config"];
+        let (provider, model) =
+            if job["modelPolicy"] == "pin_current" && snap["agent"]["type"] != "acp" {
+                model_pair(&cfg["defaultModelPreset"])
+                    .ok_or("Scheduled model snapshot is unavailable")?
+            } else {
+                ("", "")
+            };
+        let mut overrides = json!({});
+        if job["toolPolicy"] == "snapshot" {
+            overrides["disabledAgentTools"] = cfg["disabledAgentTools"].clone();
+            if let Some(mode) = cfg.get("defaultToolMode") {
+                overrides["toolModeOverride"] = mode.clone();
+            }
+        }
+        if job["permissionPolicy"] == "snapshot" {
+            overrides["permissionMode"] = cfg["permissionMode"].clone();
+        }
+        if let Some(prompt) = cfg["systemPrompt"].as_str() {
+            overrides["generationSettings"] = json!({"systemPrompt":prompt});
+        }
+        self.create_populated_session(
+            agent,
+            &format!("Cron: {}", job["name"].as_str().unwrap_or("Scheduled Task")),
+            snap["workspace"].as_str(),
+            provider,
+            model,
+            false,
+            |db, id, pid| {
+                apply_session_assignment(db, id, agent, pid, &overrides)?;
+                if reuse {
+                    let changed = db.execute(
+                        "UPDATE cron_jobs SET reuse_session_id=?1 WHERE id=?2 AND agent_id=?3
+                         AND session_mode='reuse_session' AND reuse_session_id IS NULL AND enabled=1",
+                        params![id, job["id"].as_str(), agent],
+                    ).map_err(|e| e.to_string())?;
+                    if changed != 1 {
+                        return Err("Scheduled session assignment changed".into());
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn create_populated_session(
         &self,

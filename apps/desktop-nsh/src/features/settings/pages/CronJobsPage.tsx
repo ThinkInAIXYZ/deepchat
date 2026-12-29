@@ -40,6 +40,7 @@ interface CronJobRow {
   delivery: CronJobDelivery
   enabled: boolean
   status?: string
+  scheduleError?: string | null
   nextRunAt?: number | null
 }
 
@@ -288,6 +289,7 @@ export function CronJobsPage() {
         delivery: j.delivery,
         enabled: j.enabled,
         status: j.status,
+        scheduleError: j.scheduleError,
         nextRunAt: j.nextRunAt ?? null
       }))
       jobs.set(mapped)
@@ -571,8 +573,15 @@ export function CronJobsPage() {
   }
 
   // K07: Run Now explicit requesting / started / completed / failed states without false toasts
+  const canRunJob = (job: CronJobRow) =>
+    job.enabled &&
+    job.status === 'ready' &&
+    !job.scheduleError &&
+    togglingJobId() !== job.id &&
+    runningJobId() !== job.id
+
   const runJobNow = async (job: CronJobRow) => {
-    if (runningJobId() === job.id) return
+    if (!canRunJob(job)) return
     if (coreStatus().state !== 'ready') {
       const msg = 'Core runtime is not ready.'
       runNowFeedbackByJob.update((prev) => ({
@@ -816,7 +825,7 @@ export function CronJobsPage() {
                   icon="play"
                   label={tr('settings.cronJobs.actions.runNow')}
                   loading={runningJobId() === job().id}
-                  disabled={runningJobId() === job().id}
+                  disabled={!canRunJob(job())}
                   onPress={() => void runJobNow(job())}
                 />
                 <Button

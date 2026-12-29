@@ -1764,6 +1764,11 @@ mod tests {
             .unwrap();
         assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
         assert_eq!(runs["runs"][0]["reason"], "scheduled");
+        assert_eq!(runs["runs"][0]["status"], "failed");
+        assert!(runs["runs"][0]["outputPreview"].is_null());
+        assert!(runs["runs"][0]["outputMessageId"].is_null());
+        let sid = runs["runs"][0]["sessionId"].as_str().unwrap();
+        assert!(core.sessions.list_messages(sid, -1).unwrap().is_empty());
         core.shutdown();
     }
 
