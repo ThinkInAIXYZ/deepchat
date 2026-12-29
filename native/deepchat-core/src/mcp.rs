@@ -16,12 +16,12 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, oneshot};
 
 const MAX_SCHEMA_DEPTH: usize = 32;
 const MAX_SCHEMA_NODES: usize = 2048;
@@ -37,11 +37,8 @@ const PLUGIN_MCP_GUARD_ERR: &str =
     "Plugin-managed MCP servers must be managed from the Plugins page.";
 const BRAVE_RATE_LIMIT_INTERVAL: Duration = Duration::from_millis(1100);
 const BRAVE_RATE_LIMIT_PER_MONTH: u64 = 15_000;
-const SUPERSEDED_MAKERSMCP_PINS: &[&str] = &[
-    "makersmcp@0.2.8",
-    "makersmcp@0.2.9",
-    "makersmcp@0.2.10",
-];
+const SUPERSEDED_MAKERSMCP_PINS: &[&str] =
+    &["makersmcp@0.2.8", "makersmcp@0.2.9", "makersmcp@0.2.10"];
 const CURRENT_MAKERSMCP_ARGS: &[&str] = &["-y", "makersmcp@0.2.12"];
 const OLD_MARTLLM_DESCRIPTION: &str = "MCPEmails: search, read, organize, draft, schedule and send email from your own mailboxes, several at once: Outlook and Microsoft 365, Gmail, iCloud, Yahoo, Fastmail, Zoho, QQ Mail, 163 and any other IMAP mailbox. Sign in with your MCPEmails account in the browser (OAuth); no API key needed. Sign-in asks for full access by default, including sending and deleting mail; choose the mailboxes and narrow the permissions on the consent screen. You can also require approval before email is sent. Docs: https://martllm.com/docs";
 const OLD_LOOPLING_DESCRIPTION: &str = "loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp";
@@ -237,7 +234,11 @@ fn parse_www_authenticate_param(header: &str, target_key: &str) -> Option<String
             i += 1;
         }
         let key_start = i;
-        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() && bytes[i] != b',' {
+        while i < bytes.len()
+            && bytes[i] != b'='
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b','
+        {
             i += 1;
         }
         let key = &header[key_start..i];
@@ -560,6 +561,193 @@ struct DiscoveredOAuthMetadata {
     scopes_supported: Vec<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Per-session / per-agent / child-subagent MCP tool scoping policy.
+///
+/// Prevents global MCP servers from leaking across unrelated sessions or into
+/// delegated child/subagent sessions unless explicitly authorized.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// Child/subagent sessions fail closed: they NEVER inherit ambient global
+    /// or plugin MCP servers unless explicitly listed in `allowed_servers`.
+    #[serde(default)]
+    pub is_child: bool,
+    /// Explicit allowlist of MCP server names/IDs permitted in this scope.
+    /// When `Some(set)`, only servers in `set` (minus `disabled_servers`) are exposed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_servers: Option<HashSet<String>>,
+    /// Explicit denylist of MCP server names/IDs excluded from this scope
+    /// (takes precedence over `allowed_servers`).
+    #[serde(default)]
+    pub disabled_servers: HashSet<String>,
+    /// Optional explicit allowlist of exposed or original tool names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<HashSet<String>>,
+    /// Whether regular (non-plugin) MCP servers are eligible in this scope.
+    #[serde(default = "default_true")]
+    pub include_regular_servers: bool,
+    /// Whether plugin-managed MCP servers are eligible in this scope.
+    #[serde(default = "default_true")]
+    pub include_plugin_servers: bool,
+}
+
+impl Default for McpToolScope {
+    fn default() -> Self {
+        Self {
+            session_id: None,
+            agent_id: None,
+            is_child: false,
+            allowed_servers: None,
+            disabled_servers: HashSet::new(),
+            allowed_tools: None,
+            include_regular_servers: true,
+            include_plugin_servers: true,
+        }
+    }
+}
+
+impl McpToolScope {
+    /// Unscoped global view (used only as a backwards-compatible default fallback).
+    pub fn global() -> Self {
+        Self::default()
+    }
+
+    pub fn for_session(session_id: impl Into<String>, agent_id: Option<String>) -> Self {
+        Self {
+            session_id: Some(session_id.into()),
+            agent_id,
+            ..Self::default()
+        }
+    }
+
+    /// Fail-closed child/subagent scope exposing only `allowed_servers`.
+    pub fn for_child(
+        session_id: impl Into<String>,
+        agent_id: Option<String>,
+        allowed_servers: HashSet<String>,
+    ) -> Self {
+        Self {
+            session_id: Some(session_id.into()),
+            agent_id,
+            is_child: true,
+            allowed_servers: Some(allowed_servers),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_allowed_servers(mut self, servers: impl IntoIterator<Item = String>) -> Self {
+        self.allowed_servers = Some(servers.into_iter().collect());
+        self
+    }
+
+    pub fn with_disabled_servers(mut self, servers: impl IntoIterator<Item = String>) -> Self {
+        self.disabled_servers = servers.into_iter().collect();
+        self
+    }
+
+    pub fn with_allowed_tools(mut self, tools: impl IntoIterator<Item = String>) -> Self {
+        self.allowed_tools = Some(tools.into_iter().collect());
+        self
+    }
+
+    pub fn with_include_regular_servers(mut self, include: bool) -> Self {
+        self.include_regular_servers = include;
+        self
+    }
+
+    pub fn with_include_plugin_servers(mut self, include: bool) -> Self {
+        self.include_plugin_servers = include;
+        self
+    }
+
+    /// Returns `true` if `server_name` is permitted under this scope.
+    pub fn allows_server(
+        &self,
+        server_name: &str,
+        is_plugin: bool,
+        global_mcp_enabled: bool,
+    ) -> bool {
+        if self.disabled_servers.contains(server_name) {
+            return false;
+        }
+        if is_plugin {
+            if !self.include_plugin_servers {
+                return false;
+            }
+        } else if !global_mcp_enabled || !self.include_regular_servers {
+            return false;
+        }
+        if self.is_child {
+            return self
+                .allowed_servers
+                .as_ref()
+                .is_some_and(|set| set.contains(server_name));
+        }
+        match &self.allowed_servers {
+            Some(set) => set.contains(server_name),
+            None => true,
+        }
+    }
+
+    /// Returns `true` if a tool is permitted by `allowed_tools` (if configured).
+    pub fn allows_tool(&self, exposed_name: &str, original_name: &str) -> bool {
+        match &self.allowed_tools {
+            Some(allowed) => allowed.contains(exposed_name) || allowed.contains(original_name),
+            None => true,
+        }
+    }
+}
+
+/// Scoped MCP tool entry returned from the non-blocking in-memory snapshot cache,
+/// carrying server/plugin provenance and policy metadata for Dim's `ToolProvider`.
+#[derive(Debug, Clone)]
+pub struct ScopedMcpTool {
+    pub server_name: String,
+    pub original_name: String,
+    pub exposed_name: String,
+    pub plugin_id: Option<String>,
+    pub policy: Option<String>,
+    pub definition: ToolDefinition,
+}
+
+#[derive(Debug, Clone)]
+struct CachedRunningServerTools {
+    is_model_callable: bool,
+    raw_tools: Vec<Value>,
+}
+
+impl CachedRunningServerTools {
+    fn from_running(state: &RunningServerState) -> Self {
+        Self {
+            is_model_callable: state.is_model_callable(),
+            raw_tools: state.tools.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedServerSnapshot {
+    server_name: String,
+    is_plugin: bool,
+    is_model_callable: bool,
+    tools: Vec<ScopedMcpTool>,
+}
+
+#[derive(Debug, Clone)]
+struct McpToolCatalogSnapshot {
+    version: u64,
+    mcp_enabled: bool,
+    servers: Vec<CachedServerSnapshot>,
+}
+
 /// Unified Rust MCP Client & App Host (Phase 4 Wave 5 + Electron 1.2.x Full Parity).
 pub struct McpService {
     storage: Arc<StorageRuntime>,
@@ -572,6 +760,11 @@ pub struct McpService {
     sandbox_registrar: Mutex<Option<SandboxRegistrar>>,
     http: reqwest::Client,
     running: AsyncMutex<HashMap<String, RunningServerState>>,
+    running_tools_cache: RwLock<HashMap<String, CachedRunningServerTools>>,
+    mcp_enabled_cache: AtomicBool,
+    tool_catalog: RwLock<Arc<McpToolCatalogSnapshot>>,
+    catalog_version: AtomicU64,
+    catalog_tx: broadcast::Sender<u64>,
     managed_plugin_servers: Mutex<HashMap<String, ManagedPluginMcpServer>>,
     discovered_plugin_tools: Mutex<HashMap<String, Vec<Value>>>,
     plugin_discovery_attempted: Mutex<HashMap<String, String>>,
@@ -607,6 +800,12 @@ impl McpService {
             .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_default();
+        let (catalog_tx, _) = broadcast::channel(64);
+        let initial_snapshot = Arc::new(McpToolCatalogSnapshot {
+            version: 1,
+            mcp_enabled: true,
+            servers: Vec::new(),
+        });
         let svc = Self {
             storage,
             main_db_handle,
@@ -618,6 +817,11 @@ impl McpService {
             sandbox_registrar: Mutex::new(None),
             http,
             running: AsyncMutex::new(HashMap::new()),
+            running_tools_cache: RwLock::new(HashMap::new()),
+            mcp_enabled_cache: AtomicBool::new(true),
+            tool_catalog: RwLock::new(initial_snapshot),
+            catalog_version: AtomicU64::new(1),
+            catalog_tx,
             managed_plugin_servers: Mutex::new(HashMap::new()),
             discovered_plugin_tools: Mutex::new(HashMap::new()),
             plugin_discovery_attempted: Mutex::new(HashMap::new()),
@@ -637,9 +841,13 @@ impl McpService {
             next_rpc_id: AtomicU64::new(1),
             event_version: AtomicU64::new(1),
         };
+        let initial_enabled = svc.get_mcp_enabled_sync();
+        svc.mcp_enabled_cache
+            .store(initial_enabled, Ordering::Release);
         svc.seed_builtin_inmemory_servers();
         svc.seed_builtin_external_presets();
         svc.update_stock_makersmcp_version();
+        svc.publish_tool_catalog_snapshot();
         svc
     }
 
@@ -799,7 +1007,10 @@ impl McpService {
         self.set_mcp_setting("mcpEnabled", &json!(enabled))?;
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             set_app_setting(conn, "mcp.enabled", &json!(enabled), false)
-        })
+        })?;
+        self.mcp_enabled_cache.store(enabled, Ordering::Release);
+        self.publish_tool_catalog_snapshot();
+        Ok(())
     }
 
     fn seed_builtin_inmemory_servers(&self) {
@@ -1404,16 +1615,20 @@ impl McpService {
         })?;
         if is_builtin_inmemory_server(&cfg) {
             let refreshed = self.running.try_lock().ok().and_then(|mut running| {
-                running
-                    .get_mut(name)
-                    .map(|state| Self::apply_builtin_config_to_running_state(state, name, &cfg))
+                running.get_mut(name).map(|state| {
+                    let info = Self::apply_builtin_config_to_running_state(state, name, &cfg);
+                    let cached = CachedRunningServerTools::from_running(state);
+                    (info, cached)
+                })
             });
-            if let Some((_, _, missing_err)) = refreshed {
+            if let Some(((_, _, missing_err), cached)) = refreshed {
+                self.set_running_tools_cache_entry(name, cached);
                 self.record_diag(name, |d| {
                     d.connection_state = "running".into();
                     d.lifecycle_status = "connected".into();
                     d.last_error = missing_err;
                 });
+                self.publish_tool_catalog_snapshot();
             }
         }
         Ok(cfg)
@@ -1438,6 +1653,7 @@ impl McpService {
             tx.commit().map_err(|e| e.to_string())?;
             Ok(())
         })?;
+        self.publish_tool_catalog_snapshot();
         Ok(cfg)
     }
 
@@ -1468,7 +1684,10 @@ impl McpService {
         let (effective_name, cfg) = if let Some(c) = configs.get(name).cloned() {
             (name.to_string(), c)
         } else if name == "conversationSearch" {
-            if let Some(c) = configs.get("deepchat-inmemory/conversation-search-server").cloned() {
+            if let Some(c) = configs
+                .get("deepchat-inmemory/conversation-search-server")
+                .cloned()
+            {
                 (name.to_string(), c)
             } else {
                 let mut c = json!({
@@ -1485,7 +1704,10 @@ impl McpService {
                 (name.to_string(), c)
             }
         } else if name == "customPrompts" {
-            if let Some(c) = configs.get("deepchat-inmemory/auto-prompting-server").cloned() {
+            if let Some(c) = configs
+                .get("deepchat-inmemory/auto-prompting-server")
+                .cloned()
+            {
                 (name.to_string(), c)
             } else {
                 return Err(format!("MCP server not configured: {name}"));
@@ -1537,13 +1759,26 @@ impl McpService {
             d.last_error = None;
         });
         drop(running);
-        self.emit_server_status(&effective_name, "connecting", false, Some("manual"), None, None);
+        self.emit_server_status(
+            &effective_name,
+            "connecting",
+            false,
+            Some("manual"),
+            None,
+            None,
+        );
 
         let server_type = cfg.get("type").and_then(Value::as_str).unwrap_or("stdio");
         let start_res = match server_type {
             "inmemory" => Ok(self.start_inmemory_server(&effective_name, &cfg, identity)),
-            "stdio" => self.start_stdio_server(&effective_name, &cfg, identity).await,
-            "http" | "sse" => self.start_remote_server(&effective_name, &cfg, identity).await,
+            "stdio" => {
+                self.start_stdio_server(&effective_name, &cfg, identity)
+                    .await
+            }
+            "http" | "sse" => {
+                self.start_remote_server(&effective_name, &cfg, identity)
+                    .await
+            }
             other => Err(format!("Unsupported MCP server type: {other}")),
         };
 
@@ -1596,7 +1831,9 @@ impl McpService {
         };
         let proto = state.protocol_version.clone();
         let impl_info = state.server_impl.clone();
+        let cached_running = CachedRunningServerTools::from_running(&state);
         running.insert(effective_name.clone(), state);
+        self.set_running_tools_cache_entry(&effective_name, cached_running);
         self.record_diag(&effective_name, |d| {
             d.connection_state = "running".into();
             d.lifecycle_status = "connected".into();
@@ -1606,6 +1843,7 @@ impl McpService {
             d.server_impl = impl_info;
         });
         drop(running);
+        self.publish_tool_catalog_snapshot();
         self.emit_server_status_with_availability(
             &effective_name,
             "connected",
@@ -1667,19 +1905,24 @@ impl McpService {
         let refresh_info = {
             let mut running = self.running.lock().await;
             if is_builtin_inmemory_server(saved) {
-                running
-                    .get_mut(name)
-                    .map(|state| Self::apply_builtin_config_to_running_state(state, name, saved))
+                running.get_mut(name).map(|state| {
+                    let info = Self::apply_builtin_config_to_running_state(state, name, saved);
+                    let cached = CachedRunningServerTools::from_running(state);
+                    (info, cached)
+                })
             } else {
                 None
             }
         };
-        if let Some((missing_required_config, model_callable, missing_err)) = refresh_info {
+        if let Some(((missing_required_config, model_callable, missing_err), cached)) = refresh_info
+        {
+            self.set_running_tools_cache_entry(name, cached);
             self.record_diag(name, |d| {
                 d.connection_state = "running".into();
                 d.lifecycle_status = "connected".into();
                 d.last_error = missing_err.clone();
             });
+            self.publish_tool_catalog_snapshot();
             self.emit_server_status_with_availability(
                 name,
                 "connected",
@@ -1906,7 +2149,11 @@ impl McpService {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
 
-        if let Some(cwd) = cfg.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(cwd) = cfg
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             cmd.current_dir(cwd);
         }
 
@@ -2031,12 +2278,8 @@ impl McpService {
         };
 
         let resource_templates = if has_resources_cap {
-            Self::paginate_stdio_list(
-                &mut handle,
-                "resources/templates/list",
-                "resourceTemplates",
-            )
-            .await
+            Self::paginate_stdio_list(&mut handle, "resources/templates/list", "resourceTemplates")
+                .await
         } else {
             Vec::new()
         };
@@ -2293,9 +2536,7 @@ impl McpService {
         let mut pending_event: Option<String> = None;
         let mut stream = resp.bytes_stream();
 
-        while let Ok(Some(Ok(chunk))) =
-            tokio::time::timeout_at(deadline, stream.next()).await
-        {
+        while let Ok(Some(Ok(chunk))) = tokio::time::timeout_at(deadline, stream.next()).await {
             buf.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(pos) = buf.find('\n') {
                 let line = buf[..pos].trim_end_matches('\r').to_string();
@@ -2529,8 +2770,8 @@ impl McpService {
                     sanitize_search_error_detail(&e.to_string(), api_key, 240)
                 )
             })?;
-        let body = parse_search_http_json_response("Bocha Search", server_name, resp, api_key)
-            .await?;
+        let body =
+            parse_search_http_json_response("Bocha Search", server_name, resp, api_key).await?;
         validate_bocha_search_response(&body, server_name, api_key)?;
         Ok(json!({
             "content": [{ "type": "text", "text": serde_json::to_string_pretty(&body).unwrap_or_default() }],
@@ -2858,6 +3099,8 @@ impl McpService {
     }
 
     async fn finish_server_stop(&self, name: &str, state: RunningServerState) {
+        self.remove_running_tools_cache_entry(name);
+        self.publish_tool_catalog_snapshot();
         if let Some(stdio_arc) = state.stdio {
             let mut handle = stdio_arc.lock().await;
             handle.terminate().await;
@@ -2912,7 +3155,8 @@ impl McpService {
         server_id: &str,
         expected_binding_hash: &str,
     ) -> Vec<Value> {
-        let Some(cached) = self.get_mcp_setting(&Self::plugin_tools_cache_key(plugin_id, server_id))
+        let Some(cached) =
+            self.get_mcp_setting(&Self::plugin_tools_cache_key(plugin_id, server_id))
         else {
             return Vec::new();
         };
@@ -2953,11 +3197,10 @@ impl McpService {
     pub fn register_plugin_mcp_server(&self, spec: ManagedPluginMcpServer) {
         let binding_hash = Self::compute_binding_hash(&spec.config);
         let server_id = spec.server_id.clone();
-        let prev_hash = self
-            .managed_plugin_servers
-            .lock()
-            .ok()
-            .and_then(|g| g.get(&server_id).map(|s| Self::compute_binding_hash(&s.config)));
+        let prev_hash = self.managed_plugin_servers.lock().ok().and_then(|g| {
+            g.get(&server_id)
+                .map(|s| Self::compute_binding_hash(&s.config))
+        });
 
         if prev_hash.as_deref() != Some(binding_hash.as_str()) {
             if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
@@ -2980,6 +3223,7 @@ impl McpService {
         if let Ok(mut g) = self.managed_plugin_servers.lock() {
             g.insert(server_id, spec);
         }
+        self.publish_tool_catalog_snapshot();
     }
 
     pub fn unregister_plugin_mcp_servers_sync(&self, plugin_id: &str) -> Vec<String> {
@@ -3005,6 +3249,7 @@ impl McpService {
                     g.remove(sid);
                 }
             }
+            self.publish_tool_catalog_snapshot();
         }
         removed
     }
@@ -3024,6 +3269,7 @@ impl McpService {
             if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
                 g.remove(server_id);
             }
+            self.publish_tool_catalog_snapshot();
         }
         removed
     }
@@ -3035,7 +3281,9 @@ impl McpService {
             .lock()
             .ok()
             .and_then(|g| g.get(server_id).map(|s| s.config.clone()))
-            .unwrap_or_else(|| json!({ "type": "http", "authorization": { "mode": "interactive" } }));
+            .unwrap_or_else(
+                || json!({ "type": "http", "authorization": { "mode": "interactive" } }),
+            );
         self.build_server_auth_status(server_id, &auth_key, &cfg, None)
     }
 
@@ -3126,7 +3374,8 @@ impl McpService {
 
         if discovered_issuer.is_none() {
             let resource_probe_url = configured_resource.as_deref().unwrap_or(base_url);
-            let parsed_res = url::Url::parse(resource_probe_url).unwrap_or_else(|_| parsed_base.clone());
+            let parsed_res =
+                url::Url::parse(resource_probe_url).unwrap_or_else(|_| parsed_base.clone());
             let res_origin = parsed_res.origin().ascii_serialization();
             let res_path = parsed_res.path().trim_end_matches('/');
 
@@ -3169,12 +3418,11 @@ impl McpService {
                     drop(resp);
                     if let Some(hdr) = www_auth {
                         if let Some(scope_hdr) = parse_www_authenticate_param(&hdr, "scope") {
-                            prm_scopes = scope_hdr
-                                .split_whitespace()
-                                .map(String::from)
-                                .collect();
+                            prm_scopes = scope_hdr.split_whitespace().map(String::from).collect();
                         }
-                        if let Some(rm_url) = parse_www_authenticate_param(&hdr, "resource_metadata") {
+                        if let Some(rm_url) =
+                            parse_www_authenticate_param(&hdr, "resource_metadata")
+                        {
                             if let Some(doc) = self.fetch_json_if_ok(&rm_url, 8).await {
                                 prm_json = Some(doc);
                             }
@@ -3325,7 +3573,8 @@ impl McpService {
         if let Some(cached) = self.get_mcp_setting(&cache_key) {
             let same_reg = cached.get("registrationEndpoint").and_then(Value::as_str)
                 == meta.registration_endpoint.as_deref();
-            let same_redir = cached.get("redirectUri").and_then(Value::as_str) == Some(redirect_uri);
+            let same_redir =
+                cached.get("redirectUri").and_then(Value::as_str) == Some(redirect_uri);
             if same_reg && same_redir {
                 if let Some(cid) = cached
                     .get("clientId")
@@ -3371,7 +3620,9 @@ impl McpService {
                             .map(String::from)
                     })
                     .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
-                return Err(format!("OAuth dynamic client registration rejected: {detail}"));
+                return Err(format!(
+                    "OAuth dynamic client registration rejected: {detail}"
+                ));
             }
             let body: Value = serde_json::from_str(&body_text)
                 .map_err(|e| format!("Invalid OAuth dynamic client registration JSON: {e}"))?;
@@ -3457,8 +3708,9 @@ impl McpService {
             .and_then(Value::as_str)
             .is_some_and(|m| m.eq_ignore_ascii_case("none"))
         {
-            let msg = "OAuth authentication is disabled for this server (authorization mode is none)."
-                .to_string();
+            let msg =
+                "OAuth authentication is disabled for this server (authorization mode is none)."
+                    .to_string();
             self.set_auth_error_state(auth_key, &msg);
             return Err(msg);
         }
@@ -3832,7 +4084,9 @@ impl McpService {
             .lock()
             .ok()
             .and_then(|g| g.get(server_id).map(|s| s.config.clone()))
-            .unwrap_or_else(|| json!({ "type": "http", "authorization": { "mode": "interactive" } }));
+            .unwrap_or_else(
+                || json!({ "type": "http", "authorization": { "mode": "interactive" } }),
+            );
         let status = self
             .complete_oauth_flow(&auth_key, server_id, &cfg, callback_url)
             .await?;
@@ -3869,7 +4123,9 @@ impl McpService {
             .lock()
             .ok()
             .and_then(|g| g.get(server_id).map(|s| s.config.clone()))
-            .unwrap_or_else(|| json!({ "type": "http", "authorization": { "mode": "interactive" } }));
+            .unwrap_or_else(
+                || json!({ "type": "http", "authorization": { "mode": "interactive" } }),
+            );
         self.build_server_auth_status(server_id, &auth_key, &cfg, None)
     }
 
@@ -3938,6 +4194,7 @@ impl McpService {
             NegotiatedProtocolEra::LegacySse => "legacy",
             _ => "modern",
         };
+        let cached_running = CachedRunningServerTools::from_running(&state);
         {
             let mut guard = self.running.lock().await;
             if let Some(existing) = guard.get(&spec.server_id) {
@@ -3951,6 +4208,7 @@ impl McpService {
             }
             guard.insert(spec.server_id.clone(), state);
         }
+        self.set_running_tools_cache_entry(&spec.server_id, cached_running);
         if !discovered.is_empty() {
             if let Ok(mut g) = self.discovered_plugin_tools.lock() {
                 g.insert(spec.server_id.clone(), discovered.clone());
@@ -3972,11 +4230,353 @@ impl McpService {
             d.last_error = None;
             d.era = era_diag.into();
         });
-        self.emit_server_status(&spec.server_id, "connected", true, Some("on-demand"), None, None);
+        self.publish_tool_catalog_snapshot();
+        self.emit_server_status(
+            &spec.server_id,
+            "connected",
+            true,
+            Some("on-demand"),
+            None,
+            None,
+        );
         Ok(tool_count)
     }
 
-    fn managed_servers_needing_discovery(&self) -> Vec<ManagedPluginMcpServer> {
+    fn set_running_tools_cache_entry(&self, server_name: &str, entry: CachedRunningServerTools) {
+        if let Ok(mut cache) = self.running_tools_cache.write() {
+            cache.insert(server_name.to_string(), entry);
+        }
+    }
+
+    fn remove_running_tools_cache_entry(&self, server_name: &str) {
+        if let Ok(mut cache) = self.running_tools_cache.write() {
+            cache.remove(server_name);
+        }
+    }
+
+    fn build_scoped_tool_from_raw(
+        server_name: &str,
+        plugin_id: Option<&str>,
+        tool_prefix: Option<&str>,
+        policy: Option<String>,
+        raw: &Value,
+    ) -> Option<ScopedMcpTool> {
+        let orig_name = raw.get("name").and_then(Value::as_str)?;
+        if orig_name.is_empty() {
+            return None;
+        }
+        let exposed_name = match tool_prefix {
+            Some(prefix) => format!("{prefix}{orig_name}"),
+            None => orig_name.to_string(),
+        };
+        let description = raw
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let parameters = raw
+            .get("inputSchema")
+            .or_else(|| raw.get("input_schema"))
+            .cloned()
+            .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+        Some(ScopedMcpTool {
+            server_name: server_name.to_string(),
+            original_name: orig_name.to_string(),
+            exposed_name: exposed_name.clone(),
+            plugin_id: plugin_id.map(String::from),
+            policy,
+            definition: ToolDefinition {
+                name: exposed_name,
+                description,
+                parameters,
+            },
+        })
+    }
+
+    /// Rebuilds the immutable in-memory tool catalog snapshot, bumps `catalog_version`,
+    /// and notifies subscribers (such as Dim's `ToolProvider`) without blocking Tokio threads.
+    fn publish_tool_catalog_snapshot(&self) -> u64 {
+        let mcp_enabled = self.mcp_enabled_cache.load(Ordering::Acquire);
+        let running_snapshot = self
+            .running_tools_cache
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let managed_snapshot = self
+            .managed_plugin_servers
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let discovered_snapshot = self
+            .discovered_plugin_tools
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        let mut servers = Vec::new();
+
+        // 1. Regular (non-plugin) running MCP servers
+        let mut regular_names: Vec<&String> = running_snapshot
+            .keys()
+            .filter(|name| !managed_snapshot.contains_key(*name))
+            .collect();
+        regular_names.sort();
+        for sname in regular_names {
+            let Some(entry) = running_snapshot.get(sname) else {
+                continue;
+            };
+            let tools = if entry.is_model_callable {
+                entry
+                    .raw_tools
+                    .iter()
+                    .filter_map(|t| Self::build_scoped_tool_from_raw(sname, None, None, None, t))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            servers.push(CachedServerSnapshot {
+                server_name: sname.clone(),
+                is_plugin: false,
+                is_model_callable: entry.is_model_callable,
+                tools,
+            });
+        }
+
+        // 2. Plugin-managed MCP servers (live -> discovered -> static catalog)
+        let mut managed_ids: Vec<&String> = managed_snapshot.keys().collect();
+        managed_ids.sort();
+        for sid in managed_ids {
+            let Some(spec) = managed_snapshot.get(sid) else {
+                continue;
+            };
+            let live_tools = running_snapshot
+                .get(sid)
+                .map(|st| &st.raw_tools)
+                .filter(|v| !v.is_empty());
+            let cached_tools = discovered_snapshot.get(sid).filter(|v| !v.is_empty());
+            let source_tools = live_tools.or(cached_tools).unwrap_or(&spec.catalog_tools);
+
+            let tools: Vec<ScopedMcpTool> = source_tools
+                .iter()
+                .filter_map(|t| {
+                    let orig_name = t.get("name").and_then(Value::as_str)?;
+                    if spec.tool_policy(orig_name) == Some("deny") {
+                        return None;
+                    }
+                    let policy = spec.tool_policy(orig_name).map(String::from);
+                    Self::build_scoped_tool_from_raw(
+                        sid,
+                        Some(&spec.plugin_id),
+                        spec.tool_prefix.as_deref(),
+                        policy,
+                        t,
+                    )
+                })
+                .collect();
+
+            servers.push(CachedServerSnapshot {
+                server_name: sid.clone(),
+                is_plugin: true,
+                is_model_callable: true,
+                tools,
+            });
+        }
+
+        let version = self.catalog_version.fetch_add(1, Ordering::AcqRel) + 1;
+        let snapshot = Arc::new(McpToolCatalogSnapshot {
+            version,
+            mcp_enabled,
+            servers,
+        });
+        if let Ok(mut guard) = self.tool_catalog.write() {
+            *guard = snapshot;
+        }
+        let _ = self.catalog_tx.send(version);
+        version
+    }
+
+    fn current_tool_catalog_snapshot(&self) -> Arc<McpToolCatalogSnapshot> {
+        self.tool_catalog
+            .read()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| {
+                Arc::new(McpToolCatalogSnapshot {
+                    version: self.catalog_version.load(Ordering::Acquire),
+                    mcp_enabled: self.mcp_enabled_cache.load(Ordering::Acquire),
+                    servers: Vec::new(),
+                })
+            })
+    }
+
+    /// Monotonic version counter bumped on every MCP start/stop/refresh/register/config change.
+    pub fn catalog_version(&self) -> u64 {
+        self.catalog_version.load(Ordering::Acquire)
+    }
+
+    /// Subscribes to monotonic catalog version updates so Dim's `ToolProvider` can emit
+    /// `ToolProviderChanged` automatically whenever MCP servers change.
+    pub fn subscribe_catalog_changes(&self) -> broadcast::Receiver<u64> {
+        self.catalog_tx.subscribe()
+    }
+
+    /// Resolves the MCP tool scope for a given DeepChat agent from `agents.config_json`.
+    pub fn resolve_scope_for_agent(&self, agent_id: &str) -> McpToolScope {
+        let mut scope = McpToolScope {
+            agent_id: Some(agent_id.to_string()),
+            ..McpToolScope::default()
+        };
+        let cfg_opt: Option<Value> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT config_json FROM agents WHERE id = ?1",
+                    params![agent_id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .flatten();
+            Ok(raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()))
+        })
+        .ok()
+        .flatten();
+
+        if let Some(cfg) = cfg_opt {
+            if let Some(arr) = cfg.get("disabledMcpServerIds").and_then(Value::as_array) {
+                scope.disabled_servers = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect();
+            }
+            if let Some(arr) = cfg.get("enabledMcpTools").and_then(Value::as_array) {
+                scope.allowed_tools = Some(
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect(),
+                );
+            }
+            if let Some(arr) = cfg.get("enabledMcpServerIds").and_then(Value::as_array) {
+                let mut allowed: HashSet<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect();
+                // Agent MCP selections in DeepChat UI only enumerate regular MCP servers;
+                // enabled plugin servers remain available unless explicitly disabled.
+                if let Ok(managed) = self.managed_plugin_servers.lock() {
+                    for sid in managed.keys() {
+                        if !scope.disabled_servers.contains(sid) {
+                            allowed.insert(sid.clone());
+                        }
+                    }
+                }
+                scope.allowed_servers = Some(allowed);
+            }
+        }
+        scope
+    }
+
+    /// Resolves the MCP tool scope for a session or delegated child/subagent session.
+    /// Child sessions fail closed unless `child_allowed_servers` explicitly authorizes servers.
+    pub fn resolve_scope_for_session(
+        &self,
+        session_id: &str,
+        agent_id: Option<&str>,
+        is_child: bool,
+        child_allowed_servers: Option<HashSet<String>>,
+    ) -> McpToolScope {
+        if is_child {
+            return McpToolScope {
+                session_id: Some(session_id.to_string()),
+                agent_id: agent_id.map(String::from),
+                is_child: true,
+                allowed_servers: child_allowed_servers,
+                ..McpToolScope::default()
+            };
+        }
+        let mut scope = match agent_id {
+            Some(aid) if !aid.trim().is_empty() => self.resolve_scope_for_agent(aid),
+            _ => McpToolScope::global(),
+        };
+        scope.session_id = Some(session_id.to_string());
+        if let Some(override_allowed) = child_allowed_servers {
+            scope.allowed_servers = Some(match scope.allowed_servers {
+                Some(existing) => existing.intersection(&override_allowed).cloned().collect(),
+                None => override_allowed,
+            });
+        }
+        scope
+    }
+
+    fn filter_snapshot_for_scope(
+        snapshot: &McpToolCatalogSnapshot,
+        scope: &McpToolScope,
+    ) -> Vec<ScopedMcpTool> {
+        let mut candidates = Vec::new();
+        for server in &snapshot.servers {
+            if !server.is_model_callable {
+                continue;
+            }
+            if !scope.allows_server(&server.server_name, server.is_plugin, snapshot.mcp_enabled) {
+                continue;
+            }
+            for tool in &server.tools {
+                if scope.allows_tool(&tool.exposed_name, &tool.original_name) {
+                    candidates.push(tool.clone());
+                }
+            }
+        }
+        Self::unique_scoped_tools(candidates)
+    }
+
+    // Model tool calls carry the exposed name, without a server identity.
+    // Never let map iteration order choose between different accounts in the same scope.
+    fn unique_scoped_tools(tools: Vec<ScopedMcpTool>) -> Vec<ScopedMcpTool> {
+        let mut names = HashSet::new();
+        let mut ambiguous = HashSet::new();
+        for tool in &tools {
+            if !names.insert(&tool.exposed_name) {
+                ambiguous.insert(tool.exposed_name.clone());
+            }
+        }
+        tools
+            .into_iter()
+            .filter(|t| !ambiguous.contains(&t.exposed_name))
+            .collect()
+    }
+
+    /// Purely non-blocking read of cached MCP tool definitions filtered by `scope`,
+    /// paired atomically with the snapshot's monotonic `catalog_version`.
+    /// NEVER calls `tokio::task::block_in_place` or locks `self.running`.
+    pub fn cached_tool_catalog_snapshot_for_scope(
+        &self,
+        scope: &McpToolScope,
+    ) -> (u64, Vec<ScopedMcpTool>) {
+        let snapshot = self.current_tool_catalog_snapshot();
+        let tools = Self::filter_snapshot_for_scope(&snapshot, scope);
+        (snapshot.version, tools)
+    }
+
+    /// Purely non-blocking read of cached scoped MCP tools (with server/plugin/policy metadata).
+    pub fn cached_scoped_tools(&self, scope: &McpToolScope) -> Vec<ScopedMcpTool> {
+        self.cached_tool_catalog_snapshot_for_scope(scope).1
+    }
+
+    /// Purely non-blocking read of cached MCP `ToolDefinition`s filtered by `scope`.
+    /// ZERO `tokio::task::block_in_place`! Safe to call from sync `ToolProvider::sets()`.
+    pub fn cached_tool_definitions_for_scope(&self, scope: &McpToolScope) -> Vec<ToolDefinition> {
+        self.cached_scoped_tools(scope)
+            .into_iter()
+            .map(|t| t.definition)
+            .collect()
+    }
+
+    fn managed_servers_needing_discovery_for_scope(
+        &self,
+        scope: &McpToolScope,
+        global_mcp_enabled: bool,
+    ) -> Vec<ManagedPluginMcpServer> {
         let managed_snapshot = self
             .managed_plugin_servers
             .lock()
@@ -3993,11 +4593,11 @@ impl McpService {
             .map(|g| g.clone())
             .unwrap_or_default();
         let running_with_tools: HashSet<String> = self
-            .running
-            .try_lock()
+            .running_tools_cache
+            .read()
             .map(|g| {
                 g.iter()
-                    .filter(|(_, st)| !st.tools.is_empty())
+                    .filter(|(_, st)| !st.raw_tools.is_empty())
                     .map(|(k, _)| k.clone())
                     .collect()
             })
@@ -4005,16 +4605,16 @@ impl McpService {
 
         let mut out = Vec::new();
         for (sid, spec) in managed_snapshot {
+            if !scope.allows_server(&sid, true, global_mcp_enabled) {
+                continue;
+            }
             if !spec.catalog_tools.is_empty() {
                 continue;
             }
             if running_with_tools.contains(&sid) {
                 continue;
             }
-            if discovered_snapshot
-                .get(&sid)
-                .is_some_and(|v| !v.is_empty())
-            {
+            if discovered_snapshot.get(&sid).is_some_and(|v| !v.is_empty()) {
                 continue;
             }
             let fp = self.managed_discovery_fingerprint(&spec);
@@ -4039,7 +4639,9 @@ impl McpService {
             .ok()
             .and_then(|g| g.get(server_id).cloned())
         else {
-            return Err(format!("Managed plugin MCP server `{server_id}` is not registered"));
+            return Err(format!(
+                "Managed plugin MCP server `{server_id}` is not registered"
+            ));
         };
         if !spec.catalog_tools.is_empty() {
             return Ok(spec.catalog_tools.len());
@@ -4073,234 +4675,73 @@ impl McpService {
             g.remove(server_id);
         }
         let _ = self.stop_server(server_id).await;
-        self.discover_managed_server_tools_if_needed(server_id).await
+        self.discover_managed_server_tools_if_needed(server_id)
+            .await
     }
 
-    pub async fn discover_missing_managed_plugin_tools(&self) {
-        let candidates = self.managed_servers_needing_discovery();
+    /// Lazily warms/refreshes uncached plugin-managed MCP servers allowed by `scope`
+    /// asynchronously outside sync `ToolProvider::sets()`. Returns the number of cached
+    /// tools visible to `scope` after refresh.
+    pub async fn refresh_tool_catalog_for_scope(&self, scope: &McpToolScope) -> usize {
+        let global_mcp_enabled = self.mcp_enabled_cache.load(Ordering::Acquire);
+        let candidates =
+            self.managed_servers_needing_discovery_for_scope(scope, global_mcp_enabled);
         for spec in candidates {
             let _ = self
                 .discover_managed_server_tools_if_needed(&spec.server_id)
                 .await;
         }
+        self.cached_tool_definitions_for_scope(scope).len()
     }
 
-    /// Ephemeral probe used only when `list_active_tool_definitions_for_chat_sync` runs inside a
-    /// `current_thread` Tokio runtime (where `block_in_place` is unsupported). Terminates any
-    /// temporary stdio child before returning so no I/O handle outlives the temporary runtime.
-    async fn probe_missing_managed_plugin_tools_ephemeral(&self) {
-        let candidates = self.managed_servers_needing_discovery();
-        for spec in candidates {
-            let binding_hash = Self::compute_binding_hash(&spec.config);
-            let fp = self.managed_discovery_fingerprint(&spec);
-            let identity = McpServerIdentity {
-                server_id: format!("plugin:{}:{}", spec.plugin_id, spec.server_id),
-                config_generation: 1,
-                binding_hash: binding_hash.clone(),
-            };
-            let server_type = spec
-                .config
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("stdio");
-            let probe_res: Result<Vec<Value>, String> = match tokio::time::timeout(
-                MANAGED_PLUGIN_DISCOVERY_TIMEOUT,
-                async {
-                    if server_type == "http" || server_type == "sse" {
-                        self.probe_remote_tools_ephemeral(&spec.server_id, &spec.config, &identity)
-                            .await
-                    } else {
-                        let state = self
-                            .start_stdio_server(&spec.server_id, &spec.config, identity.clone())
-                            .await?;
-                        let tools = state.tools;
-                        if let Some(stdio_arc) = state.stdio {
-                            let mut handle = stdio_arc.lock().await;
-                            handle.terminate().await;
-                        }
-                        Ok(tools)
-                    }
-                },
-            )
-            .await
-            {
-                Ok(inner) => inner,
-                Err(_) => Err(format!(
-                    "Timed out discovering tools for plugin MCP server `{}`",
-                    spec.server_id
-                )),
-            };
-            if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
-                g.insert(spec.server_id.clone(), fp);
-            }
-            match probe_res {
-                Ok(tools) if !tools.is_empty() => {
-                    if let Ok(mut g) = self.discovered_plugin_tools.lock() {
-                        g.insert(spec.server_id.clone(), tools.clone());
-                    }
-                    self.save_cached_plugin_tools(
-                        &spec.plugin_id,
-                        &spec.server_id,
-                        &binding_hash,
-                        &tools,
-                    );
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    self.record_diag(&spec.server_id, |d| {
-                        d.last_error = Some(redact_sensitive_text(&err));
-                    });
-                }
-            }
-        }
-    }
-
-    async fn probe_remote_tools_ephemeral(
-        &self,
-        name: &str,
-        cfg: &Value,
-        identity: &McpServerIdentity,
-    ) -> Result<Vec<Value>, String> {
-        let base_url = cfg
-            .get("baseUrl")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
-            .ok_or_else(|| format!("Remote MCP server `{name}` has invalid baseUrl"))?;
-        let mut headers: HashMap<String, String> = HashMap::new();
-        if let Some(hmap) = cfg.get("customHeaders").and_then(Value::as_object) {
-            for (k, v) in hmap {
-                if let Some(s) = v.as_str() {
-                    headers.insert(k.clone(), s.to_string());
-                }
-            }
-        }
-        let lease = self
-            .authorize_remote(&identity.server_id, base_url, &mut headers)
-            .await?;
-        let client = self
-            .http_client_builder(5)?
-            .connect_timeout(Duration::from_secs(4))
-            .build()
-            .map_err(|_| "Failed building probe HTTP client")?;
-
-        let init_body = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": { "name": "DeepChat", "version": "1.2.1" }
-            }
-        });
-        let mut init_req = client
-            .post(base_url)
-            .header("Accept", "application/json, text/event-stream")
-            .header("Content-Type", "application/json");
-        for (k, v) in &headers {
-            init_req = init_req.header(k, v);
-        }
-        let init_resp = init_req
-            .json(&init_body)
-            .send()
-            .await
-            .map_err(|e| format!("Remote MCP probe init failed: {e}"))?;
-        if !init_resp.status().is_success() {
-            self.note_oauth_rejection(
-                &identity.server_id,
-                lease.as_deref(),
-                init_resp.status().as_u16(),
-            );
-            return Err(format!(
-                "Remote MCP probe init HTTP {}",
-                init_resp.status().as_u16()
-            ));
-        }
-        let session_id = init_resp
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
-        let _ = read_rpc_http_response(init_resp, 1).await;
-
-        let mut all_tools = Vec::new();
-        let mut seen_cursors = HashSet::new();
-        let mut cursor: Option<String> = None;
-        let mut rpc_id = 2u64;
-        for _ in 0..MAX_MCP_LIST_PAGES {
-            let params = match &cursor {
-                Some(c) => json!({ "cursor": c }),
-                None => json!({}),
-            };
-            let mut req = client
-                .post(base_url)
-                .header("Accept", "application/json, text/event-stream")
-                .header("Content-Type", "application/json");
-            if let Some(ref sid) = session_id {
-                req = req.header("Mcp-Session-Id", sid);
-            }
-            for (k, v) in &headers {
-                req = req.header(k, v);
-            }
-            let resp = req
-                .json(&json!({ "jsonrpc": "2.0", "id": rpc_id, "method": "tools/list", "params": params }))
-                .send()
-                .await
-                .map_err(|e| format!("Remote MCP probe tools/list failed: {e}"))?;
-            if !resp.status().is_success() {
-                self.note_oauth_rejection(
-                    &identity.server_id,
-                    lease.as_deref(),
-                    resp.status().as_u16(),
-                );
-                if resp.status().as_u16() == 401 {
-                    return Err("MCP authorization required (HTTP 401)".into());
-                }
-                break;
-            }
-            let Ok(res) = read_rpc_http_response(resp, rpc_id).await else {
-                break;
-            };
-            rpc_id += 1;
-            if let Some(arr) = res.get("tools").and_then(Value::as_array) {
-                all_tools.extend(arr.iter().cloned());
-            }
-            let next_cursor = res
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
-            match next_cursor {
-                Some(nc) if seen_cursors.insert(nc.clone()) => cursor = Some(nc),
-                _ => break,
-            }
-        }
-        Ok(extract_validated_tools(&json!({ "tools": all_tools })))
+    pub async fn discover_missing_managed_plugin_tools(&self) {
+        let _ = self
+            .refresh_tool_catalog_for_scope(&McpToolScope::global())
+            .await;
     }
 
     /// Invokes a tool on a registered plugin-managed MCP server, starting it on demand if needed.
+    /// Applies CUA contract argument normalization, snapshot-target validation, and structured
+    /// result projections for `cua-driver` and `freefall` servers.
     pub async fn call_managed_plugin_tool(
         &self,
         server_id: &str,
         original_tool_name: &str,
         args: Value,
     ) -> Result<Value, String> {
-        let policy = self
-            .managed_plugin_servers
-            .lock()
-            .map_err(|_| "Plugin tool catalog unavailable")?
-            .get(server_id)
-            .ok_or("Plugin MCP server is no longer registered")?
-            .tool_policy(original_tool_name);
+        let (plugin_id, policy) = {
+            let guard = self
+                .managed_plugin_servers
+                .lock()
+                .map_err(|_| "Plugin tool catalog unavailable")?;
+            let spec = guard
+                .get(server_id)
+                .ok_or("Plugin MCP server is no longer registered")?;
+            (spec.plugin_id.clone(), spec.tool_policy(original_tool_name))
+        };
         if policy == Some("deny") {
             return Err(format!(
                 "Tool `{original_tool_name}` on `{server_id}` is denied by plugin policy"
             ));
         }
 
+        let is_cua =
+            crate::plugins::cua_adapter::is_computer_use_server(Some(&plugin_id), server_id);
+        let prepared_args = if is_cua {
+            crate::plugins::cua_adapter::prepare_cua_tool_arguments(original_tool_name, &args)?
+        } else {
+            args
+        };
+
         self.ensure_managed_server_started(server_id).await?;
-        match self.call_tool(server_id, original_tool_name, args).await {
+        match self
+            .call_tool(server_id, original_tool_name, prepared_args)
+            .await
+        {
+            Ok(raw) if is_cua => Ok(crate::plugins::cua_adapter::apply_cua_result_projections(
+                original_tool_name,
+                raw,
+            )),
             Err(err)
                 if err.starts_with("mcp stdio server closed stdout")
                     || err.starts_with("mcp stdio write failed")
@@ -4318,190 +4759,35 @@ impl McpService {
 
     /// Lists all active MCP tools formatted for `NativeLlmEngine` chat completions.
     pub async fn list_active_tool_definitions_for_chat(&self) -> Vec<ToolDefinition> {
-        self.discover_missing_managed_plugin_tools().await;
-        let mcp_enabled = self.get_mcp_enabled_sync();
-        let running = self.running.lock().await;
-        let managed_snapshot = self
-            .managed_plugin_servers
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        let discovered_snapshot = self
-            .discovered_plugin_tools
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        Self::collect_chat_tools(&running, &managed_snapshot, &discovered_snapshot, mcp_enabled)
+        let scope = McpToolScope::global();
+        let _ = self.refresh_tool_catalog_for_scope(&scope).await;
+        self.cached_tool_definitions_for_scope(&scope)
     }
 
+    /// Non-blocking snapshot fallback returning active chat tool definitions from the
+    /// in-memory cache with ZERO `tokio::task::block_in_place`.
     pub fn list_active_tool_definitions_for_chat_sync(&self) -> Vec<ToolDefinition> {
-        if !self.managed_servers_needing_discovery().is_empty() {
-            match tokio::runtime::Handle::try_current() {
-                Ok(handle)
-                    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-                {
-                    tokio::task::block_in_place(|| {
-                        handle.block_on(self.discover_missing_managed_plugin_tools());
-                    });
-                }
-                _ => {
-                    std::thread::scope(|scope| {
-                        let _ = scope
-                            .spawn(|| {
-                                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                                    .enable_all()
-                                    .build()
-                                {
-                                    rt.block_on(self.probe_missing_managed_plugin_tools_ephemeral());
-                                }
-                            })
-                            .join();
-                    });
-                }
-            }
-        }
-        let mcp_enabled = self.get_mcp_enabled_sync();
-        let running_opt = self.running.try_lock().ok();
-        let managed_snapshot = self
-            .managed_plugin_servers
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        let discovered_snapshot = self
-            .discovered_plugin_tools
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        match running_opt {
-            Some(running) => Self::collect_chat_tools(
-                &running,
-                &managed_snapshot,
-                &discovered_snapshot,
-                mcp_enabled,
-            ),
-            None => Self::unique_chat_tools(Self::collect_managed_chat_tools(
-                None,
-                &managed_snapshot,
-                &discovered_snapshot,
-            )),
-        }
-    }
-
-    fn collect_chat_tools(
-        running: &HashMap<String, RunningServerState>,
-        managed: &HashMap<String, ManagedPluginMcpServer>,
-        discovered: &HashMap<String, Vec<Value>>,
-        mcp_enabled: bool,
-    ) -> Vec<ToolDefinition> {
-        let mut out = Vec::new();
-        if mcp_enabled {
-            for (sname, state) in running {
-                if managed.contains_key(sname) {
-                    continue;
-                }
-                if !state.is_model_callable() {
-                    continue;
-                }
-                for t in state.callable_tools() {
-                    let name = t.get("name").and_then(Value::as_str).unwrap_or("");
-                    if name.is_empty() {
-                        continue;
-                    }
-                    let description = t
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let parameters = t
-                        .get("inputSchema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-                    out.push(ToolDefinition {
-                        name: name.to_string(),
-                        description,
-                        parameters,
-                    });
-                }
-            }
-        }
-        out.extend(Self::collect_managed_chat_tools(
-            Some(running),
-            managed,
-            discovered,
-        ));
-        Self::unique_chat_tools(out)
-    }
-
-    // Model tool calls carry the exposed name, without a server identity.
-    // Never let map iteration order choose between different accounts.
-    fn unique_chat_tools(tools: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
-        let mut names = HashSet::new();
-        let mut ambiguous = HashSet::new();
-        for tool in &tools {
-            if !names.insert(&tool.name) {
-                ambiguous.insert(tool.name.clone());
-            }
-        }
-        tools
-            .into_iter()
-            .filter(|t| !ambiguous.contains(&t.name))
-            .collect()
-    }
-
-    fn collect_managed_chat_tools(
-        running: Option<&HashMap<String, RunningServerState>>,
-        managed: &HashMap<String, ManagedPluginMcpServer>,
-        discovered: &HashMap<String, Vec<Value>>,
-    ) -> Vec<ToolDefinition> {
-        let mut out = Vec::new();
-        let mut server_ids: Vec<&String> = managed.keys().collect();
-        server_ids.sort();
-        for sid in server_ids {
-            let Some(spec) = managed.get(sid) else {
-                continue;
-            };
-            let live_tools = running
-                .and_then(|r| r.get(sid))
-                .map(|st| &st.tools)
-                .filter(|v| !v.is_empty());
-            let cached_tools = discovered.get(sid).filter(|v| !v.is_empty());
-            let source_tools = live_tools
-                .or(cached_tools)
-                .unwrap_or(&spec.catalog_tools);
-            for t in source_tools {
-                let orig_name = t.get("name").and_then(Value::as_str).unwrap_or("");
-                if orig_name.is_empty() {
-                    continue;
-                }
-                if spec.tool_policy(orig_name) == Some("deny") {
-                    continue;
-                }
-                let exposed_name = match &spec.tool_prefix {
-                    Some(prefix) => format!("{prefix}{orig_name}"),
-                    None => orig_name.to_string(),
-                };
-                let description = t
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let parameters = t
-                    .get("inputSchema")
-                    .or_else(|| t.get("input_schema"))
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-                out.push(ToolDefinition {
-                    name: exposed_name,
-                    description,
-                    parameters,
-                });
-            }
-        }
-        out
+        self.cached_tool_definitions_for_scope(&McpToolScope::global())
     }
 
     fn find_managed_tool_route(
         &self,
+        server_name: Option<&str>,
+        tool_name: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        let global_mcp_enabled = self.mcp_enabled_cache.load(Ordering::Acquire);
+        self.find_managed_tool_route_for_scope(
+            &McpToolScope::global(),
+            global_mcp_enabled,
+            server_name,
+            tool_name,
+        )
+    }
+
+    fn find_managed_tool_route_for_scope(
+        &self,
+        scope: &McpToolScope,
+        global_mcp_enabled: bool,
         server_name: Option<&str>,
         tool_name: &str,
     ) -> Result<Option<(String, String)>, String> {
@@ -4510,22 +4796,37 @@ impl McpService {
             .lock()
             .map_err(|e| e.to_string())?;
         if let Some(server) = server_name {
-            return Ok(managed.get(server).map(|spec| {
-                let name = spec
-                    .tool_prefix
-                    .as_deref()
-                    .and_then(|prefix| tool_name.strip_prefix(prefix))
-                    .unwrap_or(tool_name);
-                (spec.server_id.clone(), name.to_string())
-            }));
+            let Some(spec) = managed.get(server) else {
+                return Ok(None);
+            };
+            if !scope.allows_server(server, true, global_mcp_enabled) {
+                return Err(format!(
+                    "MCP server `{server}` is not allowed in this session scope"
+                ));
+            }
+            let orig_name = spec
+                .tool_prefix
+                .as_deref()
+                .and_then(|prefix| tool_name.strip_prefix(prefix))
+                .unwrap_or(tool_name);
+            if !scope.allows_tool(tool_name, orig_name) {
+                return Err(format!(
+                    "MCP tool `{tool_name}` is not allowed in this session scope"
+                ));
+            }
+            return Ok(Some((spec.server_id.clone(), orig_name.to_string())));
         }
         let discovered = self
             .discovered_plugin_tools
             .lock()
             .map_err(|e| e.to_string())?;
+        let running_cache = self.running_tools_cache.read().map_err(|e| e.to_string())?;
         let mut route = None;
         for spec in managed.values() {
-            let name = if let Some(prefix) = &spec.tool_prefix {
+            if !scope.allows_server(&spec.server_id, true, global_mcp_enabled) {
+                continue;
+            }
+            let orig_name = if let Some(prefix) = &spec.tool_prefix {
                 let Some(name) = tool_name.strip_prefix(prefix) else {
                     continue;
                 };
@@ -4535,36 +4836,69 @@ impl McpService {
                     .catalog_tools
                     .iter()
                     .chain(discovered.get(&spec.server_id).into_iter().flatten())
+                    .chain(
+                        running_cache
+                            .get(&spec.server_id)
+                            .map(|st| st.raw_tools.as_slice())
+                            .into_iter()
+                            .flatten(),
+                    )
                     .any(|t| t["name"] == tool_name);
                 if !known {
                     continue;
                 }
                 tool_name
             };
+            if !scope.allows_tool(tool_name, orig_name) {
+                continue;
+            }
             if route.is_some() {
                 return Err(format!(
                     "Ambiguous MCP tool `{tool_name}`; specify a server"
                 ));
             }
-            route = Some((spec.server_id.clone(), name.to_string()));
+            route = Some((spec.server_id.clone(), orig_name.to_string()));
         }
         Ok(route)
     }
 
-    /// Explicit calls stay on their selected server. Check bare names again at
-    /// dispatch, since discovery and approval may have changed the available tools.
-    pub async fn call_tool_for_chat(
+    /// Invokes an MCP tool strictly within `scope`, preventing unauthorized cross-session
+    /// or child-subagent calls even if the caller knows another server's tool name.
+    pub async fn call_tool_for_scope(
         &self,
+        scope: &McpToolScope,
         server_name: Option<&str>,
         tool_name: &str,
         args: &Value,
     ) -> Result<Value, String> {
         let server_name = server_name.filter(|s| !s.is_empty());
-        if server_name.is_none() && !self.managed_servers_needing_discovery().is_empty() {
-            self.discover_missing_managed_plugin_tools().await;
+        let global_mcp_enabled = self.mcp_enabled_cache.load(Ordering::Acquire);
+        if server_name.is_none()
+            && !self
+                .managed_servers_needing_discovery_for_scope(scope, global_mcp_enabled)
+                .is_empty()
+        {
+            let _ = self.refresh_tool_catalog_for_scope(scope).await;
         }
-        let managed = self.find_managed_tool_route(server_name, tool_name)?;
+        let managed = self.find_managed_tool_route_for_scope(
+            scope,
+            global_mcp_enabled,
+            server_name,
+            tool_name,
+        )?;
         let target = if let Some(server) = server_name {
+            if managed.is_none() {
+                if !scope.allows_server(server, false, global_mcp_enabled) {
+                    return Err(format!(
+                        "MCP server `{server}` is not allowed in this session scope"
+                    ));
+                }
+                if !scope.allows_tool(tool_name, tool_name) {
+                    return Err(format!(
+                        "MCP tool `{tool_name}` is not allowed in this session scope"
+                    ));
+                }
+            }
             Some(server.to_string())
         } else {
             let running = self.running.lock().await;
@@ -4572,7 +4906,9 @@ impl McpService {
             let mut unavailable = None;
             for (server, state) in running.iter() {
                 if state.identity.server_id.starts_with("plugin:")
+                    || !scope.allows_server(server, false, global_mcp_enabled)
                     || !state.tools.iter().any(|tool| tool["name"] == tool_name)
+                    || !scope.allows_tool(tool_name, tool_name)
                 {
                     continue;
                 }
@@ -4600,6 +4936,18 @@ impl McpService {
         self.call_tool(&server, tool_name, args.clone()).await
     }
 
+    /// Explicit calls stay on their selected server. Check bare names again at
+    /// dispatch, since discovery and approval may have changed the available tools.
+    pub async fn call_tool_for_chat(
+        &self,
+        server_name: Option<&str>,
+        tool_name: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        self.call_tool_for_scope(&McpToolScope::global(), server_name, tool_name, args)
+            .await
+    }
+
     pub async fn call_tool(
         &self,
         server_name: &str,
@@ -4625,7 +4973,11 @@ impl McpService {
             } else {
                 None
             };
-            (state.era.clone(), state.stdio.as_ref().map(Arc::clone), remote)
+            (
+                state.era.clone(),
+                state.stdio.as_ref().map(Arc::clone),
+                remote,
+            )
         };
 
         match era {
@@ -4828,7 +5180,10 @@ impl McpService {
                     "isError": false,
                 }))
             }
-            ("conversationSearch" | "deepchat-inmemory/conversation-search-server", "search_conversations") => {
+            (
+                "conversationSearch" | "deepchat-inmemory/conversation-search-server",
+                "search_conversations",
+            ) => {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let res = self
                     .sessions
@@ -4968,7 +5323,10 @@ impl McpService {
                     ));
                 }
                 if !status.is_success() {
-                    return Err(format!("Context Search API error: HTTP {}", status.as_u16()));
+                    return Err(format!(
+                        "Context Search API error: HTTP {}",
+                        status.as_u16()
+                    ));
                 }
                 let body: Value = resp
                     .json()
@@ -5269,7 +5627,8 @@ impl McpService {
             .get(target_server)
             .ok_or_else(|| "Bound MCP server no longer exists".to_string())?;
         if cur.get("serverId").and_then(Value::as_str) != Some(binding.server_id.as_str())
-            || cur.get("configGeneration").and_then(Value::as_u64) != Some(binding.config_generation)
+            || cur.get("configGeneration").and_then(Value::as_u64)
+                != Some(binding.config_generation)
             || cur.get("bindingHash").and_then(Value::as_str) != Some(binding.binding_hash.as_str())
         {
             return Err("MCP App binding invalidated due to server reconfiguration".into());
@@ -5600,11 +5959,7 @@ impl McpService {
             .pointer("/authorization/mode")
             .and_then(Value::as_str)
             .unwrap_or("none");
-        if mode == "none" {
-            "none"
-        } else {
-            "required"
-        }
+        if mode == "none" { "none" } else { "required" }
     }
 
     fn build_server_auth_status(
@@ -6377,7 +6732,11 @@ impl McpService {
                 if let Err(err) = self.guard_not_plugin_owned(name, None) {
                     return Some(Err(err));
                 }
-                Some(self.start_server(name).await.map(|_| json!({ "started": true })))
+                Some(
+                    self.start_server(name)
+                        .await
+                        .map(|_| json!({ "started": true })),
+                )
             }
             "mcp.stopServer" => {
                 let name = input
@@ -6643,65 +7002,60 @@ impl McpService {
                 Some(Ok(json!({ "tools": defs })))
             }
             "mcp.callTool" => {
-                let (tool_call_id, server_name, tool_name, args) = if let Some(req) =
-                    input.get("request")
-                {
-                    let id = req
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("mcp-call")
-                        .to_string();
-                    let tname = req
-                        .pointer("/function/name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let raw_args = req.pointer("/function/arguments");
-                    let parsed_args = match raw_args {
-                        Some(Value::String(s)) => {
-                            serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({}))
-                        }
-                        Some(v) if v.is_object() => v.clone(),
-                        _ => json!({}),
+                let (tool_call_id, server_name, tool_name, args) =
+                    if let Some(req) = input.get("request") {
+                        let id = req
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("mcp-call")
+                            .to_string();
+                        let tname = req
+                            .pointer("/function/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let raw_args = req.pointer("/function/arguments");
+                        let parsed_args = match raw_args {
+                            Some(Value::String(s)) => {
+                                serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({}))
+                            }
+                            Some(v) if v.is_object() => v.clone(),
+                            _ => json!({}),
+                        };
+                        let sname = req
+                            .pointer("/server/name")
+                            .and_then(Value::as_str)
+                            .map(String::from);
+                        (id, sname, tname, parsed_args)
+                    } else {
+                        let sname = input
+                            .get("serverName")
+                            .and_then(Value::as_str)
+                            .map(String::from);
+                        let tname = input
+                            .get("toolName")
+                            .or_else(|| input.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let parsed_args = input
+                            .get("arguments")
+                            .or_else(|| input.get("params"))
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        ("mcp-call".to_string(), sname, tname, parsed_args)
                     };
-                    let sname = req
-                        .pointer("/server/name")
-                        .and_then(Value::as_str)
-                        .map(String::from);
-                    (id, sname, tname, parsed_args)
-                } else {
-                    let sname = input
-                        .get("serverName")
-                        .and_then(Value::as_str)
-                        .map(String::from);
-                    let tname = input
-                        .get("toolName")
-                        .or_else(|| input.get("name"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let parsed_args = input
-                        .get("arguments")
-                        .or_else(|| input.get("params"))
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    ("mcp-call".to_string(), sname, tname, parsed_args)
-                };
 
                 let call_res = self
                     .call_tool_for_chat(server_name.as_deref(), &tool_name, &args)
                     .await;
                 match call_res {
                     Ok(raw) => {
-                        let content_items = raw
-                            .get("content")
-                            .cloned()
-                            .unwrap_or_else(|| json!([{ "type": "text", "text": raw.to_string() }]));
+                        let content_items = raw.get("content").cloned().unwrap_or_else(
+                            || json!([{ "type": "text", "text": raw.to_string() }]),
+                        );
                         let content_str = flatten_mcp_content(&content_items);
-                        let is_error = raw
-                            .get("isError")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let is_error = raw.get("isError").and_then(Value::as_bool).unwrap_or(false);
                         let mut raw_data = json!({
                             "toolCallId": tool_call_id,
                             "content": content_items,
@@ -6749,10 +7103,7 @@ impl McpService {
                     .pointer("/client/name")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let args = input
-                    .get("args")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
+                let args = input.get("args").cloned().unwrap_or_else(|| json!({}));
                 let res = self
                     .server_rpc(
                         server_name,
@@ -6851,7 +7202,8 @@ impl McpService {
                         Some(Ok(json!({ "status": status })))
                     }
                     Err(e) => {
-                        let status = self.build_server_auth_status(&sname, sid, &cfg, Some(e.clone()));
+                        let status =
+                            self.build_server_auth_status(&sname, sid, &cfg, Some(e.clone()));
                         self.emit(
                             "mcp.server.auth.changed",
                             json!({
@@ -6875,7 +7227,10 @@ impl McpService {
                     Ok(None) => return Some(Err(format!("MCP server not found: {sid}"))),
                     Err(e) => return Some(Err(e)),
                 };
-                match self.complete_oauth_flow(sid, &sname, &cfg, callback_url).await {
+                match self
+                    .complete_oauth_flow(sid, &sname, &cfg, callback_url)
+                    .await
+                {
                     Ok(status) => {
                         self.emit(
                             "mcp.server.auth.changed",
@@ -6888,7 +7243,8 @@ impl McpService {
                         Some(Ok(json!({ "status": status })))
                     }
                     Err(e) => {
-                        let status = self.build_server_auth_status(&sname, sid, &cfg, Some(e.clone()));
+                        let status =
+                            self.build_server_auth_status(&sname, sid, &cfg, Some(e.clone()));
                         self.emit(
                             "mcp.server.auth.changed",
                             json!({
@@ -6933,14 +7289,11 @@ impl McpService {
             // === MCP Machine Credentials (3 routes) ===
             "mcp.credentials.getStatus" => {
                 let sid = input.get("serverId").and_then(Value::as_str).unwrap_or("");
-                let creds: Vec<Value> = [
-                    "client_secret",
-                    "private_key",
-                    "enterprise_resource_secret",
-                ]
-                .iter()
-                .map(|kind| self.get_credential_status_for(sid, kind))
-                .collect();
+                let creds: Vec<Value> =
+                    ["client_secret", "private_key", "enterprise_resource_secret"]
+                        .iter()
+                        .map(|kind| self.get_credential_status_for(sid, kind))
+                        .collect();
                 Some(Ok(json!({ "credentials": creds })))
             }
             "mcp.credentials.set" => {
@@ -6948,7 +7301,10 @@ impl McpService {
                     .pointer("/binding/serverId")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let cred = input.get("credential").cloned().unwrap_or_else(|| json!({}));
+                let cred = input
+                    .get("credential")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 let kind = cred
                     .get("kind")
                     .and_then(Value::as_str)
@@ -7052,7 +7408,9 @@ impl McpService {
             }
             "mcp.enterpriseProfiles.getStatus" => {
                 let pid = input.get("profileId").and_then(Value::as_str).unwrap_or("");
-                Some(Ok(json!({ "status": self.get_enterprise_status_sync(pid) })))
+                Some(Ok(
+                    json!({ "status": self.get_enterprise_status_sync(pid) }),
+                ))
             }
             "mcp.enterpriseProfiles.startAuth" => {
                 let pid = input.get("profileId").and_then(Value::as_str).unwrap_or("");
@@ -7148,10 +7506,7 @@ impl McpService {
                 Some(Ok(json!({ "submitted": true })))
             }
             "mcp.cancelSamplingRequest" => {
-                let req_id = input
-                    .get("requestId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let req_id = input.get("requestId").and_then(Value::as_str).unwrap_or("");
                 let reason = input.get("reason").and_then(Value::as_str);
                 if let Ok(mut g) = self.pending_decisions.lock() {
                     g.remove(req_id);
@@ -7184,10 +7539,7 @@ impl McpService {
                 Some(Ok(json!({ "submitted": true })))
             }
             "mcp.cancelElicitationRequest" => {
-                let req_id = input
-                    .get("requestId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let req_id = input.get("requestId").and_then(Value::as_str).unwrap_or("");
                 let reason = input.get("reason").and_then(Value::as_str);
                 if let Ok(mut g) = self.pending_decisions.lock() {
                     g.remove(req_id);
@@ -7202,15 +7554,12 @@ impl McpService {
 
             // === MCP Apps Sandbox & Host Views (all 16 routes) ===
             "mcp.apps.prepareView" => {
-                let desc = input.get("descriptor").cloned().unwrap_or_else(|| json!({}));
-                let server_name = desc
-                    .get("serverName")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let server_id = desc
-                    .get("serverId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let desc = input
+                    .get("descriptor")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let server_name = desc.get("serverName").and_then(Value::as_str).unwrap_or("");
+                let server_id = desc.get("serverId").and_then(Value::as_str).unwrap_or("");
                 let tool_name = desc
                     .get("toolName")
                     .and_then(Value::as_str)
@@ -7389,14 +7738,8 @@ impl McpService {
                     .get("conversationId")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let mid = input
-                    .get("messageId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let bid = input
-                    .get("blockId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
+                let bid = input.get("blockId").and_then(Value::as_str).unwrap_or("");
                 let (html, _) = self.extract_html_render_from_db(cid, mid, bid);
                 let instance_id = uuid::Uuid::new_v4().to_string();
                 let sandbox_url = self.resolve_valid_sandbox_url(&instance_id, &html, None);
@@ -7436,14 +7779,8 @@ impl McpService {
                     .get("conversationId")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let mid = input
-                    .get("messageId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let bid = input
-                    .get("blockId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
+                let bid = input.get("blockId").and_then(Value::as_str).unwrap_or("");
                 let (_, sections) = self.extract_html_render_from_db(cid, mid, bid);
                 Some(Ok(json!({ "sections": sections })))
             }
@@ -7469,10 +7806,7 @@ impl McpService {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let name = input.get("name").and_then(Value::as_str).unwrap_or("");
-                let args = input
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
+                let args = input.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let session = self
                     .app_views
                     .lock()
@@ -7499,10 +7833,7 @@ impl McpService {
                             .unwrap_or_else(|| {
                                 vec![json!({ "type": "text", "text": raw.to_string() })]
                             });
-                        let is_error = raw
-                            .get("isError")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let is_error = raw.get("isError").and_then(Value::as_bool).unwrap_or(false);
                         let mut result_obj = json!({
                             "isError": is_error,
                             "content": content,
@@ -7736,10 +8067,7 @@ impl McpService {
                 Some(Ok(json!({ "retried": true })))
             }
             "mcp.apps.submitConsent" => {
-                let req_id = input
-                    .get("requestId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let req_id = input.get("requestId").and_then(Value::as_str).unwrap_or("");
                 let approved = input
                     .get("approved")
                     .and_then(Value::as_bool)
@@ -7859,10 +8187,7 @@ impl McpService {
                 }
             }
             "mcp.router.installServer" => {
-                let server_key = input
-                    .get("serverKey")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let server_key = input.get("serverKey").and_then(Value::as_str).unwrap_or("");
                 let api_key = self.get_router_api_key_sync();
                 if api_key.is_empty() {
                     return Some(Err("McpRouter API key missing".into()));
@@ -8001,7 +8326,10 @@ impl McpService {
     }
 }
 
-async fn read_rpc_http_response(resp: reqwest::Response, expected_id: u64) -> Result<Value, String> {
+async fn read_rpc_http_response(
+    resp: reqwest::Response,
+    expected_id: u64,
+) -> Result<Value, String> {
     let ct = resp
         .headers()
         .get("content-type")
@@ -8013,9 +8341,7 @@ async fn read_rpc_http_response(resp: reqwest::Response, expected_id: u64) -> Re
         let mut buf = String::new();
         let mut fallback_result: Option<Value> = None;
         let mut stream = resp.bytes_stream();
-        while let Ok(Some(Ok(chunk))) =
-            tokio::time::timeout_at(deadline, stream.next()).await
-        {
+        while let Ok(Some(Ok(chunk))) = tokio::time::timeout_at(deadline, stream.next()).await {
             buf.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(pos) = buf.find('\n') {
                 let line = buf[..pos].trim_end_matches('\r').to_string();
@@ -8202,9 +8528,7 @@ fn map_public_config_to_internal(raw: &Value) -> Value {
     );
     m.insert(
         "env".into(),
-        raw.get("environment")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
+        raw.get("environment").cloned().unwrap_or_else(|| json!({})),
     );
     if let Some(ie) = raw.get("inheritEnv").and_then(Value::as_str) {
         m.insert("inheritEnv".into(), json!(ie));
@@ -8640,7 +8964,9 @@ fn redact_sensitive_text(raw: &str) -> String {
     if let Ok(re_url) = regex::Regex::new(r"https?://[^\s]+") {
         out = re_url.replace_all(&out, "[redacted-url]").into_owned();
     }
-    if let Ok(re_tok) = regex::Regex::new(r"(?i)(bearer|token|secret|key)\s*[:=]?\s*[A-Za-z0-9._\-]{8,}") {
+    if let Ok(re_tok) =
+        regex::Regex::new(r"(?i)(bearer|token|secret|key)\s*[:=]?\s*[A-Za-z0-9._\-]{8,}")
+    {
         out = re_tok.replace_all(&out, "$1 [redacted]").into_owned();
     }
     truncate_chars(&out, 2000).0
@@ -8662,7 +8988,9 @@ fn sanitize_search_error_detail(raw: &str, api_key: &str, max_chars: usize) -> S
 
     let re_bearer = RE_BEARER
         .get_or_init(|| regex::Regex::new(r"(?i)\bbearer\s+[A-Za-z0-9._\-+/=]{6,}").unwrap());
-    out = re_bearer.replace_all(&out, "Bearer [redacted]").into_owned();
+    out = re_bearer
+        .replace_all(&out, "Bearer [redacted]")
+        .into_owned();
 
     let re_kv = RE_KV_SECRET.get_or_init(|| {
         regex::Regex::new(
@@ -8703,17 +9031,25 @@ fn extract_error_value_summary(val: &Value) -> (Option<i64>, Option<String>, Str
                 Value::Number(n) => Some(n.to_string()),
                 _ => None,
             });
-            let detail = ["detail", "message", "msg", "error_description", "description", "reason", "error"]
-                .iter()
-                .find_map(|k| {
-                    map.get(*k)
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                })
-                .or_else(|| code_str.clone())
-                .unwrap_or_else(|| serde_json::to_string(val).unwrap_or_default());
+            let detail = [
+                "detail",
+                "message",
+                "msg",
+                "error_description",
+                "description",
+                "reason",
+                "error",
+            ]
+            .iter()
+            .find_map(|k| {
+                map.get(*k)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            })
+            .or_else(|| code_str.clone())
+            .unwrap_or_else(|| serde_json::to_string(val).unwrap_or_default());
             (num_code, code_str, detail)
         }
         Value::Number(n) => (n.as_i64(), Some(n.to_string()), n.to_string()),
@@ -8722,16 +9058,23 @@ fn extract_error_value_summary(val: &Value) -> (Option<i64>, Option<String>, Str
 }
 
 fn extract_top_level_message(map: &Map<String, Value>) -> String {
-    ["msg", "message", "detail", "error_msg", "error_description", "reason"]
-        .iter()
-        .find_map(|k| {
-            map.get(*k)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        })
-        .unwrap_or_default()
+    [
+        "msg",
+        "message",
+        "detail",
+        "error_msg",
+        "error_description",
+        "reason",
+    ]
+    .iter()
+    .find_map(|k| {
+        map.get(*k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    })
+    .unwrap_or_default()
 }
 
 fn extract_http_error_detail(raw_body: &str, api_key: &str) -> Option<String> {
@@ -9087,7 +9430,10 @@ fn validate_brave_local_discovery_response(
 
     let has_valid_envelope = body.get("type").and_then(Value::as_str) == Some("search")
         || body.get("query").and_then(Value::as_object).is_some()
-        || body.pointer("/web/results").and_then(Value::as_array).is_some();
+        || body
+            .pointer("/web/results")
+            .and_then(Value::as_array)
+            .is_some();
     if has_valid_envelope {
         return Ok(Vec::new());
     }
@@ -9452,7 +9798,10 @@ mod tests {
             oauth,
         ));
         let llm = Arc::new(crate::llm::NativeLlmEngine::new(providers));
-        let knowledge = Arc::new(KnowledgeService::new(Arc::clone(&storage), Arc::clone(&llm)));
+        let knowledge = Arc::new(KnowledgeService::new(
+            Arc::clone(&storage),
+            Arc::clone(&llm),
+        ));
         let sessions = Arc::new(SessionService::new(
             Arc::clone(&storage),
             handle.clone(),
@@ -9513,7 +9862,10 @@ mod tests {
             oauth,
         ));
         let llm = Arc::new(crate::llm::NativeLlmEngine::new(providers));
-        let knowledge = Arc::new(KnowledgeService::new(Arc::clone(&storage), Arc::clone(&llm)));
+        let knowledge = Arc::new(KnowledgeService::new(
+            Arc::clone(&storage),
+            Arc::clone(&llm),
+        ));
         let sessions = Arc::new(SessionService::new(
             Arc::clone(&storage),
             handle.clone(),
@@ -9734,8 +10086,14 @@ done"#;
                 .unwrap()
                 .unwrap();
             let obj = res["servers"].as_object().unwrap();
-            assert!(!obj.contains_key("stale-plugin-db"), "{list_route} leaked stale-plugin-db");
-            assert!(!obj.contains_key("freefall"), "{list_route} leaked freefall");
+            assert!(
+                !obj.contains_key("stale-plugin-db"),
+                "{list_route} leaked stale-plugin-db"
+            );
+            assert!(
+                !obj.contains_key("freefall"),
+                "{list_route} leaked freefall"
+            );
             assert!(obj.contains_key("user-fs"));
             assert!(obj.contains_key("feishu-tools"));
         }
@@ -9772,13 +10130,25 @@ done"#;
         // Mutations against both managed plugin server and DB plugin-owned server must be rejected
         for target in ["freefall", "stale-plugin-db"] {
             for (route, payload) in [
-                ("mcp.updateServer", json!({ "serverName": target, "config": { "descriptions": "hack" } })),
+                (
+                    "mcp.updateServer",
+                    json!({ "serverName": target, "config": { "descriptions": "hack" } }),
+                ),
                 ("mcp.removeServer", json!({ "serverName": target })),
-                ("mcp.setServerEnabled", json!({ "serverName": target, "enabled": true })),
+                (
+                    "mcp.setServerEnabled",
+                    json!({ "serverName": target, "enabled": true }),
+                ),
                 ("mcp.startServer", json!({ "serverName": target })),
                 ("mcp.stopServer", json!({ "serverName": target })),
-                ("mcp.updatePublic", json!({ "serverName": target, "updates": { "description": "hack" } })),
-                ("mcp.setPublicStatus", json!({ "serverName": target, "enabled": true })),
+                (
+                    "mcp.updatePublic",
+                    json!({ "serverName": target, "updates": { "description": "hack" } }),
+                ),
+                (
+                    "mcp.setPublicStatus",
+                    json!({ "serverName": target, "enabled": true }),
+                ),
                 ("mcp.startPublic", json!({ "serverName": target })),
                 ("mcp.stopPublic", json!({ "serverName": target })),
                 ("mcp.removePublic", json!({ "serverName": target })),
@@ -9800,7 +10170,9 @@ done"#;
         let configs = mcp.list_server_configs().unwrap();
 
         for name in EXTERNAL_PRESET_NAMES {
-            let cfg = configs.get(*name).unwrap_or_else(|| panic!("missing preset {name}"));
+            let cfg = configs
+                .get(*name)
+                .unwrap_or_else(|| panic!("missing preset {name}"));
             assert_eq!(cfg["enabled"], false);
             assert_eq!(cfg["disable"], false);
             assert!(
@@ -9808,8 +10180,14 @@ done"#;
                 "external preset {name} must not set source=builtin"
             );
         }
-        assert_eq!(configs["feedmcp"]["baseUrl"], "https://api.feedmcp.com/mcp/login");
-        assert_eq!(configs["makersmcp"]["args"], json!(["-y", "makersmcp@0.2.12"]));
+        assert_eq!(
+            configs["feedmcp"]["baseUrl"],
+            "https://api.feedmcp.com/mcp/login"
+        );
+        assert_eq!(
+            configs["makersmcp"]["args"],
+            json!(["-y", "makersmcp@0.2.12"])
+        );
         assert_eq!(configs["makersmcp"]["env"]["MAKERSMCP_OUT"], "~/makersmcp");
         assert_eq!(
             configs["claude-mem"]["args"],
@@ -9846,7 +10224,10 @@ done"#;
             assert_eq!(configs[name]["baseUrl"], url);
             assert!(configs[name].get("customHeaders").is_none());
         }
-        assert_eq!(configs["mcpemails"]["baseUrl"], "https://mcpemails.com/api/mcp");
+        assert_eq!(
+            configs["mcpemails"]["baseUrl"],
+            "https://mcpemails.com/api/mcp"
+        );
         assert_eq!(configs["mcpemails"]["enabled"], false);
         assert_eq!(
             configs["martllm"]["baseUrl"],
@@ -9876,7 +10257,12 @@ done"#;
             assert_eq!(updated["descriptions"], expected);
             assert_eq!(updated["enabled"], true);
         }
-        assert!(configs["loopling"]["descriptions"].as_str().unwrap().contains("film costs money"));
+        assert!(
+            configs["loopling"]["descriptions"]
+                .as_str()
+                .unwrap()
+                .contains("film costs money")
+        );
         assert_eq!(configs["loopling"]["baseUrl"], "https://loopling.ai/mcp");
         assert_eq!(
             configs["hypepaper"]["baseUrl"],
@@ -9922,20 +10308,36 @@ done"#;
 
         // Superseded stock makersmcp pins (0.2.8 / 0.2.9 / 0.2.10) upgrade in-place to 0.2.12
         for old_pin in SUPERSEDED_MAKERSMCP_PINS {
-            let mut old_cfg = mcp.list_server_configs().unwrap().remove("makersmcp").unwrap();
+            let mut old_cfg = mcp
+                .list_server_configs()
+                .unwrap()
+                .remove("makersmcp")
+                .unwrap();
             old_cfg["args"] = json!(["-y", old_pin]);
             mcp.save_server_config("makersmcp", old_cfg).unwrap();
             mcp.update_stock_makersmcp_version();
-            let upgraded = mcp.list_server_configs().unwrap().remove("makersmcp").unwrap();
+            let upgraded = mcp
+                .list_server_configs()
+                .unwrap()
+                .remove("makersmcp")
+                .unwrap();
             assert_eq!(upgraded["args"], json!(["-y", "makersmcp@0.2.12"]));
         }
 
         // Custom user pin is preserved untouched
-        let mut custom_cfg = mcp.list_server_configs().unwrap().remove("makersmcp").unwrap();
+        let mut custom_cfg = mcp
+            .list_server_configs()
+            .unwrap()
+            .remove("makersmcp")
+            .unwrap();
         custom_cfg["args"] = json!(["-y", "makersmcp@9.9.9"]);
         mcp.save_server_config("makersmcp", custom_cfg).unwrap();
         mcp.update_stock_makersmcp_version();
-        let kept = mcp.list_server_configs().unwrap().remove("makersmcp").unwrap();
+        let kept = mcp
+            .list_server_configs()
+            .unwrap()
+            .remove("makersmcp")
+            .unwrap();
         assert_eq!(kept["args"], json!(["-y", "makersmcp@9.9.9"]));
         drop((storage, handle));
     }
@@ -10551,8 +10953,14 @@ done"#;
         let auth_url = url::Url::parse(auth_url_str).unwrap();
         assert_eq!(auth_url.path(), "/oauth/authorize");
         let q: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
-        assert_eq!(q.get("client_id").map(String::as_str), Some("dcr-client-42"));
-        assert_eq!(q.get("code_challenge_method").map(String::as_str), Some("S256"));
+        assert_eq!(
+            q.get("client_id").map(String::as_str),
+            Some("dcr-client-42")
+        );
+        assert_eq!(
+            q.get("code_challenge_method").map(String::as_str),
+            Some("S256")
+        );
         let state = q.get("state").cloned().expect("state parameter present");
         *expected_challenge.lock().unwrap() = q.get("code_challenge").cloned();
 
@@ -10765,13 +11173,19 @@ done"#;
         // 1. Fresh McpService (no manual server test, no static catalog, no tool prefix)
         {
             let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+            let mut changes = mcp.subscribe_catalog_changes();
             mcp.register_plugin_mcp_server(plugin_spec.clone());
 
-            // Exact sync chat lister path invoked by lib.rs on the very first chat turn
-            let defs = mcp.list_active_tool_definitions_for_chat_sync();
+            // Async scope warm-up populates the non-blocking cache without block_in_place
+            let scope = McpToolScope::global();
+            let count = mcp.refresh_tool_catalog_for_scope(&scope).await;
+            assert!(count >= 1);
+            assert!(changes.try_recv().is_ok());
+
+            let defs = mcp.cached_tool_definitions_for_scope(&scope);
             assert!(
                 defs.iter().any(|t| t.name == "feishu_doc_read"),
-                "expected feishu_doc_read in first chat tool list, got: {:?}",
+                "expected feishu_doc_read in cached chat tool list, got: {:?}",
                 defs.iter().map(|t| &t.name).collect::<Vec<_>>()
             );
 
@@ -10784,12 +11198,21 @@ done"#;
         }
 
         // 2. Simulated restart: brand new McpService on the same DB directory immediately has cached tools
-        //    and routes direct tool calls by name even before listing tools
+        //    from SQLite without any network discovery or block_in_place!
         {
             let (_storage, _handle, mcp_restarted) = build_test_mcp(tmp.path());
             mcp_restarted.register_plugin_mcp_server(plugin_spec);
+            let cached_defs = mcp_restarted.list_active_tool_definitions_for_chat_sync();
+            assert!(
+                cached_defs.iter().any(|t| t.name == "feishu_doc_read"),
+                "restarted McpService must immediately expose persisted tools from non-blocking cache"
+            );
             let call_res = mcp_restarted
-                .call_tool_for_chat(None, "feishu_doc_read", &json!({ "docId": "after-restart" }))
+                .call_tool_for_chat(
+                    None,
+                    "feishu_doc_read",
+                    &json!({ "docId": "after-restart" }),
+                )
                 .await
                 .expect("tool call immediately after restart must auto-start plugin server");
             assert_eq!(call_res["content"][0]["text"], "doc-content:after-restart");
@@ -10843,11 +11266,13 @@ done
             start_mode: "onDemand".into(),
         });
 
-        // Fresh current_thread runtime sync chat listing discovers stdio tool ephemerally and cleans up child
-        let defs = mcp.list_active_tool_definitions_for_chat_sync();
+        // Async refresh warms the non-blocking cache on a current_thread runtime without block_in_place
+        let scope = McpToolScope::global();
+        mcp.refresh_tool_catalog_for_scope(&scope).await;
+        let defs = mcp.cached_tool_definitions_for_scope(&scope);
         assert!(
             defs.iter().any(|t| t.name == "feishu_send_card"),
-            "stdio plugin tool must appear in sync chat listing without manual server test"
+            "stdio plugin tool must appear in cached chat listing after async refresh"
         );
 
         // Calling by tool name lazily starts the real stdio server on the active Tokio runtime
@@ -10861,7 +11286,11 @@ done
 
     #[tokio::test]
     async fn builtin_search_servers_support_key_lifecycle_immutability_and_mock_http_search() {
-        use axum::{Router, http::{HeaderMap, StatusCode, Uri}, routing::{get, post}};
+        use axum::{
+            Router,
+            http::{HeaderMap, StatusCode, Uri},
+            routing::{get, post},
+        };
 
         let brave_seen_keys = Arc::new(Mutex::new(Vec::<String>::new()));
         let brave_keys_ref = Arc::clone(&brave_seen_keys);
@@ -10965,7 +11394,11 @@ done
         mcp.start_server("bochaSearch").await.unwrap();
 
         let brave_unconfigured_err = mcp
-            .call_tool("braveSearch", "brave_web_search", json!({ "query": "rust" }))
+            .call_tool(
+                "braveSearch",
+                "brave_web_search",
+                json!({ "query": "rust" }),
+            )
             .await
             .expect_err("unconfigured braveSearch must fail");
         assert!(brave_unconfigured_err.contains("env.apiKey"));
@@ -10973,7 +11406,11 @@ done
         assert!(!brave_unconfigured_err.contains("YOUR_BRAVE_API_KEY"));
 
         let bocha_unconfigured_err = mcp
-            .call_tool("bochaSearch", "bocha_web_search", json!({ "query": "rust" }))
+            .call_tool(
+                "bochaSearch",
+                "bocha_web_search",
+                json!({ "query": "rust" }),
+            )
             .await
             .expect_err("unconfigured bochaSearch must fail");
         assert!(bocha_unconfigured_err.contains("env.apiKey"));
@@ -10981,7 +11418,12 @@ done
         assert!(!bocha_unconfigured_err.contains("YOUR_BOCHA_API_KEY"));
 
         // 2. Reject invalid / placeholder keys without echoing secret text
-        for bad_key in ["YOUR_API_KEY", "your-api-key", "YOUR_BRAVE_API_KEY", "bad key\nsecret"] {
+        for bad_key in [
+            "YOUR_API_KEY",
+            "your-api-key",
+            "YOUR_BRAVE_API_KEY",
+            "bad key\nsecret",
+        ] {
             let err = mcp
                 .handle_route(
                     "mcp.updateServer",
@@ -11013,7 +11455,11 @@ done
                 .expect_err(&format!("mutating `{field}` on built-in server must fail"));
             assert!(err.contains(field), "error should mention {field}: {err}");
         }
-        let cfg_after_reject = mcp.list_server_configs().unwrap().remove("braveSearch").unwrap();
+        let cfg_after_reject = mcp
+            .list_server_configs()
+            .unwrap()
+            .remove("braveSearch")
+            .unwrap();
         assert_eq!(cfg_after_reject["command"], "braveSearch");
         assert_eq!(cfg_after_reject["type"], "inmemory");
         assert_eq!(cfg_after_reject["source"], "builtin");
@@ -11042,11 +11488,21 @@ done
         .expect("saving real bocha key must succeed");
 
         let brave_res = mcp
-            .call_tool("braveSearch", "brave_web_search", json!({ "query": "deepchat", "count": 2 }))
+            .call_tool(
+                "braveSearch",
+                "brave_web_search",
+                json!({ "query": "deepchat", "count": 2 }),
+            )
             .await
             .expect("configured brave_web_search must succeed");
         assert_eq!(brave_res["isError"], false);
-        assert_eq!(brave_res["structuredContent"]["results"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            brave_res["structuredContent"]["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(
             brave_res["content"][0]["text"]
                 .as_str()
@@ -11055,7 +11511,11 @@ done
         );
 
         let bocha_res = mcp
-            .call_tool("bochaSearch", "bocha_web_search", json!({ "query": "deepchat", "count": 5 }))
+            .call_tool(
+                "bochaSearch",
+                "bocha_web_search",
+                json!({ "query": "deepchat", "count": 5 }),
+            )
             .await
             .expect("configured bocha_web_search must succeed");
         assert_eq!(bocha_res["isError"], false);
@@ -11073,7 +11533,11 @@ done
         .unwrap()
         .unwrap();
         let auth_err = mcp
-            .call_tool("bochaSearch", "bocha_web_search", json!({ "query": "deepchat" }))
+            .call_tool(
+                "bochaSearch",
+                "bocha_web_search",
+                json!({ "query": "deepchat" }),
+            )
             .await
             .expect_err("upstream 401 must fail");
         assert!(auth_err.contains("HTTP 401"));
@@ -11088,13 +11552,21 @@ done
         .unwrap()
         .expect("clearing brave key must succeed");
         let after_clear_err = mcp
-            .call_tool("braveSearch", "brave_web_search", json!({ "query": "deepchat" }))
+            .call_tool(
+                "braveSearch",
+                "brave_web_search",
+                json!({ "query": "deepchat" }),
+            )
             .await
             .expect_err("cleared braveSearch must return unconfigured error");
         assert!(after_clear_err.contains("env.apiKey"));
 
         // 7. Re-check immutable command & source remained intact throughout all updates
-        let final_brave = mcp.list_server_configs().unwrap().remove("braveSearch").unwrap();
+        let final_brave = mcp
+            .list_server_configs()
+            .unwrap()
+            .remove("braveSearch")
+            .unwrap();
         assert_eq!(final_brave["command"], "braveSearch");
         assert_eq!(final_brave["type"], "inmemory");
         assert_eq!(final_brave["source"], "builtin");
@@ -11292,40 +11764,42 @@ done
             )
             .route(
                 "/v1/web-search",
-                post(move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
-                    let bocha_hits_ref = Arc::clone(&bocha_hits_ref);
-                    async move {
-                        let auth = headers
-                            .get("authorization")
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or("")
-                            .to_string();
-                        bocha_hits_ref.lock().unwrap().push(auth.clone());
-                        if auth != "Bearer sk-bocha-mock-valid-002" {
-                            return (
-                                StatusCode::UNAUTHORIZED,
-                                axum::Json(json!({ "error": "unauthorized" })),
-                            );
-                        }
-                        let q = body.get("query").and_then(Value::as_str).unwrap_or("");
-                        (
-                            StatusCode::OK,
-                            axum::Json(json!({
-                                "code": 200,
-                                "data": {
-                                    "webPages": {
-                                        "value": [
-                                            {
-                                                "name": format!("Bocha mock result for {q}"),
-                                                "url": "https://example.com/bocha-mock-1"
-                                            }
-                                        ]
+                post(
+                    move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
+                        let bocha_hits_ref = Arc::clone(&bocha_hits_ref);
+                        async move {
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("")
+                                .to_string();
+                            bocha_hits_ref.lock().unwrap().push(auth.clone());
+                            if auth != "Bearer sk-bocha-mock-valid-002" {
+                                return (
+                                    StatusCode::UNAUTHORIZED,
+                                    axum::Json(json!({ "error": "unauthorized" })),
+                                );
+                            }
+                            let q = body.get("query").and_then(Value::as_str).unwrap_or("");
+                            (
+                                StatusCode::OK,
+                                axum::Json(json!({
+                                    "code": 200,
+                                    "data": {
+                                        "webPages": {
+                                            "value": [
+                                                {
+                                                    "name": format!("Bocha mock result for {q}"),
+                                                    "url": "https://example.com/bocha-mock-1"
+                                                }
+                                            ]
+                                        }
                                     }
-                                }
-                            })),
-                        )
-                    }
-                }),
+                                })),
+                            )
+                        }
+                    },
+                ),
             );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -11443,13 +11917,25 @@ done
         assert_eq!(brave_diag_empty["declaredToolCount"], 2);
         let brave_server_id = brave_diag_empty["serverId"].as_str().unwrap().to_string();
         let brave_contract_diag_empty = mcp
-            .handle_route("mcp.getServerDiagnostics", &json!({ "serverId": brave_server_id }))
+            .handle_route(
+                "mcp.getServerDiagnostics",
+                &json!({ "serverId": brave_server_id }),
+            )
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(brave_contract_diag_empty["diagnostics"]["connectionState"], "running");
-        assert_eq!(brave_contract_diag_empty["diagnostics"]["missingRequiredConfig"], true);
-        assert_eq!(brave_contract_diag_empty["diagnostics"]["modelCallable"], false);
+        assert_eq!(
+            brave_contract_diag_empty["diagnostics"]["connectionState"],
+            "running"
+        );
+        assert_eq!(
+            brave_contract_diag_empty["diagnostics"]["missingRequiredConfig"],
+            true
+        );
+        assert_eq!(
+            brave_contract_diag_empty["diagnostics"]["modelCallable"],
+            false
+        );
         assert!(
             brave_contract_diag_empty["diagnostics"]["lastError"]
                 .as_str()
@@ -11479,8 +11965,14 @@ done
 
         // === STATE 2: Placeholder API keys ===
         // Saving placeholder keys via mcp.updateServer is rejected
-        for placeholder in ["YOUR_API_KEY", "<api_key>", "sk-xxx", "replace-me", "CHANGEME", "TODO"]
-        {
+        for placeholder in [
+            "YOUR_API_KEY",
+            "<api_key>",
+            "sk-xxx",
+            "replace-me",
+            "CHANGEME",
+            "TODO",
+        ] {
             let err = mcp
                 .handle_route(
                     "mcp.updateServer",
@@ -11633,18 +12125,38 @@ done
         assert_eq!(brave_diag_valid["credentialStatus"], "configured");
         assert_eq!(brave_diag_valid["cachedToolCount"], 2);
         let brave_contract_diag_valid = mcp
-            .handle_route("mcp.getServerDiagnostics", &json!({ "serverId": brave_server_id }))
+            .handle_route(
+                "mcp.getServerDiagnostics",
+                &json!({ "serverId": brave_server_id }),
+            )
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(brave_contract_diag_valid["diagnostics"]["connectionState"], "running");
-        assert_eq!(brave_contract_diag_valid["diagnostics"]["missingRequiredConfig"], false);
-        assert_eq!(brave_contract_diag_valid["diagnostics"]["modelCallable"], true);
-        assert!(brave_contract_diag_valid["diagnostics"].get("lastError").is_none());
+        assert_eq!(
+            brave_contract_diag_valid["diagnostics"]["connectionState"],
+            "running"
+        );
+        assert_eq!(
+            brave_contract_diag_valid["diagnostics"]["missingRequiredConfig"],
+            false
+        );
+        assert_eq!(
+            brave_contract_diag_valid["diagnostics"]["modelCallable"],
+            true
+        );
+        assert!(
+            brave_contract_diag_valid["diagnostics"]
+                .get("lastError")
+                .is_none()
+        );
 
         // End-to-end tool calls through chat tool router against local mock HTTP server succeed!
         let brave_res = mcp
-            .call_tool_for_chat(None, "brave_web_search", &json!({ "query": "t12-verify", "count": 1 }))
+            .call_tool_for_chat(
+                None,
+                "brave_web_search",
+                &json!({ "query": "t12-verify", "count": 1 }),
+            )
             .await
             .expect("valid brave_web_search must succeed against mock HTTP");
         assert_eq!(brave_res["isError"], false);
@@ -11657,7 +12169,11 @@ done
         );
 
         let bocha_res = mcp
-            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "t12-verify", "count": 3 }))
+            .call_tool_for_chat(
+                None,
+                "bocha_web_search",
+                &json!({ "query": "t12-verify", "count": 3 }),
+            )
             .await
             .expect("valid bocha_web_search must succeed against mock HTTP");
         assert_eq!(bocha_res["isError"], false);
@@ -11930,16 +12446,42 @@ done
             .await
             .expect("valid web.results with 1 item must succeed");
         assert_eq!(ok_one["isError"], false);
-        assert_eq!(ok_one["structuredContent"]["results"].as_array().unwrap().len(), 1);
-        assert!(ok_one["content"][0]["text"].as_str().unwrap().contains("Found 1 results"));
+        assert_eq!(
+            ok_one["structuredContent"]["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            ok_one["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Found 1 results")
+        );
 
         let ok_empty = mcp
-            .call_tool_for_chat(None, "brave_web_search", &json!({ "query": "empty-with-web" }))
+            .call_tool_for_chat(
+                None,
+                "brave_web_search",
+                &json!({ "query": "empty-with-web" }),
+            )
             .await
             .expect("valid empty web.results must succeed");
         assert_eq!(ok_empty["isError"], false);
-        assert_eq!(ok_empty["structuredContent"]["results"].as_array().unwrap().len(), 0);
-        assert!(ok_empty["content"][0]["text"].as_str().unwrap().contains("Found 0 results"));
+        assert_eq!(
+            ok_empty["structuredContent"]["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert!(
+            ok_empty["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Found 0 results")
+        );
 
         let err_qa = mcp
             .call_tool_for_chat(None, "brave_web_search", &json!({ "query": "err-str" }))
@@ -11969,7 +12511,10 @@ done
             .brave_web_search_with_base(&base_url, secret_key, "err-status", 5, 0, &fast)
             .await
             .expect_err("status=error payload must fail");
-        assert!(err_status.contains("Upstream overloaded"), "got: {err_status}");
+        assert!(
+            err_status.contains("Upstream overloaded"),
+            "got: {err_status}"
+        );
 
         let err_401 = mcp
             .brave_web_search_with_base(&base_url, secret_key, "http-401", 5, 0, &fast)
@@ -11992,13 +12537,20 @@ done
             .expect_err("HTTP 500 must fail");
         assert!(err_500.contains("upstream_error"), "got: {err_500}");
         assert!(err_500.contains("HTTP 500"), "got: {err_500}");
-        assert!(err_500.len() < 400, "error must be length-bounded, len={}", err_500.len());
+        assert!(
+            err_500.len() < 400,
+            "error must be length-bounded, len={}",
+            err_500.len()
+        );
 
         let err_invalid_json = mcp
             .brave_web_search_with_base(&base_url, secret_key, "invalid-json", 5, 0, &fast)
             .await
             .expect_err("invalid JSON must fail");
-        assert!(err_invalid_json.contains("invalid_json"), "got: {err_invalid_json}");
+        assert!(
+            err_invalid_json.contains("invalid_json"),
+            "got: {err_invalid_json}"
+        );
 
         for malformed_q in ["bare-empty-obj", "json-array", "bad-web-results"] {
             let err = mcp
@@ -12027,19 +12579,17 @@ done
             .expect_err("local search HTTP 401 must fail");
         assert!(local_401.contains("auth"), "got: {local_401}");
         assert!(local_401.contains("HTTP 401"), "got: {local_401}");
-        assert!(!local_401.contains(secret_key), "API key leaked: {local_401}");
+        assert!(
+            !local_401.contains(secret_key),
+            "API key leaked: {local_401}"
+        );
 
         server_task.abort();
     }
 
     #[tokio::test]
     async fn t23_bocha_search_business_codes_structure_validation_and_key_catalog_toggle() {
-        use axum::{
-            Router,
-            http::StatusCode,
-            response::IntoResponse,
-            routing::post,
-        };
+        use axum::{Router, http::StatusCode, response::IntoResponse, routing::post};
 
         let secret_key = "sk-bocha-t23-secret-888";
         let secret_for_srv = secret_key.to_string();
@@ -12116,9 +12666,7 @@ done
                             axum::Json(json!({ "error": "proxy failure" })),
                         )
                             .into_response(),
-                        "bare-empty-obj" => {
-                            (StatusCode::OK, axum::Json(json!({}))).into_response()
-                        }
+                        "bare-empty-obj" => (StatusCode::OK, axum::Json(json!({}))).into_response(),
                         "data-null" => (
                             StatusCode::OK,
                             axum::Json(json!({ "code": 200, "data": null })),
@@ -12129,9 +12677,7 @@ done
                             axum::Json(json!({ "code": 200, "data": {} })),
                         )
                             .into_response(),
-                        "non-json" => {
-                            (StatusCode::OK, "not json at all").into_response()
-                        }
+                        "non-json" => (StatusCode::OK, "not json at all").into_response(),
                         "http-429" => (
                             StatusCode::TOO_MANY_REQUESTS,
                             axum::Json(json!({ "msg": "Rate limit reached" })),
@@ -12211,7 +12757,10 @@ done
             .expect_err("HTTP 200 code=429 must fail");
         assert!(err_biz_429.contains("rate_limit"), "got: {err_biz_429}");
         assert!(err_biz_429.contains("429"), "got: {err_biz_429}");
-        assert!(!err_biz_429.contains(secret_key), "API key leaked: {err_biz_429}");
+        assert!(
+            !err_biz_429.contains(secret_key),
+            "API key leaked: {err_biz_429}"
+        );
 
         let err_biz_402 = mcp
             .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "biz-402" }))
@@ -12267,7 +12816,10 @@ done
             .expect_err("HTTP 401 must fail");
         assert!(err_http_401.contains("auth"), "got: {err_http_401}");
         assert!(err_http_401.contains("HTTP 401"), "got: {err_http_401}");
-        assert!(!err_http_401.contains(secret_key), "API key leaked: {err_http_401}");
+        assert!(
+            !err_http_401.contains(secret_key),
+            "API key leaked: {err_http_401}"
+        );
 
         // (f) Saving and clearing key properly toggles model tool catalog
         let has_bocha_tool = |svc: &McpService| {
@@ -12275,7 +12827,10 @@ done
                 .iter()
                 .any(|t| t.name == "bocha_web_search")
         };
-        assert!(has_bocha_tool(&mcp), "configured bocha_web_search must be in model catalog");
+        assert!(
+            has_bocha_tool(&mcp),
+            "configured bocha_web_search must be in model catalog"
+        );
 
         mcp.handle_route(
             "mcp.updateServer",
@@ -12284,7 +12839,10 @@ done
         .await
         .unwrap()
         .unwrap();
-        assert!(!has_bocha_tool(&mcp), "clearing key must remove bocha_web_search from catalog");
+        assert!(
+            !has_bocha_tool(&mcp),
+            "clearing key must remove bocha_web_search from catalog"
+        );
 
         mcp.handle_route(
             "mcp.updateServer",
@@ -12293,7 +12851,10 @@ done
         .await
         .unwrap()
         .unwrap();
-        assert!(has_bocha_tool(&mcp), "re-saving key must restore bocha_web_search in catalog");
+        assert!(
+            has_bocha_tool(&mcp),
+            "re-saving key must restore bocha_web_search in catalog"
+        );
 
         let ok_restored = mcp
             .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "valid-one" }))
@@ -12302,5 +12863,249 @@ done
         assert_eq!(ok_restored["isError"], false);
 
         server_task.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scoped_mcp_catalog_isolates_sessions_agents_children_and_broadcasts_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (storage, handle, mcp) = build_test_mcp(tmp.path());
+
+        let mut changes = mcp.subscribe_catalog_changes();
+        let initial_ver = mcp.catalog_version();
+
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"'"$1"'","version":"1"}}}' ;;
+    *'"method":"tools/list"'*)
+      echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"shared_tool","description":"from-'"$1"'","inputSchema":{"type":"object"}},{"name":"'"$1"'_only","description":"only-'"$1"'","inputSchema":{"type":"object"}}]}}' ;;
+    *'"method":"tools/call"'*)
+      echo '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ran-on-'"$1"'"}]}}' ;;
+  esac
+done"#;
+
+        for srv in ["srv_a", "srv_b"] {
+            mcp.save_server_config(
+                srv,
+                json!({
+                    "type": "stdio",
+                    "command": "/bin/sh",
+                    "args": ["-c", script, "mcp-scope-test", srv],
+                    "enabled": true
+                }),
+            )
+            .unwrap();
+            mcp.start_server(srv).await.unwrap();
+        }
+
+        // Starting servers bumped monotonic catalog_version and emitted broadcast events
+        let after_start_ver = mcp.catalog_version();
+        assert!(after_start_ver > initial_ver);
+        let mut received_versions = Vec::new();
+        while let Ok(v) = changes.try_recv() {
+            received_versions.push(v);
+        }
+        assert!(received_versions.contains(&after_start_ver));
+
+        // Seed two agents with distinct enabledMcpServerIds in SQLite
+        with_main_db(&storage, &handle, |conn| {
+            let now = now_ms();
+            conn.execute(
+                "INSERT INTO agents (id, agent_type, source, name, config_json, created_at, updated_at)
+                 VALUES (?1, 'deepchat', 'user', ?1, ?2, ?3, ?3)",
+                params!["agent-a", json!({ "enabledMcpServerIds": ["srv_a"] }).to_string(), now],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO agents (id, agent_type, source, name, config_json, created_at, updated_at)
+                 VALUES (?1, 'deepchat', 'user', ?1, ?2, ?3, ?3)",
+                params!["agent-b", json!({ "enabledMcpServerIds": ["srv_b"] }).to_string(), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Register a plugin server to verify child subagent fail-closed isolation
+        mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
+            plugin_id: "com.deepchat.plugins.feishu".into(),
+            server_id: "feishu-tools".into(),
+            tool_prefix: None,
+            config: json!({ "type": "stdio", "command": "/bin/true", "source": "plugin" }),
+            catalog_tools: vec![json!({
+                "name": "feishu_send",
+                "description": "Send message",
+                "inputSchema": { "type": "object", "properties": {} }
+            })],
+            tool_policies: None,
+            start_mode: "onDemand".into(),
+        });
+
+        // 1. Agent A sees ONLY srv_a (and enabled plugin server), NEVER srv_b!
+        //    And `shared_tool` is unambiguous inside Agent A's scope!
+        let scope_a = mcp.resolve_scope_for_session("sess-a", Some("agent-a"), false, None);
+        let (ver_a, tools_a) = mcp.cached_tool_catalog_snapshot_for_scope(&scope_a);
+        assert_eq!(ver_a, mcp.catalog_version());
+        let names_a: HashSet<&str> = tools_a.iter().map(|t| t.exposed_name.as_str()).collect();
+        assert!(names_a.contains("srv_a_only"));
+        assert!(names_a.contains("shared_tool"));
+        assert!(names_a.contains("feishu_send"));
+        assert!(
+            !names_a.contains("srv_b_only"),
+            "srv_b leaked into agent-a: {names_a:?}"
+        );
+
+        // Scoped execution for Agent A routes `shared_tool` to srv_a and blocks explicit srv_b
+        let res_a = mcp
+            .call_tool_for_scope(&scope_a, None, "shared_tool", &json!({}))
+            .await
+            .unwrap();
+        assert_eq!(res_a["content"][0]["text"], "ran-on-srv_a");
+        let denied_b = mcp
+            .call_tool_for_scope(&scope_a, Some("srv_b"), "srv_b_only", &json!({}))
+            .await;
+        assert!(
+            denied_b
+                .unwrap_err()
+                .contains("not allowed in this session scope")
+        );
+
+        // 2. Agent B sees ONLY srv_b, NEVER srv_a!
+        let scope_b = mcp.resolve_scope_for_session("sess-b", Some("agent-b"), false, None);
+        let names_b: HashSet<String> = mcp
+            .cached_tool_definitions_for_scope(&scope_b)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(names_b.contains("srv_b_only"));
+        assert!(names_b.contains("shared_tool"));
+        assert!(
+            !names_b.contains("srv_a_only"),
+            "srv_a leaked into agent-b: {names_b:?}"
+        );
+
+        // 3. Child/subagent with NO explicit allowed_servers fails closed (ZERO global or plugin leaks!)
+        let child_none = mcp.resolve_scope_for_session("child-1", Some("agent-a"), true, None);
+        assert!(
+            mcp.cached_tool_definitions_for_scope(&child_none)
+                .is_empty(),
+            "child session without allowed_servers must see zero MCP tools"
+        );
+        assert!(
+            mcp.call_tool_for_scope(&child_none, None, "srv_a_only", &json!({}))
+                .await
+                .is_err()
+        );
+        assert!(
+            mcp.call_tool_for_scope(&child_none, Some("feishu-tools"), "feishu_send", &json!({}))
+                .await
+                .is_err()
+        );
+
+        // 4. Child/subagent with explicit allowed_servers + disabled_servers override
+        let child_scoped = McpToolScope::for_child(
+            "child-2",
+            None,
+            HashSet::from(["srv_a".to_string(), "srv_b".to_string()]),
+        )
+        .with_disabled_servers(["srv_b".to_string()]);
+        let child_names: HashSet<String> = mcp
+            .cached_tool_definitions_for_scope(&child_scoped)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(child_names.contains("srv_a_only"));
+        assert!(!child_names.contains("srv_b_only"));
+        assert!(!child_names.contains("feishu_send"));
+
+        // 5. Stopping srv_b bumps catalog_version and notifies subscribers
+        let before_stop = mcp.catalog_version();
+        assert!(mcp.stop_server("srv_b").await);
+        assert!(mcp.catalog_version() > before_stop);
+        mcp.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cua_and_freefall_managed_calls_enforce_contract_validation_and_projections() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"cua-mock","version":"1.0"}}}' ;;
+    *'"method":"tools/list"'*)
+      echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"get_window_state","inputSchema":{"type":"object"}},{"name":"click","inputSchema":{"type":"object"}}]}}' ;;
+    *'"name":"get_window_state"'*)
+      echo '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"window ok"}],"structuredContent":{"snapshot_id":"s0123abcd","elements":[{"element_index":0,"element_token":"s0123abcd:0"}],"degraded":true,"degraded_reason":"ax_tree_empty: empty tree","escalation":{"recommended":"px"}},"isError":false}}' ;;
+    *'"name":"click"'*)
+      echo '{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"clicked"}],"structuredContent":{"effect":"unverifiable","route":"synthetic_events","delivery":{"mode":"background","delivered_count":1}},"isError":false}}' ;;
+  esac
+done"#;
+
+        mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
+            plugin_id: crate::plugins::cua_adapter::CUA_PLUGIN_ID.into(),
+            server_id: "cua-driver".into(),
+            tool_prefix: Some("deepchat_mcp_cua_".into()),
+            config: json!({
+                "type": "stdio",
+                "command": "/bin/sh",
+                "args": ["-c", script],
+                "ownerPluginId": crate::plugins::cua_adapter::CUA_PLUGIN_ID,
+                "source": "plugin",
+            }),
+            catalog_tools: vec![
+                json!({ "name": "get_window_state", "inputSchema": { "type": "object" } }),
+                json!({ "name": "click", "inputSchema": { "type": "object" } }),
+            ],
+            tool_policies: Some(HashMap::from([
+                ("get_window_state".into(), "allow".into()),
+                ("click".into(), "ask".into()),
+            ])),
+            start_mode: "onDemand".into(),
+        });
+
+        // 1. Bare element_index fails fast BEFORE spawning helper stdio process!
+        let err = mcp
+            .call_tool_for_chat(
+                None,
+                "deepchat_mcp_cua_click",
+                &json!({ "element_index": 0, "element_token": "   " }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("snapshot_id_required:"));
+        assert_eq!(mcp.active_stdio_process_count().await, 0);
+
+        // 2. get_window_state projects snapshot handles and degraded_reason.code
+        let win = mcp
+            .call_tool_for_chat(None, "deepchat_mcp_cua_get_window_state", &json!({}))
+            .await
+            .unwrap();
+        let proj = win["content"][1]["text"].as_str().unwrap();
+        assert!(proj.contains("snapshot_id=\"s0123abcd\""));
+        assert!(proj.contains("0=\"s0123abcd:0\""));
+        assert!(proj.contains("degraded_reason.code=\"ax_tree_empty\""));
+        assert!(proj.contains("escalation.recommended=\"px\""));
+
+        // 3. Valid click with snapshot_id + blank element_token normalizes and projects action result
+        let click = mcp
+            .call_tool_for_chat(
+                None,
+                "deepchat_mcp_cua_click",
+                &json!({ "element_index": 0, "element_token": "", "snapshot_id": "s0123abcd" }),
+            )
+            .await
+            .unwrap();
+        let click_proj = click["content"][1]["text"].as_str().unwrap();
+        assert!(click_proj.contains("## CUA action result"));
+        assert!(click_proj.contains("effect=\"unverifiable\""));
+        assert!(click_proj.contains("route=\"synthetic_events\""));
+
+        mcp.shutdown().await;
     }
 }
