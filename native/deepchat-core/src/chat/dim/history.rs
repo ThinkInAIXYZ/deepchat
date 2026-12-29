@@ -2,6 +2,7 @@
 //! Seed settled facts before restore. No imported input or tool is dispatched.
 use super::*;
 use crate::files::{detect_mime_type, extract_document};
+use crate::sessions::ConversationHistory;
 use runtime::StoredEvent;
 use rusqlite::{OptionalExtension, params};
 use types::{ContentBlock, ToolCall, ToolResult};
@@ -56,9 +57,11 @@ impl Host {
         if prior.as_ref().is_some_and(|(_, _, _, open)| open.is_some()) {
             return Err("Dim session is awaiting reconciliation".into());
         }
-        let reset = prior
-            .as_ref()
-            .is_none_or(|(_, cursor, dirty, _)| *dirty || *cursor != through);
+        let retry = p.turn.pending_retry();
+        let reset = retry.is_some()
+            || prior
+                .as_ref()
+                .is_none_or(|(_, cursor, dirty, _)| *dirty || *cursor != through);
         let reload = reset || prior.as_ref().is_some_and(|(old, ..)| old != &encoded);
         let mut live = self.agent.get_session(id);
         if reload
@@ -67,77 +70,46 @@ impl Host {
         {
             session.close().await.map_err(|e| e.to_string())?;
         }
-        if prior.is_none() && through == 0 {
+        if prior.is_none() && through == 0 && retry.is_none() {
             return self
                 .agent
                 .create_session(config, runtime::CreateSessionOptions::default().id(id))
                 .await
                 .map_err(|e| e.to_string());
         }
-        let snapshot = |db: &rusqlite::Connection| -> Result<_, String> {
-            let mut history = SessionService::history(db, &p.sid)?;
-            history.rows.retain(|row| {
-                if row["status"] == "pending"
-                    || row["orderSeq"].as_i64().is_none_or(|n| n > through)
-                {
-                    return false;
-                }
-                if row["role"] == "user"
-                    && let Some(meta) = row["metadata"]
-                        .as_str()
-                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                {
-                    return meta["dimInputPending"] != true
-                        && (meta["inputReceipt"]["mode"] != "steer"
-                            || meta["inputReceipt"]["readAt"].is_number());
-                }
-                true
-            });
-            Ok(history)
-        };
-        let imported = if reset {
-            let history = p.sessions.database(snapshot)?;
+        if let Some(retry) = retry {
+            // Let Dim initialize the proposed prefix and run its own submit
+            // checks. Keep both the old timeline and transcript intact until
+            // the matching operator input reaches the timeline store.
+            let history = p.sessions.database(|db| p.history_snapshot(db))?;
             let records = import(&history, p)?;
-            self.store.forget(id);
-            Some((history, records))
+            retry
+                .staged
+                .set((config, history))
+                .map_err(|_| "Retry already staged")?;
+            self.store.stage(id, records);
         } else {
-            None
-        };
-        p.sessions.database(|db| {
-            let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
-            // Resolving attachments can take time. Do not mark a concurrent
-            // edit as imported, or clear another turn's ownership.
-            if let Some((history, _)) = &imported
-                && *history != snapshot(&tx)?
-            {
-                return Err("Conversation changed during Dim import".into());
-            }
-            let changed = tx.execute(
-                "INSERT INTO deepchat_dim_sessions(session_id,dim_id,config,through_order,open_run)
-                 VALUES (?1,?2,?3,?4,?5) ON CONFLICT(session_id) DO UPDATE SET
-                    config=excluded.config, through_order=excluded.through_order,
-                    invalidated=0, open_run=excluded.open_run
-                 WHERE open_run IS NULL AND dim_id=excluded.dim_id AND (invalidated=0 OR ?6)",
-                params![p.sid, id, encoded, through, p.turn.request_id, reset],
-            ).map_err(|e| e.to_string())?;
-            if changed != 1 {
-                return Err("Dim session changed while opening".into());
-            }
-            if let Some((_, records)) = imported {
-                tx.execute(
-                    "DELETE FROM deepchat_dim_events WHERE dim_id=?1 AND branch=?2",
-                    params![id, types::ROOT_BRANCH_ID],
-                )
-                .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "UPDATE deepchat_dim_sessions SET head=0 WHERE dim_id=?1",
-                    [id],
-                )
-                .map_err(|e| e.to_string())?;
-                timeline::write_batch(&tx, id, None, &[], &records)?;
-            }
-            tx.commit().map_err(|e| e.to_string())
-        })?;
+            let imported = if reset {
+                let history = p.sessions.database(|db| p.history_snapshot(db))?;
+                let records = import(&history, p)?;
+                self.store.forget(id);
+                Some((history, records))
+            } else {
+                None
+            };
+            p.sessions.database(|db| {
+                let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+                p.bind_history(
+                    &tx,
+                    id,
+                    &encoded,
+                    imported
+                        .as_ref()
+                        .map(|(history, rows)| (history, rows.as_slice())),
+                )?;
+                tx.commit().map_err(|e| e.to_string())
+            })?;
+        }
         if let Some(session) = live {
             return Ok(session);
         }
@@ -149,6 +121,77 @@ impl Host {
 }
 
 impl Product {
+    fn history_snapshot(&self, db: &rusqlite::Connection) -> Result<ConversationHistory, String> {
+        let through = self.input_order - 1;
+        let mut history = SessionService::history(db, &self.sid, through)?;
+        history.rows.retain(|row| {
+            if row["status"] == "pending" || row["orderSeq"].as_i64().is_none_or(|n| n > through) {
+                return false;
+            }
+            if row["role"] == "user"
+                && let Some(meta) = row["metadata"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            {
+                return meta["dimInputPending"] != true
+                    && (meta["inputReceipt"]["mode"] != "steer"
+                        || meta["inputReceipt"]["readAt"].is_number());
+            }
+            true
+        });
+        Ok(history)
+    }
+
+    pub(super) fn bind_history(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        encoded: &str,
+        imported: Option<(&ConversationHistory, &[StoredEvent])>,
+    ) -> Result<(), String> {
+        // Resolving attachments can take time. Do not mark a concurrent
+        // edit as imported, or clear another turn's ownership.
+        if let Some((history, _)) = imported
+            && *history != self.history_snapshot(tx)?
+        {
+            return Err("Conversation changed during Dim import".into());
+        }
+        let changed = tx
+            .execute(
+                "INSERT INTO deepchat_dim_sessions(session_id,dim_id,config,through_order,open_run)
+             VALUES (?1,?2,?3,?4,?5) ON CONFLICT(session_id) DO UPDATE SET
+                config=excluded.config, through_order=excluded.through_order,
+                invalidated=0, open_run=excluded.open_run
+             WHERE open_run IS NULL AND dim_id=excluded.dim_id AND (invalidated=0 OR ?6)",
+                params![
+                    self.sid,
+                    id,
+                    encoded,
+                    self.input_order - 1,
+                    self.turn.request_id,
+                    imported.is_some()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed != 1 {
+            return Err("Dim session changed while opening".into());
+        }
+        if let Some((_, records)) = imported {
+            tx.execute(
+                "DELETE FROM deepchat_dim_events WHERE dim_id=?1 AND branch=?2",
+                params![id, types::ROOT_BRANCH_ID],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE deepchat_dim_sessions SET head=0 WHERE dim_id=?1",
+                [id],
+            )
+            .map_err(|e| e.to_string())?;
+            timeline::write_batch(tx, id, None, &[], records)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn input(&self, payload: &Value, mode: InputMode) -> InputMessageData {
         let mut content = self.user_content(payload);
         if content.is_empty() {
@@ -315,7 +358,13 @@ fn import(
                 };
                 text
             };
-        import_user(&mut push, None, vec![ContentBlock::Text { text }]);
+        import_input(
+            &mut push,
+            InputMessageData {
+                blocks: vec![capabilities::context::block::raw(text, None)],
+                ..Default::default()
+            },
+        );
     }
     for row in &history.rows {
         let raw = row["content"].as_str().unwrap_or_default();
@@ -330,7 +379,14 @@ fn import(
                     .unwrap_or_else(|| json!(raw));
                 let content = product.user_content(&payload);
                 if !content.is_empty() {
-                    import_user(&mut push, Some(id.into()), content);
+                    import_input(
+                        &mut push,
+                        InputMessageData {
+                            submission_id: Some(id.into()),
+                            user: Some(types::UserInput { content }),
+                            ..Default::default()
+                        },
+                    );
                 }
             }
             Some("assistant") => import_output(&mut push, id, raw),
@@ -342,18 +398,10 @@ fn import(
     Ok(records)
 }
 
-fn import_user(
-    push: &mut impl FnMut(EventKind) -> String,
-    submission_id: Option<String>,
-    content: Vec<ContentBlock>,
-) {
+fn import_input(push: &mut impl FnMut(EventKind) -> String, mut data: InputMessageData) {
     let mode = Some(InputMode::Append);
-    let input_id = push(EventKind::InputMessage(InputMessageData {
-        user: Some(types::UserInput { content }),
-        mode,
-        submission_id,
-        ..Default::default()
-    }));
+    data.mode = mode;
+    let input_id = push(EventKind::InputMessage(data));
     push(EventKind::InputApplied(types::InputAppliedData {
         input_id: input_id.clone(),
         mode,
@@ -392,6 +440,7 @@ fn import_output(push: &mut impl FnMut(EventKind) -> String, id: &str, raw: &str
             let tool = &block["tool_call"];
             if kind != "tool_call"
                 || tool["parentCallId"].is_string()
+                || block["extra"]["dimParentCallId"].is_string()
                 || block["extra"]["interrupted"] == true
                 || matches!(
                     block["status"].as_str(),

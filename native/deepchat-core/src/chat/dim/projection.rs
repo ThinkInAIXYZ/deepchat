@@ -39,6 +39,12 @@ impl DesktopTurn {
             Ok(TurnOutcome::Failed { error }) | Err(error) => Some(error),
             Ok(TurnOutcome::Completed { .. }) => None,
         };
+        if let Some(retry) = self.turn.pending_retry() {
+            // No reply exists until the replacement transaction commits.
+            self.release();
+            retry.respond(Err(failure.unwrap_or_else(|| "Retry cancelled".into())));
+            return;
+        }
         if let Some(error) = &failure {
             projection.blocks.push(json!({
                 "id": format!("{}-err", projection.message_id),
@@ -142,7 +148,9 @@ impl Product {
                 return Ok(());
             }
             EventKind::InputMessage(input) => {
-                if let Some(submission) = &input.submission_id {
+                if input.user.is_some()
+                    && let Some(submission) = &input.submission_id
+                {
                     state.inputs.insert(event.id.clone(), submission.clone());
                 }
                 return Ok(());

@@ -42,8 +42,7 @@ pub(crate) struct PreparedTurn {
     pub removed: Vec<String>,
 }
 
-pub type ChatTurnTrigger =
-    Arc<dyn Fn(String, Value, Option<String>) -> Result<Value, String> + Send + Sync>;
+pub type ChatTurnTrigger = Arc<dyn Fn(String, Value) -> Result<Value, String> + Send + Sync>;
 pub type ChatSteerTrigger =
     Arc<dyn Fn(String, Value, Option<String>) -> Result<Value, String> + Send + Sync>;
 pub type ChatCanceller = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -62,6 +61,10 @@ pub struct SessionService {
     storage: Arc<StorageRuntime>,
     main_db_handle: String,
     active_session_by_window: Mutex<HashMap<i32, String>>,
+    // Serialize admission with transcript mutations. Only the affected session
+    // remains reserved while cancellation and ACP cleanup are awaited.
+    pub(crate) turn_start: Mutex<HashSet<String>>,
+    run_finished: tokio::sync::Notify,
     active_runs: Mutex<HashMap<String, String>>, // runId -> sessionId
     session_statuses: Mutex<HashMap<String, String>>, // sessionId -> idle|generating|error
     tape_subscriptions: Mutex<HashMap<String, String>>, // subscriptionId -> sessionId
@@ -114,6 +117,17 @@ fn answer_text(raw: &str) -> String {
     }
 }
 
+struct HistoryReset<'a> {
+    sessions: &'a SessionService,
+    id: &'a str,
+}
+
+impl Drop for HistoryReset<'_> {
+    fn drop(&mut self) {
+        self.sessions.turn_start.lock().unwrap().remove(self.id);
+    }
+}
+
 impl SessionService {
     pub fn new(
         storage: Arc<StorageRuntime>,
@@ -124,6 +138,8 @@ impl SessionService {
             storage,
             main_db_handle,
             active_session_by_window: Mutex::new(HashMap::new()),
+            turn_start: Mutex::new(HashSet::new()),
+            run_finished: tokio::sync::Notify::new(),
             active_runs: Mutex::new(HashMap::new()),
             session_statuses: Mutex::new(HashMap::new()),
             tape_subscriptions: Mutex::new(HashMap::new()),
@@ -192,6 +208,26 @@ impl SessionService {
             if let Some(canceller) = g.as_ref() {
                 let _ = canceller(session_id);
             }
+        }
+    }
+
+    async fn begin_history_reset<'a>(&'a self, id: &'a str) -> Result<HistoryReset<'a>, String> {
+        if !self
+            .turn_start
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(id.into())
+        {
+            return Err("Session history is being cleared".into());
+        }
+        let guard = HistoryReset { sessions: self, id };
+        self.cancel_chat_turn(id);
+        loop {
+            let finished = self.run_finished.notified();
+            if !self.is_session_run_active(id) {
+                return Ok(guard);
+            }
+            finished.await;
         }
     }
 
@@ -290,6 +326,7 @@ impl SessionService {
             .ok()
             .and_then(|mut g| g.remove(run_id));
         if let Some(sid) = sid_opt {
+            self.run_finished.notify_waiters();
             let still_running = self
                 .active_runs
                 .lock()
@@ -745,12 +782,17 @@ impl SessionService {
             .collect()
     }
 
-    pub(crate) fn history(conn: &Connection, sid: &str) -> Result<ConversationHistory, String> {
+    pub(crate) fn history(
+        conn: &Connection,
+        sid: &str,
+        through: i64,
+    ) -> Result<ConversationHistory, String> {
         let saved: Option<(String, i64)> = conn
             .query_row(
                 "SELECT summary_text, summary_cursor_order_seq FROM deepchat_sessions
-             WHERE id = ?1 AND summary_verified = 1 AND length(summary_text) > 0",
-                [sid],
+             WHERE id = ?1 AND summary_verified = 1 AND length(summary_text) > 0
+             AND summary_cursor_order_seq <= ?2",
+                params![sid, through],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -903,7 +945,26 @@ impl SessionService {
         status: &str,
         metadata: &Value,
     ) -> Result<Value, String> {
-        let id = format!("msg-{}", uuid::Uuid::new_v4());
+        Self::insert_message_with_id(
+            conn,
+            &format!("msg-{}", uuid::Uuid::new_v4()),
+            session_id,
+            role,
+            content_json,
+            status,
+            metadata,
+        )
+    }
+
+    fn insert_message_with_id(
+        conn: &Connection,
+        id: &str,
+        session_id: &str,
+        role: &str,
+        content_json: &str,
+        status: &str,
+        metadata: &Value,
+    ) -> Result<Value, String> {
         let now = now_ms();
         let norm_role = if role == "user" { "user" } else { "assistant" };
         let norm_status = normalize_message_status(status);
@@ -1453,7 +1514,7 @@ impl SessionService {
         if sid.is_empty() {
             return Ok(false);
         }
-        self.cancel_chat_turn(sid);
+        let _reset = self.begin_history_reset(sid).await?;
         if let Some(acp) = self.acp.read().ok().and_then(|g| g.clone()) {
             acp.close_session_runtime(sid).await;
         }
@@ -1946,32 +2007,33 @@ impl SessionService {
             "sessions.clearMessages" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let res = async {
-                    // A21: Cancel any active turn, close ACP connection & clear remote session binding
-                    // so the next turn starts a brand-new remote session from Turn 1!
-                    self.cancel_chat_turn(sid);
+                    let _reset = self.begin_history_reset(sid).await?;
                     if let Some(acp) = self.acp.read().ok().and_then(|g| g.clone()) {
                         acp.reset_session_binding(sid).await;
                     }
-                    let removed: Vec<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        let mut stmt = conn
-                            .prepare("SELECT id FROM deepchat_messages WHERE session_id = ?1")
+                    let removed: Vec<String> = self.database(|conn| {
+                        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                        let ids = tx.prepare("SELECT id FROM deepchat_messages WHERE session_id = ?1")
+                            .and_then(|mut stmt| stmt.query_map([sid], |r| r.get(0))?.collect())
                             .map_err(|e| e.to_string())?;
-                        let ids: Vec<String> = stmt
-                            .query_map(params![sid], |r| r.get(0))
-                            .map_err(|e| e.to_string())?
-                            .flatten()
-                            .collect();
-                        let _ = conn.execute(
-                            "DELETE FROM deepchat_assistant_blocks WHERE message_id IN (SELECT id FROM deepchat_messages WHERE session_id = ?1)",
-                            params![sid],
-                        );
-                        conn.execute("DELETE FROM deepchat_messages WHERE session_id = ?1", params![sid])
-                            .map_err(|e| e.to_string())?;
-                        let _ = conn.execute("DELETE FROM deepchat_pending_inputs WHERE session_id = ?1", params![sid]);
-                        let _ = conn.execute(
+                        for sql in [
+                            "DELETE FROM deepchat_assistant_blocks WHERE message_id IN
+                                (SELECT id FROM deepchat_messages WHERE session_id = ?1)",
+                            "DELETE FROM deepchat_messages WHERE session_id = ?1",
+                            "DELETE FROM deepchat_pending_inputs WHERE session_id = ?1",
+                            "DELETE FROM deepchat_dim_events WHERE dim_id =
+                                (SELECT dim_id FROM deepchat_dim_sessions WHERE session_id = ?1)",
+                            "DELETE FROM deepchat_dim_sessions WHERE session_id = ?1",
+                            "UPDATE deepchat_sessions SET summary_verified=0, summary_text=NULL,
+                                summary_cursor_order_seq=1, summary_updated_at=NULL WHERE id=?1",
+                        ] {
+                            tx.execute(sql, [sid]).map_err(|e| e.to_string())?;
+                        }
+                        tx.execute(
                             "UPDATE new_sessions SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
                             params![now_ms(), sid],
-                        );
+                        ).map_err(|e| e.to_string())?;
+                        tx.commit().map_err(|e| e.to_string())?;
                         Ok(ids)
                     })?;
                     self.emit(
@@ -1992,26 +2054,31 @@ impl SessionService {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
                 Some((|| {
-                    self.database(|db| {
+                    let starts = self.turn_start.lock().map_err(|e| e.to_string())?;
+                    let owner = self.database(|db| {
                         let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
-                        let deleted = tx.execute(
-                            "DELETE FROM deepchat_messages WHERE id=?1 AND (?2='' OR session_id=?2)",
-                            params![mid, sid],
-                        ).map_err(|e| e.to_string())?;
-                        if deleted != 1 {
-                            return Err("Message not found in session".into());
+                        let owner: String = tx.query_row(
+                            "DELETE FROM deepchat_messages WHERE id=?1 AND (?2='' OR session_id=?2)
+                             RETURNING session_id",
+                            params![mid, sid], |r| r.get(0),
+                        ).optional().map_err(|e| e.to_string())?
+                            .ok_or("Message not found in session")?;
+                        if starts.contains(&owner) || self.is_session_run_active(&owner) {
+                            return Err("Cannot delete messages during a turn or reset".into());
                         }
                         tx.execute(
                             "DELETE FROM deepchat_assistant_blocks WHERE message_id=?1",
                             [mid],
                         ).map_err(|e| e.to_string())?;
-                        tx.commit().map_err(|e| e.to_string())
+                        tx.commit().map_err(|e| e.to_string())?;
+                        Ok(owner)
                     })?;
-                    if !sid.is_empty() {
+                    drop(starts);
+                    if !owner.is_empty() {
                         self.emit(
                             "sessions.messages.changed",
                             json!({
-                                "sessionId": sid,
+                                "sessionId": owner,
                                 "messages": [],
                                 "removedMessageIds": [mid],
                                 "version": now_ms(),
@@ -2031,11 +2098,18 @@ impl SessionService {
                     .unwrap_or("");
                 let inline_items = input.get("inlineItems").cloned();
                 Some((|| {
+                    let starts = self.turn_start.lock().map_err(|e| e.to_string())?;
                     let existing = self
                         .get_message(mid)?
                         .ok_or_else(|| format!("Message not found: {mid}"))?;
                     if existing["role"] != "user" || (!sid.is_empty() && existing["sessionId"] != sid) {
                         return Err("User message not found in session".into());
+                    }
+                    let owner = existing["sessionId"]
+                        .as_str()
+                        .ok_or("Missing message owner")?;
+                    if starts.contains(owner) || self.is_session_run_active(owner) {
+                        return Err("Cannot edit messages during a turn or reset".into());
                     }
                     let mut parsed: Value = existing
                         .get("content")
@@ -2054,15 +2128,11 @@ impl SessionService {
                     let updated = self
                         .get_message(mid)?
                         .ok_or_else(|| format!("Message disappeared: {mid}"))?;
-                    let eff_sid = if sid.is_empty() {
-                        updated["sessionId"].as_str().unwrap_or("")
-                    } else {
-                        sid
-                    };
+                    drop(starts);
                     self.emit(
                         "sessions.messages.changed",
                         json!({
-                            "sessionId": eff_sid,
+                            "sessionId": owner,
                             "messages": [&updated],
                             "version": now_ms(),
                         }),
@@ -2070,7 +2140,6 @@ impl SessionService {
                     Ok(json!({ "message": updated }))
                 })())
             }
-            "sessions.retryMessage" => Some(self.handle_retry_message(input)),
             "sessions.fork" => Some(self.handle_fork_session(input)),
 
             // === Pending input queue (ALL 10+ routes) ===
@@ -2773,7 +2842,7 @@ impl SessionService {
                 if let Some(skills) = input.get("activeSkills").filter(|v| v.is_array()) {
                     turn_payload["activeSkills"] = skills.clone();
                 }
-                match trig(session_id.clone(), turn_payload, None) {
+                match trig(session_id.clone(), turn_payload) {
                     Ok(res) => {
                         initial_turn = Some(json!({
                             "requestId": res.get("requestId").cloned().unwrap_or(Value::Null),
@@ -2984,18 +3053,6 @@ impl SessionService {
         })
     }
 
-    fn handle_retry_message(&self, input: &Value) -> Result<Value, String> {
-        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-        let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
-        let accepted = self
-            .chat_trigger
-            .read()
-            .ok()
-            .and_then(|g| g.clone())
-            .is_some_and(|trigger| trigger(sid.into(), Value::Null, Some(mid.into())).is_ok());
-        Ok(json!({ "retried": accepted, "accepted": accepted }))
-    }
-
     pub(crate) fn retry_user(&self, sid: &str, mid: Option<&str>) -> Result<Value, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let row = conn.query_row(
@@ -3010,82 +3067,97 @@ impl SessionService {
     }
 
     pub(crate) fn prepare_turn(
-        &self,
+        tx: &rusqlite::Transaction<'_>,
         sid: &str,
+        assistant_id: &str,
         retry: Option<&Value>,
         payload: &Value,
         meta: &Value,
     ) -> Result<PreparedTurn, String> {
-        let turn = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-            let mut messages = Vec::new();
-            let mut removed = Vec::new();
-            // The outbox is visible immediately. Only an input committed by
-            // Dim may be included when an edited transcript is re-imported.
-            let pending = meta["dimRunId"].is_string();
-            if let Some(user) = retry {
-                let seq = user["orderSeq"].as_i64().ok_or("Invalid retry boundary")?;
-                let unchanged: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM deepchat_messages WHERE session_id = ?1 AND id = ?2 AND order_seq = ?3 AND content = ?4 AND role = 'user')",
-                    params![sid, user["id"].as_str(), seq, user["content"].as_str()], |r| r.get(0)
-                ).map_err(|e| e.to_string())?;
-                if !unchanged {
-                    return Err("Retry input changed".into());
-                }
-                removed = tx
-                    .prepare(
-                        "SELECT id FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2",
-                    )
-                    .and_then(|mut stmt| {
-                        stmt.query_map(params![sid, seq], |r| r.get(0))?
-                            .collect::<rusqlite::Result<Vec<String>>>()
-                    })
-                    .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "DELETE FROM deepchat_assistant_blocks WHERE message_id IN
-                    (SELECT id FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2)",
-                    params![sid, seq],
+        let mut messages = Vec::new();
+        let mut removed = Vec::new();
+        // The outbox is visible immediately. Only an input committed by
+        // Dim may be included when an edited transcript is re-imported.
+        let pending = meta["dimRunId"].is_string();
+        if let Some(user) = retry {
+            let seq = user["orderSeq"].as_i64().ok_or("Invalid retry boundary")?;
+            let unchanged: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deepchat_messages WHERE session_id = ?1
+                 AND id = ?2 AND order_seq = ?3 AND content = ?4 AND role = 'user')
+                 AND NOT EXISTS(SELECT 1 FROM deepchat_messages WHERE session_id = ?1
+                 AND order_seq > ?3 AND status = 'pending')",
+                    params![sid, user["id"].as_str(), seq, user["content"].as_str()],
+                    |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "DELETE FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2",
-                    params![sid, seq],
-                )
-                .map_err(|e| e.to_string())?;
-            } else {
-                messages.push(Self::insert_message(
-                    &tx,
-                    sid,
-                    "user",
-                    &payload.to_string(),
-                    "sent",
-                    &if pending {
-                        json!({"dimInputPending": true})
-                    } else {
-                        json!({})
-                    },
-                )?);
+            if !unchanged {
+                return Err("Retry input changed".into());
             }
-            let input_order = retry.unwrap_or_else(|| &messages[0])["orderSeq"]
-                .as_i64()
-                .ok_or("Invalid user input order")?;
+            removed = tx
+                .prepare(
+                    "SELECT id FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map(params![sid, seq], |r| r.get(0))?
+                        .collect::<rusqlite::Result<Vec<String>>>()
+                })
+                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM deepchat_assistant_blocks WHERE message_id IN
+                (SELECT id FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2)",
+                params![sid, seq],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2",
+                params![sid, seq],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
             messages.push(Self::insert_message(
-                &tx,
+                tx,
                 sid,
-                "assistant",
-                "[]",
-                "pending",
-                meta,
+                "user",
+                &payload.to_string(),
+                "sent",
+                &if pending {
+                    json!({"dimInputPending": true})
+                } else {
+                    json!({})
+                },
             )?);
-            tx.commit().map_err(|e| e.to_string())?;
-            Ok(PreparedTurn {
-                input_order,
-                messages,
-                removed,
-            })
-        })?;
+        }
+        let input_order = retry.unwrap_or_else(|| &messages[0])["orderSeq"]
+            .as_i64()
+            .ok_or("Invalid user input order")?;
+        messages.push(Self::insert_message_with_id(
+            tx,
+            assistant_id,
+            sid,
+            "assistant",
+            "[]",
+            "pending",
+            meta,
+        )?);
+        Ok(PreparedTurn {
+            input_order,
+            messages,
+            removed,
+        })
+    }
+
+    pub(crate) fn publish_turn(&self, sid: &str, turn: &PreparedTurn) {
         self.notify_tape_head_if_subscribed(sid);
-        Ok(turn)
+        self.emit(
+            "sessions.messages.changed",
+            json!({
+                "sessionId": sid,
+                "messages": turn.messages,
+                "removedMessageIds": turn.removed,
+                "version": now_ms(),
+            }),
+        );
     }
 
     fn handle_fork_session(&self, input: &Value) -> Result<Value, String> {
@@ -3483,7 +3555,7 @@ impl SessionService {
         }
         self.emit_pending_inputs_changed(session_id);
 
-        match trig(session_id.to_string(), payload, None) {
+        match trig(session_id.to_string(), payload) {
             Ok(res) => {
                 let done_ts = now_ms();
                 let assistant_mid = res.get("messageId").and_then(Value::as_str);
@@ -7515,12 +7587,7 @@ impl SessionService {
 
         if can_trigger {
             if let Some(trigger) = self.chat_trigger.read().ok().and_then(|g| g.clone()) {
-                if trigger(
-                    child_session_id.to_string(),
-                    json!({ "text": prompt }),
-                    None,
-                )
-                .is_ok()
+                if trigger(child_session_id.to_string(), json!({ "text": prompt })).is_ok()
                 {
                     let now = now_ms();
                     let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -8043,7 +8110,10 @@ fn load_session_row(
             let perm: String = r.get(19)?;
             let model_caps = providers
                 .filter(|_| !pid.is_empty() && !mid.is_empty())
-                .map(|p| p.resolve_model_capabilities(&pid, &mid));
+                .map(|p| {
+                    p.configured_capabilities(conn, &pid, &mid)
+                        .unwrap_or_else(|_| p.resolve_model_capabilities(&pid, &mid))
+                });
             let gs = build_generation_settings_json(
                 r.get::<_, Option<String>>(20)?,
                 r.get::<_, Option<f64>>(21)?,
@@ -8313,7 +8383,10 @@ fn load_generation_settings(
             let mid: String = r.get(1)?;
             let model_caps = providers
                 .filter(|_| !pid.is_empty() && !mid.is_empty())
-                .map(|p| p.resolve_model_capabilities(&pid, &mid));
+                .map(|p| {
+                    p.configured_capabilities(conn, &pid, &mid)
+                        .unwrap_or_else(|_| p.resolve_model_capabilities(&pid, &mid))
+                });
             Ok(build_generation_settings_json(
                 r.get(2)?,
                 r.get(3)?,

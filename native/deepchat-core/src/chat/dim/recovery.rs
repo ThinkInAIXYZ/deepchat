@@ -97,7 +97,7 @@ pub(crate) fn reconcile(
         for row in rows {
             let event = &row.event;
             match &event.kind {
-                EventKind::InputMessage(data) => {
+                EventKind::InputMessage(data) if data.user.is_some() => {
                     projection.outcome = None;
                     if data.mode == Some(InputMode::Steer) {
                         steers.insert(event.id.as_str());

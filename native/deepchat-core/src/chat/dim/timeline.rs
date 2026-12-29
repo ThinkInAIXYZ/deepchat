@@ -1,5 +1,5 @@
-//! TimelineStore backed by the desktop's single SQLCipher writer. Only committed
-//! batches enter the read cache. The cache is dropped when Dim releases a session.
+//! TimelineStore backed by the desktop's single SQLCipher writer. A proposed
+//! retry prefix stays private until its input commits. Release drops the cache.
 use super::*;
 use runtime::{
     AgentError, BoxFuture, PublishCallback, QueryPage, QueryResult, QuerySpec, Result,
@@ -64,19 +64,89 @@ impl Store {
         self.cache.lock().unwrap().remove(id);
     }
 
+    pub fn stage(&self, id: &str, rows: Vec<StoredEvent>) {
+        self.cache.lock().unwrap().insert(id.into(), rows);
+    }
+
     fn commit(&self, key: &TimelineKey, records: Vec<StoredEvent>) -> Result<()> {
         Self::main(key)?;
         let mut cache = self.cache.lock().unwrap();
         let id = &key.session_id;
         let product = self.registry.current(id).ok();
-        // Dim finalizes context usage after idle and writes a stop marker on
-        // unload. These session facts do not require an active desktop turn.
+        // Dim can refresh prompt sources while the session is idle. The
+        // accompanying append inputs contain runtime blocks, never an operator
+        // submission. Model, tool and operator events still require a live run.
         let maintenance = records.iter().all(|r| match &r.event.kind {
-            EventKind::StopInterrupt(_) => true,
-            EventKind::Extension(e) => e.key().starts_with("context-usage/"),
+            EventKind::StopInterrupt(_)
+            | EventKind::BranchResume(_)
+            | EventKind::BranchStart(_)
+            | EventKind::PromptConfigureRequest(_)
+            | EventKind::PromptConfigureResult(_)
+            | EventKind::PromptChanged(_)
+            | EventKind::ContextConfigured(_) => true,
+            EventKind::InputApplied(data) => data.mode == Some(InputMode::Append),
+            EventKind::InputMessage(data) => {
+                data.effective_mode() == InputMode::Append
+                    && data.user.is_none()
+                    && data.handover.is_none()
+            }
+            EventKind::Extension(e) => {
+                e.key().starts_with("context-usage/") || e.key() == "prompt-state/recovered"
+            }
             _ => false,
         });
         let rows = self.records(&mut cache, id)?;
+        let head = rows.len() as u64;
+        if let Some(p) = product.as_ref()
+            && let Some(retry) = p.turn.pending_retry()
+            && let Some((config, history)) = retry.staged.get()
+        {
+            let admitted = records.iter().any(|record| {
+                matches!(&record.event.kind, EventKind::InputMessage(data)
+                    if data.user.is_some() && data.effective_mode() == InputMode::Queue
+                    && data.submission_id == p.turn.submission_id)
+            });
+            if !admitted {
+                if !maintenance {
+                    let kinds = records
+                        .iter()
+                        .map(|r| r.event.kind.key())
+                        .collect::<Vec<_>>();
+                    return Err(storage(format!(
+                        "Unexpected Dim events before retry admission: {kinds:?}"
+                    )));
+                }
+                rows.extend(records.into_iter().filter(|r| r.event.sequence > head));
+                return Ok(());
+            }
+            let turn = self
+                .sessions
+                .database(|db| {
+                    let tx = db.unchecked_transaction().map_err(error)?;
+                    if p.turn.cancel.is_cancelled() {
+                        return Err("Retry cancelled".into());
+                    }
+                    let encoded = serde_json::to_string(config).map_err(error)?;
+                    p.bind_history(&tx, id, &encoded, Some((history, rows)))?;
+                    let turn = SessionService::prepare_turn(
+                        &tx,
+                        &p.sid,
+                        &p.turn.first_assistant,
+                        Some(&retry.user),
+                        &Value::Null,
+                        &retry.meta,
+                    )?;
+                    write_batch(&tx, id, Some(&p.turn.request_id), rows, &records)?;
+                    tx.commit().map_err(error)?;
+                    Ok(turn)
+                })
+                .map_err(storage)?;
+            rows.extend(records.into_iter().filter(|r| r.event.sequence > head));
+            drop(cache);
+            self.sessions.publish_turn(&p.sid, &turn);
+            retry.respond(Ok(()));
+            return Ok(());
+        }
         self.sessions
             .database(|db| {
                 let tx = db.unchecked_transaction().map_err(error)?;
@@ -99,7 +169,6 @@ impl Store {
                 tx.commit().map_err(error)
             })
             .map_err(storage)?;
-        let head = rows.len() as u64;
         rows.extend(records.into_iter().filter(|r| r.event.sequence > head));
         Ok(())
     }
@@ -305,8 +374,8 @@ pub(super) fn write_batch(
         }
         let input_order = match &record.event.kind {
             EventKind::InputMessage(data) if data.user.is_some() => {
-                match data.mode {
-                    Some(InputMode::Queue) if run.is_some() => {
+                match data.effective_mode() {
+                    InputMode::Queue if run.is_some() => {
                         // A retry references an existing message. Preserve its
                         // metadata unless it was still awaiting admission.
                         db.execute(
@@ -426,6 +495,12 @@ impl TimelineStore for Store {
     }
     fn session_config<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<SessionConfig>>> {
         Box::pin(async move {
+            if let Ok(p) = self.registry.current(id)
+                && let Some(retry) = p.turn.pending_retry()
+                && let Some((config, _)) = retry.staged.get()
+            {
+                return Ok(Some(config.clone()));
+            }
             self.sessions
                 .database(|db| {
                     let config: Option<String> = db

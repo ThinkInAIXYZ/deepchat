@@ -131,25 +131,23 @@ impl PrepareContext for Bridge {
             } else {
                 None
             };
-            let mut prompt = system_text(req);
+            // These contributions belong only to this prepared request. Leave
+            // Dim's system prompt, history, and operator messages intact.
+            use capabilities::context::block;
             let skills = p.state.lock().unwrap().skills.clone();
-            for text in [
-                p.session_system_prompt.as_deref(),
-                Some(skills.as_str()),
-                recall.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            {
-                if !prompt.is_empty() {
-                    prompt.push_str("\n\n")
+            for (source, content) in [
+                ("skills", skills.trim()),
+                ("memory", recall.as_deref().unwrap_or_default().trim()),
+            ] {
+                if !content.is_empty() {
+                    let body = block::element(
+                        "deepchat-context",
+                        &[("source", source)],
+                        &block::text(content),
+                    );
+                    req.messages
+                        .push(Arc::new(types::Message::text(Role::User, body)));
                 }
-                prompt.push_str(text);
-            }
-            if !prompt.is_empty() {
-                req.system = Some(Arc::new(types::SystemPrompt::Text(prompt)))
             }
             Ok(request)
         })

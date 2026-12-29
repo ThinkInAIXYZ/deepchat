@@ -96,14 +96,9 @@ impl Catalog {
     }
 
     fn model(&self, target: &ModelId) -> ModelSelection {
-        let caps = self
-            .providers
-            .resolve_model_capabilities(&target.provider_id, &target.model_id);
-        let params = self.providers.resolve_effective_generation_params(
-            &target.provider_id,
-            &target.model_id,
-            &Value::Null,
-        );
+        let (caps, params) =
+            self.providers
+                .generation_profile(&target.provider_id, &target.model_id, &Value::Null);
         selection(&target.provider_id, &target.model_id, &caps, &params)
     }
 }

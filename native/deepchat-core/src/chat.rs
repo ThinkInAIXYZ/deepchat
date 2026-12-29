@@ -125,9 +125,12 @@ struct TurnOptions {
     max_rounds: Option<u64>,
 }
 
+type RetryReceipt = oneshot::Sender<Result<(), String>>;
+
 struct ActiveTurn {
     request_id: String,
     first_assistant: String,
+    retry: Option<dim::Retry>,
     submission_id: Option<String>,
     cancel: CancellationToken,
     steered_inputs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<SteerCommand>>>,
@@ -164,7 +167,6 @@ pub struct ChatService {
     providers: Arc<ProviderCatalogService>,
     events: CoreEventSink,
     ctx: RwLock<Option<Arc<CoreRuntimeContext>>>,
-    turn_start: Mutex<()>,
     active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurn>>>>, // sessionId -> turn
     pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>, // interaction ID -> waiter
     resolved_child_approvals: Arc<Mutex<HashMap<String, Vec<(String, String)>>>>, // sessionId -> [(toolCallId, permReqId)]
@@ -194,7 +196,6 @@ impl ChatService {
             providers,
             events,
             ctx: RwLock::new(None),
-            turn_start: Mutex::new(()),
             active_turns: Arc::new(Mutex::new(HashMap::new())),
             pending_interactions: Arc::new(Mutex::new(HashMap::new())),
             resolved_child_approvals: Arc::new(Mutex::new(HashMap::new())),
@@ -215,7 +216,7 @@ impl ChatService {
     }
 
     pub(crate) fn stop(&self) {
-        let _guard = self.turn_start.lock().unwrap();
+        let _guard = self.sessions.turn_start.lock().unwrap();
         self.tasks.close();
         self.dim.stop();
         for turn in self.active_turns.lock().unwrap().values() {
@@ -295,8 +296,9 @@ impl ChatService {
     }
 
     pub(crate) fn send_if_idle(&self, sid: &str, text: &str) -> Result<Option<Value>, String> {
-        let start = self.turn_start.lock().map_err(|e| e.to_string())?;
-        if self.sessions.has_active_run(sid)
+        let start = self.sessions.turn_start.lock().map_err(|e| e.to_string())?;
+        if start.contains(sid)
+            || self.sessions.has_active_run(sid)
             || self
                 .active_turns
                 .lock()
@@ -323,7 +325,7 @@ impl ChatService {
         submission_id: Option<String>,
         max_rounds: Option<u64>,
     ) -> Result<Value, String> {
-        let start = self.turn_start.lock().map_err(|e| e.to_string())?;
+        let start = self.sessions.turn_start.lock().map_err(|e| e.to_string())?;
         self.start_turn(
             start,
             session_id,
@@ -351,6 +353,7 @@ impl ChatService {
         let provider = session["providerId"].as_str().unwrap_or_default();
         let model = session["modelId"].as_str().unwrap_or_default();
         let settings = &session["generationSettings"];
+        let (caps, effective_params) = self.providers.generation_profile(provider, model, settings);
         let system_prompt_builder = self.system_prompt_builder.read().unwrap().clone();
         let skills = system_prompt_builder
             .as_ref()
@@ -383,10 +386,8 @@ impl ChatService {
             provided_tools: options.tools,
             // The public run contract permits up to 100 provider rounds.
             max_rounds: options.max_rounds.unwrap_or(100),
-            effective_params: self
-                .providers
-                .resolve_effective_generation_params(provider, model, settings),
-            caps: self.providers.resolve_model_capabilities(provider, model),
+            effective_params,
+            caps,
             memory_recall: self.memory_recall.read().unwrap().clone(),
             session_system_prompt: settings["systemPrompt"]
                 .as_str()
@@ -405,14 +406,17 @@ impl ChatService {
 
     fn start_turn(
         &self,
-        start_guard: std::sync::MutexGuard<'_, ()>,
+        start_guard: std::sync::MutexGuard<'_, HashSet<String>>,
         session_id: &str,
         raw_content: &Value,
         mut options: TurnOptions,
-        retry: Option<&Value>,
+        retry: Option<(&Value, RetryReceipt)>,
     ) -> Result<Value, String> {
         if self.tasks.is_closed() {
             return Err("Chat service is shutting down".into());
+        }
+        if start_guard.contains(session_id) {
+            return Err("Session history is being cleared".into());
         }
         let max_rounds = options.max_rounds;
         let (user_text, files, inline_items, search_flag, active_skills) =
@@ -482,30 +486,38 @@ impl ChatService {
         if provider_id != "acp" {
             assistant_meta["dimRunId"] = json!(request_id);
         }
-        let prepared =
-            self.sessions
-                .prepare_turn(session_id, retry, &user_payload, &assistant_meta)?;
-        let assistant_msg_id = prepared.messages.last().unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let input_order = prepared.input_order;
+        let assistant_msg_id = format!("msg-{}", uuid::Uuid::new_v4());
+        // A Dim retry must pass the session's submit hooks before it may
+        // truncate history. Reserve its identity without touching the transcript.
+        let user = retry.as_ref().map(|(user, _)| *user);
+        let (prepared, input_order) = if let Some(user) = user.filter(|_| acp_runner.is_none()) {
+            (
+                None,
+                user["orderSeq"].as_i64().ok_or("Invalid retry boundary")?,
+            )
+        } else {
+            let turn = self.sessions.database(|db| {
+                let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+                let turn = SessionService::prepare_turn(
+                    &tx,
+                    session_id,
+                    &assistant_msg_id,
+                    user,
+                    &user_payload,
+                    &assistant_meta,
+                )?;
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok(turn)
+            })?;
+            let order = turn.input_order;
+            (Some(turn), order)
+        };
 
-        // Register active run BEFORE broadcasting `sessions.messages.changed` so concurrent
-        // `sessions.listMessagesPage` / `sessions.restore` calls never treat this live pending
-        // turn as an orphaned pre-restart message.
+        // Never let restore treat a live pending reply as an interrupted run.
         self.sessions.register_active_run(&request_id, session_id);
-
-        // Emit sessions.messages.changed immediately so optimistic UI messages align to DB IDs!
-        (self.events)(
-            "sessions.messages.changed".into(),
-            json!({
-                "sessionId": session_id,
-                "messages": prepared.messages,
-                "removedMessageIds": prepared.removed,
-                "version": now_ms(),
-            }),
-        );
+        if let Some(turn) = &prepared {
+            self.sessions.publish_turn(session_id, turn);
+        }
 
         let cancel = CancellationToken::new();
         let (steer_tx, mut steers) = tokio::sync::mpsc::unbounded_channel();
@@ -513,8 +525,16 @@ impl ChatService {
             request_id: request_id.clone(),
             first_assistant: assistant_msg_id.clone(),
             submission_id: options.submission_id.take().or_else(|| {
-                let user = retry.unwrap_or_else(|| &prepared.messages[0]);
+                let user = user.or_else(|| prepared.as_ref()?.messages.first())?;
                 user["id"].as_str().map(String::from)
+            }),
+            retry: retry.and_then(|(user, receipt)| {
+                if prepared.is_some() {
+                    let _ = receipt.send(Ok(()));
+                    None
+                } else {
+                    Some(dim::Retry::new(user.clone(), assistant_meta, receipt))
+                }
             }),
             cancel: cancel.clone(),
             steered_inputs: Mutex::new((provider_id != "acp").then_some(steer_tx)),
@@ -541,9 +561,11 @@ impl ChatService {
             revision: Arc::new(AtomicU64::new(0)),
             started_at: now_ms(),
         });
-        output.snapshot(Vec::new());
+        if prepared.is_some() {
+            output.snapshot(Vec::new());
+        }
         if let Some(runner) = acp_runner {
-            let first = retry.is_none() && input_order == 1;
+            let first = user.is_none() && input_order == 1;
             let pending = self.pending_interactions.clone();
             let content = raw_content.clone();
             self.tasks
@@ -611,7 +633,10 @@ impl ChatService {
         // Serialize admission with Dim's final drain. A late steer must not
         // create an unread user message that no agent can consume.
         let mut queue = t.steered_inputs.lock().map_err(|e| e.to_string())?;
-        let Some(inputs) = queue.as_mut().filter(|_| !t.cancel.is_cancelled()) else {
+        let Some(inputs) = queue
+            .as_mut()
+            .filter(|_| !t.cancel.is_cancelled() && t.pending_retry().is_none())
+        else {
             return Ok(json!({ "accepted": false, "message": Value::Null }));
         };
         let msg = self
@@ -639,28 +664,33 @@ impl ChatService {
         Ok(json!({ "accepted": true, "message": msg }))
     }
 
-    pub fn regenerate_turn(
+    pub async fn regenerate_turn(
         &self,
         session_id: &str,
         target_message_id: Option<&str>,
     ) -> Result<Value, String> {
-        let start = self.turn_start.lock().map_err(|e| e.to_string())?;
-        if self.sessions.has_active_run(session_id) {
-            return Err("Cannot retry while a turn is active".into());
-        }
-        let user = self.sessions.retry_user(session_id, target_message_id)?;
-        let raw = user["content"].as_str().unwrap_or("");
-        let payload = serde_json::from_str::<Value>(raw)
-            .ok()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({ "text": raw }));
-        self.start_turn(
-            start,
-            session_id,
-            &payload,
-            TurnOptions::default(),
-            Some(&user),
-        )
+        let (receipt, accepted) = oneshot::channel();
+        let response = {
+            let start = self.sessions.turn_start.lock().map_err(|e| e.to_string())?;
+            if self.sessions.has_active_run(session_id) {
+                return Err("Cannot retry while a turn is active".into());
+            }
+            let user = self.sessions.retry_user(session_id, target_message_id)?;
+            let raw = user["content"].as_str().unwrap_or("");
+            let payload = serde_json::from_str::<Value>(raw)
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({ "text": raw }));
+            self.start_turn(
+                start,
+                session_id,
+                &payload,
+                TurnOptions::default(),
+                Some((&user, receipt)),
+            )?
+        };
+        accepted.await.map_err(|_| "Retry interrupted")??;
+        Ok(response)
     }
 
     pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
@@ -682,10 +712,15 @@ impl ChatService {
                     .map(String::from);
                 Some(self.send_message_with_options(sid, content, Vec::new(), sub_id, None))
             }
-            "chat.regenerate" | "chat.retryFromUserMessage" => {
+            "chat.regenerate" | "chat.retryFromUserMessage" | "sessions.retryMessage" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let mid = input.get("messageId").and_then(Value::as_str);
-                Some(self.regenerate_turn(sid, mid))
+                if route == "sessions.retryMessage" {
+                    let accepted = mid.is_some() && self.regenerate_turn(sid, mid).await.is_ok();
+                    Some(Ok(json!({ "retried": accepted, "accepted": accepted })))
+                } else {
+                    Some(self.regenerate_turn(sid, mid).await)
+                }
             }
             "chat.steerActiveTurn" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
@@ -1470,6 +1505,15 @@ fn write_usage(meta: &mut Value, usage: &TokenUsage, rounds: usize, calls: usize
 }
 
 impl DesktopTurn {
+    fn release(&self) {
+        if let Ok(mut turns) = self.active_turns.lock()
+            && turns.get(&self.sid).is_some_and(|t| t.request_id == self.turn.request_id)
+        {
+            turns.remove(&self.sid);
+        }
+        self.sessions.finish_active_run(&self.turn.request_id);
+    }
+
     fn snapshot(&self, blocks: Vec<Value>) {
         emit_stream_snapshot(
             &self.events,
@@ -1584,12 +1628,7 @@ impl DesktopTurn {
             );
         }
 
-        sessions.finish_active_run(req_id);
-        if let Ok(mut g) = self.active_turns.lock()
-            && g.get(sid).is_some_and(|t| t.request_id == req_id)
-        {
-            g.remove(sid);
-        }
+        self.release();
 
         // Automatically drain the next queued pending input on a fresh task tick once this turn
         // settles cleanly, guaranteeing Turn 1 completion events flush cleanly before Turn 2 starts.

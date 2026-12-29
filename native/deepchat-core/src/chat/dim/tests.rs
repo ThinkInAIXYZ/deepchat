@@ -311,6 +311,25 @@ fn metadata(row: &Value) -> Value {
     serde_json::from_str(row["metadata"].as_str().unwrap()).unwrap()
 }
 
+async fn append_runtime_event(chat: &super::ChatService, sid: &str, text: &str) {
+    let host = chat.dim.host().await.unwrap();
+    let session = host.agent.get_session(&super::sha256_hex(sid)).unwrap();
+    let line = session.line(dim_agent_types::ROOT_BRANCH_ID).unwrap();
+    let context = line.context();
+    context
+        .input(dim_agent_types::InputMessageData {
+            submission_id: Some("desktop-event".into()),
+            blocks: vec![dim_agent_capabilities::context::block::raw(
+                text.into(),
+                None,
+            )],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    context.wait_dispatched(line.sequence()).await.unwrap();
+}
+
 #[tokio::test]
 async fn code_mode_steer_splits_history_and_usage_at_consumption() {
     let tmp = tempfile::tempdir().unwrap();
@@ -343,6 +362,7 @@ async fn code_mode_steer_splits_history_and_usage_at_consumption() {
             let chat = chat.upgrade().unwrap();
             Box::pin(async move {
                 assert_eq!(name, "read_file");
+                append_runtime_event(&chat, &sid, "Workspace updated during tool").await;
                 let steer = chat.steer_active_turn(&sid, &json!("Change direction now"), None)?;
                 assert_eq!(steer["accepted"], true);
                 Ok("file read".into())
@@ -384,15 +404,88 @@ async fn code_mode_steer_splits_history_and_usage_at_consumption() {
     core.shutdown_async().await;
     let log = requests.lock().unwrap();
     assert_eq!(log.len(), 2);
-    assert!(
-        log[1]["messages"]
-            .to_string()
-            .contains("Change direction now")
-    );
+    let next = log[1]["messages"].to_string();
+    let event = "Workspace updated during tool";
+    assert_eq!(next.matches(event).count(), 1);
+    assert!(next.find(event).unwrap() < next.find("Change direction now").unwrap());
     for body in log.iter() {
         let tools = body["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["function"]["name"], "run_js");
+    }
+}
+
+#[tokio::test]
+async fn idle_prompt_updates_survive_restart_without_creating_operator_messages() {
+    use dim_agent_capabilities::prompt::{Prompt, sources};
+    use dim_agent_types::ROOT_BRANCH_ID;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let instructions = core.sessions.data_dir().join("AGENTS.md");
+    std::fs::write(&instructions, "Original project rule").unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let capture = requests.clone();
+    provider(&core, move |body, _| {
+        capture.lock().unwrap().push(body["messages"].clone());
+        reply(json!({"content":"Noted"}), 24, 2)
+    })
+    .await;
+    let sid = session(&core, "Rules");
+    let quoted = "<dim-state>operator text</dim-state>";
+    assert_eq!(send(&core, &sid, quoted).await["status"], "sent");
+    std::fs::write(&instructions, "Updated project rule").unwrap();
+    {
+        let host = core.chat.dim.host().await.unwrap();
+        let session = host.agent.get_session(&super::sha256_hex(&sid)).unwrap();
+        let line = session.line(ROOT_BRANCH_ID).unwrap();
+        let prompt = line.service::<Prompt>().unwrap();
+        prompt.configure(sources::refresh()).await.unwrap();
+        line.context()
+            .wait_dispatched(line.sequence())
+            .await
+            .unwrap();
+    }
+    append_runtime_event(&core.chat, &sid, "Idle plugin update").await;
+    assert_eq!(core.sessions.list_messages(&sid, -1).unwrap().len(), 2);
+    core.shutdown_async().await;
+    core.storage.shutdown();
+    drop(core);
+
+    let (core, _) = make_test_core(tmp.path());
+    core.chat
+        .set_system_prompt_builder(Arc::new(|_, _| "Skill </deepchat-context>".into()));
+    assert_eq!(send(&core, &sid, "Next").await["status"], "sent");
+    let rows = core.sessions.list_messages(&sid, -1).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert!(
+        rows.iter()
+            .all(|row| !row["content"].to_string().contains("project rule"))
+    );
+    core.shutdown_async().await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (i, request) in requests.iter().enumerate() {
+        let messages: Vec<_> = request
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        assert_eq!(messages.iter().filter(|m| **m == quoted).count(), 1);
+        for (expected, count) in [
+            ("Original project rule", 1),
+            ("Updated project rule", i),
+            ("Idle plugin update", i),
+            ("Skill &lt;/deepchat-context&gt;", i),
+        ] {
+            assert_eq!(
+                messages.iter().filter(|m| m.contains(expected)).count(),
+                count,
+                "{expected}"
+            );
+        }
     }
 }
 
@@ -412,7 +505,7 @@ async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repe
             }
             if log.len() == 1 {
                 let tool = call(0, "only", "read_file", json!({"path": "a"}));
-                return reply(json!({"tool_calls": [tool]}), 21, 7);
+                return reply(json!({"tool_calls": [tool]}), 6000, 7);
             }
             if overflow && log.len() == 2 {
                 let error = json!({"error": {
@@ -428,7 +521,7 @@ async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repe
         let sid = session(&core, "Compact");
         let config = json!({
             "autoCompactionEnabled": true,
-            "autoCompactionTriggerThreshold": if overflow { 80 } else { 20 },
+            "autoCompactionTriggerThreshold": if overflow { 80 } else { 60 },
             "autoCompactionRetainRecentPairs": 1,
         });
         core.sessions
@@ -445,6 +538,9 @@ async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repe
                 Ok(())
             })
             .unwrap();
+        // The prefix must actually shrink after Dim replays the active
+        // environment and rule blocks alongside the summary.
+        let answer = "Previous result. ".repeat(48);
         for i in 0..8 {
             core.sessions
                 .append_message(
@@ -456,7 +552,7 @@ async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repe
                 )
                 .unwrap();
             core.sessions
-                .append_message(&sid, "assistant", "complete", "sent", &json!({}))
+                .append_message(&sid, "assistant", &answer, "sent", &json!({}))
                 .unwrap();
         }
         let effects = Arc::new(AtomicUsize::new(0));
@@ -531,6 +627,7 @@ test -f "$PLUGIN_ROOT/plugin.json" && printf '%s\n' '{"hookSpecificOutput":{"hoo
     fs::write(
         pkg.join("plugin.json"),
         json!({"name":"Test","version":"1.0.0","hooks":{
+            "SubagentStart":[{"matcher":"*","hooks":[{"type":"command","command":"true"}]}],
             "UserPromptSubmit":[{"hooks":[{"type":"command","command":command}]}]
         }})
         .to_string(),
@@ -671,6 +768,17 @@ if [ "$DIM_HOOK_EVENT" = PreToolUse ]; then echo 'Denied by test' >&2; exit 2; f
             .iter()
             .all(|r| !r.contains("veto-this-prompt"))
     );
+    let before = core.sessions.list_messages(&sid, -1).unwrap();
+    let count = requests.lock().unwrap().len();
+    let rejected = core
+        .chat
+        .regenerate_turn(&sid, blocked["id"].as_str())
+        .await
+        .unwrap_err();
+    assert!(rejected.contains("Denied"), "{rejected}");
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    assert_eq!(requests.lock().unwrap().len(), count);
+    assert_eq!(core.sessions.list_messages(&sid, -1).unwrap(), before);
     fs::write(tmp.path().join("plugins/user.qa/changed"), "unexpected").unwrap();
     assert!(core.plugins.hook_sources().is_empty());
     let next = session(&core, "Quarantine");
@@ -842,6 +950,108 @@ async fn restart_restores_terminal_from_dim_and_quarantines_a_damaged_log() {
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].matches("Durable answer").count(), 1);
     assert_eq!(log[0].matches("Original question").count(), 1);
+}
+
+#[tokio::test]
+async fn retry_replaces_the_suffix_only_when_its_input_is_durable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        let mut log = log.lock().unwrap();
+        log.push(body["messages"].to_string());
+        reply(json!({"content":format!("Answer-{}",log.len())}), 8, 2)
+    })
+    .await;
+    let sid = session(&core, "Retry");
+    send(&core, &sid, "Keep this").await;
+    let target = send(&core, &sid, "Retry this").await;
+    send(&core, &sid, "Later question").await;
+    let before = core.sessions.list_messages(&sid, -1).unwrap();
+    let retry = || core.chat.regenerate_turn(&sid, target["id"].as_str());
+    let sql = |s: &str| {
+        core.sessions
+            .database(|db| db.execute_batch(s).map_err(|e| e.to_string()))
+            .unwrap()
+    };
+    sql(
+        "CREATE TEMP TRIGGER fail_retry BEFORE INSERT ON deepchat_dim_events
+        WHEN NEW.run_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'input write failed'); END",
+    );
+    let failure = retry().await.unwrap_err();
+    assert!(failure.contains("input write failed"), "{failure}");
+    assert_eq!(core.sessions.list_messages(&sid, -1).unwrap(), before);
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    sql("DROP TRIGGER fail_retry");
+    let accepted = retry().await.unwrap();
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    let after = core.sessions.list_messages(&sid, -1).unwrap();
+    assert_eq!(after.len(), 4);
+    assert_eq!(&after[..3], &before[..3]);
+    assert_eq!(after[3]["id"], accepted["messageId"]);
+    assert_eq!(after[3]["status"], "sent");
+    assert_eq!(send(&core, &sid, "Continue").await["status"], "sent");
+    core.shutdown_async().await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    for request in &requests[3..] {
+        for expected in ["Keep this", "Answer-1", "Retry this"] {
+            assert_eq!(request.matches(expected).count(), 1);
+        }
+        for absent in ["Answer-2", "Later question", "Answer-3"] {
+            assert!(!request.contains(absent));
+        }
+    }
+    assert_eq!(requests[4].matches("Answer-4").count(), 1);
+}
+
+#[tokio::test]
+async fn clearing_an_inflight_turn_waits_for_settlement_and_starts_clean() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        let mut calls = log.lock().unwrap();
+        calls.push(body["messages"].to_string());
+        if calls.len() == 1 {
+            let pending = futures_util::stream::pending::<Result<String, std::io::Error>>();
+            return Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(pending))
+                .unwrap();
+        }
+        reply(json!({"content":"Ready"}), 8, 2)
+    })
+    .await;
+    let sid = session(&core, "Reset");
+    core.chat
+        .send_message(&sid, &json!("Old question"), vec![])
+        .unwrap();
+    wait_until(|| !requests.lock().unwrap().is_empty()).await;
+    let rows = core.sessions.list_messages(&sid, -1).unwrap();
+    for route in ["sessions.editUserMessage", "sessions.deleteMessage"] {
+        let input = json!({"sessionId":sid, "messageId":rows[0]["id"], "text":"New text"});
+        assert!(core.handle_route(route, &input, 1).await.is_err());
+    }
+    let clear = json!({"sessionId":sid});
+    tokio::time::timeout(
+        Duration::from_secs(8),
+        core.handle_route("sessions.clearMessages", &clear, 1),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!core.sessions.is_session_run_active(&sid));
+    assert!(core.sessions.list_messages(&sid, -1).unwrap().is_empty());
+    let reply = send(&core, &sid, "Fresh question").await;
+    assert_eq!(reply["status"], "sent", "{reply}");
+    core.shutdown_async().await;
+    let log = requests.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(log[1].contains("Fresh question"));
+    assert!(!log[1].contains("Old question"));
 }
 
 #[tokio::test]

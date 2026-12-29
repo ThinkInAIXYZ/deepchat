@@ -43,6 +43,38 @@ mod tests;
 
 pub(super) use projection::Question;
 
+pub(super) struct Retry {
+    user: Value,
+    meta: Value,
+    staged: std::sync::OnceLock<(SessionConfig, crate::sessions::ConversationHistory)>,
+    receipt: Mutex<Option<RetryReceipt>>,
+}
+
+impl Retry {
+    pub(super) fn new(user: Value, meta: Value, receipt: RetryReceipt) -> Self {
+        Self {
+            user,
+            meta,
+            staged: Default::default(),
+            receipt: Mutex::new(Some(receipt)),
+        }
+    }
+
+    fn respond(&self, admission: Result<(), String>) {
+        if let Some(receipt) = self.receipt.lock().unwrap().take() {
+            let _ = receipt.send(admission);
+        }
+    }
+}
+
+impl ActiveTurn {
+    pub(super) fn pending_retry(&self) -> Option<&Retry> {
+        self.retry
+            .as_ref()
+            .filter(|retry| retry.receipt.lock().unwrap().is_some())
+    }
+}
+
 async fn session_method(
     methods: &SessionMethods,
     name: &str,
@@ -209,7 +241,7 @@ impl Runtime {
                 }),
             );
         DeepChatPlugin::install(&mut builder, catalog);
-        capabilities::prompt::sources::install_fixed(&mut builder, Arc::new(EmptyPrompt), None);
+        capabilities::prompt::sources::install(&mut builder);
         defaults::install_with_prompt_capability_no_branch(
             &mut builder,
             ModelProviderPlugin::process,
@@ -508,8 +540,14 @@ impl Product {
         let mut config = SessionConfig {
             tools: None,
             cwd: self.project_dir.clone().unwrap_or_else(|| ".".into()),
+            system_prompt: self.session_system_prompt.clone().unwrap_or_default(),
             ..Default::default()
         };
+        // A chat without a workspace must not inherit AGENTS.md from the
+        // directory that happened to launch the desktop process.
+        if !std::path::Path::new(&config.cwd).is_absolute() {
+            config.instructions.project_instructions = runtime::InstructionMode::Off;
+        }
         config.model = provider::selection(
             &self.provider_id,
             &self.model_id,
@@ -763,6 +801,9 @@ impl Runtime {
             && let Some(session) = host.agent.get_session(&id)
         {
             let _ = session.close().await;
+        }
+        if product.turn.pending_retry().is_some() {
+            host.store.forget(&id);
         }
         result
     }

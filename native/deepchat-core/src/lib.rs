@@ -286,10 +286,7 @@ impl DeepChatCore {
         // 1. Sessions -> Chat trigger, Steer trigger & Canceller
         {
             let chat_for_sessions = Arc::clone(&chat);
-            sessions.set_chat_trigger(Arc::new(move |sid, payload, retry| {
-                if let Some(mid) = retry {
-                    return chat_for_sessions.regenerate_turn(&sid, Some(&mid));
-                }
+            sessions.set_chat_trigger(Arc::new(move |sid, payload| {
                 chat_for_sessions.send_message(&sid, &payload, Vec::new())
             }));
             let chat_for_steer = Arc::clone(&chat);
@@ -3787,13 +3784,20 @@ rl.on('line', (line) => {
             )
             .unwrap();
 
-        let extract_system_prompt = |body: &Value| -> String {
-            body.get("messages")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.iter().find(|m| m["role"] == "system"))
-                .and_then(|m| m["content"].as_str())
-                .unwrap_or("")
-                .to_string()
+        let recalled = |body: &Value| {
+            let messages = body["messages"].as_array().unwrap();
+            assert!(messages.iter().filter(|m| m["role"] == "system").all(|m| {
+                let system = m["content"].as_str().unwrap_or_default();
+                !system.contains("port 5433") && !system.contains("jasmine oolong tea")
+            }));
+            let mut memories = messages
+                .iter()
+                .filter(|m| m["role"] == "user")
+                .filter_map(|m| m["content"].as_str())
+                .filter(|text| text.starts_with(r#"<deepchat-context source="memory">"#));
+            let memory = memories.next().unwrap_or_default().to_string();
+            assert!(memories.next().is_none(), "duplicate memory contribution");
+            memory
         };
 
         // 1. With memory disabled (default), automatic recall must NOT inject memories
@@ -3832,10 +3836,10 @@ rl.on('line', (line) => {
         {
             let bodies = llm_bodies.lock().unwrap();
             assert_eq!(bodies.len(), 1);
-            let sys0 = extract_system_prompt(&bodies[0]);
+            let recall_off = recalled(&bodies[0]);
             assert!(
-                !sys0.contains("5433"),
-                "Recall disabled must omit memories, got system prompt: {sys0}"
+                !recall_off.contains("5433"),
+                "Recall disabled must omit memories, got {recall_off}"
             );
         }
 
@@ -3886,37 +3890,37 @@ rl.on('line', (line) => {
             let bodies = llm_bodies.lock().unwrap();
             // Step 0 (initial request): recalls PostgreSQL 5433 memory without any tool call,
             // and enforces agent isolation (never leaks other-agent's port 9999).
-            let sys_step0 = extract_system_prompt(&bodies[1]);
+            let recall_step0 = recalled(&bodies[1]);
             assert!(
-                sys_step0.contains("port 5433"),
-                "Step 0 must auto-recall matching memory, got: {sys_step0}"
+                recall_step0.contains("port 5433"),
+                "Step 0 must auto-recall matching memory, got: {recall_step0}"
             );
             assert!(
-                !sys_step0.contains("9999"),
-                "Agent isolation violated: leaked other-agent memory: {sys_step0}"
+                !recall_step0.contains("9999"),
+                "Agent isolation violated: leaked other-agent memory: {recall_step0}"
             );
             assert!(
-                !sys_step0.contains("jasmine oolong tea"),
-                "Step 0 must not pull unrelated memory, got: {sys_step0}"
+                !recall_step0.contains("jasmine oolong tea"),
+                "Step 0 must not pull unrelated memory, got: {recall_step0}"
             );
 
             // Step 1 (tool follow-up): tool output mentioned "jasmine oolong tea", yet recall MUST
             // keep using the last consumed user question ("staging PostgreSQL port")!
-            let sys_step1 = extract_system_prompt(&bodies[2]);
+            let recall_step1 = recalled(&bodies[2]);
             assert!(
-                sys_step1.contains("port 5433"),
-                "Tool follow-up must keep recalling with last consumed user question, got: {sys_step1}"
+                recall_step1.contains("port 5433"),
+                "Tool follow-up must keep recalling with last consumed user question, got: {recall_step1}"
             );
             assert!(
-                !sys_step1.contains("jasmine oolong tea"),
-                "Tool output must not hijack recall query, got: {sys_step1}"
+                !recall_step1.contains("jasmine oolong tea"),
+                "Tool output must not hijack recall query, got: {recall_step1}"
             );
 
             // Step 2 (after steered user question is consumed): recall switches to the new question!
-            let sys_step2 = extract_system_prompt(&bodies[3]);
+            let recall_step2 = recalled(&bodies[3]);
             assert!(
-                sys_step2.contains("jasmine oolong tea"),
-                "After consuming steered user question, recall must switch to tea memory, got: {sys_step2}"
+                recall_step2.contains("jasmine oolong tea"),
+                "After consuming steered user question, recall must switch to tea memory, got: {recall_step2}"
             );
         }
 
