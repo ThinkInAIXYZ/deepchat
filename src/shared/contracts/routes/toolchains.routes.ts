@@ -1,5 +1,4 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
+import { defineRouteContract, type } from '../common'
 import {
   TOOLCHAIN_DOWNLOAD_REASONS,
   TOOLCHAIN_INSTALL_PHASES,
@@ -8,141 +7,108 @@ import {
   TOOLCHAIN_SOURCES
 } from '../../types/toolchains'
 
-export const ToolchainKindSchema = z.enum(TOOLCHAIN_KINDS)
-export const ToolchainSourceSchema = z.enum(TOOLCHAIN_SOURCES)
-export const ToolchainResolveReasonSchema = z.enum(TOOLCHAIN_RESOLVE_REASONS)
-export const ToolchainDownloadReasonSchema = z.enum(TOOLCHAIN_DOWNLOAD_REASONS)
-export const ToolchainInstallPhaseSchema = z.enum(TOOLCHAIN_INSTALL_PHASES)
+export type ToolchainKind = (typeof TOOLCHAIN_KINDS)[number]
 
-const ToolchainSelectionSchema = z
-  .object({
-    source: ToolchainSourceSchema,
-    version: z.string().min(1).max(64).optional(),
-    customPath: z.string().min(1).max(4096).optional()
-  })
-  .strict()
+export type ToolchainSource = (typeof TOOLCHAIN_SOURCES)[number]
 
-const ToolchainInstallProgressSchema = z
-  .object({
-    kind: ToolchainKindSchema,
-    phase: ToolchainInstallPhaseSchema,
-    receivedBytes: z.number().nonnegative(),
-    totalBytes: z.number().nonnegative().nullable(),
-    error: ToolchainDownloadReasonSchema.nullable()
-  })
-  .strict()
+export type ToolchainResolveReason = (typeof TOOLCHAIN_RESOLVE_REASONS)[number]
 
-const ToolchainKindStatusSchema = z
-  .object({
-    kind: ToolchainKindSchema,
-    selection: ToolchainSelectionSchema,
-    derived: z.boolean(),
-    availability: z.enum(['ready', 'missing', 'incomplete', 'unconfigured']),
-    reason: ToolchainResolveReasonSchema.nullable(),
-    resolvedVersion: z.string().nullable(),
-    resolvedPath: z.string().nullable(),
-    bundledAvailable: z.boolean(),
-    managedAvailable: z.boolean(),
-    system: z
-      .object({
-        path: z.string(),
-        version: z.string().nullable()
-      })
-      .nullable(),
-    install: ToolchainInstallProgressSchema.nullable(),
-    ocrCompatible: z.boolean().nullable()
-  })
-  .strict()
+export type ToolchainDownloadReason = (typeof TOOLCHAIN_DOWNLOAD_REASONS)[number]
 
-const ToolchainMissingNoticeSchema = z
-  .object({
-    kind: ToolchainKindSchema,
-    reason: ToolchainResolveReasonSchema
-  })
-  .strict()
+export type ToolchainInstallPhase = (typeof TOOLCHAIN_INSTALL_PHASES)[number]
 
-export const ToolchainStatusSnapshotSchema = z
-  .object({
-    node: ToolchainKindStatusSchema,
-    uv: ToolchainKindStatusSchema,
-    cloudflared: ToolchainKindStatusSchema,
-    missing: z.array(ToolchainMissingNoticeSchema).max(8)
-  })
-  .strict()
+type ToolchainSelection = {
+  source: ToolchainSource
+  version?: string
+  customPath?: string
+}
 
-const ToolchainStateSchema = z
-  .object({
-    schemaVersion: z.literal(1),
-    node: ToolchainSelectionSchema,
-    uv: ToolchainSelectionSchema,
-    cloudflared: ToolchainSelectionSchema
-  })
-  .strict()
+type ToolchainInstallProgress = {
+  kind: ToolchainKind
+  phase: ToolchainInstallPhase
+  receivedBytes: number
+  totalBytes: number | null
+  error: ToolchainDownloadReason | null
+}
 
-const ToolchainMutationResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('ok'),
-      state: ToolchainStateSchema
-    })
-    .strict(),
-  z
-    .object({
-      status: z.literal('cancelled'),
-      reason: z.literal('cancelled'),
-      state: ToolchainStateSchema
-    })
-    .strict()
-])
+type ToolchainKindStatus = {
+  kind: ToolchainKind
+  selection: ToolchainSelection
+  derived: boolean
+  availability: 'ready' | 'missing' | 'incomplete' | 'unconfigured'
+  reason: ToolchainResolveReason | null
+  resolvedVersion: string | null
+  resolvedPath: string | null
+  bundledAvailable: boolean
+  managedAvailable: boolean
+  system: { path: string; version: string | null } | null
+  install: ToolchainInstallProgress | null
+  ocrCompatible: boolean | null
+}
+
+type ToolchainMissingNotice = { kind: ToolchainKind; reason: ToolchainResolveReason }
+
+export type ToolchainStatusSnapshot = {
+  node: ToolchainKindStatus
+  uv: ToolchainKindStatus
+  cloudflared: ToolchainKindStatus
+  missing: ToolchainMissingNotice[]
+}
+
+type ToolchainState = {
+  schemaVersion: 1
+  node: ToolchainSelection
+  uv: ToolchainSelection
+  cloudflared: ToolchainSelection
+}
+
+type ToolchainMutationResult =
+  | { status: 'ok'; state: ToolchainState }
+  | {
+      status: 'cancelled'
+      reason: 'cancelled'
+      state: ToolchainState
+    }
 
 export const toolchainsGetStatusRoute = defineRouteContract({
   name: 'toolchains.getStatus',
-  input: z.object({}).default({}),
-  output: ToolchainStatusSnapshotSchema
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<ToolchainStatusSnapshot>()
 })
 
 export const toolchainsSetSourceRoute = defineRouteContract({
   name: 'toolchains.setSource',
-  input: z
-    .object({
-      kind: ToolchainKindSchema,
-      selection: ToolchainSelectionSchema
-    })
-    .strict(),
-  output: ToolchainStateSchema
+  input: type<{ kind: ToolchainKind; selection: ToolchainSelection }>(),
+  output: type<ToolchainState>()
 })
 
 export const toolchainsInstallRoute = defineRouteContract({
   name: 'toolchains.install',
-  input: z.object({ kind: ToolchainKindSchema }).strict(),
-  output: ToolchainMutationResultSchema
+  input: type<{ kind: ToolchainKind }>(),
+  output: type<ToolchainMutationResult>()
 })
 
 export const toolchainsCancelInstallRoute = defineRouteContract({
   name: 'toolchains.cancelInstall',
-  input: z.object({ kind: ToolchainKindSchema }).strict(),
-  output: z.object({ cancelled: z.boolean() }).strict()
+  input: type<{ kind: ToolchainKind }>(),
+  output: type<{ cancelled: boolean }>()
 })
 
 export const toolchainsRepairRoute = defineRouteContract({
   name: 'toolchains.repair',
-  input: z.object({ kind: ToolchainKindSchema }).strict(),
-  output: ToolchainMutationResultSchema
+  input: type<{ kind: ToolchainKind }>(),
+  output: type<ToolchainMutationResult>()
 })
 
 export const toolchainsRevertRoute = defineRouteContract({
   name: 'toolchains.revert',
-  input: z.object({ kind: ToolchainKindSchema }).strict(),
-  output: ToolchainStateSchema
+  input: type<{ kind: ToolchainKind }>(),
+  output: type<ToolchainState>()
 })
 
 export const toolchainsPickCustomRoute = defineRouteContract({
   name: 'toolchains.pickCustom',
-  input: z.object({ kind: ToolchainKindSchema }).strict(),
-  output: z
-    .object({
-      canceled: z.boolean(),
-      state: ToolchainStateSchema
-    })
-    .strict()
+  input: type<{ kind: ToolchainKind }>(),
+  output: type<{ canceled: boolean; state: ToolchainState }>()
 })

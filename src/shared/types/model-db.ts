@@ -1,5 +1,4 @@
-import { z } from 'zod'
-import { ToolModeSchema } from '../toolMode'
+import { isToolMode, type ToolMode } from '../toolMode'
 
 export const REASONING_EFFORT_VALUES = [
   'none',
@@ -10,8 +9,9 @@ export const REASONING_EFFORT_VALUES = [
   'xhigh',
   'max'
 ] as const
-export const ReasoningEffortSchema = z.enum(REASONING_EFFORT_VALUES)
-export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>
+export type ReasoningEffort = (typeof REASONING_EFFORT_VALUES)[number]
+const REASONING_EFFORT_SET = new Set<string>(REASONING_EFFORT_VALUES)
+
 export const DEFAULT_REASONING_EFFORT_OPTIONS: ReasoningEffort[] = [
   'minimal',
   'low',
@@ -19,11 +19,13 @@ export const DEFAULT_REASONING_EFFORT_OPTIONS: ReasoningEffort[] = [
   'high'
 ]
 
-export const VerbositySchema = z.enum(['low', 'medium', 'high'])
-export type Verbosity = z.infer<typeof VerbositySchema>
+export const VERBOSITY_VALUES = ['low', 'medium', 'high'] as const
+export type Verbosity = (typeof VERBOSITY_VALUES)[number]
+const VERBOSITY_SET = new Set<string>(VERBOSITY_VALUES)
 
-export const ReasoningModeSchema = z.enum(['budget', 'effort', 'level', 'fixed', 'mixed'])
-export type ReasoningMode = z.infer<typeof ReasoningModeSchema>
+export const REASONING_MODE_VALUES = ['budget', 'effort', 'level', 'fixed', 'mixed'] as const
+export type ReasoningMode = (typeof REASONING_MODE_VALUES)[number]
+const REASONING_MODE_SET = new Set<string>(REASONING_MODE_VALUES)
 
 export const REASONING_VISIBILITY_VALUES = [
   'hidden',
@@ -34,125 +36,101 @@ export const REASONING_VISIBILITY_VALUES = [
   'summarized'
 ] as const
 export const ANTHROPIC_REASONING_VISIBILITY_VALUES = ['omitted', 'summarized'] as const
-export const ReasoningVisibilitySchema = z.enum(REASONING_VISIBILITY_VALUES)
-export type ReasoningVisibility = z.infer<typeof ReasoningVisibilitySchema>
+export type ReasoningVisibility = (typeof REASONING_VISIBILITY_VALUES)[number]
+const REASONING_VISIBILITY_SET = new Set<string>(REASONING_VISIBILITY_VALUES)
 export type AnthropicReasoningVisibility = (typeof ANTHROPIC_REASONING_VISIBILITY_VALUES)[number]
 
-export const ReasoningSchema = z
-  .object({
-    supported: z.boolean().optional(),
-    default: z.boolean().optional(),
-    budget: z
-      .object({
-        default: z.number().int().optional(),
-        min: z.number().int().optional(),
-        max: z.number().int().optional()
-      })
-      .optional(),
-    effort: ReasoningEffortSchema.optional(),
-    verbosity: VerbositySchema.optional()
-  })
-  .optional()
+export interface ProviderModelReasoning {
+  supported?: boolean
+  default?: boolean
+  budget?: {
+    default?: number
+    min?: number
+    max?: number
+  }
+  effort?: ReasoningEffort
+  verbosity?: Verbosity
+}
 
-export const ReasoningBudgetSchema = z
-  .object({
-    default: z.number().int().optional(),
-    min: z.number().int().optional(),
-    max: z.number().int().optional(),
-    auto: z.number().int().optional(),
-    off: z.number().int().optional(),
-    unit: z.string().optional()
-  })
-  .optional()
+export interface ProviderModelReasoningBudget {
+  default?: number
+  min?: number
+  max?: number
+  auto?: number
+  off?: number
+  unit?: string
+}
 
-export const ExtraReasoningSchema = z
-  .object({
-    supported: z.boolean().optional(),
-    default_enabled: z.boolean().optional(),
-    mode: ReasoningModeSchema.optional(),
-    budget: ReasoningBudgetSchema,
-    budget_exclusive_with_effort: z.boolean().optional(),
-    effort: ReasoningEffortSchema.optional(),
-    effort_options: z.array(ReasoningEffortSchema).optional(),
-    verbosity: VerbositySchema.optional(),
-    verbosity_options: z.array(VerbositySchema).optional(),
-    level: z.string().optional(),
-    level_options: z.array(z.string()).optional(),
-    interleaved: z.boolean().optional(),
-    summaries: z.boolean().optional(),
-    visibility: ReasoningVisibilitySchema.optional(),
-    continuation: z.array(z.string()).optional(),
-    notes: z.array(z.string()).optional()
-  })
-  .optional()
+export interface ProviderModelExtraReasoning {
+  supported?: boolean
+  default_enabled?: boolean
+  mode?: ReasoningMode
+  budget?: ProviderModelReasoningBudget
+  budget_exclusive_with_effort?: boolean
+  effort?: ReasoningEffort
+  effort_options?: ReasoningEffort[]
+  verbosity?: Verbosity
+  verbosity_options?: Verbosity[]
+  level?: string
+  level_options?: string[]
+  interleaved?: boolean
+  summaries?: boolean
+  visibility?: ReasoningVisibility
+  continuation?: string[]
+  notes?: string[]
+}
 
-export const ExtraCapabilitiesSchema = z
-  .object({
-    reasoning: ExtraReasoningSchema
-  })
-  .optional()
+export interface ProviderModelExtraCapabilities {
+  reasoning?: ProviderModelExtraReasoning
+}
 
-export const SearchSchema = z
-  .object({
-    supported: z.boolean().optional(),
-    default: z.boolean().optional(),
-    forced_search: z.boolean().optional(),
-    search_strategy: z.string().optional()
-  })
-  .optional()
+export interface ProviderModelSearch {
+  supported?: boolean
+  default?: boolean
+  forced_search?: boolean
+  search_strategy?: string
+}
 
-export const ModelSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().optional(),
-  display_name: z.string().optional(),
-  modalities: z
-    .object({
-      input: z.array(z.string()).optional(),
-      output: z.array(z.string()).optional()
-    })
-    .optional(),
-  limit: z
-    .object({
-      context: z.number().int().nonnegative().optional(),
-      output: z.number().int().nonnegative().optional()
-    })
-    .optional(),
-  temperature: z.boolean().optional(),
-  tool_call: z.boolean().optional(),
-  default_tool_mode: ToolModeSchema.optional(),
-  reasoning: ReasoningSchema,
-  extra_capabilities: ExtraCapabilitiesSchema,
-  search: SearchSchema,
-  attachment: z.boolean().optional(),
-  open_weights: z.boolean().optional(),
-  knowledge: z.string().optional(),
-  release_date: z.string().optional(),
-  last_updated: z.string().optional(),
-  type: z
-    .enum(['chat', 'embedding', 'rerank', 'imageGeneration', 'videoGeneration', 'tts'])
-    .optional()
-})
+export interface ProviderModel {
+  id: string
+  name?: string
+  display_name?: string
+  modalities?: {
+    input?: string[]
+    output?: string[]
+  }
+  limit?: {
+    context?: number
+    output?: number
+  }
+  temperature?: boolean
+  tool_call?: boolean
+  default_tool_mode?: ToolMode
+  reasoning?: ProviderModelReasoning
+  extra_capabilities?: ProviderModelExtraCapabilities
+  search?: ProviderModelSearch
+  attachment?: boolean
+  open_weights?: boolean
+  knowledge?: string
+  release_date?: string
+  last_updated?: string
+  type?: 'chat' | 'embedding' | 'rerank' | 'imageGeneration' | 'videoGeneration' | 'tts'
+}
 
-export type ProviderModel = z.infer<typeof ModelSchema>
+export interface ProviderEntry {
+  id: string
+  name?: string
+  display_name?: string
+  api?: string
+  doc?: string
+  env?: string[]
+  models: ProviderModel[]
+}
 
-export const ProviderSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().optional(),
-  display_name: z.string().optional(),
-  api: z.string().optional(),
-  doc: z.string().optional(),
-  env: z.array(z.string()).optional(),
-  models: z.array(ModelSchema)
-})
-
-export type ProviderEntry = z.infer<typeof ProviderSchema>
-
-export const ProviderAggregateSchema = z.object({
-  updated_at: z.string().optional(),
-  providers: z.record(z.string(), ProviderSchema)
-})
-
-export type ProviderAggregate = z.infer<typeof ProviderAggregateSchema>
+export interface ProviderAggregate {
+  updated_at?: string
+  providers: Record<string, ProviderEntry>
+}
 
 export type ReasoningPortrait = {
   supported?: boolean
@@ -183,7 +161,7 @@ export type ReasoningPortrait = {
 export type ReasoningControlMode = 'unsupported' | 'toggle' | 'indicator'
 
 export const isReasoningEffort = (value: unknown): value is ReasoningEffort =>
-  ReasoningEffortSchema.safeParse(value).success
+  typeof value === 'string' && REASONING_EFFORT_SET.has(value)
 
 export const getReasoningEffortOptions = (
   portrait: ReasoningPortrait | null | undefined
@@ -222,10 +200,10 @@ export const hasThinkingBudgetSupport = (portrait: ReasoningPortrait | null | un
   )
 
 export const isVerbosity = (value: unknown): value is Verbosity =>
-  VerbositySchema.safeParse(value).success
+  typeof value === 'string' && VERBOSITY_SET.has(value)
 
 export const isReasoningVisibility = (value: unknown): value is ReasoningVisibility =>
-  ReasoningVisibilitySchema.safeParse(value).success
+  typeof value === 'string' && REASONING_VISIBILITY_SET.has(value)
 
 export const normalizeReasoningVisibilityValue = (
   value: unknown
@@ -429,13 +407,11 @@ function getVerbosityValue(v: unknown): Verbosity | undefined {
 }
 
 function getReasoningModeValue(v: unknown): ReasoningMode | undefined {
-  const parsed = ReasoningModeSchema.safeParse(v)
-  return parsed.success ? parsed.data : undefined
+  return typeof v === 'string' && REASONING_MODE_SET.has(v) ? (v as ReasoningMode) : undefined
 }
 
 function getReasoningVisibilityValue(v: unknown): ReasoningVisibility | undefined {
-  const parsed = ReasoningVisibilitySchema.safeParse(v)
-  return parsed.success ? parsed.data : undefined
+  return isReasoningVisibility(v) ? v : undefined
 }
 
 function getNonEmptyStringArray(obj: Record<string, unknown>, key: string): string[] | undefined {
@@ -568,13 +544,9 @@ function getExtraReasoning(
   const budget = getReasoningBudget(obj['budget'])
   const budget_exclusive_with_effort = getBoolean(obj, 'budget_exclusive_with_effort')
   const effort = getEffortValue(obj['effort'])
-  const effort_options = getNonEmptyStringArray(obj, 'effort_options')?.filter(
-    (value) => ReasoningEffortSchema.safeParse(value).success
-  ) as ReasoningEffort[] | undefined
+  const effort_options = getNonEmptyStringArray(obj, 'effort_options')?.filter(isReasoningEffort)
   const verbosity = getVerbosityValue(obj['verbosity'])
-  const verbosity_options = getNonEmptyStringArray(obj, 'verbosity_options')?.filter(
-    (value) => VerbositySchema.safeParse(value).success
-  ) as Verbosity[] | undefined
+  const verbosity_options = getNonEmptyStringArray(obj, 'verbosity_options')?.filter(isVerbosity)
   const level = getString(obj, 'level')
   const level_options = getNonEmptyStringArray(obj, 'level_options')
   const interleaved = getBoolean(obj, 'interleaved')
@@ -700,7 +672,8 @@ export function sanitizeAggregate(input: unknown): ProviderAggregate | null {
       const rm = rmVal as Record<string, unknown>
       const mid = getString(rm, 'id')
       if (!isValidModelId(mid)) continue
-      const defaultToolMode = ToolModeSchema.safeParse(rm['default_tool_mode'])
+      const rawDefaultToolMode = rm['default_tool_mode']
+      const defaultToolMode = isToolMode(rawDefaultToolMode) ? rawDefaultToolMode : undefined
 
       let limit: ProviderModel['limit'] | undefined
       const rlimit = rm['limit']
@@ -729,7 +702,7 @@ export function sanitizeAggregate(input: unknown): ProviderAggregate | null {
         limit,
         temperature: getBoolean(rm, 'temperature'),
         tool_call: getBoolean(rm, 'tool_call'),
-        default_tool_mode: defaultToolMode.success ? defaultToolMode.data : undefined,
+        default_tool_mode: defaultToolMode,
         reasoning: getReasoning(rm['reasoning']),
         extra_capabilities: getExtraCapabilities(rm['extra_capabilities'], rm['reasoning_options']),
         search: getSearch(rm['search']),

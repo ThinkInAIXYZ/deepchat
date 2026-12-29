@@ -1,140 +1,134 @@
-import { z } from 'zod'
-import { TimestampMsSchema, defineEventContract } from '../common'
-import { YoBrowserStatusSchema } from '../domainSchemas'
+import { type TimestampMs, defineEventContract, type } from '../common'
+import type { YoBrowserStatus } from '../domainSchemas'
 
-const BrowserStatusChangeReasonSchema = z.enum([
-  'created',
-  'updated',
-  'closed',
-  'focused',
-  'visibility'
-])
+type BrowserStatusChangeReason = 'created' | 'updated' | 'closed' | 'focused' | 'visibility'
 
 export const browserOpenRequestedEvent = defineEventContract({
   name: 'browser.open.requested',
-  payload: z.object({
-    sessionId: z.string(),
-    windowId: z.number().int(),
-    url: z.string(),
-    source: z.enum(['agent', 'user']),
-    runId: z.string().min(1).optional(),
-    version: TimestampMsSchema
-  })
+  payload: type<{
+    sessionId: string
+    windowId: number
+    url: string
+    source: 'agent' | 'user'
+    runId?: string
+    version: TimestampMs
+  }>()
 })
 
 export const browserStatusChangedEvent = defineEventContract({
   name: 'browser.status.changed',
-  payload: z.object({
-    sessionId: z.string(),
-    reason: BrowserStatusChangeReasonSchema,
-    windowId: z.number().int().nullable().optional(),
-    visible: z.boolean().optional(),
-    status: YoBrowserStatusSchema.nullable(),
-    version: TimestampMsSchema
-  })
+  payload: type<{
+    sessionId: string
+    reason: BrowserStatusChangeReason
+    windowId?: number | null
+    visible?: boolean
+    status: YoBrowserStatus | null
+    version: TimestampMs
+  }>()
 })
 
 export const browserActivityChangedEvent = defineEventContract({
   name: 'browser.activity.changed',
-  payload: z.object({
-    id: z.string().min(1),
-    sessionId: z.string().min(1),
-    windowId: z.number().int().nullable(),
-    pageId: z.string().optional(),
-    kind: z.enum(['navigation', 'vision', 'pointer', 'scroll', 'keyboard']),
-    action: z.enum([
-      'navigate',
-      'reload',
-      'screenshot',
-      'dom',
-      'runtime',
-      'mouse_move',
-      'mouse_click',
-      'mouse_wheel',
-      'key'
-    ]),
-    phase: z.enum(['started', 'completed', 'failed']),
-    point: z
-      .object({
-        x: z.number(),
-        y: z.number()
-      })
-      .optional(),
-    rect: z
-      .object({
-        x: z.number(),
-        y: z.number(),
-        width: z.number(),
-        height: z.number()
-      })
-      .optional(),
-    direction: z.enum(['up', 'down', 'left', 'right']).optional(),
-    timestamp: TimestampMsSchema
-  })
+  payload: type<{
+    id: string
+    sessionId: string
+    windowId: number | null
+    pageId?: string
+    kind: 'navigation' | 'vision' | 'pointer' | 'scroll' | 'keyboard'
+    action:
+      | 'navigate'
+      | 'reload'
+      | 'screenshot'
+      | 'dom'
+      | 'runtime'
+      | 'mouse_move'
+      | 'mouse_click'
+      | 'mouse_wheel'
+      | 'key'
+    phase: 'started' | 'completed' | 'failed'
+    point?: { x: number; y: number }
+    rect?: {
+      x: number
+      y: number
+      width: number
+      height: number
+    }
+    direction?: 'up' | 'down' | 'left' | 'right'
+    timestamp: TimestampMs
+  }>()
 })
 
-const PreviewFrameDataSchema = z.preprocess(
-  (value) => {
-    if (value instanceof Uint8Array) return value
-    if (typeof value === 'string') {
-      const b64 = value.includes(',') ? value.slice(value.indexOf(',') + 1) : value
-      if (typeof Buffer !== 'undefined') {
-        return new Uint8Array(Buffer.from(b64, 'base64'))
-      }
-      const binary = atob(b64)
-      const bytes = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i += 1) {
-        bytes[i] = binary.charCodeAt(i)
-      }
-      return bytes
+function normalizePreviewFrameData(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) return value
+  if (typeof value === 'string') {
+    const b64 = value.includes(',') ? value.slice(value.indexOf(',') + 1) : value
+    const binary = atob(b64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i)
     }
-    if (Array.isArray(value)) {
-      return Uint8Array.from(value as number[])
-    }
-    if (
-      value &&
-      typeof value === 'object' &&
-      'data' in value &&
-      Array.isArray((value as { data: unknown }).data)
-    ) {
-      return Uint8Array.from((value as { data: number[] }).data)
-    }
-    return value
-  },
-  z.custom<Uint8Array>((value) => value instanceof Uint8Array && value.byteLength <= 512 * 1024)
-)
+    return bytes
+  }
+  if (Array.isArray(value)) {
+    return Uint8Array.from(value as number[])
+  }
+  if (
+    value &&
+    typeof value === 'object' &&
+    'data' in value &&
+    Array.isArray((value as { data: unknown }).data)
+  ) {
+    return Uint8Array.from((value as { data: number[] }).data)
+  }
+  return new Uint8Array(0)
+}
+
+export interface BrowserPreviewFramePayload {
+  sessionId: string
+  runId: string
+  sequence: number
+  width: number
+  height: number
+  mimeType: 'image/jpeg'
+  data: Uint8Array
+  timestamp: TimestampMs
+}
 
 export const browserPreviewFrameEvent = defineEventContract({
   name: 'browser.preview.frame',
-  payload: z.object({
-    sessionId: z.string().min(1),
-    runId: z.string().min(1),
-    sequence: z.number().int().nonnegative(),
-    width: z.number().int().positive().max(1920),
-    height: z.number().int().positive().max(1200),
-    mimeType: z.literal('image/jpeg'),
-    data: PreviewFrameDataSchema,
-    timestamp: TimestampMsSchema
-  })
+  payload: type<BrowserPreviewFramePayload>(),
+  transform: (raw: unknown): BrowserPreviewFramePayload => {
+    const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    return {
+      sessionId: String(record.sessionId ?? ''),
+      runId: String(record.runId ?? ''),
+      sequence: Number(record.sequence ?? 0),
+      width: Number(record.width ?? 0),
+      height: Number(record.height ?? 0),
+      mimeType: 'image/jpeg',
+      data: normalizePreviewFrameData(record.data),
+      timestamp: Number(record.timestamp ?? 0)
+    }
+  }
 })
 
 export const browserPreviewActionEvent = defineEventContract({
   name: 'browser.preview.action',
-  payload: z.object({
-    action: z.enum(['activate', 'dismiss']),
-    windowId: z.number().int().positive(),
-    sessionId: z.string().min(1),
-    runId: z.string().min(1)
-  })
+  payload: type<{
+    action: 'activate' | 'dismiss'
+    windowId: number
+    sessionId: string
+    runId: string
+  }>()
 })
 
 export const browserPreviewSurfaceChangedEvent = defineEventContract({
   name: 'browser.preview.surface.changed',
-  payload: z.object({
-    windowId: z.number().int().positive(),
-    sessionId: z.string().min(1),
-    runId: z.string().min(1),
-    surface: z.enum(['native-overlay', 'renderer-canvas', 'none']),
-    version: TimestampMsSchema
-  })
+  payload: type<{
+    windowId: number
+    sessionId: string
+    runId: string
+    surface: 'native-overlay' | 'renderer-canvas' | 'none'
+    version: TimestampMs
+  }>()
 })

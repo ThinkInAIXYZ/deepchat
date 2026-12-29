@@ -1,13 +1,7 @@
 import { expect, test } from 'nsh/test'
 import { CoreBridge } from 'deepchat-native'
 import { DEEPCHAT_ROUTE_CATALOG } from '../../src/shared/contracts/routes'
-import {
-  toolCallRoute,
-  toolDescribeRoute,
-  toolSearchRoute
-} from '../../src/shared/contracts/routes/tools.routes'
 import { bootstrapNshCore, createNshDeepchatBridge, shutdownNshCore } from './src/api/bridge'
-import { ensureJitlessZod } from './src/api/sharedContracts'
 import { selectedProjectPath } from './src/stores/projectStore'
 import {
   composerDraftsByKey,
@@ -88,8 +82,7 @@ const SKIP_AUTO_ROUTES = new Set([
   'ocr.clearCache'
 ])
 
-test('boots live Rust DeepChatCore with full Zod parity, core workflows, and security boundaries', async () => {
-  ensureJitlessZod()
+test('boots live Rust DeepChatCore with full contract parity, core workflows, and security boundaries', async () => {
   const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const userDataDir = `/tmp/deepchat-live-core-test-${runId}`
 
@@ -97,12 +90,12 @@ test('boots live Rust DeepChatCore with full Zod parity, core workflows, and sec
   const bridge = createNshDeepchatBridge()
 
   try {
-    // 1. Sweep all safe empty-input routes through real Zod input+output validation
+    // 1. Sweep all safe empty-input routes through real Rust Core invocation
     let autoPass = 0
     const autoFailures: Array<{ route: string; error: string }> = []
     for (const [routeName, contract] of Object.entries(DEEPCHAT_ROUTE_CATALOG)) {
       if (SKIP_AUTO_ROUTES.has(routeName)) continue
-      if (!contract.input.safeParse({}).success) continue
+      if (!contract.acceptsEmptyInput) continue
       try {
         await bridge.invoke(routeName as never, {} as never)
         autoPass++
@@ -362,15 +355,19 @@ test('boots live Rust DeepChatCore with full Zod parity, core workflows, and sec
       limit: 20
     })
 
-    // CLI-surface tool.{search,describe,call} direct native Zod checks
+    // CLI-surface tool.{search,describe,call} direct native checks
     const searchRaw = JSON.parse(
       await CoreBridge.invoke('tool.search', JSON.stringify({ query: 'read_file' }), 1)
-    )
-    toolSearchRoute.output.parse(searchRaw)
+    ) as { tools?: unknown[]; truncated?: boolean }
+    expect(Array.isArray(searchRaw.tools)).toBe(true)
+    expect(typeof searchRaw.truncated).toBe('boolean')
     const descRaw = JSON.parse(
       await CoreBridge.invoke('tool.describe', JSON.stringify({ target: 'read_file' }), 1)
-    )
-    toolDescribeRoute.output.parse(descRaw)
+    ) as { tool?: { name?: string; inputSchema?: unknown } }
+    expect(typeof descRaw.tool?.name).toBe('string')
+    expect(
+      descRaw.tool?.inputSchema !== null && typeof descRaw.tool?.inputSchema === 'object'
+    ).toBe(true)
 
     const repair = await bridge.invoke('databaseSecurity.repairSchema', {})
     expect(repair.report.status).toBe('healthy')
@@ -407,9 +404,8 @@ test('boots live Rust DeepChatCore with full Zod parity, core workflows, and sec
         JSON.stringify({ target: 'read_file', arguments: { path: '/etc/passwd' } }),
         1
       )
-    )
-    const parsedCall = toolCallRoute.output.parse(callRaw)
-    expect(parsedCall.step.status).not.toBe('succeeded')
+    ) as { step?: { status?: string } }
+    expect(callRaw.step?.status).not.toBe('succeeded')
 
     // S06: persisted non-draft session refuses draftWorkdir override
     const noDirSess = await bridge.invoke('sessions.create', {

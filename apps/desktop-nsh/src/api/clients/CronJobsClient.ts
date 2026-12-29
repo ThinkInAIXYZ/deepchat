@@ -1,15 +1,14 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
 import * as routes from '@shared/contracts/routes/cronJobs.routes'
-import type { cronJobsUpsertInputSchema } from '@shared/contracts/routes/cronJobs.routes'
-import {
-  cronJobRunSchema,
-  cronJobSchema,
-  cronJobsSchedulerStatusSchema
+import type {
+  CronJob,
+  CronJobRun,
+  CronJobsSchedulerStatus,
+  CronJobsUpsertInput
 } from '@shared/contracts/routes/cronJobs.routes'
-import type { z } from 'zod'
 import { getDeepchatBridge } from './core'
 
-export type CronJobsUpsertInput = z.input<typeof cronJobsUpsertInputSchema>
+export type { CronJobsUpsertInput }
 
 const toPlainIpcValue = <T>(value: T): T => {
   if (value === null || typeof value !== 'object') {
@@ -29,50 +28,45 @@ const toPlainIpcValue = <T>(value: T): T => {
   return plain as T
 }
 
-const parseJobResponse = (routeName: string, result: unknown) => {
-  if (typeof result !== 'object' || result === null) {
-    throw new Error(`[CronJobsClient] Invalid response shape from ${routeName}`)
-  }
-  const parsed = cronJobSchema.safeParse((result as { job?: unknown }).job)
-  if (!parsed.success) {
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const parseJobResponse = (routeName: string, result: unknown): CronJob => {
+  if (!isRecord(result) || !isRecord(result.job) || typeof result.job.id !== 'string') {
     throw new Error(`[CronJobsClient] Invalid job response from ${routeName}`)
   }
-  return parsed.data
+  return result.job as unknown as CronJob
 }
 
-const parseRunResponse = (routeName: string, result: unknown) => {
-  if (typeof result !== 'object' || result === null) {
-    throw new Error(`[CronJobsClient] Invalid response shape from ${routeName}`)
-  }
-  const parsed = cronJobRunSchema.safeParse((result as { run?: unknown }).run)
-  if (!parsed.success) {
+const parseRunResponse = (routeName: string, result: unknown): CronJobRun => {
+  if (!isRecord(result) || !isRecord(result.run) || typeof result.run.id !== 'string') {
     throw new Error(`[CronJobsClient] Invalid run response from ${routeName}`)
   }
-  return parsed.data
+  return result.run as unknown as CronJobRun
 }
 
-const parseSchedulerStatusResponse = (routeName: string, result: unknown) => {
-  if (typeof result !== 'object' || result === null) {
-    throw new Error(`[CronJobsClient] Invalid response shape from ${routeName}`)
-  }
-  const parsed = cronJobsSchedulerStatusSchema.safeParse(
-    (result as { schedulerStatus?: unknown }).schedulerStatus
-  )
-  if (!parsed.success) {
+const parseSchedulerStatusResponse = (
+  routeName: string,
+  result: unknown
+): CronJobsSchedulerStatus => {
+  if (
+    !isRecord(result) ||
+    !isRecord(result.schedulerStatus) ||
+    typeof result.schedulerStatus.state !== 'string'
+  ) {
     throw new Error(`[CronJobsClient] Invalid scheduler status response from ${routeName}`)
   }
-  return parsed.data
+  return result.schedulerStatus as unknown as CronJobsSchedulerStatus
 }
 
 export function createCronJobsClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function list() {
     const result = await bridge.invoke(routes.cronJobsListRoute.name, {})
-    if (typeof result !== 'object' || result === null) {
+    if (!isRecord(result) || !Array.isArray(result.jobs)) {
       throw new Error('[CronJobsClient] Invalid response shape from cronJobs.list')
     }
-    const jobs = cronJobSchema.array().parse((result as { jobs?: unknown }).jobs)
     return {
-      jobs,
+      jobs: result.jobs as CronJob[],
       schedulerStatus: parseSchedulerStatusResponse(routes.cronJobsListRoute.name, result)
     }
   }
@@ -109,7 +103,7 @@ export function createCronJobsClient(bridge: DeepchatBridge = getDeepchatBridge(
 
   async function listRuns(jobId: string, limit?: number) {
     const result = await bridge.invoke(routes.cronJobsListRunsRoute.name, { jobId, limit })
-    return routes.cronJobsListRunsRoute.output.parse(result).runs
+    return result.runs
   }
 
   async function getRun(runId: string) {
@@ -118,9 +112,8 @@ export function createCronJobsClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function listDeliveries(runId: string) {
-    return routes.cronJobsListDeliveriesRoute.output.parse(
-      await bridge.invoke(routes.cronJobsListDeliveriesRoute.name, { runId })
-    ).deliveries
+    const result = await bridge.invoke(routes.cronJobsListDeliveriesRoute.name, { runId })
+    return result.deliveries
   }
 
   async function getSchedulerStatus() {
@@ -139,9 +132,7 @@ export function createCronJobsClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function validateSchedule(input: { cronExpr: string; timezone: string; from?: number }) {
-    return routes.cronJobsValidateScheduleRoute.output.parse(
-      await bridge.invoke(routes.cronJobsValidateScheduleRoute.name, input)
-    )
+    return await bridge.invoke(routes.cronJobsValidateScheduleRoute.name, input)
   }
 
   async function previewSchedule(input: {
@@ -150,9 +141,7 @@ export function createCronJobsClient(bridge: DeepchatBridge = getDeepchatBridge(
     count?: number
     from?: number
   }) {
-    return routes.cronJobsPreviewScheduleRoute.output.parse(
-      await bridge.invoke(routes.cronJobsPreviewScheduleRoute.name, input)
-    )
+    return await bridge.invoke(routes.cronJobsPreviewScheduleRoute.name, input)
   }
 
   return {

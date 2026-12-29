@@ -1,5 +1,4 @@
-import { z } from 'zod'
-import { SyncNativeTransferSchema } from './syncNative'
+import type { SyncNativeTransfer } from './syncNative'
 
 export const SYNC_REPLICA_PREFIX = '/sync/v2'
 export const SYNC_QUIET_MS = 15_000
@@ -10,56 +9,47 @@ export const SYNC_MAX_BATCH_BYTES = 32 * 1024 * 1024
 export const SYNC_TARGET_BATCH_BYTES = 8 * 1024 * 1024
 export const SYNC_MAX_UNITS = 128
 
-const Integer = z.number().int().nonnegative().safe()
-const Identity = z.string().min(1).max(512)
-export const SyncRowSchema = z.record(
-  z.string().max(100),
-  z.union([z.string(), z.number().finite(), z.null()])
-)
-export type SyncRow = z.infer<typeof SyncRowSchema>
-export const SyncUnitSchema = z
-  .object({
-    kind: Identity,
-    id: Identity,
-    modifiedAt: Integer,
-    origin: Identity,
-    revision: Integer,
-    deleted: z.boolean(),
-    tables: z.record(z.string().max(100), z.array(SyncRowSchema))
-  })
-  .strict()
-export type SyncUnit = z.infer<typeof SyncUnitSchema>
-export const SyncBatchSchema = z
-  .object({
-    protocol: z.literal(2),
-    replicaId: Identity,
-    after: Integer,
-    through: Integer,
-    units: z.array(SyncUnitSchema).max(SYNC_MAX_UNITS)
-  })
-  .strict()
-export type SyncBatch = z.infer<typeof SyncBatchSchema>
-export const SyncReplicaInfoSchema = z.object({
-  protocol: z.literal(2),
-  hostId: Identity,
-  replicaId: Identity,
-  revision: Integer,
-  writable: z.boolean(),
-  nativeProfiles: z.literal(1).optional()
-})
-export const SyncBatchManifestSchema = z.object({
-  id: z.string().regex(/^[a-f0-9]{64}$/),
-  size: Integer.max(SYNC_MAX_BATCH_BYTES),
-  parts: Integer.max(Math.ceil(SYNC_MAX_BATCH_BYTES / SYNC_PART_BYTES)),
-  through: Integer,
-  replicaId: Identity,
-  nativeProfile: SyncNativeTransferSchema.optional()
-})
-export type SyncBatchManifest = z.infer<typeof SyncBatchManifestSchema>
-export const SyncAutomaticStatusSchema = z.object({
-  enabled: z.boolean(),
-  phase: z.enum(['off', 'idle', 'waiting', 'syncing', 'busy', 'offline', 'failed']),
-  lastSuccessAt: Integer.nullable(),
-  error: z.string().nullable()
-})
-export type SyncAutomaticStatus = z.infer<typeof SyncAutomaticStatusSchema>
+export type SyncRow = Record<string, string | number | null>
+
+export interface SyncUnit {
+  kind: string
+  id: string
+  modifiedAt: number
+  origin: string
+  revision: number
+  deleted: boolean
+  tables: Record<string, SyncRow[]>
+}
+
+export interface SyncBatch {
+  protocol: 2
+  replicaId: string
+  after: number
+  through: number
+  units: SyncUnit[]
+}
+
+export interface SyncReplicaInfo {
+  protocol: 2
+  hostId: string
+  replicaId: string
+  revision: number
+  writable: boolean
+  nativeProfiles?: 1
+}
+
+export interface SyncBatchManifest {
+  id: string
+  size: number
+  parts: number
+  through: number
+  replicaId: string
+  nativeProfile?: SyncNativeTransfer
+}
+
+export interface SyncAutomaticStatus {
+  enabled: boolean
+  phase: 'off' | 'idle' | 'waiting' | 'syncing' | 'busy' | 'offline' | 'failed'
+  lastSuccessAt: number | null
+  error: string | null
+}

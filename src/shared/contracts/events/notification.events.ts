@@ -1,7 +1,7 @@
-import { semanticNotificationDeliverySchema } from '../../notifications/semanticNotification'
-import { defineEventContract } from '../common'
+import type { SemanticNotificationDelivery } from '../../notifications/semanticNotification'
+import { defineEventContract, type } from '../common'
 
 export const semanticNotificationEvent = defineEventContract({
   name: 'notification.semantic',
-  payload: semanticNotificationDeliverySchema
+  payload: type<SemanticNotificationDelivery>()
 })

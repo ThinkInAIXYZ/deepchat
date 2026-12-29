@@ -1,6 +1,5 @@
-import { z } from 'zod'
 import type { ReasoningEffort, ReasoningPortrait, Verbosity } from './model-db'
-import { ApiEndpointType, ModelType, NEW_API_ENDPOINT_TYPES } from '../model'
+import type { ApiEndpointType, ModelType, NEW_API_ENDPOINT_TYPES } from '../model'
 import type { ModelRequestPolicy } from '../modelRequestPolicy'
 import type { ToolMode } from '../toolMode'
 
@@ -18,31 +17,25 @@ export type ResolvedCapabilityIdentity =
       catalogModelId: null
     }
 
-export const CapabilityRouteOverrideSchema = z.object({
-  apiEndpoint: z.enum(ApiEndpointType).optional(),
-  endpointType: z.enum(NEW_API_ENDPOINT_TYPES).optional(),
-  supportedEndpointTypes: z.array(z.enum(NEW_API_ENDPOINT_TYPES)).optional(),
-  type: z.enum(ModelType).optional(),
-  ownedBy: z.string().optional()
-})
+export interface CapabilityRouteOverride {
+  apiEndpoint?: ApiEndpointType
+  endpointType?: (typeof NEW_API_ENDPOINT_TYPES)[number]
+  supportedEndpointTypes?: Array<(typeof NEW_API_ENDPOINT_TYPES)[number]>
+  type?: ModelType
+  ownedBy?: string
+}
 
-export type CapabilityRouteOverride = z.infer<typeof CapabilityRouteOverrideSchema>
+export interface CapabilitySnapshotQuery {
+  providerId: string
+  modelId: string
+  routeOverride?: CapabilityRouteOverride
+  reasoningEnabled?: boolean
+}
 
-export const CapabilitySnapshotQuerySchema = z.object({
-  providerId: z.string().min(1),
-  modelId: z.string().min(1),
-  routeOverride: CapabilityRouteOverrideSchema.optional(),
-  reasoningEnabled: z.boolean().optional()
-})
-
-export type CapabilitySnapshotQuery = z.infer<typeof CapabilitySnapshotQuerySchema>
-
-export const MediaSettingsCapabilitiesSchema = z.object({
-  image: z.boolean(),
-  video: z.boolean()
-})
-
-export type MediaSettingsCapabilities = z.infer<typeof MediaSettingsCapabilitiesSchema>
+export interface MediaSettingsCapabilities {
+  image: boolean
+  video: boolean
+}
 
 export type ResolvedModelCapabilitySnapshot = {
   identity: ResolvedCapabilityIdentity

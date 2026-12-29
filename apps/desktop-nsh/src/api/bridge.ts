@@ -9,7 +9,6 @@ import {
   type DeepchatEventPayload
 } from '../../../../src/shared/contracts/events'
 import {
-  getDeepchatRouteContract,
   hasDeepchatRouteContract,
   type DeepchatRouteInput,
   type DeepchatRouteName,
@@ -17,7 +16,6 @@ import {
 } from '../../../../src/shared/contracts/routes'
 import { setDeepchatBridge } from './clients/core'
 import { setRendererRuntimeApi } from './clients/runtime'
-import { ensureJitlessZod } from './sharedContracts'
 
 export type CoreConnectionState = 'stopped' | 'starting' | 'unlock_required' | 'ready' | 'failed'
 
@@ -118,9 +116,10 @@ function ensureNativeEventSubscriptions(): void {
 
         let payload = frame.payload
         if (name !== 'chat.stream.updated' && hasDeepchatEventContract(name)) {
-          ensureJitlessZod()
           const contract = getDeepchatEventContract(name)
-          payload = contract.payload.parse(payload)
+          if (contract.transform) {
+            payload = contract.transform(payload)
+          }
         }
         for (const fn of Array.from(listeners)) {
           try {
@@ -171,7 +170,6 @@ export function replyHostRequest(id: string, ok: boolean, payload: unknown): voi
 }
 
 export function createNshDeepchatBridge(): DeepchatBridge {
-  ensureJitlessZod()
   ensureNativeEventSubscriptions()
 
   return {
@@ -179,19 +177,16 @@ export function createNshDeepchatBridge(): DeepchatBridge {
       routeName: T,
       rawInput: DeepchatRouteInput<T>
     ): Promise<DeepchatRouteOutput<T>> {
-      ensureJitlessZod()
       if (!hasDeepchatRouteContract(routeName)) {
         throw new Error(`Unknown deepchat route: ${routeName}`)
       }
-      const contract = getDeepchatRouteContract(routeName)
-      const validatedInput = contract.input.parse(rawInput ?? {})
       const rawOutput = await CoreBridge.invoke(
         routeName,
-        JSON.stringify(validatedInput),
+        JSON.stringify(rawInput ?? {}),
         resolveWindowNumericId()
       )
       const parsed = rawOutput ? JSON.parse(rawOutput) : {}
-      return contract.output.parse(parsed) as DeepchatRouteOutput<T>
+      return parsed as DeepchatRouteOutput<T>
     },
 
     on<T extends DeepchatEventName>(

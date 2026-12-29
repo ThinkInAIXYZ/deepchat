@@ -13,13 +13,11 @@ export function createChatClient(bridge: DeepchatBridge = getDeepchatBridge()) {
     content: string | SendMessageInput,
     options?: { submissionId?: string }
   ) {
-    const input = routes.chatSendMessageRoute.input.parse({
+    return await bridge.invoke(routes.chatSendMessageRoute.name, {
       sessionId,
       content,
       ...(options?.submissionId ? { submissionId: options.submissionId } : {})
     })
-
-    return await bridge.invoke(routes.chatSendMessageRoute.name, input)
   }
 
   async function steerActiveTurn(
@@ -27,18 +25,15 @@ export function createChatClient(bridge: DeepchatBridge = getDeepchatBridge()) {
     content: string | SendMessageInput,
     options?: { submissionId?: string }
   ) {
-    const input = routes.chatSteerActiveTurnRoute.input.parse({
+    return await bridge.invoke(routes.chatSteerActiveTurnRoute.name, {
       sessionId,
       content,
       ...(options?.submissionId ? { submissionId: options.submissionId } : {})
     })
-
-    return await bridge.invoke(routes.chatSteerActiveTurnRoute.name, input)
   }
 
   async function cancelSubmission(submissionId: string) {
-    const input = routes.chatCancelSubmissionRoute.input.parse({ submissionId })
-    return await bridge.invoke(routes.chatCancelSubmissionRoute.name, input)
+    return await bridge.invoke(routes.chatCancelSubmissionRoute.name, { submissionId })
   }
 
   async function stopStream(input: { sessionId?: string; requestId?: string }) {
@@ -51,8 +46,7 @@ export function createChatClient(bridge: DeepchatBridge = getDeepchatBridge()) {
     toolCallId: string
     response: ToolInteractionResponse
   }) {
-    const normalizedInput = routes.chatRespondToolInteractionRoute.input.parse(input)
-    return await bridge.invoke(routes.chatRespondToolInteractionRoute.name, normalizedInput)
+    return await bridge.invoke(routes.chatRespondToolInteractionRoute.name, input)
   }
 
   async function dismissToolInteraction(input: {

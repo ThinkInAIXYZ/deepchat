@@ -54,10 +54,10 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function deleteSkill(name: string, acknowledgedAgentIds: string[]) {
-    const result = await bridge.invoke(
-      routes.skillsDeleteRoute.name,
-      routes.skillsDeleteRoute.input.parse({ name, acknowledgedAgentIds })
-    )
+    const result = await bridge.invoke(routes.skillsDeleteRoute.name, {
+      name,
+      acknowledgedAgentIds
+    })
     return result.result
   }
 
@@ -161,10 +161,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     source: AgentSkillImportSource
     items: AgentSkillImportSelection[]
   }) {
-    const result = await bridge.invoke(
-      routes.skillsExecuteAgentImportRoute.name,
-      routes.skillsExecuteAgentImportRoute.input.parse(input)
-    )
+    const result = await bridge.invoke(routes.skillsExecuteAgentImportRoute.name, input)
     return result.result
   }
 

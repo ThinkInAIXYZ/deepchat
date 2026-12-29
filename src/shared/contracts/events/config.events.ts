@@ -1,98 +1,82 @@
-import { z } from 'zod'
-import { RevisionSchema, defineEventContract } from '../common'
-import {
-  AcpAgentConfigSchema,
-  LanguageDirectionSchema,
-  PromptSchema,
-  ShortcutKeySettingSchema,
-  SystemPromptSchema,
-  ThemeModeSchema
+import { type Revision, defineEventContract, type } from '../common'
+import type {
+  AcpAgentConfig,
+  LanguageDirection,
+  Prompt,
+  ShortcutKeySetting,
+  SystemPrompt,
+  ThemeMode
 } from '../domainSchemas'
 
 export const configLanguageChangedEvent = defineEventContract({
   name: 'config.language.changed',
-  payload: z.object({
-    requestedLanguage: z.string(),
-    locale: z.string(),
-    direction: LanguageDirectionSchema,
-    version: RevisionSchema
-  })
+  payload: type<{
+    requestedLanguage: string
+    locale: string
+    direction: LanguageDirection
+    version: Revision
+  }>()
 })
 
 export const configThemeChangedEvent = defineEventContract({
   name: 'config.theme.changed',
-  payload: z.object({
-    theme: ThemeModeSchema,
-    isDark: z.boolean(),
-    version: RevisionSchema
-  })
+  payload: type<{
+    theme: ThemeMode
+    isDark: boolean
+    version: Revision
+  }>()
 })
 
 export const configSystemThemeChangedEvent = defineEventContract({
   name: 'config.systemTheme.changed',
-  payload: z.object({
-    isDark: z.boolean(),
-    version: RevisionSchema
-  })
+  payload: type<{ isDark: boolean; version: Revision }>()
 })
 
 export const configFloatingButtonChangedEvent = defineEventContract({
   name: 'config.floatingButton.changed',
-  payload: z.object({
-    enabled: z.boolean(),
-    version: RevisionSchema
-  })
+  payload: type<{ enabled: boolean; version: Revision }>()
 })
 
 export const configSyncSettingsChangedEvent = defineEventContract({
   name: 'config.syncSettings.changed',
-  payload: z.object({
-    enabled: z.boolean(),
-    folderPath: z.string(),
-    version: RevisionSchema
-  })
+  payload: type<{
+    enabled: boolean
+    folderPath: string
+    version: Revision
+  }>()
 })
 
 export const configDefaultProjectPathChangedEvent = defineEventContract({
   name: 'config.defaultProjectPath.changed',
-  payload: z.object({
-    path: z.string().nullable(),
-    version: RevisionSchema
-  })
+  payload: type<{ path: string | null; version: Revision }>()
 })
 
 export const configAgentsChangedEvent = defineEventContract({
   name: 'config.agents.changed',
-  payload: z.object({
-    enabled: z.boolean(),
-    agents: z.array(AcpAgentConfigSchema),
-    agentIds: z.array(z.string()).optional(),
-    version: RevisionSchema
-  })
+  payload: type<{
+    enabled: boolean
+    agents: AcpAgentConfig[]
+    agentIds?: string[]
+    version: Revision
+  }>()
 })
 
 export const configShortcutKeysChangedEvent = defineEventContract({
   name: 'config.shortcutKeys.changed',
-  payload: z.object({
-    shortcuts: ShortcutKeySettingSchema,
-    version: RevisionSchema
-  })
+  payload: type<{ shortcuts: ShortcutKeySetting; version: Revision }>()
 })
 
 export const configSystemPromptsChangedEvent = defineEventContract({
   name: 'config.systemPrompts.changed',
-  payload: z.object({
-    prompts: z.array(SystemPromptSchema),
-    defaultPromptId: z.string(),
-    prompt: z.string(),
-    version: RevisionSchema
-  })
+  payload: type<{
+    prompts: SystemPrompt[]
+    defaultPromptId: string
+    prompt: string
+    version: Revision
+  }>()
 })
 
 export const configCustomPromptsChangedEvent = defineEventContract({
   name: 'config.customPrompts.changed',
-  payload: z.object({
-    prompts: z.array(PromptSchema),
-    version: RevisionSchema
-  })
+  payload: type<{ prompts: Prompt[]; version: Revision }>()
 })

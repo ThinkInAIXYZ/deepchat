@@ -1,17 +1,17 @@
-import { z } from 'zod'
-import { defineRouteContract, DimTimelinePositionSchema } from '../common'
+import {
+  defineRouteContract,
+  type DimTimelinePosition,
+  type,
+  type RouteContractInput,
+  type RouteContractOutput
+} from '../common'
 import {
   AGENT_MEMORY_AUDIT_ACTOR_TYPES,
   AGENT_MEMORY_AUDIT_FAILURE_STATUSES,
   AGENT_MEMORY_AUDIT_STATUSES,
   AGENT_MEMORY_CATEGORIES,
-  AGENT_MEMORY_AGENT_ID_PATTERN,
-  AGENT_MEMORY_DIRECTIVE_CONTENT_MAX_CHARS,
   AGENT_MEMORY_DIRECTIVE_SOURCES,
   AGENT_MEMORY_DIRECTIVE_STATUSES,
-  AGENT_MEMORY_DIRECTIVE_TOPIC_MAX_CHARS,
-  AGENT_MEMORY_MANUAL_CONTENT_MAX_CHARS,
-  AGENT_MEMORY_SCOPE_ID_MAX_CHARS,
   AGENT_MEMORY_SCOPE_TYPES,
   AGENT_MEMORY_HEALTH_CATEGORY_KEYS,
   AGENT_MEMORY_HEALTH_KIND_KEYS,
@@ -25,349 +25,195 @@ import {
   MEMORY_RETRIEVAL_OUTCOMES,
   MEMORY_RETRIEVAL_PURPOSES
 } from '../../types/agent-memory'
-import { unicodeCodePointLength } from '../../lib/unicodeText'
 
-const ManualMemoryContentSchema = z
-  .string()
-  .refine((content) => unicodeCodePointLength(content) <= AGENT_MEMORY_MANUAL_CONTENT_MAX_CHARS, {
-    message: `content must be at most ${AGENT_MEMORY_MANUAL_CONTENT_MAX_CHARS} Unicode code points`
-  })
+export type DimMemorySource = {
+  kind: 'dim'
+  sessionId: string
+  branchId: string
+  through: string
+  messageId: string
+}
 
-const DirectiveContentSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .refine(
-    (content) => unicodeCodePointLength(content) <= AGENT_MEMORY_DIRECTIVE_CONTENT_MAX_CHARS,
-    {
-      message: `content must be at most ${AGENT_MEMORY_DIRECTIVE_CONTENT_MAX_CHARS} Unicode code points`
-    }
-  )
+type MemorySource = number | DimMemorySource
 
-const DirectiveTopicSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .refine((topic) => unicodeCodePointLength(topic) <= AGENT_MEMORY_DIRECTIVE_TOPIC_MAX_CHARS, {
-    message: `topic must be at most ${AGENT_MEMORY_DIRECTIVE_TOPIC_MAX_CHARS} Unicode code points`
-  })
+export type MemoryScopeInput =
+  | { type: 'agent' }
+  | { type: 'user'; id: string }
+  | { type: 'project'; id: string }
+  | { type: 'session'; id: string }
 
-const AgentIdSchema = z.string().regex(AGENT_MEMORY_AGENT_ID_PATTERN, 'invalid agentId')
+export type MemoryScopeContextInput = {
+  userId?: string
+  projectId?: string
+  sessionId?: string
+}
 
-const CanonicalMemoryScopeIdSchema = z
-  .string()
-  .min(1)
-  .refine((id) => id === id.trim(), {
-    message: 'scope id must not contain surrounding whitespace'
-  })
-  .refine((id) => unicodeCodePointLength(id) <= AGENT_MEMORY_SCOPE_ID_MAX_CHARS, {
-    message: `scope id must be at most ${AGENT_MEMORY_SCOPE_ID_MAX_CHARS} Unicode code points`
-  })
-
-const CanonicalMemoryTimeZoneSchema = z
-  .string()
-  .min(1)
-  .refine((timeZone) => timeZone === timeZone.trim(), {
-    message: 'temporal timezone must not contain surrounding whitespace'
-  })
-  .refine((timeZone) => unicodeCodePointLength(timeZone) <= 128, {
-    message: 'temporal timezone must be at most 128 Unicode code points'
-  })
-
-const MemoryScopeIdInputSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .refine((id) => unicodeCodePointLength(id) <= AGENT_MEMORY_SCOPE_ID_MAX_CHARS, {
-    message: `scope id must be at most ${AGENT_MEMORY_SCOPE_ID_MAX_CHARS} Unicode code points`
-  })
-
-export const DimMemorySourceSchema = z.object({
-  kind: z.literal('dim'),
-  sessionId: z.string().min(1).max(4096),
-  branchId: z.string().min(1).max(4096),
-  through: z
-    .string()
-    .regex(/^(0|[1-9][0-9]{0,19})$/)
-    .refine(
-      (value) => /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) <= 18446744073709551615n
-    ),
-  messageId: z.string().min(1).max(4096)
-})
-const MemorySourceSchema = z.union([
-  z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  DimMemorySourceSchema
-])
-
-export const MemoryScopeSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('agent') }).strict(),
-  z.object({ type: z.literal('user'), id: MemoryScopeIdInputSchema }).strict(),
-  z.object({ type: z.literal('project'), id: MemoryScopeIdInputSchema }).strict(),
-  z.object({ type: z.literal('session'), id: MemoryScopeIdInputSchema }).strict()
-])
-
-export const MemoryScopeContextSchema = z
-  .object({
-    userId: MemoryScopeIdInputSchema.optional(),
-    projectId: MemoryScopeIdInputSchema.optional(),
-    sessionId: MemoryScopeIdInputSchema.optional()
-  })
-  .strict()
-
-type ProjectedMemoryInvariant = {
+type MemoryItemBase = {
+  id: string
+  agentId: string
   scopeType: (typeof AGENT_MEMORY_SCOPE_TYPES)[number]
   scopeId: string | null
+  kind: (typeof AGENT_MEMORY_HEALTH_TOP_KIND_KEYS)[number]
+  category: (typeof AGENT_MEMORY_CATEGORIES)[number] | null
+  content: string
+  importance: number
+  status: (typeof AGENT_MEMORY_HEALTH_STATUS_KEYS)[number]
+  sourceSession: string | null
+  sourceEntryIds: MemorySource[] | null
+  supersededBy: string | null
+  createdAt: number
+  confidence?: number | null
   temporalKind: (typeof AGENT_MEMORY_TEMPORAL_KINDS)[number]
   validFrom: number | null
   validUntil: number | null
   temporalConfidence: number | null
   temporalPrecision: (typeof AGENT_MEMORY_TEMPORAL_PRECISIONS)[number] | null
   temporalTimeZone: string | null
+  conflictState?: string | null
+  conflictWith?: string | null
+  personaState?: 'draft' | 'active' | 'superseded' | 'rejected' | null
+  isAnchor?: boolean
+  needsReview?: boolean
 }
 
-function enforceProjectedMemoryInvariant(
-  value: ProjectedMemoryInvariant,
-  context: z.RefinementCtx
-): void {
-  const validScope = value.scopeType === 'agent' ? value.scopeId === null : value.scopeId !== null
-  if (!validScope) {
-    context.addIssue({
-      code: 'custom',
-      path: ['scopeId'],
-      message: 'scopeId must be null only for agent scope'
-    })
-  }
+export type MemoryItem = MemoryItemBase
 
-  if (value.temporalKind === 'atemporal') {
-    const temporalFields = [
-      ['validFrom', value.validFrom],
-      ['validUntil', value.validUntil],
-      ['temporalConfidence', value.temporalConfidence],
-      ['temporalPrecision', value.temporalPrecision],
-      ['temporalTimeZone', value.temporalTimeZone]
-    ] as const
-    for (const [field, fieldValue] of temporalFields) {
-      if (fieldValue !== null) {
-        context.addIssue({
-          code: 'custom',
-          path: [field],
-          message: `${field} must be null for atemporal memory`
-        })
-      }
-    }
-  } else {
-    for (const [field, fieldValue] of [
-      ['temporalConfidence', value.temporalConfidence],
-      ['temporalPrecision', value.temporalPrecision],
-      ['temporalTimeZone', value.temporalTimeZone]
-    ] as const) {
-      if (fieldValue === null) {
-        context.addIssue({
-          code: 'custom',
-          path: [field],
-          message: `${field} is required for temporal memory`
-        })
-      }
-    }
-  }
+export type MemorySearchResult = MemoryItemBase & {
+  score: number
+  sources?: { vec?: boolean; fts?: boolean }
+  similarity?: number
+}
 
-  if (
-    value.validFrom !== null &&
-    value.validUntil !== null &&
-    value.validFrom >= value.validUntil
-  ) {
-    context.addIssue({
-      code: 'custom',
-      path: ['validUntil'],
-      message: 'validUntil must be greater than validFrom'
-    })
+export type MemoryAddResult = {
+  action: 'created' | 'updated' | 'superseded' | 'challenged' | 'noop'
+  memoryId?: string
+  supersededId?: string
+  conflictWith?: string
+  reauthorized?: boolean
+  reason?: string
+}
+
+export type MemoryUpdateResult = {
+  action: 'updated' | 'superseded' | 'folded' | 'noop'
+  memoryId?: string
+  supersededId?: string
+  reason?:
+    | 'not-editable'
+    | 'conflict'
+    | 'suppressed'
+    | 'duplicate'
+    | 'forgotten'
+    | 'empty'
+    | 'content-too-large'
+}
+
+export type MemoryStatusDto = {
+  total: number
+  pendingEmbedding: number
+  hasPersona: boolean
+  activeMemoryCount: number
+  archivedMemoryCount: number
+  conflictCount: number
+  personaDraftCount: number
+  personaVersionCount: number
+  directiveDraftCount: number
+  activeDirectiveCount: number
+  reindexing?: boolean
+  lastReindex?: {
+    outcome: 'completed' | 'blocked' | 'aborted'
+    finishedAt: number
+    lastError: {
+      message: string
+      retryable: boolean
+      code?:
+        | 'agent-unavailable'
+        | 'embedding-model-changed'
+        | 'embedding-invalid'
+        | 'vector-store-unavailable'
+        | 'pending-restart'
+        | 'drain-stalled'
+    } | null
   }
 }
 
-const MemoryItemBaseSchema = z.object({
-  id: z.string(),
-  agentId: z.string(),
-  scopeType: z.enum(AGENT_MEMORY_SCOPE_TYPES),
-  scopeId: CanonicalMemoryScopeIdSchema.nullable(),
-  kind: z.enum(AGENT_MEMORY_HEALTH_TOP_KIND_KEYS),
-  category: z.enum(AGENT_MEMORY_CATEGORIES).nullable(),
-  content: z.string(),
-  importance: z.number(),
-  status: z.enum(AGENT_MEMORY_HEALTH_STATUS_KEYS),
-  sourceSession: z.string().nullable(),
-  sourceEntryIds: z.array(MemorySourceSchema).nullable(),
-  supersededBy: z.string().nullable(),
-  createdAt: z.number(),
-  confidence: z.number().nullable().optional(),
-  temporalKind: z.enum(AGENT_MEMORY_TEMPORAL_KINDS),
-  validFrom: z.number().int().nullable(),
-  validUntil: z.number().int().nullable(),
-  temporalConfidence: z.number().min(0).max(1).nullable(),
-  temporalPrecision: z.enum(AGENT_MEMORY_TEMPORAL_PRECISIONS).nullable(),
-  temporalTimeZone: CanonicalMemoryTimeZoneSchema.nullable(),
-  conflictState: z.string().nullable().optional(),
-  conflictWith: z.string().nullable().optional(),
-  personaState: z.enum(['draft', 'active', 'superseded', 'rejected']).nullable().optional(),
-  isAnchor: z.boolean().optional(),
-  needsReview: z.boolean().optional()
-})
+export type MemoryStatusDtoInput = {
+  total: number
+  pendingEmbedding: number
+  hasPersona: boolean
+  activeMemoryCount: number
+  archivedMemoryCount: number
+  conflictCount: number
+  personaDraftCount: number
+  personaVersionCount: number
+  directiveDraftCount?: number
+  activeDirectiveCount?: number
+  reindexing?: boolean
+  lastReindex?: {
+    outcome: 'completed' | 'blocked' | 'aborted'
+    finishedAt: number
+    lastError: {
+      message: string
+      retryable: boolean
+      code?:
+        | 'agent-unavailable'
+        | 'embedding-model-changed'
+        | 'embedding-invalid'
+        | 'vector-store-unavailable'
+        | 'pending-restart'
+        | 'drain-stalled'
+    } | null
+  }
+}
 
-export const MemoryItemSchema = MemoryItemBaseSchema.superRefine(enforceProjectedMemoryInvariant)
+type MemoryDirectiveItemBase = {
+  id: string
+  agentId: string
+  status: (typeof AGENT_MEMORY_DIRECTIVE_STATUSES)[number]
+  source: (typeof AGENT_MEMORY_DIRECTIVE_SOURCES)[number]
+  content: string
+  createdAt: number
+  updatedAt: number
+}
 
-export const MemorySearchResultSchema = MemoryItemBaseSchema.extend({
-  score: z.number(),
-  sources: z.object({ vec: z.boolean().optional(), fts: z.boolean().optional() }).optional(),
-  similarity: z.number().optional()
-}).superRefine(enforceProjectedMemoryInvariant)
+export type MemoryDirectiveItem =
+  | (MemoryDirectiveItemBase & { kind: 'instruction'; topic: null })
+  | (MemoryDirectiveItemBase & { kind: 'suppress_topic'; topic: string })
 
-const NonnegativeCountSchema = z.number().int().nonnegative()
+export type MemoryDirectiveCreateInput =
+  | { kind: 'instruction'; content: string }
+  | {
+      kind: 'suppress_topic'
+      content: string
+      topic: string
+    }
 
-export const MemoryAddResultSchema = z.object({
-  action: z.enum(['created', 'updated', 'superseded', 'challenged', 'noop']),
-  memoryId: z.string().optional(),
-  supersededId: z.string().optional(),
-  conflictWith: z.string().optional(),
-  reauthorized: z.boolean().optional(),
-  reason: z.string().optional()
-})
+export type MemoryCommandRejectionReason =
+  | 'unavailable'
+  | 'not-found'
+  | 'invalid-state'
+  | 'conflict'
+  | 'stale'
+  | 'anchored'
 
-export const MemoryUpdateResultSchema = z.object({
-  action: z.enum(['updated', 'superseded', 'folded', 'noop']),
-  memoryId: z.string().optional(),
-  supersededId: z.string().optional(),
-  reason: z
-    .enum([
-      'not-editable',
-      'conflict',
-      'suppressed',
-      'duplicate',
-      'forgotten',
-      'empty',
-      'content-too-large'
-    ])
-    .optional()
-})
+export type MemoryCommandResult =
+  | { action: 'applied' }
+  | { action: 'rejected'; reason: MemoryCommandRejectionReason }
 
-export const MemoryStatusSchema = z.object({
-  total: z.number(),
-  pendingEmbedding: z.number(),
-  hasPersona: z.boolean(),
-  activeMemoryCount: NonnegativeCountSchema,
-  archivedMemoryCount: NonnegativeCountSchema,
-  conflictCount: NonnegativeCountSchema,
-  personaDraftCount: NonnegativeCountSchema,
-  personaVersionCount: NonnegativeCountSchema,
-  directiveDraftCount: NonnegativeCountSchema.default(0),
-  activeDirectiveCount: NonnegativeCountSchema.default(0),
-  reindexing: z.boolean().optional(),
-  lastReindex: z
-    .object({
-      outcome: z.enum(['completed', 'blocked', 'aborted']),
-      finishedAt: z.number(),
-      lastError: z
-        .object({
-          message: z.string(),
-          retryable: z.boolean(),
-          code: z
-            .enum([
-              'agent-unavailable',
-              'embedding-model-changed',
-              'embedding-invalid',
-              'vector-store-unavailable',
-              'pending-restart',
-              'drain-stalled'
-            ])
-            .optional()
-        })
-        .nullable()
-    })
-    .optional()
-})
+export type MemoryDirectiveCommandRejectionReason = 'capacity' | 'not-found' | 'unavailable'
 
-const MemoryDirectiveItemBaseSchema = z.object({
-  id: z.string().min(1).max(128),
-  agentId: AgentIdSchema,
-  status: z.enum(AGENT_MEMORY_DIRECTIVE_STATUSES),
-  source: z.enum(AGENT_MEMORY_DIRECTIVE_SOURCES),
-  content: DirectiveContentSchema,
-  createdAt: z.number().int().nonnegative(),
-  updatedAt: z.number().int().nonnegative()
-})
-
-export const MemoryDirectiveItemSchema = z.discriminatedUnion('kind', [
-  MemoryDirectiveItemBaseSchema.extend({
-    kind: z.literal('instruction'),
-    topic: z.null()
-  }),
-  MemoryDirectiveItemBaseSchema.extend({
-    kind: z.literal('suppress_topic'),
-    topic: DirectiveTopicSchema
-  })
-])
-
-export const MemoryDirectiveInputSchema = z.discriminatedUnion('kind', [
-  z
-    .object({
-      kind: z.literal('instruction'),
-      content: DirectiveContentSchema
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal('suppress_topic'),
-      content: DirectiveContentSchema,
-      topic: DirectiveTopicSchema
-    })
-    .strict()
-])
-
-export const MemoryCommandRejectionReasonSchema = z.enum([
-  'unavailable',
-  'not-found',
-  'invalid-state',
-  'conflict',
-  'stale',
-  'anchored'
-])
-
-export const MemoryCommandResultSchema = z.discriminatedUnion('action', [
-  z.object({
-    action: z.literal('applied')
-  }),
-  z.object({
-    action: z.literal('rejected'),
-    reason: MemoryCommandRejectionReasonSchema
-  })
-])
-
-export const MemoryDirectiveCommandRejectionReasonSchema = z.union([
-  z.literal('capacity'),
-  MemoryCommandRejectionReasonSchema.extract(['not-found', 'unavailable'])
-])
-
-export const MemoryDirectiveCommandResultSchema = z.discriminatedUnion('action', [
-  z.object({
-    action: z.literal('applied'),
-    directive: MemoryDirectiveItemSchema
-  }),
-  z.object({
-    action: z.literal('rejected'),
-    directive: z.null(),
-    reason: MemoryDirectiveCommandRejectionReasonSchema
-  })
-])
+export type MemoryDirectiveCommandResult =
+  | { action: 'applied'; directive: MemoryDirectiveItem }
+  | {
+      action: 'rejected'
+      directive: null
+      reason: MemoryDirectiveCommandRejectionReason
+    }
 
 export const MEMORY_HEALTH_DEFAULT_AUDIT_SCAN_LIMIT = 200
-export const MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_PREVIEW_LIMIT = 25
-export const MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_SCAN_LIMIT = 200
 
-function countRecordShape<const Keys extends readonly string[]>(
-  keys: Keys
-): { [Key in Keys[number]]: typeof NonnegativeCountSchema } {
-  return Object.fromEntries(keys.map((key) => [key, NonnegativeCountSchema])) as {
-    [Key in Keys[number]]: typeof NonnegativeCountSchema
-  }
-}
+export const MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_PREVIEW_LIMIT = 25
+
+export const MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_SCAN_LIMIT = 200
 
 function createZeroCountRecord<const Keys extends readonly string[]>(
   keys: Keys
@@ -375,273 +221,193 @@ function createZeroCountRecord<const Keys extends readonly string[]>(
   return Object.fromEntries(keys.map((key) => [key, 0])) as Record<Keys[number], number>
 }
 
-export const MemoryHealthTopItemSchema = z.object({
-  id: z.string(),
-  kind: z.enum(AGENT_MEMORY_HEALTH_TOP_KIND_KEYS),
-  category: z.enum(AGENT_MEMORY_CATEGORIES).nullable(),
-  content: z.string(),
-  importance: z.number(),
-  accessCount: NonnegativeCountSchema,
-  lastAccessed: z.number().nullable()
-})
+export type MemoryHealthTopItem = {
+  id: string
+  kind: (typeof AGENT_MEMORY_HEALTH_TOP_KIND_KEYS)[number]
+  category: (typeof AGENT_MEMORY_CATEGORIES)[number] | null
+  content: string
+  importance: number
+  accessCount: number
+  lastAccessed: number | null
+}
 
-export const MemoryHealthRecentFailureSchema = z.object({
-  eventType: z.string(),
-  status: z.enum(AGENT_MEMORY_AUDIT_FAILURE_STATUSES),
-  reason: z.string().nullable(),
-  createdAt: z.number()
-})
+export type MemoryHealthRecentFailure = {
+  eventType: string
+  status: (typeof AGENT_MEMORY_AUDIT_FAILURE_STATUSES)[number]
+  reason: string | null
+  createdAt: number
+}
 
-export const MemoryDistributionSchema = z.object({
-  samples: NonnegativeCountSchema,
-  p50: z.number().nullable(),
-  p95: z.number().nullable(),
-  max: z.number().nullable()
-})
+export type MemoryDistributionDto = {
+  samples: number
+  p50: number | null
+  p95: number | null
+  max: number | null
+}
 
-const MemoryRetrievalDiagnosticsSchema = z.object({
-  latencyMs: z.object(
-    Object.fromEntries(
-      MEMORY_RECALL_LATENCY_STAGES.map((stage) => [stage, MemoryDistributionSchema])
-    ) as Record<(typeof MEMORY_RECALL_LATENCY_STAGES)[number], typeof MemoryDistributionSchema>
-  ),
-  ftsCandidates: NonnegativeCountSchema,
-  vectorCandidates: NonnegativeCountSchema,
-  selected: NonnegativeCountSchema,
-  outcomeCounts: z.object(countRecordShape(MEMORY_RETRIEVAL_OUTCOMES)),
-  degradationCounts: z.object(countRecordShape(MEMORY_RETRIEVAL_DEGRADATION_CAUSES))
-})
+type MemoryRetrievalDiagnostics = {
+  latencyMs: Record<(typeof MEMORY_RECALL_LATENCY_STAGES)[number], MemoryDistributionDto>
+  ftsCandidates: number
+  vectorCandidates: number
+  selected: number
+  outcomeCounts: Record<(typeof MEMORY_RETRIEVAL_OUTCOMES)[number], number>
+  degradationCounts: Record<(typeof MEMORY_RETRIEVAL_DEGRADATION_CAUSES)[number], number>
+}
 
-export const MemoryRuntimeDiagnosticsSchema = z.object({
-  agent: z.object({
-    retrieval: z.object(
-      Object.fromEntries(
-        MEMORY_RETRIEVAL_PURPOSES.map((purpose) => [purpose, MemoryRetrievalDiagnosticsSchema])
-      ) as Record<
-        (typeof MEMORY_RETRIEVAL_PURPOSES)[number],
-        typeof MemoryRetrievalDiagnosticsSchema
-      >
-    ),
-    queryEmbeddingCircuit: z.object({
-      state: z.enum(['closed', 'open', 'halfOpen']),
-      failures: NonnegativeCountSchema,
-      openCount: NonnegativeCountSchema,
-      skipped: NonnegativeCountSchema
-    }),
-    extraction: z.object({
-      chunksCompleted: NonnegativeCountSchema,
-      chunksCancelled: NonnegativeCountSchema,
-      chunksFailed: NonnegativeCountSchema,
-      llmCalls: NonnegativeCountSchema,
-      casRetries: NonnegativeCountSchema
-    }),
-    embedding: z.object({
-      batchSize: MemoryDistributionSchema,
-      drainDurationMs: MemoryDistributionSchema,
-      succeeded: NonnegativeCountSchema,
-      failed: NonnegativeCountSchema,
-      ftsOnly: NonnegativeCountSchema
-    }),
-    maintenance: z.object({
-      cheapDurationMs: MemoryDistributionSchema,
-      heavyDurationMs: MemoryDistributionSchema,
-      completed: NonnegativeCountSchema,
-      skipped: NonnegativeCountSchema,
-      failed: NonnegativeCountSchema,
-      llmCalls: NonnegativeCountSchema,
-      llmTokens: NonnegativeCountSchema,
-      budgetDeniedByStep: z.object(countRecordShape(MEMORY_MAINTENANCE_BUDGET_STEPS))
-    })
-  }),
-  process: z.object({
-    extractionQueue: z.object({
-      depth: NonnegativeCountSchema,
-      oldestQueuedAgeMs: z.number().nonnegative().nullable()
-    }),
-    embeddingBacklog: z.object({
-      pending: NonnegativeCountSchema,
-      activeAgents: NonnegativeCountSchema
-    }),
-    vector: z.object({
-      openStores: NonnegativeCountSchema,
-      openStoresHighWater: NonnegativeCountSchema,
-      activeLeases: NonnegativeCountSchema,
-      activeLeasesHighWater: NonnegativeCountSchema,
-      evictions: NonnegativeCountSchema,
-      warmupSucceeded: NonnegativeCountSchema,
-      warmupDeferred: NonnegativeCountSchema,
-      warmupFailed: NonnegativeCountSchema
-    }),
-    providerAdmission: z.object({
-      queued: NonnegativeCountSchema,
-      admissionDecisions: z.object({
-        admitted: NonnegativeCountSchema,
-        rateLimited: NonnegativeCountSchema,
-        capacityRejected: NonnegativeCountSchema
-      }),
-      raceEvents: z.object({
-        deadline: NonnegativeCountSchema,
-        aborted: NonnegativeCountSchema,
-        lateSettled: NonnegativeCountSchema
-      })
-    })
-  })
-})
-
-export type MemoryDistributionDto = z.infer<typeof MemoryDistributionSchema>
-export type MemoryRuntimeDiagnosticsDto = z.infer<typeof MemoryRuntimeDiagnosticsSchema>
-
-export const MemoryHealthSchema = z.object({
-  totalRows: NonnegativeCountSchema,
-  byKind: z.object(countRecordShape(AGENT_MEMORY_HEALTH_KIND_KEYS)),
-  byCategory: z.object(countRecordShape(AGENT_MEMORY_HEALTH_CATEGORY_KEYS)),
-  byStatus: z.object(countRecordShape(AGENT_MEMORY_HEALTH_STATUS_KEYS)),
-  embeddings: z.object({
-    pending: NonnegativeCountSchema,
-    error: NonnegativeCountSchema,
-    ftsOnly: NonnegativeCountSchema,
-    stale: NonnegativeCountSchema
-  }),
-  lifecycle: z.object({
-    archiveCandidates: NonnegativeCountSchema,
-    archived: NonnegativeCountSchema
-  }),
-  conflicts: z.object({
-    conflicted: NonnegativeCountSchema,
-    challenged: NonnegativeCountSchema
-  }),
-  access: z.object({
-    topAccessed: z.array(MemoryHealthTopItemSchema),
-    neverAccessed: NonnegativeCountSchema
-  }),
-  quality: z.object({
-    importanceAvg: z.number().nullable(),
-    importanceMedian: z.number().nullable(),
-    confidenceAvg: z.number().nullable()
-  }),
-  maintenance: z.object({
-    completed: NonnegativeCountSchema,
-    skipped: NonnegativeCountSchema,
-    failed: NonnegativeCountSchema,
-    scanLimit: z.number().int().positive(),
-    recentFailures: z.array(MemoryHealthRecentFailureSchema)
-  }),
-  runtime: MemoryRuntimeDiagnosticsSchema
-})
-
-export type MemoryHealthDto = z.infer<typeof MemoryHealthSchema>
-
-const MemoryLifecycleKindSchema = z.enum(AGENT_MEMORY_HEALTH_TOP_KIND_KEYS)
-const MemoryLifecycleStatusSchema = z.enum(AGENT_MEMORY_HEALTH_STATUS_KEYS)
-const MemoryLifecycleDecayTierSchema = z.enum(['fresh', 'aging', 'stale', 'archive_candidate'])
-
-const MemoryLifecycleRecallSchema = z.object({
-  weights: z.object({
-    similarity: z.number(),
-    recency: z.number(),
-    importance: z.number()
-  }),
-  similarity: z.number(),
-  similaritySource: z.literal('baseline'),
-  recency: z.number(),
-  importance: z.number(),
-  confidenceFactor: z.number(),
-  importanceFloor: z.number(),
-  final: z.number(),
-  flooredByImportance: z.boolean(),
-  halfLifeMs: z.number()
-})
-
-export const MemoryLifecycleSchema = z
-  .object({
-    memoryId: z.string(),
-    kind: MemoryLifecycleKindSchema,
-    status: MemoryLifecycleStatusSchema,
-    recallable: z.boolean(),
-    decayTier: MemoryLifecycleDecayTierSchema,
-    recall: MemoryLifecycleRecallSchema.nullable(),
-    forget: z.object({
-      anchorAt: z.number(),
-      ageDays: z.number(),
-      halfLifeDays: z.number(),
-      decayScore: z.number(),
-      materializedDecay: z.number().nullable(),
-      materializedStale: z.boolean()
-    }),
-    archiveEligibility: z.object({
-      eligible: z.boolean(),
-      oldEnough: z.boolean(),
-      decayedEnough: z.boolean(),
-      neverAccessed: z.boolean(),
-      active: z.boolean(),
-      exempt: z.boolean(),
-      exemptReasons: z.array(z.enum(['anchor', 'persona', 'working'])),
-      gaps: z.object({
-        daysUntilOldEnough: z.number().optional(),
-        decayAboveThresholdBy: z.number().optional(),
-        accessCount: z.number().int().nonnegative().optional()
-      })
-    })
-  })
-  .superRefine((lifecycle, ctx) => {
-    if (lifecycle.kind === 'persona' && lifecycle.recall !== null) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['recall'],
-        message: 'persona lifecycle recall must be null'
-      })
+export type MemoryRuntimeDiagnosticsDto = {
+  agent: {
+    retrieval: Record<(typeof MEMORY_RETRIEVAL_PURPOSES)[number], MemoryRetrievalDiagnostics>
+    queryEmbeddingCircuit: {
+      state: 'closed' | 'open' | 'halfOpen'
+      failures: number
+      openCount: number
+      skipped: number
     }
-
-    if (lifecycle.kind !== 'persona' && lifecycle.recall === null) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['recall'],
-        message: 'non-persona lifecycle recall must be present'
-      })
+    extraction: {
+      chunksCompleted: number
+      chunksCancelled: number
+      chunksFailed: number
+      llmCalls: number
+      casRetries: number
     }
-  })
-
-export type MemoryLifecycle = z.infer<typeof MemoryLifecycleSchema>
-
-const MemoryArchiveCandidateLifecycleSchema = MemoryLifecycleSchema.refine(
-  (lifecycle) => lifecycle.archiveEligibility.eligible,
-  {
-    path: ['archiveEligibility', 'eligible'],
-    message: 'archive candidate lifecycle must be eligible'
+    embedding: {
+      batchSize: MemoryDistributionDto
+      drainDurationMs: MemoryDistributionDto
+      succeeded: number
+      failed: number
+      ftsOnly: number
+    }
+    maintenance: {
+      cheapDurationMs: MemoryDistributionDto
+      heavyDurationMs: MemoryDistributionDto
+      completed: number
+      skipped: number
+      failed: number
+      llmCalls: number
+      llmTokens: number
+      budgetDeniedByStep: Record<(typeof MEMORY_MAINTENANCE_BUDGET_STEPS)[number], number>
+    }
   }
-)
-
-export const MemoryArchiveCandidateLifecyclePreviewSchema = z
-  .object({
-    lifecycles: z
-      .array(MemoryArchiveCandidateLifecycleSchema)
-      .max(MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_PREVIEW_LIMIT),
-    previewLimit: z.literal(MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_PREVIEW_LIMIT),
-    scanLimit: z.literal(MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_SCAN_LIMIT),
-    scanned: NonnegativeCountSchema.max(MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_SCAN_LIMIT),
-    previewTruncated: z.boolean(),
-    scanTruncated: z.boolean()
-  })
-  .superRefine((preview, ctx) => {
-    if (preview.previewTruncated && preview.lifecycles.length !== preview.previewLimit) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['lifecycles'],
-        message: 'truncated archive candidate preview must fill the configured preview limit'
-      })
+  process: {
+    extractionQueue: { depth: number; oldestQueuedAgeMs: number | null }
+    embeddingBacklog: { pending: number; activeAgents: number }
+    vector: {
+      openStores: number
+      openStoresHighWater: number
+      activeLeases: number
+      activeLeasesHighWater: number
+      evictions: number
+      warmupSucceeded: number
+      warmupDeferred: number
+      warmupFailed: number
     }
-    if (preview.scanTruncated && preview.scanned !== preview.scanLimit) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['scanned'],
-        message: 'truncated archive candidate preview must scan the configured scan limit'
-      })
+    providerAdmission: {
+      queued: number
+      admissionDecisions: {
+        admitted: number
+        rateLimited: number
+        capacityRejected: number
+      }
+      raceEvents: {
+        deadline: number
+        aborted: number
+        lateSettled: number
+      }
     }
-  })
+  }
+}
 
-export type MemoryArchiveCandidateLifecyclePreview = z.infer<
-  typeof MemoryArchiveCandidateLifecyclePreviewSchema
->
+export type MemoryHealthDto = {
+  totalRows: number
+  byKind: Record<(typeof AGENT_MEMORY_HEALTH_KIND_KEYS)[number], number>
+  byCategory: Record<(typeof AGENT_MEMORY_HEALTH_CATEGORY_KEYS)[number], number>
+  byStatus: Record<(typeof AGENT_MEMORY_HEALTH_STATUS_KEYS)[number], number>
+  embeddings: {
+    pending: number
+    error: number
+    ftsOnly: number
+    stale: number
+  }
+  lifecycle: { archiveCandidates: number; archived: number }
+  conflicts: { conflicted: number; challenged: number }
+  access: { topAccessed: MemoryHealthTopItem[]; neverAccessed: number }
+  quality: {
+    importanceAvg: number | null
+    importanceMedian: number | null
+    confidenceAvg: number | null
+  }
+  maintenance: {
+    completed: number
+    skipped: number
+    failed: number
+    scanLimit: number
+    recentFailures: MemoryHealthRecentFailure[]
+  }
+  runtime: MemoryRuntimeDiagnosticsDto
+}
+
+type MemoryLifecycleKind = (typeof AGENT_MEMORY_HEALTH_TOP_KIND_KEYS)[number]
+
+type MemoryLifecycleStatus = (typeof AGENT_MEMORY_HEALTH_STATUS_KEYS)[number]
+
+type MemoryLifecycleDecayTier = 'fresh' | 'aging' | 'stale' | 'archive_candidate'
+
+type MemoryLifecycleRecall = {
+  weights: {
+    similarity: number
+    recency: number
+    importance: number
+  }
+  similarity: number
+  similaritySource: 'baseline'
+  recency: number
+  importance: number
+  confidenceFactor: number
+  importanceFloor: number
+  final: number
+  flooredByImportance: boolean
+  halfLifeMs: number
+}
+
+export type MemoryLifecycle = {
+  memoryId: string
+  kind: MemoryLifecycleKind
+  status: MemoryLifecycleStatus
+  recallable: boolean
+  decayTier: MemoryLifecycleDecayTier
+  recall: MemoryLifecycleRecall | null
+  forget: {
+    anchorAt: number
+    ageDays: number
+    halfLifeDays: number
+    decayScore: number
+    materializedDecay: number | null
+    materializedStale: boolean
+  }
+  archiveEligibility: {
+    eligible: boolean
+    oldEnough: boolean
+    decayedEnough: boolean
+    neverAccessed: boolean
+    active: boolean
+    exempt: boolean
+    exemptReasons: Array<'anchor' | 'persona' | 'working'>
+    gaps: {
+      daysUntilOldEnough?: number
+      decayAboveThresholdBy?: number
+      accessCount?: number
+    }
+  }
+}
+
+export type MemoryArchiveCandidateLifecyclePreview = {
+  lifecycles: MemoryLifecycle[]
+  previewLimit: typeof MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_PREVIEW_LIMIT
+  scanLimit: typeof MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_SCAN_LIMIT
+  scanned: number
+  previewTruncated: boolean
+  scanTruncated: boolean
+}
 
 export function createEmptyArchiveCandidateLifecyclePreview(): MemoryArchiveCandidateLifecyclePreview {
   return {
@@ -758,72 +524,69 @@ export function createEmptyMemoryRuntimeDiagnostics(): MemoryRuntimeDiagnosticsD
   }
 }
 
-const JsonRecordSchema = z.record(z.string(), z.unknown())
+type JsonRecord = Record<string, unknown>
 
-const MemoryContributionTokenMapSchema = z.object({
-  directive: z.number().nonnegative(),
-  persona: z.number().nonnegative(),
-  working: z.number().nonnegative(),
-  queryRecall: z.number().nonnegative()
-})
+type MemoryContributionTokenMap = {
+  directive: number
+  persona: number
+  working: number
+  queryRecall: number
+}
 
-const MemoryContributionBudgetSchema = z.object({
-  policyVersion: z.number().nonnegative(),
-  totalTokenBudget: z.number().nonnegative(),
-  overheadTokens: z.number().nonnegative(),
-  demand: MemoryContributionTokenMapSchema,
-  allocated: MemoryContributionTokenMapSchema,
-  used: MemoryContributionTokenMapSchema,
-  borrowed: MemoryContributionTokenMapSchema,
-  unallocatedTokens: z.number().nonnegative(),
-  estimatedTotalTokens: z.number().nonnegative(),
-  unusedTokens: z.number().nonnegative(),
-  constrained: z.boolean()
-})
+type MemoryContributionBudget = {
+  policyVersion: number
+  totalTokenBudget: number
+  overheadTokens: number
+  demand: MemoryContributionTokenMap
+  allocated: MemoryContributionTokenMap
+  used: MemoryContributionTokenMap
+  borrowed: MemoryContributionTokenMap
+  unallocatedTokens: number
+  estimatedTotalTokens: number
+  unusedTokens: number
+  constrained: boolean
+}
 
-export const MemoryAuditEventSchema = z.object({
-  id: z.string(),
-  agentId: z.string(),
-  eventType: z.string(),
-  actorType: z.enum(AGENT_MEMORY_AUDIT_ACTOR_TYPES),
-  sessionId: z.string().nullable(),
-  inputRefs: JsonRecordSchema,
-  outputRefs: JsonRecordSchema,
-  modelProviderId: z.string().nullable(),
-  modelId: z.string().nullable(),
-  status: z.enum(AGENT_MEMORY_AUDIT_STATUSES),
-  reason: z.string().nullable(),
-  createdAt: z.number()
-})
+export type MemoryAuditEvent = {
+  id: string
+  agentId: string
+  eventType: string
+  actorType: (typeof AGENT_MEMORY_AUDIT_ACTOR_TYPES)[number]
+  sessionId: string | null
+  inputRefs: JsonRecord
+  outputRefs: JsonRecord
+  modelProviderId: string | null
+  modelId: string | null
+  status: (typeof AGENT_MEMORY_AUDIT_STATUSES)[number]
+  reason: string | null
+  createdAt: number
+}
 
-export const MemoryViewManifestSchema = z.object({
-  sessionId: z.string(),
-  messageId: z.string().nullable(),
-  entryId: z.number().nullable(),
-  timeline: DimTimelinePositionSchema.optional(),
-  policyVersion: z.number().nullable(),
-  tokenBudget: z.number(),
-  estimatedTokens: z.number(),
-  selectedCount: z.number(),
-  selectedIds: z.array(z.string()).nullable(),
-  droppedCount: z.number(),
-  queryHash: z.string().nullable(),
-  allocation: MemoryContributionBudgetSchema.nullable().optional(),
-  createdAt: z.number()
-})
+export type MemoryViewManifest = {
+  sessionId: string
+  messageId: string | null
+  entryId: number | null
+  timeline?: DimTimelinePosition
+  policyVersion: number | null
+  tokenBudget: number
+  estimatedTokens: number
+  selectedCount: number
+  selectedIds: string[] | null
+  droppedCount: number
+  queryHash: string | null
+  allocation?: MemoryContributionBudget | null
+  createdAt: number
+}
 
 export const MEMORY_PAGE_DEFAULT_LIMIT = 100
+
 export const MEMORY_PAGE_MAX_LIMIT = 100
 
-export const MemoryPageCursorV1Schema = z
-  .object({
-    v: z.literal(1),
-    createdAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-    id: z.string().min(1).max(512)
-  })
-  .strict()
-
-export type MemoryPageCursorV1 = z.infer<typeof MemoryPageCursorV1Schema>
+export type MemoryPageCursorV1 = {
+  v: 1
+  createdAt: number
+  id: string
+}
 
 function encodeBase64Url(value: string): string {
   const bytes = new TextEncoder().encode(value)
@@ -844,388 +607,349 @@ function decodeBase64Url(value: string): string {
   return decoded
 }
 
+function parseMemoryPageCursorV1(value: unknown): MemoryPageCursorV1 {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('invalid memory page cursor')
+  }
+  const record = value as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (
+    keys.length !== 3 ||
+    record.v !== 1 ||
+    typeof record.createdAt !== 'number' ||
+    !Number.isInteger(record.createdAt) ||
+    record.createdAt < 0 ||
+    typeof record.id !== 'string' ||
+    record.id.length < 1
+  ) {
+    throw new Error('invalid memory page cursor')
+  }
+  return { v: 1, createdAt: record.createdAt, id: record.id }
+}
+
 export function encodeMemoryPageCursor(cursor: MemoryPageCursorV1): string {
-  return encodeBase64Url(JSON.stringify(MemoryPageCursorV1Schema.parse(cursor)))
+  return encodeBase64Url(JSON.stringify(parseMemoryPageCursorV1(cursor)))
 }
 
 export function decodeMemoryPageCursor(cursor: string): MemoryPageCursorV1 {
   try {
-    return MemoryPageCursorV1Schema.parse(JSON.parse(decodeBase64Url(cursor)))
+    return parseMemoryPageCursorV1(JSON.parse(decodeBase64Url(cursor)))
   } catch {
     throw new Error('invalid memory page cursor')
   }
 }
 
-const MemoryPageCursorSchema = z
-  .string()
-  .min(1)
-  .max(2048)
-  .refine(
-    (cursor) => {
-      try {
-        decodeMemoryPageCursor(cursor)
-        return true
-      } catch {
-        return false
-      }
-    },
-    { message: 'invalid memory page cursor' }
-  )
-
 export const memoryPageRoute = defineRouteContract({
   name: 'memory.page',
-  input: z.object({
-    agentId: AgentIdSchema,
-    cursor: MemoryPageCursorSchema.optional(),
-    limit: z
-      .number()
-      .int()
-      .positive()
-      .max(MEMORY_PAGE_MAX_LIMIT)
-      .optional()
-      .default(MEMORY_PAGE_DEFAULT_LIMIT)
-  }),
-  output: z.object({
-    items: z.array(MemoryItemSchema).max(MEMORY_PAGE_MAX_LIMIT),
-    nextCursor: MemoryPageCursorSchema.nullable()
-  })
+  input: type<{
+    agentId: string
+    cursor?: string
+    limit?: number
+  }>(),
+  output: type<{ items: MemoryItem[]; nextCursor: string | null }>()
 })
 
 export const memoryGetStatusRoute = defineRouteContract({
   name: 'memory.getStatus',
-  input: z.object({ agentId: AgentIdSchema }),
-  output: z.object({ status: MemoryStatusSchema })
+  input: type<{ agentId: string }>(),
+  output: type<{ status: MemoryStatusDto }>()
 })
 
 export const memoryGetHealthRoute = defineRouteContract({
   name: 'memory.getHealth',
-  input: z.object({ agentId: AgentIdSchema }),
-  output: z.object({ health: MemoryHealthSchema })
+  input: type<{ agentId: string }>(),
+  output: type<{ health: MemoryHealthDto }>()
 })
 
 export const memoryReindexRoute = defineRouteContract({
   name: 'memory.reindex',
-  input: z.object({ agentId: AgentIdSchema }),
-  output: z.object({ started: z.boolean() })
+  input: type<{ agentId: string }>(),
+  output: type<{ started: boolean }>()
 })
 
 export const memoryGetLifecycleRoute = defineRouteContract({
   name: 'memory.getLifecycle',
-  input: z.object({ agentId: AgentIdSchema, memoryId: z.string().min(1) }),
-  output: z.object({ lifecycle: MemoryLifecycleSchema.nullable() })
+  input: type<{ agentId: string; memoryId: string }>(),
+  output: type<{ lifecycle: MemoryLifecycle | null }>()
 })
 
 export const memoryGetArchiveCandidateLifecyclePreviewRoute = defineRouteContract({
   name: 'memory.getArchiveCandidateLifecyclePreview',
-  input: z.object({ agentId: AgentIdSchema }),
-  output: z.object({ preview: MemoryArchiveCandidateLifecyclePreviewSchema })
+  input: type<{ agentId: string }>(),
+  output: type<{ preview: MemoryArchiveCandidateLifecyclePreview }>()
 })
 
 export const memorySearchRoute = defineRouteContract({
   name: 'memory.search',
-  input: z.object({
-    agentId: AgentIdSchema,
-    query: z.string(),
-    limit: z.number().int().positive().max(100).optional(),
-    scopeContext: MemoryScopeContextSchema.optional()
-  }),
-  output: z.object({ results: z.array(MemorySearchResultSchema) })
+  input: type<{
+    agentId: string
+    query: string
+    limit?: number
+    scopeContext?: MemoryScopeContextInput
+  }>(),
+  output: type<{ results: MemorySearchResult[] }>()
 })
 
 export const memoryAddRoute = defineRouteContract({
   name: 'memory.add',
-  input: z.object({
-    agentId: AgentIdSchema,
-    content: ManualMemoryContentSchema.refine((content) => content.length > 0, {
-      message: 'content must not be empty'
-    }),
-    kind: z.enum(['episodic', 'semantic']).optional(),
-    category: z.enum(AGENT_MEMORY_CATEGORIES).optional(),
-    importance: z.number().min(0).max(1).optional(),
-    sessionId: z.string().optional(),
-    scope: MemoryScopeSchema.optional()
-  }),
-  output: z.object({ result: MemoryAddResultSchema })
+  input: type<{
+    agentId: string
+    content: string
+    kind?: 'episodic' | 'semantic'
+    category?: (typeof AGENT_MEMORY_CATEGORIES)[number]
+    importance?: number
+    sessionId?: string
+    scope?: MemoryScopeInput
+  }>(),
+  output: type<{ result: MemoryAddResult }>()
 })
 
 export const memoryUpdateRoute = defineRouteContract({
   name: 'memory.update',
-  input: z.object({
-    agentId: AgentIdSchema,
-    memoryId: z.string().min(1),
-    patch: z
-      .object({
-        content: ManualMemoryContentSchema.optional(),
-        category: z.enum(AGENT_MEMORY_CATEGORIES).nullable().optional(),
-        importance: z.number().min(0).max(1).optional()
-      })
-      .refine(
-        (patch) =>
-          patch.content !== undefined ||
-          patch.category !== undefined ||
-          patch.importance !== undefined,
-        { message: 'patch must include at least one field' }
-      )
-  }),
-  output: z.object({ result: MemoryUpdateResultSchema })
+  input: type<{
+    agentId: string
+    memoryId: string
+    patch: {
+      content?: string
+      category?: (typeof AGENT_MEMORY_CATEGORIES)[number] | null
+      importance?: number
+    }
+  }>(),
+  output: type<{ result: MemoryUpdateResult }>()
 })
 
 export const memoryGetByIdsRoute = defineRouteContract({
   name: 'memory.getByIds',
-  input: z.object({
-    agentId: AgentIdSchema,
-    memoryIds: z.array(z.string().min(1)).min(1).max(50)
-  }),
-  output: z.object({ memories: z.array(MemoryItemSchema) })
+  input: type<{ agentId: string; memoryIds: string[] }>(),
+  output: type<{ memories: MemoryItem[] }>()
 })
 
 export const memoryListAuditEventsRoute = defineRouteContract({
   name: 'memory.listAuditEvents',
-  input: z.object({
-    agentId: AgentIdSchema,
-    eventType: z.string().optional(),
-    actorType: z.enum(AGENT_MEMORY_AUDIT_ACTOR_TYPES).optional(),
-    sessionId: z.string().optional(),
-    status: z.enum(AGENT_MEMORY_AUDIT_STATUSES).optional(),
-    startCreatedAt: z.number().optional(),
-    endCreatedAt: z.number().optional(),
-    limit: z.number().int().positive().max(500).optional()
-  }),
-  output: z.object({ events: z.array(MemoryAuditEventSchema) })
+  input: type<{
+    agentId: string
+    eventType?: string
+    actorType?: (typeof AGENT_MEMORY_AUDIT_ACTOR_TYPES)[number]
+    sessionId?: string
+    status?: (typeof AGENT_MEMORY_AUDIT_STATUSES)[number]
+    startCreatedAt?: number
+    endCreatedAt?: number
+    limit?: number
+  }>(),
+  output: type<{ events: MemoryAuditEvent[] }>()
 })
 
 export const memoryListViewManifestsRoute = defineRouteContract({
   name: 'memory.listViewManifests',
-  input: z.object({
-    agentId: AgentIdSchema,
-    sessionId: z.string().optional(),
-    messageId: z.string().optional(),
-    limit: z.number().int().positive().max(500).optional()
-  }),
-  output: z.object({ manifests: z.array(MemoryViewManifestSchema) })
+  input: type<{
+    agentId: string
+    sessionId?: string
+    messageId?: string
+    limit?: number
+  }>(),
+  output: type<{ manifests: MemoryViewManifest[] }>()
 })
 
 export const memoryDeleteRoute = defineRouteContract({
   name: 'memory.delete',
-  input: z.object({ agentId: AgentIdSchema, memoryId: z.string() }),
-  output: MemoryCommandResultSchema
+  input: type<{ agentId: string; memoryId: string }>(),
+  output: type<MemoryCommandResult>()
 })
 
 export const memoryArchiveRoute = defineRouteContract({
   name: 'memory.archive',
-  input: z.object({ agentId: AgentIdSchema, memoryId: z.string() }),
-  output: MemoryCommandResultSchema
+  input: type<{ agentId: string; memoryId: string }>(),
+  output: type<MemoryCommandResult>()
 })
 
 export const memoryClearRoute = defineRouteContract({
   name: 'memory.clear',
-  input: z.object({ agentId: AgentIdSchema }),
-  output: z.object({ removed: z.number(), cleanupPendingRestart: z.boolean() })
+  input: type<{ agentId: string }>(),
+  output: type<{ removed: number; cleanupPendingRestart: boolean }>()
 })
 
 export const memoryRestoreRoute = defineRouteContract({
   name: 'memory.restore',
-  input: z.object({ agentId: AgentIdSchema, memoryId: z.string() }),
-  output: MemoryCommandResultSchema
+  input: type<{ agentId: string; memoryId: string }>(),
+  output: type<MemoryCommandResult>()
 })
 
 export const memoryGetSourceSpanRoute = defineRouteContract({
   name: 'memory.getSourceSpan',
-  input: z.object({ agentId: AgentIdSchema, memoryId: z.string() }),
-  output: z.object({
-    span: z
-      .object({
-        sessionId: z.string(),
-        entries: z.array(
-          z.object({
-            entryId: z.number().int().nonnegative().nullable(),
-            timeline: DimMemorySourceSchema.optional(),
-            role: z.enum(['user', 'assistant']),
-            content: z.string(),
-            orderSeq: z.number()
-          })
-        )
-      })
-      .nullable()
-  })
+  input: type<{ agentId: string; memoryId: string }>(),
+  output: type<{
+    span: {
+      sessionId: string
+      entries: Array<{
+        entryId: number | null
+        timeline?: DimMemorySource
+        role: 'user' | 'assistant'
+        content: string
+        orderSeq: number
+      }>
+    } | null
+  }>()
 })
 
-const MemoryDerivationKindSchema = z.enum(['merge', 'reflection', 'supersede', 'manual_edit'])
-const MemoryLineageCursorSchema = z.object({
-  createdAt: z.number(),
-  memoryId: z.string(),
-  derivationKind: MemoryDerivationKindSchema
-})
+type MemoryDerivationKind = 'merge' | 'reflection' | 'supersede' | 'manual_edit'
 
-export const MemoryImpactPageSchema = z.object({
-  items: z.array(
-    z.object({
-      memory: MemoryItemSchema,
-      revision: z.number().int().nonnegative()
-    })
-  ),
-  nextCursor: MemoryLineageCursorSchema.nullable()
-})
+export type MemoryLineageCursor = {
+  createdAt: number
+  memoryId: string
+  derivationKind: MemoryDerivationKind
+}
+
+export type MemoryImpactPage = {
+  items: Array<{ memory: MemoryItem; revision: number }>
+  nextCursor: MemoryLineageCursor | null
+}
 
 export const memoryGetImpactRoute = defineRouteContract({
   name: 'memory.getImpact',
-  input: z.object({
-    agentId: AgentIdSchema,
-    memoryId: z.string(),
-    cursor: MemoryLineageCursorSchema.nullable().optional(),
-    limit: z.number().int().positive().max(50).optional().default(20)
-  }),
-  output: z.object({ page: MemoryImpactPageSchema.nullable() })
+  input: type<{
+    agentId: string
+    memoryId: string
+    cursor?: MemoryLineageCursor | null
+    limit?: number
+  }>(),
+  output: type<{ page: MemoryImpactPage | null }>()
 })
 
 export const memoryArchiveImpactRoute = defineRouteContract({
   name: 'memory.archiveImpact',
-  input: z.object({
-    agentId: AgentIdSchema,
-    memoryId: z.string(),
-    derivedMemoryId: z.string(),
-    expectedRevision: z.number().int().nonnegative()
-  }),
-  output: MemoryCommandResultSchema
+  input: type<{
+    agentId: string
+    memoryId: string
+    derivedMemoryId: string
+    expectedRevision: number
+  }>(),
+  output: type<MemoryCommandResult>()
 })
 
 export const memoryGetLineageRoute = defineRouteContract({
   name: 'memory.getLineage',
-  input: z.object({
-    agentId: AgentIdSchema,
-    memoryId: z.string(),
-    direction: z.enum(['parents', 'children']),
-    cursor: MemoryLineageCursorSchema.nullable().optional(),
-    limit: z.number().int().positive().max(50).optional().default(20)
-  }),
-  output: z.object({
-    page: z
-      .object({
-        items: z.array(
-          z.object({
-            memoryId: z.string(),
-            derivationKind: MemoryDerivationKindSchema,
-            createdAt: z.number(),
-            memory: MemoryItemSchema.nullable()
-          })
-        ),
-        nextCursor: MemoryLineageCursorSchema.nullable()
-      })
-      .nullable()
-  })
+  input: type<{
+    agentId: string
+    memoryId: string
+    direction: 'parents' | 'children'
+    cursor?: MemoryLineageCursor | null
+    limit?: number
+  }>(),
+  output: type<{
+    page: {
+      items: Array<{
+        memoryId: string
+        derivationKind: MemoryDerivationKind
+        createdAt: number
+        memory: MemoryItem | null
+      }>
+      nextCursor: MemoryLineageCursor | null
+    } | null
+  }>()
 })
 
 export const memoryListConflictsRoute = defineRouteContract({
   name: 'memory.listConflicts',
-  input: z.object({ agentId: AgentIdSchema }),
-  output: z.object({
-    conflicts: z.array(z.object({ challenger: MemoryItemSchema, target: MemoryItemSchema }))
-  })
+  input: type<{ agentId: string }>(),
+  output: type<{
+    conflicts: Array<{ challenger: MemoryItem; target: MemoryItem }>
+  }>()
 })
 
 export const memoryResolveConflictRoute = defineRouteContract({
   name: 'memory.resolveConflict',
-  input: z.object({
-    agentId: AgentIdSchema,
-    challengerId: z.string(),
-    outcome: z.enum(['keep_target', 'keep_challenger', 'keep_both'])
-  }),
-  output: MemoryCommandResultSchema
+  input: type<{
+    agentId: string
+    challengerId: string
+    outcome: 'keep_target' | 'keep_challenger' | 'keep_both'
+  }>(),
+  output: type<MemoryCommandResult>()
 })
 
 export const memoryListPersonaVersionsRoute = defineRouteContract({
   name: 'memory.listPersonaVersions',
-  input: z.object({ agentId: AgentIdSchema }),
-  output: z.object({ versions: z.array(MemoryItemSchema) })
+  input: type<{ agentId: string }>(),
+  output: type<{ versions: MemoryItem[] }>()
 })
 
 export const memoryRollbackPersonaRoute = defineRouteContract({
   name: 'memory.rollbackPersona',
-  input: z.object({ agentId: AgentIdSchema, versionId: z.string() }),
-  output: MemoryCommandResultSchema
+  input: type<{ agentId: string; versionId: string }>(),
+  output: type<MemoryCommandResult>()
 })
 
 export const memoryListPersonaDraftsRoute = defineRouteContract({
   name: 'memory.listPersonaDrafts',
-  input: z.object({ agentId: AgentIdSchema }),
-  output: z.object({ drafts: z.array(MemoryItemSchema) })
+  input: type<{ agentId: string }>(),
+  output: type<{ drafts: MemoryItem[] }>()
 })
 
 export const memoryApprovePersonaDraftRoute = defineRouteContract({
   name: 'memory.approvePersonaDraft',
-  input: z.object({ agentId: AgentIdSchema, draftId: z.string() }),
-  output: MemoryCommandResultSchema
+  input: type<{ agentId: string; draftId: string }>(),
+  output: type<MemoryCommandResult>()
 })
 
 export const memoryRejectPersonaDraftRoute = defineRouteContract({
   name: 'memory.rejectPersonaDraft',
-  input: z.object({ agentId: AgentIdSchema, draftId: z.string() }),
-  output: MemoryCommandResultSchema
+  input: type<{ agentId: string; draftId: string }>(),
+  output: type<MemoryCommandResult>()
 })
 
 export const memorySetPersonaAnchorRoute = defineRouteContract({
   name: 'memory.setPersonaAnchor',
-  input: z.object({ agentId: AgentIdSchema, versionId: z.string(), anchored: z.boolean() }),
-  output: MemoryCommandResultSchema
+  input: type<{
+    agentId: string
+    versionId: string
+    anchored: boolean
+  }>(),
+  output: type<MemoryCommandResult>()
 })
 
 export const memoryListDirectivesRoute = defineRouteContract({
   name: 'memory.listDirectives',
-  input: z.object({
-    agentId: AgentIdSchema,
-    statuses: z.array(z.enum(AGENT_MEMORY_DIRECTIVE_STATUSES)).max(3).optional(),
-    limit: z.number().int().positive().max(200).optional().default(200)
-  }),
-  output: z.object({ directives: z.array(MemoryDirectiveItemSchema).max(200) })
+  input: type<{
+    agentId: string
+    statuses?: Array<(typeof AGENT_MEMORY_DIRECTIVE_STATUSES)[number]>
+    limit?: number
+  }>(),
+  output: type<{ directives: MemoryDirectiveItem[] }>()
 })
 
 export const memoryCreateDirectiveRoute = defineRouteContract({
   name: 'memory.createDirective',
-  input: z.object({
-    agentId: AgentIdSchema,
-    directive: MemoryDirectiveInputSchema
-  }),
-  output: MemoryDirectiveCommandResultSchema
+  input: type<{ agentId: string; directive: MemoryDirectiveCreateInput }>(),
+  output: type<MemoryDirectiveCommandResult>()
 })
 
 export const memoryApproveDirectiveRoute = defineRouteContract({
   name: 'memory.approveDirective',
-  input: z.object({ agentId: AgentIdSchema, directiveId: z.string().trim().min(1).max(128) }),
-  output: MemoryDirectiveCommandResultSchema
+  input: type<{ agentId: string; directiveId: string }>(),
+  output: type<MemoryDirectiveCommandResult>()
 })
 
 export const memoryRejectDirectiveRoute = defineRouteContract({
   name: 'memory.rejectDirective',
-  input: z.object({ agentId: AgentIdSchema, directiveId: z.string().trim().min(1).max(128) }),
-  output: MemoryDirectiveCommandResultSchema
+  input: type<{ agentId: string; directiveId: string }>(),
+  output: type<MemoryDirectiveCommandResult>()
 })
 
 export const memoryDeleteDirectiveRoute = defineRouteContract({
   name: 'memory.deleteDirective',
-  input: z.object({ agentId: AgentIdSchema, directiveId: z.string().trim().min(1).max(128) }),
-  output: MemoryCommandResultSchema
+  input: type<{ agentId: string; directiveId: string }>(),
+  output: type<MemoryCommandResult>()
 })
 
-export type MemoryItem = z.infer<typeof MemoryItemSchema>
-export type MemoryScopeInput = z.infer<typeof MemoryScopeSchema>
-export type MemoryScopeContextInput = z.infer<typeof MemoryScopeContextSchema>
-export type MemoryPage = z.infer<typeof memoryPageRoute.output>
-export type MemorySearchResult = z.infer<typeof MemorySearchResultSchema>
-export type MemoryAddResult = z.infer<typeof MemoryAddResultSchema>
-export type MemoryUpdateResult = z.infer<typeof MemoryUpdateResultSchema>
-export type MemoryCommandRejectionReason = z.infer<typeof MemoryCommandRejectionReasonSchema>
-export type MemoryCommandResult = z.infer<typeof MemoryCommandResultSchema>
-export type MemoryStatusDto = z.infer<typeof MemoryStatusSchema>
-export type MemoryAuditEvent = z.infer<typeof MemoryAuditEventSchema>
-export type MemoryViewManifest = z.infer<typeof MemoryViewManifestSchema>
-export type MemorySourceSpan = z.infer<typeof memoryGetSourceSpanRoute.output>['span']
-export type MemoryLineageDirection = z.infer<typeof memoryGetLineageRoute.input>['direction']
-export type MemoryLineageCursor = z.infer<typeof MemoryLineageCursorSchema>
-export type MemoryLineagePage = NonNullable<z.infer<typeof memoryGetLineageRoute.output>['page']>
-export type MemoryImpactPage = z.infer<typeof MemoryImpactPageSchema>
-export type MemoryDirectiveItem = z.infer<typeof MemoryDirectiveItemSchema>
-export type MemoryDirectiveCreateInput = z.infer<typeof MemoryDirectiveInputSchema>
-export type MemoryDirectiveCommandResult = z.infer<typeof MemoryDirectiveCommandResultSchema>
-export type MemoryConflictItem = z.infer<
-  typeof memoryListConflictsRoute.output
+export type MemoryPage = RouteContractOutput<typeof memoryPageRoute>
+
+export type MemorySourceSpan = RouteContractOutput<typeof memoryGetSourceSpanRoute>['span']
+
+export type MemoryLineageDirection = RouteContractInput<typeof memoryGetLineageRoute>['direction']
+
+export type MemoryLineagePage = NonNullable<
+  RouteContractOutput<typeof memoryGetLineageRoute>['page']
+>
+
+export type MemoryConflictItem = RouteContractOutput<
+  typeof memoryListConflictsRoute
 >['conflicts'][number]

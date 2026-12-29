@@ -31,13 +31,10 @@ export function createSessionClient(bridge: DeepchatBridge = getDeepchatBridge()
     return await bridge.invoke(routes.sessionsDiscardDraftRoute.name, { sessionId })
   }
   async function create(input: CreateSessionInput, options?: { submissionId?: string }) {
-    return await bridge.invoke(
-      routes.sessionsCreateRoute.name,
-      routes.sessionsCreateRoute.input.parse({
-        ...input,
-        ...(options?.submissionId ? { submissionId: options.submissionId } : {})
-      })
-    )
+    return await bridge.invoke(routes.sessionsCreateRoute.name, {
+      ...input,
+      ...(options?.submissionId ? { submissionId: options.submissionId } : {})
+    })
   }
 
   async function restore(sessionId: string, limit?: number) {
@@ -49,20 +46,14 @@ export function createSessionClient(bridge: DeepchatBridge = getDeepchatBridge()
     query: string
     excludeSessionId?: string
   }) {
-    return await bridge.invoke(
-      routes.sessionsSearchReferenceCandidatesRoute.name,
-      routes.sessionsSearchReferenceCandidatesRoute.input.parse(input)
-    )
+    return await bridge.invoke(routes.sessionsSearchReferenceCandidatesRoute.name, input)
   }
 
   async function resolveReference(input: {
     sessionId: string
     expectedTapeIncarnationId?: string
   }) {
-    return await bridge.invoke(
-      routes.sessionsResolveReferenceRoute.name,
-      routes.sessionsResolveReferenceRoute.input.parse(input)
-    )
+    return await bridge.invoke(routes.sessionsResolveReferenceRoute.name, input)
   }
 
   async function listMessagesPage(
@@ -72,14 +63,11 @@ export function createSessionClient(bridge: DeepchatBridge = getDeepchatBridge()
       limit?: number
     }
   ) {
-    return await bridge.invoke(
-      routes.sessionsListMessagesPageRoute.name,
-      routes.sessionsListMessagesPageRoute.input.parse({
-        sessionId,
-        cursor: options?.cursor,
-        limit: options?.limit
-      })
-    )
+    return await bridge.invoke(routes.sessionsListMessagesPageRoute.name, {
+      sessionId,
+      cursor: options?.cursor,
+      limit: options?.limit
+    })
   }
 
   async function activate(sessionId: string) {
@@ -115,10 +103,7 @@ export function createSessionClient(bridge: DeepchatBridge = getDeepchatBridge()
     prioritizeSessionId?: string
     query?: string
   }) {
-    return await bridge.invoke(
-      routes.sessionsListLightweightRoute.name,
-      routes.sessionsListLightweightRoute.input.parse(input ?? {})
-    )
+    return await bridge.invoke(routes.sessionsListLightweightRoute.name, input ?? {})
   }
 
   async function getLightweightByIds(sessionIds: string[]) {
@@ -151,8 +136,10 @@ export function createSessionClient(bridge: DeepchatBridge = getDeepchatBridge()
   }
 
   async function queuePendingInput(sessionId: string, content: string | SendMessageInput) {
-    const input = routes.sessionsQueuePendingInputRoute.input.parse({ sessionId, content })
-    const result = await bridge.invoke(routes.sessionsQueuePendingInputRoute.name, input)
+    const result = await bridge.invoke(routes.sessionsQueuePendingInputRoute.name, {
+      sessionId,
+      content
+    })
     return result.item
   }
 
@@ -161,8 +148,11 @@ export function createSessionClient(bridge: DeepchatBridge = getDeepchatBridge()
     itemId: string,
     content: string | SendMessageInput
   ) {
-    const input = routes.sessionsUpdateQueuedInputRoute.input.parse({ sessionId, itemId, content })
-    const result = await bridge.invoke(routes.sessionsUpdateQueuedInputRoute.name, input)
+    const result = await bridge.invoke(routes.sessionsUpdateQueuedInputRoute.name, {
+      sessionId,
+      itemId,
+      content
+    })
     return result.item
   }
 

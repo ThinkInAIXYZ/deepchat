@@ -29,10 +29,7 @@ export function createAcpExtensionsClient(bridge: DeepchatBridge = getDeepchatBr
     ) => bridge.on(events.acpExtensionsChangedEvent.name, listener),
     listElicitations: () => bridge.invoke(routes.acpElicitationListRoute.name, {}),
     respond: (decision: AcpElicitationDecision) =>
-      bridge.invoke(
-        routes.acpElicitationRespondRoute.name,
-        routes.acpElicitationRespondRoute.input.parse(decision)
-      ),
+      bridge.invoke(routes.acpElicitationRespondRoute.name, decision),
     onElicitationChanged: (listener: () => void) =>
       bridge.on(events.acpElicitationChangedEvent.name, listener)
   }

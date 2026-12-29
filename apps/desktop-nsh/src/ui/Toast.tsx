@@ -204,6 +204,10 @@ export function clearToasts(): void {
   toasts.set([])
 }
 
+export function getActiveToasts(): ToastMessage[] {
+  return toasts()
+}
+
 function toneIcon(tone: ToastTone): IconName {
   switch (tone) {
     case 'success':

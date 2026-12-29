@@ -1,50 +1,48 @@
-import { z } from 'zod'
 import {
-  AssistantMessageBlockSchema,
-  EntityIdSchema,
-  TimestampMsSchema,
-  defineEventContract
+  type AssistantMessageBlock,
+  type EntityId,
+  type TimestampMs,
+  defineEventContract,
+  type
 } from '../common'
 
 export const chatStreamUpdatedEvent = defineEventContract({
   name: 'chat.stream.updated',
-  payload: z.object({
-    kind: z.literal('snapshot'),
-    requestId: EntityIdSchema,
-    sessionId: EntityIdSchema,
-    messageId: EntityIdSchema,
-    providerId: z.string().optional(),
-    modelId: z.string().optional(),
-    updatedAt: TimestampMsSchema,
-    revision: z.number().int().nonnegative(),
-    blocks: z.array(AssistantMessageBlockSchema)
-  })
+  payload: type<{
+    kind: 'snapshot'
+    requestId: EntityId
+    sessionId: EntityId
+    messageId: EntityId
+    providerId?: string
+    modelId?: string
+    updatedAt: TimestampMs
+    revision: number
+    blocks: AssistantMessageBlock[]
+  }>()
 })
 
 export const chatStreamCompletedEvent = defineEventContract({
   name: 'chat.stream.completed',
-  payload: z.object({
-    requestId: EntityIdSchema,
-    sessionId: EntityIdSchema,
-    messageId: EntityIdSchema,
-    completedAt: TimestampMsSchema
-  })
+  payload: type<{
+    requestId: EntityId
+    sessionId: EntityId
+    messageId: EntityId
+    completedAt: TimestampMs
+  }>()
 })
 
 export const chatStreamFailedEvent = defineEventContract({
   name: 'chat.stream.failed',
-  payload: z.object({
-    requestId: EntityIdSchema,
-    sessionId: EntityIdSchema,
-    messageId: EntityIdSchema,
-    failedAt: TimestampMsSchema,
-    error: z.string()
-  })
+  payload: type<{
+    requestId: EntityId
+    sessionId: EntityId
+    messageId: EntityId
+    failedAt: TimestampMs
+    error: string
+  }>()
 })
 
 export const chatStreamActivityEvent = defineEventContract({
   name: 'chat.stream.activity',
-  payload: z.object({
-    sessionId: EntityIdSchema
-  })
+  payload: type<{ sessionId: EntityId }>()
 })

@@ -29,6 +29,7 @@ export {
   clearToasts,
   dismissToast,
   dismissToastsForWindow,
+  getActiveToasts,
   hasModalDialogToastHost,
   pushToast,
   registerToastWindowOpenState,

@@ -15,7 +15,14 @@ function destination() {
   }
 }
 
-export function createVoiceInput(insert: (text: string) => void) {
+export interface VoiceInputDeps {
+  showOpenDialog?: typeof showNativeOpenDialog
+  readFile?: typeof readGrantedFile
+}
+
+export function createVoiceInput(insert: (text: string) => void, deps?: VoiceInputDeps) {
+  const openDialog = deps?.showOpenDialog ?? showNativeOpenDialog
+  const readFile = deps?.readFile ?? readGrantedFile
   let nextId = 0
   const target = signal<(ReturnType<typeof destination> & { id: number }) | null>(null)
   const busy = signal(false)
@@ -93,7 +100,7 @@ export function createVoiceInput(insert: (text: string) => void) {
     const id = recordingId()
     if (!id || fileDisabled()) return
     return submit(id, async (current) => {
-      const picked = await showNativeOpenDialog({
+      const picked = await openDialog({
         title: tr('chat.input.transcribeFile'),
         properties: ['openFile'],
         filters: [
@@ -105,7 +112,7 @@ export function createVoiceInput(insert: (text: string) => void) {
       })
       if (!current() || picked.canceled || !picked.filePaths[0]) return
       const filePath = picked.filePaths[0]
-      const base64 = await readGrantedFile(filePath, 'base64')
+      const base64 = await readFile(filePath, 'base64')
       const ext = filePath.split('.').pop()?.toLowerCase() || 'wav'
       const mimeMap: Record<string, string> = {
         wav: 'audio/wav',

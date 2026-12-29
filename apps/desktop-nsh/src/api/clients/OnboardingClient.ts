@@ -1,8 +1,17 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
 import * as routes from '@shared/contracts/routes/onboarding.routes'
 import type { GuidedOnboardingState, GuidedOnboardingStepId } from '@shared/contracts/routes'
-import { guidedOnboardingStateSchema } from '@shared/contracts/routes/onboarding.routes'
 import { getDeepchatBridge } from './core'
+
+function isGuidedOnboardingState(value: unknown): value is GuidedOnboardingState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.status === 'string' &&
+    typeof record.lastActiveAt === 'number' &&
+    Array.isArray(record.steps)
+  )
+}
 
 export function createOnboardingClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   const parseStateResponse = (
@@ -16,12 +25,11 @@ export function createOnboardingClient(bridge: DeepchatBridge = getDeepchatBridg
     }
 
     const maybeState = (result as { state?: unknown }).state
-    const parsedState = guidedOnboardingStateSchema.safeParse(maybeState)
-    if (!parsedState.success) {
+    if (!isGuidedOnboardingState(maybeState)) {
       throw new Error(`[OnboardingClient] Invalid state response from ${routeName}`)
     }
 
-    return { state: parsedState.data }
+    return { state: maybeState }
   }
 
   async function getState() {
