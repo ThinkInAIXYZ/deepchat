@@ -225,13 +225,13 @@ export function createSessionClient(bridge: DeepchatBridge = getDeepchatBridge()
     sessionId: string,
     messageId: string,
     text: string,
-    inlineItems?: UserMessageInlineItem[]
+    inlineItems: UserMessageInlineItem[]
   ) {
     const result = await bridge.invoke(routes.sessionsEditUserMessageRoute.name, {
       sessionId,
       messageId,
       text,
-      ...(inlineItems ? { inlineItems } : {})
+      inlineItems
     })
     return result.message
   }

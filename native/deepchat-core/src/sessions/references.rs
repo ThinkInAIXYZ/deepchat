@@ -76,6 +76,30 @@ pub(super) fn source(db: &Connection, sid: &str) -> Result<Value, String> {
     .ok_or_else(|| STALE.into())
 }
 
+// A transcript edit can move or remove a grant. Only a fresh operator input
+// can authorize another source or a new incarnation of a reset session.
+pub(super) fn edited_items(original: &Value, edited: &Value) -> Result<Value, String> {
+    let mut items = edited.as_array().ok_or("Expected inline items")?.clone();
+    for item in items.iter_mut().filter(|item| item["type"] == "session") {
+        let grant = original
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|source| {
+                source["type"] == "session"
+                    && source["sessionId"] == item["sessionId"]
+                    && source["tapeIncarnationId"] == item["tapeIncarnationId"]
+            })
+            .ok_or(
+                "Edited message contains a session reference that was not originally granted.",
+            )?;
+        let offset = item["offset"].clone();
+        *item = grant.clone();
+        item["offset"] = offset;
+    }
+    Ok(Value::Array(items))
+}
+
 impl SessionService {
     pub(crate) fn read_session(&self, caller: &str, args: &Value) -> Result<Value, String> {
         let req = Request::parse(args)?;
@@ -362,6 +386,7 @@ mod tests {
         let read = || svc.read_session(&caller, &args);
         let mut reference = grant.clone();
         reference["type"] = json!("session");
+        reference["offset"] = json!(0);
         let payload = json!({"text":"Check this","inlineItems":[reference]}).to_string();
         svc.append_message(&target, "user", "source text", "sent", &json!({}))
             .unwrap();
@@ -389,8 +414,26 @@ mod tests {
             .append_message(&caller, "user", &payload, "sent", &json!({}))
             .unwrap();
         assert_eq!(read().unwrap()["items"][0]["preview"], "source text");
-        svc.update_message_content(user["id"].as_str().unwrap(), "removed", "sent", None)
+        let edit = |items: Value| {
+            json!({
+                "sessionId":caller, "messageId":user["id"], "text":"Edited", "inlineItems":items
+            })
+        };
+        core.handle_route("sessions.editUserMessage", &edit(json!([])), 1)
+            .await
             .unwrap();
+        let saved = svc
+            .get_message(user["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let content: Value = serde_json::from_str(saved["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["text"], "Edited");
+        assert_eq!(content["inlineItems"], json!([]));
+        assert!(
+            core.handle_route("sessions.editUserMessage", &edit(json!([reference])), 1)
+                .await
+                .is_err()
+        );
         assert!(read().is_err());
         svc.append_message(&caller, "user", &payload, "sent", &json!({}))
             .unwrap();
@@ -411,6 +454,58 @@ mod tests {
             .await
             .is_err()
         );
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn editing_one_reference_preserves_other_grants_files_and_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(dir.path());
+        let svc = &core.sessions;
+        let create = |title| {
+            svc.create_session("deepchat", title, None, "local", "test", false)
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let caller = create("Caller");
+        let reference = |title| {
+            let id = create(title);
+            let mut item = svc.database(|db| source(db, &id)).unwrap();
+            item["type"] = json!("session");
+            item["offset"] = json!(0);
+            item
+        };
+        let a = reference("Remove");
+        let b = reference("Keep");
+        let skill = json!({"type":"skill","skillName":"notes","offset":0});
+        let file = json!({"type":"file","filePath":"/note","fileName":"note","offset":0});
+        let payload = json!({
+            "text":"Read", "files":[{"name":"note","path":"/note"}], "inlineItems":[a,skill,b,file]
+        });
+        let message = svc
+            .append_message(&caller, "user", &payload.to_string(), "sent", &json!({}))
+            .unwrap();
+        let mut kept = b.clone();
+        kept["title"] = json!("Changed");
+        let edit = json!({"sessionId":caller,"messageId":message["id"],"text":"Edited","inlineItems":[skill,kept,file]});
+        let saved = core
+            .handle_route("sessions.editUserMessage", &edit, 1)
+            .await
+            .unwrap();
+        let stored: Value =
+            serde_json::from_str(saved["message"]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(stored["inlineItems"], json!([skill, b, file]));
+        assert_eq!(stored["files"], payload["files"]);
+        let read = |item: &Value| {
+            svc.read_session(
+                &caller,
+                &json!({"sessionId":item["sessionId"],"action":"messages"}),
+            )
+        };
+        assert!(read(&a).is_err());
+        assert!(read(&b).is_ok());
         core.shutdown_async().await;
     }
 

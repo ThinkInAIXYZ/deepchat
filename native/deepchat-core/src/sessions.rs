@@ -2195,13 +2195,15 @@ impl SessionService {
                     .or_else(|| input.get("content"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let inline_items = input.get("inlineItems").cloned();
+                let inline_items = input.get("inlineItems");
                 Some((|| {
                     let starts = self.turn_start.lock().map_err(|e| e.to_string())?;
                     let existing = self
                         .get_message(mid)?
                         .ok_or_else(|| format!("Message not found: {mid}"))?;
-                    if existing["role"] != "user" || (!sid.is_empty() && existing["sessionId"] != sid) {
+                    if existing["role"] != "user"
+                        || (!sid.is_empty() && existing["sessionId"] != sid)
+                    {
                         return Err("User message not found in session".into());
                     }
                     let owner = existing["sessionId"]
@@ -2215,13 +2217,13 @@ impl SessionService {
                         .and_then(Value::as_str)
                         .and_then(|s| serde_json::from_str(s).ok())
                         .unwrap_or_else(|| json!({ "text": "", "files": [], "links": [], "search": false, "think": false }));
-                    if let Some(obj) = parsed.as_object_mut() {
-                        obj.insert("text".into(), json!(text));
-                        if let Some(items) = inline_items {
-                            obj.insert("inlineItems".into(), items);
-                        }
-                    } else {
-                        parsed = json!({ "text": text });
+                    if !parsed.is_object() {
+                        parsed = json!({});
+                    }
+                    parsed["text"] = json!(text);
+                    if let Some(items) = inline_items {
+                        parsed["inlineItems"] =
+                            references::edited_items(&parsed["inlineItems"], items)?;
                     }
                     self.update_message_content(mid, &parsed.to_string(), "sent", None)?;
                     let updated = self

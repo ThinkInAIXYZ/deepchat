@@ -1844,6 +1844,7 @@ function RetryActionBlock(props: { block: ChatMessageBlock }) {
 export function MessageCard(props: { message: ChatMessageItem }) {
   const editingUser = signal(false)
   const editDraft = signal('')
+  const editInlineItems = signal<NonNullable<ChatMessageItem['inlineItems']>>([])
   const editSaving = signal(false)
   const deleteConfirmOpen = signal(false)
   const deleteBusy = signal(false)
@@ -1917,7 +1918,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
   }
 
   const sessionRefs = () =>
-    (props.message.inlineItems ?? []).filter(
+    (editingUser() ? editInlineItems() : (props.message.inlineItems ?? [])).filter(
       (item): item is Extract<typeof item, { type: 'session' }> => item.type === 'session'
     )
 
@@ -2058,9 +2059,10 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                 <If when={!isActiveStreaming()}>
                   <BaseButton
                     testID={`user-edit-btn-${props.message.id}`}
-                    accessibilityLabel="Edit message"
+                    accessibilityLabel={tr('thread.toolbar.edit')}
                     onPress={() => {
-                      editDraft.set(userPlainText())
+                      editDraft.set(props.message.userText ?? userPlainText())
+                      editInlineItems.set(props.message.inlineItems ?? [])
                       editingUser.set(true)
                     }}
                     class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
@@ -2084,17 +2086,41 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                 class="w-full rounded-xl border border-primary/50 bg-card p-3 gap-2"
                 style={{ maxWidth: 620 }}
               >
+                <If when={sessionRefs().length > 0}>
+                  <View class="flex-row flex-wrap gap-1.5">
+                    <Each of={sessionRefs()}>
+                      {(refItem, index) => (
+                        <BaseButton
+                          testID={`user-edit-remove-ref-${props.message.id}-${index()}`}
+                          accessibilityLabel={`${tr('chat.pendingInput.remove')} @${refItem().title || refItem().sessionId}`}
+                          disabled={editSaving()}
+                          onPress={() => {
+                            const removed = refItem()
+                            editInlineItems.set(
+                              editInlineItems().filter((item) => item !== removed)
+                            )
+                          }}
+                          class="flex-row items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2 py-1 hover:bg-primary/20"
+                        >
+                          <Icon name="message-square" size={12} color={token('primary')} />
+                          <Text class="text-xs text-primary truncate" style={{ maxWidth: 220 }}>
+                            {refItem().title || refItem().sessionId}
+                          </Text>
+                          <Icon name="x" size={12} color={token('primary')} />
+                        </BaseButton>
+                      )}
+                    </Each>
+                  </View>
+                </If>
                 <TextArea
                   testID={`user-edit-textarea-${props.message.id}`}
                   value={editDraft()}
                   minHeight={64}
                   onChange={(v) => editDraft.set(v)}
                 />
-                <Text class="text-xs text-muted-foreground">
-                  Saving will update this message and regenerate subsequent replies.
-                </Text>
                 <View class="flex-row items-center justify-end gap-1.5">
                   <Button
+                    testID={`user-edit-cancel-${props.message.id}`}
                     variant="outline"
                     size="sm"
                     label={tr('common.cancel')}
@@ -2102,6 +2128,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                     onPress={() => editingUser.set(false)}
                   />
                   <Button
+                    testID={`user-edit-save-${props.message.id}`}
                     variant="primary"
                     size="sm"
                     label={tr('common.save')}
@@ -2112,10 +2139,11 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                       void editAndResubmitUserMessage(
                         props.message.sessionId,
                         props.message.id,
-                        editDraft()
-                      ).finally(() => {
+                        editDraft(),
+                        editInlineItems()
+                      ).then((saved) => {
                         editSaving.set(false)
-                        editingUser.set(false)
+                        if (saved) editingUser.set(false)
                       })
                     }}
                   />

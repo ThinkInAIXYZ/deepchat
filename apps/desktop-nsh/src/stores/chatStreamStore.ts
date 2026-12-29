@@ -165,6 +165,8 @@ export interface ChatMessageItem {
   agentId?: string
   traceCount?: number
   variantGroupId?: string
+  /** Editable text excludes the attachment labels rendered as content blocks. */
+  userText?: string
   inlineItems?: UserMessageInlineItem[]
   inputReceipt?: {
     mode: 'steer'
@@ -1358,6 +1360,7 @@ export function mapPersistedMessageRecord(
       : undefined
 
   let blocks: ChatMessageBlock[] = []
+  let userText: string | undefined
   let inlineItems: UserMessageInlineItem[] | undefined
   try {
     const parsed = typeof raw.content === 'string' ? JSON.parse(raw.content) : raw.content
@@ -1530,6 +1533,7 @@ export function mapPersistedMessageRecord(
         }>
         inlineItems?: UserMessageInlineItem[]
       }
+      userText = userPayload.text
       if (Array.isArray(userPayload.inlineItems) && userPayload.inlineItems.length > 0) {
         inlineItems = userPayload.inlineItems
       }
@@ -1605,6 +1609,7 @@ export function mapPersistedMessageRecord(
     agentId: fallbackMeta?.agentId ?? undefined,
     traceCount: typeof raw.traceCount === 'number' ? raw.traceCount : undefined,
     variantGroupId,
+    userText,
     inlineItems,
     inputReceipt,
     blocks
@@ -2089,6 +2094,15 @@ export function mergeRestoredComposerDraft(
   }
 }
 
+function inlineItemsForTrimmedText(text: string, items: UserMessageInlineItem[]) {
+  const leadingWhitespace = text.length - text.trimStart().length
+  const length = text.trim().length
+  return items.map((item) => ({
+    ...item,
+    offset: Math.max(0, Math.min(length, item.offset - leadingWhitespace))
+  }))
+}
+
 export async function sendChatMessage(
   text: string,
   attachments: PendingAttachment[] = [],
@@ -2118,16 +2132,9 @@ export async function sendChatMessage(
     isSubmittingNewTurn.set(true)
   }
 
-  const leadingWhitespace = text.length - text.trimStart().length
   const submittedAttachmentIds = new Set(attachments.map((att) => att.id))
   const submittedInlineCount = inlineItems.length
-  const normalizedInlineItems: UserMessageInlineItem[] =
-    inlineItems.length > 0
-      ? inlineItems.map((item) => ({
-          ...item,
-          offset: Math.max(0, Math.min(trimmed.length, item.offset - leadingWhitespace))
-        }))
-      : []
+  const normalizedInlineItems = inlineItemsForTrimmedText(text, inlineItems)
 
   const existingSessionMeta = sessionId ? sessions().find((s) => s.id === sessionId) : undefined
   const activeAgentId = existingSessionMeta?.agentId ?? (selectedAgentId() || 'deepchat')
@@ -2416,6 +2423,7 @@ export async function sendChatMessage(
             status: 'sent',
             orderSeq: baseSeq,
             createdAt: now,
+            userText: trimmed,
             inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined,
             blocks: [
               ...(trimmed
@@ -2564,12 +2572,18 @@ export async function sendChatMessage(
 export async function editAndResubmitUserMessage(
   sessionId: string,
   messageId: string,
-  nextText: string
+  nextText: string,
+  inlineItems: UserMessageInlineItem[]
 ): Promise<boolean> {
   const trimmed = nextText.trim()
   if (!trimmed || coreStatus().state !== 'ready') return false
   try {
-    await createSessionClient().editUserMessage(sessionId, messageId, trimmed)
+    await createSessionClient().editUserMessage(
+      sessionId,
+      messageId,
+      trimmed,
+      inlineItemsForTrimmedText(nextText, inlineItems)
+    )
     bumpSessionMutationRevision(sessionId)
     await loadSessionMessages(sessionId)
     return true
