@@ -352,13 +352,25 @@ describe('file adapters', () => {
   })
 
   it('keeps the column of a value after an empty first cell in an RTF table', async () => {
-    const rtf = String.raw`{\rtf1\ansi
+    const rtf = String.raw`{\rtf1\ansi Before\par
 \trowd\cellx1800\cellx3600\pard\intbl\cell Price\cell\row
 \trowd\cellx1800\cellx3600\pard\intbl Qty\cell\cell\row
-\trowd\cellx1800\cellx3600\pard\intbl\cell 10\cell\row}`
+\trowd\cellx1800\cellx3600\pard\intbl\cell 10\cell\row
+\pard  After}`
     const adapter = new RtfFileAdapter(await createTempFile('gaps.rtf', rtf), 1024)
 
-    expect(await adapter.getContent()).toBe('\tPrice\nQty\n\t10')
+    expect(await adapter.getContent()).toBe('Before\n\tPrice\nQty\n\t10\nAfter')
+  })
+
+  it('keeps the column of a value after a line break inside an RTF table cell', async () => {
+    const rtf = String.raw`{\rtf1\ansi
+\trowd\cellx1800\cellx3600\pard\intbl\cell Price\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl 2\cell\line 10\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl 2\line 10\cell\cell\row}`
+    const adapter = new RtfFileAdapter(await createTempFile('breaks.rtf', rtf), 1024)
+
+    expect(await adapter.getContent()).toBe('\tPrice\n2\t10\n2\n10')
+    expect(await adapter.getLLMContent()).toContain('\tPrice\n2\t10\n2\n10')
   })
 
   // Header block as written by macOS TextEdit: \pardirnatural and \partightenfactor

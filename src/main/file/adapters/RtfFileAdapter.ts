@@ -30,10 +30,6 @@ export class RtfFileAdapter extends TextFileAdapter {
 // Control word at the scan position: any length of name and parameter (sticky, no slicing)
 const CONTROL_WORD = /\\([a-zA-Z]+)(-?\d+)? ?/y
 
-// Marks the end of a table cell until the whitespace cleanup is done, so that an empty first
-// cell keeps its column. A Unicode noncharacter, never document text.
-const CELL_END = '\uFDD0'
-
 // Destination groups whose text is formatting metadata, not document content
 const SKIPPED_DESTINATIONS = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict'])
 
@@ -84,7 +80,17 @@ function codePageEncoding(codePage: number): string {
   return CODE_PAGE_ENCODINGS[codePage] ?? 'windows-1252'
 }
 
+// Drops the spaces and tabs around line breaks
+function trimLines(text: string): string {
+  return text.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n')
+}
+
 function stripRtfToText(content: string): string {
+  // Finished paragraphs and table rows
+  let text = ''
+  // Finished cells of the current table row
+  const cells: string[] = []
+  // Text after them
   let out = ''
   // Raw bytes of the current text run; decoded as UTF-8 when the run ends
   const run: number[] = []
@@ -100,6 +106,23 @@ function stripRtfToText(content: string): string {
       out += decoder.decode()
       halfCharacter = false
     }
+  }
+  const endParagraphs = () => {
+    flush()
+    const lines = trimLines(`\n${out}`).slice(1)
+    text += text ? lines : lines.trimStart()
+    out = ''
+  }
+  const endCell = () => {
+    flush()
+    cells.push(trimLines(out).trim())
+    out = ''
+  }
+  const endRow = () => {
+    endCell()
+    while (cells.at(-1) === '') cells.pop()
+    text += `${cells.join('\t')}\n`
+    cells.length = 0
   }
   let documentCodePage = 1252
   let defaultFont = 0
@@ -196,15 +219,19 @@ function stripRtfToText(content: string): string {
           flush()
           out += SPECIAL_CHARACTERS[word[1]]
         }
-        if (word[1] === 'par' || word[1] === 'line' || word[1] === 'row') {
+        if (word[1] === 'par' || word[1] === 'line') {
           flush()
           out += '\n'
         } else if (word[1] === 'tab') {
           flush()
           out += '\t'
+        } else if (word[1] === 'trowd') {
+          // Word repeats the row definition after the cells
+          if (cells.length === 0) endParagraphs()
         } else if (word[1] === 'cell') {
-          flush()
-          out += CELL_END
+          endCell()
+        } else if (word[1] === 'row') {
+          endRow()
         } else if (word[1] === 'u' && word[2] !== undefined) {
           const value = Number.parseInt(word[2], 10)
           flush()
@@ -273,11 +300,11 @@ function stripRtfToText(content: string): string {
     }
   }
 
-  flush()
-  return out
-    .replace(/[ \t\uFDD0]+(?=\n|$)/g, '')
-    .replace(/\n[ \t]+/g, '\n')
+  if (cells.length > 0) endRow()
+  else endParagraphs()
+  // A tab at the start stands for an empty first cell
+  return text
     .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .replaceAll(CELL_END, '\t')
+    .replace(/^\s*\n/, '')
+    .trimEnd()
 }
