@@ -90,7 +90,7 @@ pub(crate) enum DeliveryAnswer {
     Pending { text: String, actions: Vec<Value> },
     Completed(String),
     Cancelled,
-    Failed,
+    Failed(Option<String>),
 }
 
 fn answer_text(raw: &str) -> String {
@@ -1002,7 +1002,18 @@ impl SessionService {
                     text: String::new(),
                     actions: Vec::new(),
                 },
-                _ => DeliveryAnswer::Failed,
+                ("error", Some("error")) if meta["providerId"] == "acp" => {
+                    // Only the visible error belongs in the reply, never stderr or diagnosticDetail.
+                    let blocks = serde_json::from_str::<Vec<Value>>(&content).unwrap_or_default();
+                    let summary = blocks
+                        .iter()
+                        .rev()
+                        .find(|b| b["type"] == "error")
+                        .and_then(|block| block["content"].as_str())
+                        .and_then(|text| crate::acp::sanitize_acp_diagnostic(text, 1024));
+                    DeliveryAnswer::Failed(summary)
+                }
+                _ => DeliveryAnswer::Failed(None),
             };
             Ok((id, state))
         })

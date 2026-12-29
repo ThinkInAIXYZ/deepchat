@@ -2,6 +2,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Weak;
+use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(test)]
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout};
@@ -30,7 +31,7 @@ struct QueuedTurn {
     msg: Inbound,
     stopped: bool,
     assistant: Option<String>,
-    question: Option<(String, Vec<Value>, tokio_util::sync::DropGuard)>,
+    prompt: Option<(questions::Prompt, tokio_util::sync::DropGuard)>,
 }
 
 #[derive(Default, Clone)]
@@ -45,6 +46,61 @@ struct Inbound {
     text: String,
     context: String,
     resume: Option<String>,
+    // Clones used for status, prompts and the final answer share the passive reply limit.
+    qq_replies: Arc<AtomicU8>,
+}
+
+impl Inbound {
+    fn qq_limit(&self) -> u8 {
+        if self.group { 5 } else { 4 }
+    }
+
+    fn qq_full(&self) -> bool {
+        self.qq_replies.load(Ordering::Relaxed) >= self.qq_limit()
+    }
+
+    fn use_reply_window(&mut self, next: &Self) {
+        self.id.clone_from(&next.id);
+        self.timestamp = next.timestamp;
+        self.qq_replies.clone_from(&next.qq_replies);
+    }
+
+    fn same_sender(&self, other: &Self) -> bool {
+        !self.actor.is_empty() && self.actor == other.actor && self.principal == other.principal
+    }
+}
+
+fn telegram_callback(update: &Value, uid: i64) -> Option<(Inbound, &str)> {
+    let query = &update["callback_query"];
+    let msg = &query["message"];
+    let user = msg["chat"]["id"].as_i64()?;
+    let text = query["data"].as_str()?.strip_prefix("dc:")?;
+    // The bot sent the message. Only the person who tapped the button can answer.
+    if user <= 0
+        || msg["chat"]["type"] != "private"
+        || query["from"]["id"].as_i64() != Some(user)
+        || !is_permission_reply(text)
+    {
+        return None;
+    }
+    Some((
+        Inbound {
+            id: uid.to_string(),
+            chat: user.to_string(),
+            principal: user.to_string(),
+            actor: user.to_string(),
+            text: text.into(),
+            thread: msg["message_thread_id"].as_i64().map(|id| id.to_string()),
+            ..Default::default()
+        },
+        query["id"].as_str()?,
+    ))
+}
+
+fn is_permission_reply(text: &str) -> bool {
+    text.split_whitespace()
+        .nth(1)
+        .is_some_and(|code| parse_permission_reply(text, code).is_some())
 }
 
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -547,6 +603,22 @@ impl Transport {
                 let Some(uid) = update["update_id"].as_i64() else {
                     continue;
                 };
+                if let Some((m, callback)) = telegram_callback(update, uid) {
+                    if self.authorized(svc, &m) {
+                        self.accept(svc, m)?;
+                        let request = self
+                            .client
+                            .post(format!("{}/answerCallbackQuery", self.base))
+                            .json(&json!({"callback_query_id": callback}));
+                        let cancel = self.cancel.clone();
+                        tokio::spawn(async move {
+                            tokio::select! {
+                                _ = cancel.cancelled() => {}
+                                _ = request.send() => {}
+                            }
+                        });
+                    }
+                }
                 let m = &update["message"];
                 if let Some(user) = m["chat"]["id"]
                     .as_i64()
@@ -705,7 +777,9 @@ impl Transport {
                 json!(encrypt_secret(svc.master_key(), &m.context)),
             )?;
         }
-        // Do not replace the endpoint that owns a running turn or its queued follow-ups.
+        let mut dropped = false;
+        // A queued ACP message may be waiting behind a private turn started in the app.
+        // Switching endpoints drops that input without interrupting the app's work.
         if m.text == "/new"
             && let Some(binding) = svc
                 .load_bindings(self.channel)
@@ -716,7 +790,21 @@ impl Transport {
             let waiting = self.queues.lock().unwrap().get(&sid).is_some_and(|queue| {
                 queue.len() > 1 || queue.front().is_some_and(|head| head.assistant.is_none())
             });
-            if waiting || svc.sessions.has_active_run(&sid) {
+            dropped = !m.group
+                && waiting
+                && svc
+                    .chat
+                    .get()
+                    .and_then(|chat| chat.active_acp_message(&sid))
+                    .is_some()
+                && self
+                    .queues
+                    .lock()
+                    .unwrap()
+                    .get(&sid)
+                    .and_then(VecDeque::front)
+                    .is_some_and(|head| head.assistant.is_none() && head.msg.same_sender(&m));
+            if !dropped && (waiting || svc.sessions.has_active_run(&sid)) {
                 self.reply(
                     svc,
                     m,
@@ -743,10 +831,49 @@ impl Transport {
                 svc.save_bindings(self.channel, &bindings)?;
             }
         }
+        if self.channel == "qqbot"
+            && let Some(head) = self
+                .queues
+                .lock()
+                .unwrap()
+                .get_mut(&sid)
+                .and_then(VecDeque::front_mut)
+            && m.same_sender(&head.msg)
+            && head.msg.qq_full()
+        {
+            head.msg.use_reply_window(&m);
+        }
+        // A private bound chat can explicitly follow an ACP turn started in the app.
+        // Do not forward its output or move queued input into it without /pending.
+        if m.text == "/pending"
+            && !m.group
+            && let Some(id) = svc
+                .chat
+                .get()
+                .and_then(|chat| chat.active_acp_message(&sid))
+        {
+            let mut queues = self.queues.lock().unwrap();
+            match queues.get_mut(&sid).and_then(VecDeque::front_mut) {
+                None => {
+                    m.resume = Some(id);
+                    drop(queues);
+                    self.queue(svc, sid, m);
+                    return Ok(());
+                }
+                Some(head)
+                    if head.assistant.is_none() && m.same_sender(&head.msg) && !head.stopped =>
+                {
+                    head.assistant = Some(id);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         let reply = match m.text.as_str() {
             "/start" | "/help" => {
                 Some("DeepChat · /new /stop /pending /status /model /agent /help".into())
             }
+            "/new" if dropped => Some(format!("New session: {sid}\nQueued message cancelled.")),
             "/new" => Some(format!("New session: {sid}")),
             "/status" | "/model" | "/agent" => {
                 let session = svc
@@ -805,61 +932,67 @@ impl Transport {
     ) -> Option<(String, CancellationToken)> {
         let reply = |text: &str| Some((text.to_string(), self.cancel.clone()));
         let mut queues = self.queues.lock().unwrap();
+        let permission_reply = is_permission_reply(&m.text);
+        let stale = || {
+            permission_reply.then(|| {
+                (
+                    "No matching permission request. Use /pending.".into(),
+                    self.cancel.clone(),
+                )
+            })
+        };
         let Some(head) = queues.get_mut(sid).and_then(VecDeque::front_mut) else {
             return match m.text.as_str() {
                 "/stop" => reply("Nothing is running."),
-                "/pending" => reply("No pending question."),
-                _ => None,
+                "/pending" => reply("No pending interaction is waiting."),
+                _ => stale(),
             };
         };
-        let owns =
-            !m.actor.is_empty() && m.actor == head.msg.actor && m.principal == head.msg.principal;
+        let owns = m.same_sender(&head.msg);
         if m.text == "/stop" {
             if !owns {
                 return reply("Only the sender can stop this turn.");
             }
             head.stopped = true;
-            head.question = None;
+            head.prompt = None;
             if let (Some(chat), Some(id)) = (svc.chat.get(), &head.assistant) {
                 chat.stop_remote_turn(sid, id);
             }
             return reply("Stop requested.");
         }
-        let question = head
-            .question
+        let prompt = head
+            .prompt
             .as_ref()
-            .filter(|(_, _, guard)| !guard.token().is_cancelled());
+            .filter(|(_, guard)| !guard.token().is_cancelled());
         if m.text == "/pending" {
-            return match question {
-                Some((_, batch, guard)) if owns && !head.stopped => {
-                    Some((questions::prompt(batch), guard.token().clone()))
+            return match prompt {
+                Some((pending, guard)) if owns && !head.stopped => {
+                    Some((pending.text(), guard.token().clone()))
                 }
-                _ => reply("No pending question."),
+                _ => reply("No pending interaction is waiting."),
             };
         }
-        let (key, batch, guard) = question?;
-        if head.stopped {
-            return None;
+        let Some((pending, guard)) = prompt else {
+            return stale();
+        };
+        if head.stopped
+            || (permission_reply && matches!(pending, questions::Prompt::Question { .. }))
+        {
+            return stale();
         }
         if !owns {
-            return reply("This question is not awaiting your answer.");
+            return reply("This request is not awaiting your answer.");
         }
-        let answers = match questions::parse(batch, &m.text) {
-            Ok(answers) => answers,
+        let resumed = match pending.answer(svc.chat.get()?, sid, &m.text) {
+            Ok(resumed) => resumed,
             Err(hint) => return Some((hint, guard.token().clone())),
         };
-        let resumed = svc
-            .chat
-            .get()
-            .is_some_and(|chat| chat.answer_remote_question(sid, key, answers));
-        head.question = None;
+        head.prompt = None;
         if !resumed {
-            return reply("This question is no longer pending.");
+            return reply("This request is no longer pending.");
         }
-        // QQ passive replies have a separate sequence and deadline for each incoming message.
         if self.channel == "qqbot" {
-            head.msg.id.clone_from(&m.id);
-            head.msg.timestamp = m.timestamp;
+            head.msg.use_reply_window(m);
         }
         reply("")
     }
@@ -875,7 +1008,7 @@ impl Transport {
             assistant: m.resume.clone(),
             msg: m,
             stopped: false,
-            question: None,
+            prompt: None,
         });
         if queue.len() > 1 {
             return;
@@ -929,12 +1062,47 @@ impl Transport {
             id.clone()
         } else {
             let chat = svc.chat.get().ok_or("Chat is unavailable")?;
-            let sent = {
-                let _guard = svc.changes.lock().unwrap();
-                if !self.bound(svc, m, sid) || self.queues.lock().unwrap()[sid][0].stopped {
-                    return Ok(());
+            // The session may be busy with a turn started in the desktop. Keep the
+            // incoming message in place while the sender can still use /pending.
+            let mut retried = false;
+            let sent = loop {
+                let (watch, sent) = {
+                    let _guard = svc.changes.lock().unwrap();
+                    if !self.bound(svc, m, sid) {
+                        return Ok(());
+                    }
+                    let watch = {
+                        let queues = self.queues.lock().unwrap();
+                        let head = &queues[sid][0];
+                        if head.stopped {
+                            return Ok(());
+                        }
+                        head.assistant.clone()
+                    };
+                    let sent = if watch.is_none() {
+                        chat.send_if_idle(sid, &m.text)
+                    } else {
+                        Ok(None)
+                    };
+                    (watch, sent)
+                };
+                if let Some(id) = watch {
+                    if let Err(error) = self.follow(svc, m, sid, &id).await {
+                        self.error(svc, error);
+                    }
+                    let mut queues = self.queues.lock().unwrap();
+                    let head = &mut queues.get_mut(sid).unwrap()[0];
+                    head.assistant = None;
+                    head.prompt = None;
+                } else if matches!(sent, Ok(None))
+                    && (!retried || chat.active_acp_message(sid).is_some())
+                {
+                    // The previous turn can finish between admission and the busy check.
+                    retried = true;
+                    sleep(Duration::from_millis(100)).await;
+                } else {
+                    break sent;
                 }
-                chat.send_if_idle(sid, &m.text)
             };
             let Ok(Some(sent)) = sent else {
                 return self
@@ -1019,8 +1187,16 @@ impl Transport {
             }
             let (latest, answer) = svc.sessions.delivery_answer(sid, id)?;
             let (msg, stopped) = {
-                let queues = self.queues.lock().unwrap();
-                let head = &queues[sid][0];
+                let mut queues = self.queues.lock().unwrap();
+                let mut turns = queues.get_mut(sid).unwrap().iter_mut();
+                let head = turns.next().unwrap();
+                if self.channel == "qqbot"
+                    && head.msg.qq_full()
+                    && let Some(next) =
+                        turns.find(|turn| head.msg.same_sender(&turn.msg) && !turn.msg.qq_full())
+                {
+                    head.msg.use_reply_window(&next.msg);
+                }
                 (head.msg.clone(), head.stopped)
             };
             let m = &msg;
@@ -1038,8 +1214,18 @@ impl Transport {
                 .await?;
                 return Err("QQ reply deadline reached".into());
             }
+            if self.channel == "qqbot"
+                && m.qq_full()
+                && !stopped
+                && !matches!(answer, DeliveryAnswer::Cancelled)
+            {
+                // Local answers and timeouts have no inbound message of their own.
+                // Wait for a new reply window without delaying admission of /pending or /stop.
+                sleep(Duration::from_millis(300)).await;
+                continue;
+            }
             let text = match answer {
-                DeliveryAnswer::Pending { text, .. } => {
+                DeliveryAnswer::Pending { text, actions } => {
                     if !svc.sessions.has_active_run(sid) {
                         // Finalization may have raced our read. Recheck the saved terminal row.
                         if matches!(
@@ -1056,14 +1242,20 @@ impl Transport {
                             .is_none_or(CancellationToken::is_cancelled)
                         && let Some(chat) = svc.chat.get()
                     {
-                        if let Some((key, batch, closed)) = chat.pending_question(sid, &latest) {
-                            let prompt = questions::prompt(&batch);
-                            // Dropping the queued question ends all sends for it, including
-                            // /pending and validation hints waiting behind a rate limit.
+                        if let Some((pending, closed)) =
+                            questions::Prompt::pending(chat, sid, &latest, &actions)
+                        {
+                            let prompt = pending.text();
                             let delivery = closed.child_token();
                             prompted = Some(closed);
-                            self.queues.lock().unwrap().get_mut(sid).unwrap()[0].question =
-                                Some((key, batch, delivery.clone().drop_guard()));
+                            {
+                                let mut queues = self.queues.lock().unwrap();
+                                let head = &mut queues.get_mut(sid).unwrap()[0];
+                                if head.stopped {
+                                    continue;
+                                }
+                                head.prompt = Some((pending, delivery.clone().drop_guard()));
+                            }
                             tokio::select! {
                                 biased;
                                 _ = delivery.cancelled() => {},
@@ -1074,7 +1266,7 @@ impl Transport {
                                 }
                             }
                         } else if prompted.take().is_some() {
-                            self.queues.lock().unwrap().get_mut(sid).unwrap()[0].question = None;
+                            self.queues.lock().unwrap().get_mut(sid).unwrap()[0].prompt = None;
                         }
                     }
                     text
@@ -1087,6 +1279,7 @@ impl Transport {
                 terminal => {
                     let text = match terminal {
                         DeliveryAnswer::Completed(text) if !text.trim().is_empty() => text,
+                        DeliveryAnswer::Failed(Some(summary)) => summary,
                         _ => "No answer available. Check DeepChat for details.".into(),
                     };
                     if self.bound(svc, m, sid) && self.update_card(card.as_ref(), &text).await {
@@ -1208,6 +1401,30 @@ impl Transport {
             {
                 body["message_thread_id"] = json!(thread);
             }
+            if let Some(sid) = sid
+                && let Some(head) = self
+                    .queues
+                    .lock()
+                    .unwrap()
+                    .get(sid)
+                    .and_then(VecDeque::front)
+                && head.msg.same_sender(m)
+                && let Some((
+                    questions::Prompt::Permission {
+                        code: Some(code),
+                        text: shown,
+                        ..
+                    },
+                    guard,
+                )) = &head.prompt
+                && !guard.token().is_cancelled()
+                && shown == text
+            {
+                body["reply_markup"] = json!({"inline_keyboard":[[
+                    {"text":"Allow once","callback_data":format!("dc:ALLOW {code}")},
+                    {"text":"Deny","callback_data":format!("dc:DENY {code}")}
+                ]]});
+            }
             (format!("{}/sendMessage", self.base), body)
         } else {
             (
@@ -1311,7 +1528,7 @@ impl Transport {
     ) -> Result<Option<String>, String> {
         // QQ permits four passive replies per direct message and five per group message.
         // Reserve room on the last reply for a readable handoff on overflow.
-        let qq_limit = if m.group { 5 } else { 4 };
+        let qq_limit = m.qq_limit();
         let mut remaining = text;
         let mut first = None;
         let mut seq = 0;
@@ -1349,9 +1566,10 @@ impl Transport {
                 "feishu" => Some(self.feishu_message(m, chunk, false).await?),
                 "qqbot" => {
                     let kind = if m.group { "groups" } else { "users" };
-                    if now_ms().saturating_sub(m.timestamp) >= 3_600_000 || seq > qq_limit {
+                    if now_ms().saturating_sub(m.timestamp) >= 3_600_000 || m.qq_full() {
                         return Err("QQ reply window or message limit exceeded".into());
                     }
+                    let seq = m.qq_replies.fetch_add(1, Ordering::Relaxed) + 1;
                     let truncated;
                     let chunk = if seq == qq_limit && !remaining.trim().is_empty() {
                         const SUFFIX: &str =
@@ -1366,6 +1584,11 @@ impl Transport {
                             .map_or(chunk.len(), |(i, _)| i);
                         truncated = format!("{}{SUFFIX}", &chunk[..end]);
                         remaining = "";
+                        &truncated
+                    } else if seq == qq_limit && chunk.starts_with("Permission Required\n") {
+                        truncated = format!(
+                            "{chunk}\nIf you answer in DeepChat, send /status or your next message here to get the rest."
+                        );
                         &truncated
                     } else {
                         chunk

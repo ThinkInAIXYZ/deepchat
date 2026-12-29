@@ -7367,7 +7367,7 @@ fn truncate_utf8_suffix(s: &str, max_bytes: usize) -> &str {
     &s[start..]
 }
 
-fn sanitize_acp_diagnostic(raw: &str, max_bytes: usize) -> Option<String> {
+pub(crate) fn sanitize_acp_diagnostic(raw: &str, max_bytes: usize) -> Option<String> {
     static ANSI_RE: OnceLock<Regex> = OnceLock::new();
     static BEARER_RE: OnceLock<Regex> = OnceLock::new();
     static KV_SECRET_RE: OnceLock<Regex> = OnceLock::new();

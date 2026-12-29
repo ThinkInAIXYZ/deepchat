@@ -391,7 +391,7 @@ impl Product {
                     &id,
                     &tc,
                     &state.message_id,
-                    InteractionTarget::Permission(tx),
+                    InteractionTarget::permission(tx),
                 );
                 let approval = approval.clone();
                 let cancel = self.turn.cancel.clone();

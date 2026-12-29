@@ -92,15 +92,24 @@ struct PendingInteractionEntry {
 }
 
 enum InteractionTarget {
-    Permission(oneshot::Sender<ToolInteractionDecision>),
+    Permission(
+        oneshot::Sender<ToolInteractionDecision>,
+        tokio_util::sync::DropGuard,
+    ),
     Question(Arc<dim::Question>),
+}
+
+impl InteractionTarget {
+    fn permission(tx: oneshot::Sender<ToolInteractionDecision>) -> Self {
+        Self::Permission(tx, CancellationToken::new().drop_guard())
+    }
 }
 
 impl PendingInteractionEntry {
     fn question(&self) -> Option<&Arc<dim::Question>> {
         match &self.target {
             InteractionTarget::Question(question) => Some(question),
-            InteractionTarget::Permission(_) => None,
+            InteractionTarget::Permission(..) => None,
         }
     }
 }
@@ -212,6 +221,7 @@ struct ActiveTurn {
     request_id: String,
     project_dir: Option<String>,
     first_assistant: String,
+    is_acp: bool,
     retry: Option<dim::Retry>,
     // Caller-supplied cancellation handles must not reserve Dim input identities.
     cancellation_id: Option<String>,
@@ -671,6 +681,7 @@ impl ChatService {
             request_id: request_id.clone(),
             project_dir: session["projectDir"].as_str().map(String::from),
             first_assistant: assistant_msg_id.clone(),
+            is_acp: acp_runner.is_some(),
             cancellation_id: options.submission_id.take(),
             submission_id: options
                 .task_input
@@ -1044,7 +1055,7 @@ impl ChatService {
             return Ok(false);
         };
         match target {
-            InteractionTarget::Permission(tx) => Ok(tx.send(decision).is_ok()),
+            InteractionTarget::Permission(tx, _) => Ok(tx.send(decision).is_ok()),
             InteractionTarget::Question(question) => {
                 question
                     .respond(&self.pending_interactions, &key, decision)
@@ -1383,6 +1394,12 @@ impl ChatService {
         Ok(json!({ "runs": runs }))
     }
 
+    pub(crate) fn active_acp_message(&self, sid: &str) -> Option<String> {
+        let turns = self.active_turns.lock().ok()?;
+        let turn = turns.get(sid)?;
+        (turn.is_acp && !turn.cancel.is_cancelled()).then(|| turn.first_assistant.clone())
+    }
+
     pub(crate) fn stop_remote_turn(&self, sid: &str, first_assistant: &str) {
         if let Ok(turns) = self.active_turns.lock()
             && let Some(turn) = turns.get(sid)
@@ -1411,6 +1428,55 @@ impl ChatService {
                     )
                 })
             })
+    }
+
+    // Match the live waiter as well as the persisted action. A provider may reuse a call ID.
+    pub(crate) fn pending_permission(
+        &self,
+        sid: &str,
+        message: &str,
+        call: &str,
+        request: &str,
+    ) -> Option<CancellationToken> {
+        self.pending_interactions
+            .lock()
+            .ok()?
+            .values()
+            .find_map(|entry| {
+                let InteractionTarget::Permission(_, closed) = &entry.target else {
+                    return None;
+                };
+                (entry.session_id == sid
+                    && entry.message_id == message
+                    && entry.tool_call_id == call
+                    && entry.permission_request_id == request)
+                    .then(|| closed.token().clone())
+            })
+    }
+
+    pub(crate) fn answer_remote_permission(
+        &self,
+        sid: &str,
+        message: &str,
+        call: &str,
+        request: &str,
+        approved: bool,
+    ) -> bool {
+        let input = json!({"sessionId":sid, "messageId":message, "toolCallId":call});
+        let response = json!({"kind":"permission", "permissionRequestId":request});
+        let Ok(Some((_, InteractionTarget::Permission(tx, _)))) =
+            self.interaction_target(&input, Some(&response))
+        else {
+            return false;
+        };
+        tx.send(ToolInteractionDecision {
+            approved,
+            remember_for_session: false,
+            response_text: None,
+            answers: None,
+            cancelled: false,
+        })
+        .is_ok()
     }
 
     // Consume only the question we actually showed, even if the provider reuses tool call IDs.
@@ -1484,7 +1550,7 @@ impl ChatService {
             .unwrap_or_default();
         let unblocked = !pending_entries.is_empty();
         for entry in pending_entries {
-            let InteractionTarget::Permission(tx) = entry.target else {
+            let InteractionTarget::Permission(tx, _) = entry.target else {
                 continue;
             };
             let _ = tx.send(ToolInteractionDecision {
@@ -1582,7 +1648,7 @@ impl ChatService {
             .unwrap_or((None, false));
 
         if let Some(entry) = entry_opt
-            && let InteractionTarget::Permission(tx) = entry.target
+            && let InteractionTarget::Permission(tx, _) = entry.target
         {
             let resolved_tid = entry.tool_call_id.clone();
             let resolved_pid = entry.permission_request_id.clone();
@@ -3007,7 +3073,7 @@ async fn await_acp_permission_decision(
                 session_id: session_id.to_string(),
                 tool_call_id: prompt.tool_call_id.clone(),
                 message_id: message_id.into(),
-                target: InteractionTarget::Permission(tx),
+                target: InteractionTarget::permission(tx),
                 acp: true,
                 permission_request_id: perm_req_id.clone(),
             },

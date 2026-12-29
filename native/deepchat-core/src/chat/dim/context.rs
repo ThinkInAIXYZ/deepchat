@@ -312,6 +312,7 @@ impl Runtime {
             request_id: format!("context-{}", uuid::Uuid::new_v4()),
             project_dir: session["projectDir"].as_str().map(String::from),
             first_assistant: String::new(),
+            is_acp: false,
             cancellation_id: None,
             submission_id: None,
             retry: None,

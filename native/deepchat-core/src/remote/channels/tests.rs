@@ -1003,3 +1003,182 @@ async fn feishu_preference_save_keeps_queued_messages_and_revocation_blocks_disp
     core.shutdown();
     server.abort();
 }
+
+#[tokio::test]
+async fn acp_approvals_follow_the_bound_turn_across_app_and_chat_replies() {
+    use crate::acp::{
+        AcpPermissionDecision, AcpPermissionOption, AcpPermissionPrompt, AcpPromptOutcome,
+        AcpPromptStatus,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = crate::tests::make_test_core(dir.path());
+    let svc = &core.remote;
+    with_main_db(&svc.storage, &svc.main_db_handle, |db| {
+        db.execute("INSERT INTO agents (id,agent_type,source,name,enabled,protected,config_json,created_at,updated_at)
+                VALUES ('peer','acp','manual','Peer',1,0,'{}',1,1)", []).unwrap();
+        Ok(())
+    }).unwrap();
+    svc.persist_channel_settings(
+        "qqbot",
+        &json!({"defaultAgentId":"peer","pairedUserIds":["7"]}),
+    )
+    .unwrap();
+    let (submitted, mut inputs) = mpsc::unbounded_channel();
+    core.chat.set_acp_turn_runner(Arc::new(move |req| {
+        submitted.send(req.prompt.clone()).unwrap();
+        Box::pin(async move {
+            let mut decisions = Vec::new();
+            if req.prompt == "review" {
+                let ask = req.on_permission_request.unwrap();
+                for n in 0..5 {
+                    let decision = ask(AcpPermissionPrompt {
+                        local_session_id: req.local_session_id.clone(),
+                        remote_session_id: "peer".into(),
+                        agent_id: "peer".into(),
+                        request_id: json!(n),
+                        tool_call_id: "same".into(),
+                        title: "Preview".into(),
+                        kind: Some("read".into()),
+                        command: None,
+                        raw_input: None,
+                        locations: vec!["report.txt".into()],
+                        options: ["allow_once", "reject_once"]
+                            .map(|kind| AcpPermissionOption {
+                                option_id: kind.into(),
+                                kind: kind.into(),
+                                name: kind.into(),
+                            })
+                            .into(),
+                    })
+                    .await;
+                    decisions.push(match decision {
+                        AcpPermissionDecision::AllowOnce => "allowed",
+                        AcpPermissionDecision::RejectOnce => "denied",
+                        _ => "cancelled",
+                    });
+                }
+            }
+            Ok(AcpPromptOutcome {
+                text: if decisions.is_empty() {
+                    req.prompt
+                } else {
+                    decisions.join(" ")
+                },
+                status: AcpPromptStatus::Completed,
+                stop_reason: "end_turn".into(),
+                error: None,
+                stderr_summary: None,
+                diagnostic_detail: None,
+                remote_session_id: "peer".into(),
+                resumed: false,
+                resume_notice: None,
+            })
+        })
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let server = serve(
+        Router::new()
+            .route(
+                "/token",
+                post(|| async { Json(json!({"access_token":"access","expires_in":7200})) }),
+            )
+            .route(
+                "/v2/users/7/messages",
+                post(move |Json(body): Json<Value>| async move {
+                    tx.send(body).unwrap();
+                    Json(json!({"id":"reply"}))
+                }),
+            ),
+        listener,
+    )
+    .await;
+    let t = Arc::new(Transport::new(
+        "qqbot",
+        base,
+        json!({}),
+        svc.http_client(5).unwrap(),
+    ));
+    let send = |id: &str, actor: &str, text: &str| {
+        t.accept(
+            svc,
+            Inbound {
+                id: id.into(),
+                chat: "7".into(),
+                principal: "7".into(),
+                actor: actor.into(),
+                timestamp: now_ms(),
+                text: text.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let code = |v: &Value| field(v, "content").split_once("ALLOW ").unwrap().1[..10].to_string();
+    timeout(Duration::from_secs(12), async {
+        send("a", "owner", "review");
+        send("b", "owner", "next");
+        assert_eq!(inputs.recv().await.unwrap(), "review");
+        let sid = svc.load_bindings("qqbot")[0].session_id.clone();
+        let mut last = String::new();
+        for seq in 1..=4 {
+            let part = rx.recv().await.unwrap();
+            assert!(
+                field(&part, "content").contains("Permission Required"),
+                "{part}"
+            );
+            assert_eq!(part["msg_id"], "a");
+            assert_eq!(part["msg_seq"], seq);
+            assert_ne!(last, code(&part));
+            last = code(&part);
+            assert_eq!(field(&part, "content").contains("send /status"), seq == 4);
+            let mid = core.chat.active_acp_message(&sid).unwrap();
+            let response = core
+                .handle_route(
+                    "chat.respondToolInteraction",
+                    &json!({
+                        "sessionId":sid, "messageId":mid,"toolCallId":"same",
+                        "response":{"kind":"permission","granted":true}
+                    }),
+                    1,
+                )
+                .await
+                .unwrap();
+            assert_eq!(response["resumed"], true);
+        }
+        send("c", "owner", "/pending");
+        let fifth = loop {
+            let reply = rx.recv().await.unwrap();
+            if field(&reply, "content").contains("Permission Required") {
+                break reply;
+            }
+            assert!(field(&reply, "content").contains("No pending"));
+        };
+        let current = code(&fifth);
+        assert_ne!(current, last);
+        send("d", "owner", &format!("ALLOW {last}"));
+        assert!(field(&rx.recv().await.unwrap(), "content").contains("did not match"));
+        send("e", "other", &format!("ALLOW {current}"));
+        assert!(field(&rx.recv().await.unwrap(), "content").contains("not awaiting"));
+        assert!(inputs.try_recv().is_err());
+        send("f", "owner", &format!("DENY {current}"));
+        let done = rx.recv().await.unwrap();
+        assert_eq!(
+            field(&done, "content"),
+            "allowed allowed allowed allowed denied"
+        );
+        assert_eq!(done["msg_id"], "f");
+        assert_eq!(done["msg_seq"], 1);
+        assert_eq!(inputs.recv().await.unwrap(), "next");
+        let next = rx.recv().await.unwrap();
+        assert_eq!(field(&next, "content"), "next");
+        assert_eq!(next["msg_id"], "b");
+        assert!(inputs.try_recv().is_err());
+    })
+    .await
+    .unwrap();
+    t.cancel.cancel();
+    core.shutdown();
+    server.abort();
+}

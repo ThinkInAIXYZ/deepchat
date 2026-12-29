@@ -1,6 +1,105 @@
 use super::*;
 
-pub(super) fn prompt(batch: &[Value]) -> String {
+pub(super) enum Prompt {
+    Question {
+        key: String,
+        batch: Vec<Value>,
+    },
+    Permission {
+        message: String,
+        call: String,
+        request: String,
+        code: Option<String>,
+        text: String,
+    },
+}
+
+impl Prompt {
+    pub(super) fn pending(
+        chat: &ChatService,
+        sid: &str,
+        message: &str,
+        actions: &[Value],
+    ) -> Option<(Self, CancellationToken)> {
+        if let Some((key, batch, closed)) = chat.pending_question(sid, message) {
+            return Some((Self::Question { key, batch }, closed));
+        }
+        actions.iter().find_map(|action| {
+            if action["action_type"] != "tool_call_permission" {
+                return None;
+            }
+            let tool = &action["tool_call"];
+            let extra = &action["extra"];
+            let call = tool["id"].as_str()?;
+            let request = extra["permissionRequestId"].as_str()?;
+            let closed = chat.pending_permission(sid, message, call, request)?;
+            let name = field(tool, "name");
+            let details = field(action, "content");
+            let params = field(tool, "params");
+            let mut text = format!(
+                "Permission Required\nType: {}\nTool: {name}",
+                field(extra, "permissionType")
+            );
+            if !details.is_empty() && details != name {
+                text.push_str(&format!("\n{details}"));
+            } else if !params.is_empty() && params != "{}" {
+                text.push_str(&format!("\nArguments: {params}"));
+            }
+            // Never forward credentials or invite approval of a redacted or partial command.
+            // Leave space on QQ for the reply code and last-window hint.
+            let code = if text.encode_utf16().count() > 1250
+                || crate::acp::sanitize_acp_diagnostic(&text, text.len()).as_deref()
+                    != Some(text.as_str())
+            {
+                text = "Permission Required\nReview the full request in DeepChat.".into();
+                None
+            } else {
+                let code = permission_reply_code(message, call, name, params, extra);
+                text.push_str(&format!("\nReply with ALLOW {code} or DENY {code}."));
+                Some(code)
+            };
+            Some((
+                Self::Permission {
+                    message: message.into(),
+                    call: call.into(),
+                    request: request.into(),
+                    code,
+                    text,
+                },
+                closed,
+            ))
+        })
+    }
+
+    pub(super) fn text(&self) -> String {
+        match self {
+            Self::Question { batch, .. } => prompt(batch),
+            Self::Permission { text, .. } => text.clone(),
+        }
+    }
+
+    pub(super) fn answer(&self, chat: &ChatService, sid: &str, text: &str) -> Result<bool, String> {
+        match self {
+            Self::Question { key, batch } => {
+                Ok(chat.answer_remote_question(sid, key, parse(batch, text)?))
+            }
+            Self::Permission { code: None, .. } => Err(self.text()),
+            Self::Permission {
+                message,
+                call,
+                request,
+                code: Some(code),
+                ..
+            } => {
+                let approved = parse_permission_reply(text, code)
+                    .ok_or_else(|| "Permission reply did not match. Use /pending to review the current request.".to_string())?;
+                Ok(chat.answer_remote_permission(sid, message, call, request, approved))
+            }
+        }
+    }
+}
+
+fn prompt(batch: &[Value]) -> String {
     let mut lines = Vec::new();
     for (i, q) in batch.iter().enumerate() {
         lines.push(format!("Question {}: {}", i + 1, field(q, "question")));
