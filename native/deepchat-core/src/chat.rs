@@ -3576,7 +3576,7 @@ fn extract_tool_result_images(tool_name: &str, raw_output: &str) -> (String, Vec
         return (summary, vec![(mime, b64.to_string())]);
     }
 
-    // Pattern 2: Standard MCP CallToolResult (`{ content: [{ type: "text"|"image", ... }], structuredContent? }`)
+    // MCP can mix a summary, embedded resources and screenshots in one result.
     if let Some(arr) = val.get("content").and_then(Value::as_array) {
         let mut texts: Vec<String> = Vec::new();
         let mut images: Vec<(String, String)> = Vec::new();
@@ -3586,6 +3586,27 @@ fn extract_tool_result_images(tool_name: &str, raw_output: &str) -> (String, Vec
                     if let Some(t) = item.get("text").and_then(Value::as_str) {
                         if !t.trim().is_empty() {
                             texts.push(t.to_string());
+                        }
+                    }
+                }
+                "resource" => {
+                    // Brave returns the result count as text and each hit as a resource.
+                    let resource = &item["resource"];
+                    let uri = resource["uri"].as_str().unwrap_or_default();
+                    if let Some(text) = resource["text"].as_str().filter(|t| !t.is_empty()) {
+                        texts.push(format!("[Resource: {uri}]\n{text}"));
+                    } else if resource["blob"].is_string() {
+                        texts.push(format!("[Binary Resource: {uri}]"));
+                    } else if !uri.is_empty() {
+                        texts.push(format!("[Resource: {uri}]"));
+                    }
+                }
+                "resource_link" => {
+                    if let Some(uri) = item["uri"].as_str() {
+                        let name = item["name"].as_str().unwrap_or_default();
+                        texts.push(format!("[Resource: {uri}] {name}"));
+                        if let Some(description) = item["description"].as_str() {
+                            texts.push(description.to_owned());
                         }
                     }
                 }
@@ -3723,6 +3744,31 @@ fn sha256_hex(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_summary_keeps_search_hits_and_links_without_embedding_binary_payloads() {
+        let hit = json!({
+            "type": "resource",
+            "resource": {"uri": "https://example.org/hit", "text": "Title and excerpt"}
+        });
+        let result = json!({
+            "content": [
+                {"type": "text", "text": "Found one result"},
+                hit,
+                {"type": "resource_link", "uri": "docs://guide", "name": "Guide"},
+                {"type": "resource", "resource": {"uri": "docs://data", "blob": "AAEC"}},
+                {"type": "image", "mimeType": "image/png", "data": "A".repeat(40)}
+            ],
+            "structuredContent": {"results": [hit]}
+        });
+        let (text, images) = extract_tool_result_images("brave_web_search", &result.to_string());
+        assert_eq!(text.matches("Title and excerpt").count(), 1);
+        assert!(text.starts_with("Found one result"));
+        assert!(text.contains("https://example.org/hit") && text.contains("docs://guide"));
+        assert!(text.contains("docs://data") && !text.contains("AAEC"));
+        assert!(!text.contains("AAAA"));
+        assert_eq!(images, vec![("image/png".into(), "A".repeat(40))]);
+    }
 
     #[test]
     fn exec_remember_key_hashes_exact_command_and_never_uses_bare_exec() {
