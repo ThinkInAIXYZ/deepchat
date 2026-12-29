@@ -13,6 +13,13 @@ describe('convertMarkdownToTelegramHtml', () => {
     )
   })
 
+  it('keeps escaped pipes in their GFM table cell', () => {
+    const input = '| Today | Qty |\n| --- | --- |\n| Coffee\\|tea | 10 |\n| Sleep | 2 |'
+    expect(convertMarkdownToTelegramHtml(input)).toBe(
+      '<pre>Today      | Qty\n-----------|----\nCoffee|tea | 10\nSleep      | 2</pre>'
+    )
+  })
+
   it('groups consecutive blockquote lines into a single <blockquote>', () => {
     expect(convertMarkdownToTelegramHtml('> first\n> second\nplain')).toBe(
       '<blockquote>\nfirst\nsecond\n</blockquote>\nplain'

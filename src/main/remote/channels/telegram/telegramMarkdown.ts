@@ -33,9 +33,26 @@ const parseMarkdownTableRow = (line: string): string[] | null => {
     return null
   }
 
-  const withoutOuterPipes =
-    trimmed.startsWith('|') && trimmed.endsWith('|') ? trimmed.slice(1, -1) : trimmed
-  const cells = withoutOuterPipes.split('|').map((cell) => cell.trim())
+  const cells: string[] = []
+  let cell = ''
+  for (let i = 0; i < trimmed.length; i++) {
+    const char = trimmed[i]
+    if (char === '\\' && trimmed[i + 1] === '|') {
+      cell += '|'
+      i++
+    } else if (char === '\\' && trimmed[i + 1] === '\\') {
+      // Keep literal backslash pairs so the next pipe can still separate cells.
+      cell += '\\\\'
+      i++
+    } else if (char === '|') {
+      cells.push(cell.trim())
+      cell = ''
+    } else {
+      cell += char
+    }
+  }
+  if (trimmed.startsWith('|') && cell === '') cells.shift()
+  else cells.push(cell.trim())
 
   return cells.length >= 2 ? cells : null
 }
