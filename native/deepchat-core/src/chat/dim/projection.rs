@@ -149,6 +149,7 @@ impl Product {
             }
             EventKind::InputMessage(input) => {
                 if input.user.is_some()
+                    && (input.effective_mode() == InputMode::Steer || self.scheduled.is_none())
                     && let Some(submission) = &input.submission_id
                 {
                     state.inputs.insert(event.id.clone(), submission.clone());
@@ -686,7 +687,7 @@ impl Product {
         state.request_seq = 0;
         state.calls = 0;
         let (text, _, items, _, mut skills) = parse_send_message_content(&entry.content);
-        state.operator_text = text;
+        state.operator_text = Some(text);
         skills.extend(
             items
                 .iter()

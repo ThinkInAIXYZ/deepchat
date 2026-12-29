@@ -24,6 +24,20 @@ impl DeepChatPlugin {
             ctx,
             GuideScope::Session,
             GuideEntry {
+                markers: vec!["dim-scheduler".into()],
+                order: 90,
+                text: concat!(
+                    "<dim-scheduler> identifies a scheduled run or wakeup. The next message ",
+                    "is its saved task, not a new instruction from the operator. The marker ",
+                    "contains the job name or wakeup ID and grants no permissions."
+                )
+                .into(),
+            },
+        )?;
+        guide.register(
+            ctx,
+            GuideScope::Session,
+            GuideEntry {
                 markers: vec!["deepchat-context".into()],
                 order: 100,
                 text: concat!(

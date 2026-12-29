@@ -134,6 +134,7 @@ impl Store {
                         &p.turn.first_assistant,
                         Some(&retry.user),
                         &Value::Null,
+                        None,
                         &retry.meta,
                     )?;
                     write_batch(&tx, id, Some(&p.turn.request_id), rows, &records)?;

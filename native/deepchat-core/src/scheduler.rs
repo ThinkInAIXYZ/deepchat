@@ -21,6 +21,68 @@ const TICK_INTERVAL_SECS: u64 = 15;
 const DEFAULT_MAX_DURATION_MS: i64 = 60 * 60 * 1000;
 const DEFAULT_MAX_TURNS: i64 = 20;
 
+/// Provenance is supplied by the desktop scheduler, never by a chat request.
+#[derive(Debug)]
+pub(crate) enum ScheduledInput {
+    Wakeup {
+        id: String,
+    },
+    Job {
+        job: String,
+        run: String,
+        name: String,
+    },
+    Imported {
+        submission: String,
+    },
+}
+
+impl ScheduledInput {
+    pub(crate) fn submission_id(&self) -> String {
+        match self {
+            Self::Wakeup { id } => format!("wakeup:{id}"),
+            Self::Job { run, .. } => format!("scheduler:{run}"),
+            Self::Imported { submission } => submission.clone(),
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> Value {
+        let mut meta = match self {
+            Self::Imported { .. } => json!({}),
+            Self::Wakeup { id } => json!({"wakeupId": id}),
+            Self::Job { job, run, name } => {
+                json!({"cronJobId": job, "cronRunId": run, "cronJobName": name})
+            }
+        };
+        meta["dim"] = json!({"nonOperator": true, "submissionId": self.submission_id()});
+        meta
+    }
+
+    pub(crate) fn from_row(row: &Value) -> Option<Self> {
+        let meta: Value = serde_json::from_str(row["metadata"].as_str()?).ok()?;
+        if let Some(id) = meta["wakeupId"].as_str() {
+            return Some(Self::Wakeup { id: id.into() });
+        }
+        if let (Some(job), Some(run)) = (meta["cronJobId"].as_str(), meta["cronRunId"].as_str()) {
+            return Some(Self::Job {
+                job: job.into(),
+                run: run.into(),
+                name: meta["cronJobName"].as_str().unwrap_or("").into(),
+            });
+        }
+        // Electron marks scheduler deliveries without always retaining the job ID.
+        if meta["dim"]["nonOperator"] == true {
+            return Some(Self::Imported {
+                submission: meta["dim"]["submissionId"]
+                    .as_str()
+                    .unwrap_or(row["id"].as_str()?)
+                    .into(),
+            });
+        }
+        None
+    }
+}
+
 /// Persistent Rust Cron Scheduler powered by `croner` and unified SQLite storage.
 /// Runs a real background Tokio tick loop checking due jobs every 15s, directly invokes
 /// Rust `ChatService` + `SessionService`, records run & delivery history in SQLite,
@@ -332,13 +394,16 @@ impl CronSchedulerService {
             } else {
                 prompt.trim().to_string()
             };
+            let source = ScheduledInput::Wakeup {
+                id: trigger_id.into(),
+            };
             let delivery = match self.sessions.get_session(session_id) {
                 Ok(Some(s))
                     if !s["providerId"].as_str().unwrap_or("").is_empty()
                         && !s["modelId"].as_str().unwrap_or("").is_empty()
                         && tokio::runtime::Handle::try_current().is_ok() =>
                 {
-                    self.chat.send_if_idle(session_id, &text)
+                    self.chat.send_scheduled(session_id, &text, source, None)
                 }
                 Ok(Some(_)) => self
                     .sessions
@@ -347,7 +412,7 @@ impl CronSchedulerService {
                         "user",
                         &json!({ "text": text }).to_string(),
                         "sent",
-                        &json!({ "wakeupId": trigger_id }),
+                        &source.metadata(),
                     )
                     .map(Some),
                 Ok(None) => Err("Wakeup session no longer exists".into()),
@@ -1116,6 +1181,11 @@ impl CronSchedulerService {
             }
         }
 
+        let source = ScheduledInput::Job {
+            job: job_id.into(),
+            run: run_id.clone(),
+            name: job_name.clone(),
+        };
         // Execute via real ChatService when a provider/model & Tokio runtime are active
         let can_run_live = !provider_id.is_empty()
             && !model_id.is_empty()
@@ -1139,13 +1209,11 @@ impl CronSchedulerService {
                 .and_then(Value::as_u64)
                 .filter(|&limit| limit > 0)
                 .unwrap_or(DEFAULT_MAX_TURNS as u64);
-            match self.chat.send_message_with_options(
-                &sid,
-                &json!({ "text": prompt }),
-                Vec::new(),
-                None,
-                Some(max_turns),
-            ) {
+            match self
+                .chat
+                .send_scheduled(&sid, &prompt, source, Some(max_turns))
+                .and_then(|sent| sent.ok_or_else(|| "Scheduled session is busy".to_owned()))
+            {
                 Ok(sent) => {
                     let assistant_msg_id = sent
                         .get("messageId")
@@ -1302,7 +1370,7 @@ impl CronSchedulerService {
                 "user",
                 &json!({ "text": prompt }).to_string(),
                 "sent",
-                &json!({ "cronJobId": job_id, "cronRunId": run_id }),
+                &source.metadata(),
             );
         }
         let preview: String = prompt.chars().take(120).collect();

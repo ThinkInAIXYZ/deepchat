@@ -271,7 +271,8 @@ pub(super) fn observe(
                     .steers
                     .get(id)
                     .and_then(|entry| entry.content["text"].as_str())
-                    .unwrap_or(&state.operator_text);
+                    .or(state.operator_text.as_deref());
+                let Some(prompt) = prompt else { return };
                 emit(
                     "UserPromptSubmit",
                     json!({"user": {

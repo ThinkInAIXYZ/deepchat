@@ -355,6 +355,7 @@ pub(super) struct Product {
     pub tool_policy_checker: Option<ToolPolicy>,
     pub code_mode: bool,
     pub provided_tools: Vec<ToolDefinition>,
+    pub scheduled: Option<ScheduledInput>,
     pub effective_params: EffectiveGenerationParams,
     pub caps: ModelCapabilities,
     pub memory_recall: Option<MemoryRecallCallback>,
@@ -379,7 +380,7 @@ pub(super) struct Projection {
     steers: HashMap<String, SteeredInputEntry>,
     inputs: HashMap<String, String>,
     last_snapshot: Option<std::time::Instant>,
-    operator_text: String,
+    operator_text: Option<String>,
     skills: String,
     outcome: Option<TurnOutcome>,
     allowed: HashSet<String>,
@@ -401,7 +402,7 @@ struct PendingCall {
 }
 
 impl Projection {
-    pub fn new(message_id: String, operator_text: String, skills: String) -> Self {
+    pub fn new(message_id: String, operator_text: Option<String>, skills: String) -> Self {
         Self {
             message_id,
             operator_text,
@@ -589,6 +590,17 @@ impl Product {
         submission: String,
     ) -> Result<InputMessageData, SubmitCheckError> {
         let mut input = self.input(payload, mode);
+        input.submission_id = Some(submission);
+        if mode == InputMode::Queue
+            && let Some(source) = &self.scheduled
+        {
+            // Deliver the marker and saved task through Dim's input API.
+            // An explicit retry still runs interactive submission checks.
+            input.blocks.push(source.marker());
+            if self.turn.retry.is_none() {
+                return Ok(input);
+            }
+        }
         let answer = checks
             .check(
                 SubmitCheckRequest {
@@ -607,7 +619,6 @@ impl Product {
             .await?;
         input.user = answer.user;
         input.references = answer.references;
-        input.submission_id = Some(submission);
         Ok(input)
     }
 

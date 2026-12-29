@@ -3072,6 +3072,7 @@ impl SessionService {
         assistant_id: &str,
         retry: Option<&Value>,
         payload: &Value,
+        input_metadata: Option<Value>,
         meta: &Value,
     ) -> Result<PreparedTurn, String> {
         let mut messages = Vec::new();
@@ -3115,17 +3116,17 @@ impl SessionService {
             )
             .map_err(|e| e.to_string())?;
         } else {
+            let mut metadata = input_metadata.unwrap_or_else(|| json!({}));
+            if pending {
+                metadata["dimInputPending"] = json!(true);
+            }
             messages.push(Self::insert_message(
                 tx,
                 sid,
                 "user",
                 &payload.to_string(),
                 "sent",
-                &if pending {
-                    json!({"dimInputPending": true})
-                } else {
-                    json!({})
-                },
+                &metadata,
             )?);
         }
         let input_order = retry.unwrap_or_else(|| &messages[0])["orderSeq"]

@@ -163,8 +163,8 @@ impl PrepareContext for Bridge {
                 allowed.insert(RUN_JS_TOOL.into());
             }
             p.state.lock().unwrap().allowed = allowed;
-            let recall = if let Some(callback) = &p.memory_recall {
-                let query = p.state.lock().unwrap().operator_text.clone();
+            let query = p.state.lock().unwrap().operator_text.clone();
+            let recall = if let (Some(callback), Some(query)) = (&p.memory_recall, query) {
                 tokio::select! {
                     _ = cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
                     _ = p.turn.cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),

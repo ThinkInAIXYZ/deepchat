@@ -6,6 +6,7 @@ use crate::acp::{
 use crate::llm::{NativeLlmEngine, TokenUsage, ToolDefinition};
 use crate::providers::ProviderCatalogService;
 use crate::runtime_ctx::CoreRuntimeContext;
+use crate::scheduler::ScheduledInput;
 use crate::schema::now_ms;
 use crate::sessions::{CoreEventSink, SessionService};
 use serde_json::{Value, json};
@@ -123,6 +124,7 @@ struct TurnOptions {
     tools: Vec<ToolDefinition>,
     submission_id: Option<String>,
     max_rounds: Option<u64>,
+    scheduled: Option<ScheduledInput>,
 }
 
 type RetryReceipt = oneshot::Sender<Result<(), String>>;
@@ -296,6 +298,33 @@ impl ChatService {
     }
 
     pub(crate) fn send_if_idle(&self, sid: &str, text: &str) -> Result<Option<Value>, String> {
+        self.start_if_idle(sid, text, TurnOptions::default())
+    }
+
+    pub(crate) fn send_scheduled(
+        &self,
+        sid: &str,
+        text: &str,
+        source: ScheduledInput,
+        max_rounds: Option<u64>,
+    ) -> Result<Option<Value>, String> {
+        self.start_if_idle(
+            sid,
+            text,
+            TurnOptions {
+                max_rounds,
+                scheduled: Some(source),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn start_if_idle(
+        &self,
+        sid: &str,
+        text: &str,
+        options: TurnOptions,
+    ) -> Result<Option<Value>, String> {
         let start = self.sessions.turn_start.lock().map_err(|e| e.to_string())?;
         if start.contains(sid)
             || self.sessions.has_active_run(sid)
@@ -311,7 +340,7 @@ impl ChatService {
             start,
             sid,
             &json!({ "text": text }),
-            TurnOptions::default(),
+            options,
             None,
         )
         .map(Some)
@@ -334,6 +363,7 @@ impl ChatService {
                 tools: provided_tools,
                 submission_id,
                 max_rounds,
+                scheduled: None,
             },
             None,
         )
@@ -359,7 +389,8 @@ impl ChatService {
             .as_ref()
             .map(|builder| builder(sid, agent_id))
             .unwrap_or_default();
-        let state = dim::Projection::new(turn.first_assistant.clone(), user_text, skills);
+        let operator = options.scheduled.is_none().then_some(user_text);
+        let state = dim::Projection::new(turn.first_assistant.clone(), operator, skills);
         Arc::new(dim::Product {
             tasks: self.tasks.clone(),
             notifications: self.notifications(session, &turn),
@@ -384,6 +415,7 @@ impl ChatService {
             tool_policy_checker: self.tool_policy_checker.read().unwrap().clone(),
             code_mode: self.sessions.resolve_effective_tool_mode(sid).0 == "code",
             provided_tools: options.tools,
+            scheduled: options.scheduled,
             // The public run contract permits up to 100 provider rounds.
             max_rounds: options.max_rounds.unwrap_or(100),
             effective_params,
@@ -490,6 +522,12 @@ impl ChatService {
         // A Dim retry must pass the session's submit hooks before it may
         // truncate history. Reserve its identity without touching the transcript.
         let user = retry.as_ref().map(|(user, _)| *user);
+        if let Some(row) = user {
+            options.scheduled = ScheduledInput::from_row(row);
+        }
+        if let Some(source) = &options.scheduled {
+            options.submission_id = Some(source.submission_id());
+        }
         let (prepared, input_order) = if let Some(user) = user.filter(|_| acp_runner.is_none()) {
             (
                 None,
@@ -504,6 +542,7 @@ impl ChatService {
                     &assistant_msg_id,
                     user,
                     &user_payload,
+                    options.scheduled.as_ref().map(ScheduledInput::metadata),
                     &assistant_meta,
                 )?;
                 tx.commit().map_err(|e| e.to_string())?;

@@ -490,6 +490,95 @@ async fn idle_prompt_updates_survive_restart_without_creating_operator_messages(
 }
 
 #[tokio::test]
+async fn wakeup_keeps_its_origin_without_impersonating_an_operator() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        log.lock().unwrap().push(body["messages"].clone());
+        reply(json!({"content":"Done"}), 24, 2)
+    })
+    .await;
+    let sid = session(&core, "Wakeup");
+    let recalls = Arc::new(Mutex::new(Vec::new()));
+    let query_log = recalls.clone();
+    let recall: crate::chat::MemoryRecallCallback = Arc::new(move |_, _, query| {
+        query_log.lock().unwrap().push(query);
+        Box::pin(async { Ok(None) })
+    });
+    core.chat.set_memory_recall(recall.clone());
+    let saved = "Review the file";
+    let task = core
+        .scheduler
+        .execute_wakeup_tool(
+            &sid,
+            None,
+            &json!({"action":"create","delaySeconds":300,"prompt":saved}),
+        )
+        .await
+        .unwrap();
+    let wake = &task["wakeupId"];
+    let fired = core
+        .scheduler
+        .execute_wakeup_tool(&sid, None, &json!({"action":"trigger","wakeupId":wake}))
+        .await
+        .unwrap();
+    assert_eq!(fired["dispatched"], true);
+    wait_until(|| !core.sessions.has_active_run(&sid)).await;
+    let rows = core.sessions.list_messages(&sid, -1).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["status"], "sent");
+    assert_eq!(metadata(&rows[0])["dim"]["nonOperator"], true);
+    assert!(recalls.lock().unwrap().is_empty());
+    core.shutdown_async().await;
+    core.storage.shutdown();
+    drop(core);
+
+    let (core, _) = make_test_core(tmp.path());
+    core.chat.set_memory_recall(recall);
+    let fork = core
+        .handle_route(
+            "sessions.fork",
+            &json!({"sourceSessionId":sid,"targetMessageId":rows[1]["id"]}),
+            1,
+        )
+        .await
+        .unwrap();
+    let branch = fork["session"]["id"].as_str().unwrap();
+    core.handle_route(
+        "chat.sendMessage",
+        &json!({"sessionId":branch,"content":saved,"submissionId":"wakeup:manual"}),
+        1,
+    )
+    .await
+    .unwrap();
+    wait_until(|| !core.sessions.has_active_run(branch)).await;
+    let rows = core.sessions.list_messages(branch, -1).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_ne!(metadata(&rows[2])["dim"]["nonOperator"], true);
+    assert_eq!(*recalls.lock().unwrap(), [saved]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (i, request) in requests.iter().enumerate() {
+        let inputs: Vec<_> = request
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        let markers = inputs
+            .iter()
+            .filter(|s| s.starts_with("<dim-scheduler"))
+            .collect::<Vec<_>>();
+        assert_eq!(markers.len(), 1);
+        assert!(markers[0].contains(wake.as_str().unwrap()));
+        assert_eq!(inputs.iter().filter(|s| **s == saved).count(), i + 1);
+    }
+}
+
+#[tokio::test]
 async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repeating_the_tool() {
     for overflow in [false, true] {
         let tmp = tempfile::tempdir().unwrap();

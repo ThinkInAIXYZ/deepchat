@@ -7,6 +7,26 @@ use runtime::StoredEvent;
 use rusqlite::{OptionalExtension, params};
 use types::{ContentBlock, ToolCall, ToolResult};
 
+impl ScheduledInput {
+    pub(super) fn marker(&self) -> types::InputBlock {
+        use capabilities::context::block;
+        let text = match self {
+            Self::Wakeup { id } => {
+                block::element("dim-scheduler", &[("kind", "wakeup")], &block::text(id))
+            }
+            Self::Job { job, run, name } => block::element(
+                "dim-scheduler",
+                &[("kind", "scheduled-run"), ("job", job), ("run", run)],
+                &block::text(name),
+            ),
+            Self::Imported { .. } => {
+                block::element("dim-scheduler", &[("kind", "scheduled-run")], "")
+            }
+        };
+        block::raw(text, None)
+    }
+}
+
 impl Host {
     pub(super) async fn open(&self, id: &str, p: &Product) -> Result<runtime::Session, String> {
         let config = p.config(id);
@@ -379,10 +399,17 @@ fn import(
                     .unwrap_or_else(|| json!(raw));
                 let content = product.user_content(&payload);
                 if !content.is_empty() {
+                    let scheduled = ScheduledInput::from_row(row);
                     import_input(
                         &mut push,
                         InputMessageData {
-                            submission_id: Some(id.into()),
+                            submission_id: Some(
+                                scheduled
+                                    .as_ref()
+                                    .map(ScheduledInput::submission_id)
+                                    .unwrap_or_else(|| id.into()),
+                            ),
+                            blocks: scheduled.iter().map(ScheduledInput::marker).collect(),
                             user: Some(types::UserInput { content }),
                             ..Default::default()
                         },
