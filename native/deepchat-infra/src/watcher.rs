@@ -122,11 +122,7 @@ pub fn normalize_event_key(file_path: &str) -> String {
         normalized.push(comp);
     }
     let s = normalized.to_string_lossy().into_owned();
-    if cfg!(windows) {
-        s.to_lowercase()
-    } else {
-        s
-    }
+    if cfg!(windows) { s.to_lowercase() } else { s }
 }
 
 fn is_descendant_of(candidate: &str, parent: &str) -> bool {
@@ -299,70 +295,69 @@ impl FileWatcherManager {
         let buffer_cb = Arc::clone(&buffer);
         let deletes_cb = Arc::clone(&pending_deletes);
 
-        let watcher_res: Result<RecommendedWatcher, notify::Error> =
-            RecommendedWatcher::new(
-                move |res: Result<Event, notify::Error>| {
-                    if disposed_cb.load(Ordering::SeqCst) {
-                        return;
+        let watcher_res: Result<RecommendedWatcher, notify::Error> = RecommendedWatcher::new(
+            move |res: Result<Event, notify::Error>| {
+                if disposed_cb.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(event) = res else {
+                    return;
+                };
+                let mut incoming = Vec::new();
+                for path in event.paths {
+                    let p_str = path.to_string_lossy().into_owned();
+                    if should_exclude(&p_str, &req_clone.excludes)
+                        || !should_include(&p_str, &req_clone.includes)
+                    {
+                        continue;
                     }
-                    let Ok(event) = res else {
-                        return;
+                    let ev_type = match event.kind {
+                        EventKind::Create(_) => WatcherEventType::Create,
+                        EventKind::Modify(_) => WatcherEventType::Update,
+                        EventKind::Remove(_) => WatcherEventType::Delete,
+                        _ => continue,
                     };
-                    let mut incoming = Vec::new();
-                    for path in event.paths {
-                        let p_str = path.to_string_lossy().into_owned();
-                        if should_exclude(&p_str, &req_clone.excludes)
-                            || !should_include(&p_str, &req_clone.includes)
-                        {
-                            continue;
+                    if ev_type == WatcherEventType::Delete {
+                        // Hold delete in transient missing-grace table so atomic saves
+                        // (`unlink + rename`) become `Update` instead of false `Delete`.
+                        if let Ok(mut dels) = deletes_cb.lock() {
+                            dels.insert(normalize_event_key(&p_str), (p_str, Instant::now()));
                         }
-                        let ev_type = match event.kind {
-                            EventKind::Create(_) => WatcherEventType::Create,
-                            EventKind::Modify(_) => WatcherEventType::Update,
-                            EventKind::Remove(_) => WatcherEventType::Delete,
-                            _ => continue,
-                        };
-                        if ev_type == WatcherEventType::Delete {
-                            // Hold delete in transient missing-grace table so atomic saves
-                            // (`unlink + rename`) become `Update` instead of false `Delete`.
-                            if let Ok(mut dels) = deletes_cb.lock() {
-                                dels.insert(normalize_event_key(&p_str), (p_str, Instant::now()));
-                            }
-                            continue;
-                        }
-                        // If a create/update arrives for a path currently in missing-grace,
-                        // convert it into an Update and clear the pending delete!
-                        let was_pending_delete = deletes_cb
-                            .lock()
-                            .ok()
-                            .and_then(|mut dels| dels.remove(&normalize_event_key(&p_str)))
-                            .is_some();
-                        incoming.push(WatcherEvent {
-                            path: p_str,
-                            event_type: if was_pending_delete {
-                                WatcherEventType::Update
-                            } else {
-                                ev_type
-                            },
+                        continue;
+                    }
+                    // If a create/update arrives for a path currently in missing-grace,
+                    // convert it into an Update and clear the pending delete!
+                    let was_pending_delete = deletes_cb
+                        .lock()
+                        .ok()
+                        .and_then(|mut dels| dels.remove(&normalize_event_key(&p_str)))
+                        .is_some();
+                    incoming.push(WatcherEvent {
+                        path: p_str,
+                        event_type: if was_pending_delete {
+                            WatcherEventType::Update
+                        } else {
+                            ev_type
+                        },
+                    });
+                }
+                if incoming.is_empty() {
+                    return;
+                }
+                if let Ok(mut buf) = buffer_cb.lock() {
+                    if buf.len() + incoming.len() <= MAX_BUFFERED_EVENTS {
+                        buf.extend(incoming);
+                    } else {
+                        buf.clear();
+                        buf.push(WatcherEvent {
+                            path: req_clone.root_path.clone(),
+                            event_type: WatcherEventType::Overflow,
                         });
                     }
-                    if incoming.is_empty() {
-                        return;
-                    }
-                    if let Ok(mut buf) = buffer_cb.lock() {
-                        if buf.len() + incoming.len() <= MAX_BUFFERED_EVENTS {
-                            buf.extend(incoming);
-                        } else {
-                            buf.clear();
-                            buf.push(WatcherEvent {
-                                path: req_clone.root_path.clone(),
-                                event_type: WatcherEventType::Overflow,
-                            });
-                        }
-                    }
-                },
-                Config::default(),
-            );
+                }
+            },
+            Config::default(),
+        );
 
         let rec_mode = if request.recursive {
             RecursiveMode::Recursive
@@ -434,7 +429,7 @@ impl FileWatcherManager {
         let flush_seq = Arc::clone(&self.next_seq);
 
         thread::Builder::new()
-            .name(format!("deepchat-watch-flush-{}", &request.id))
+            .name(format!("deepchat-watch-flush-{}", request.id))
             .spawn(move || {
                 let grace = Duration::from_millis(TRANSIENT_MISSING_GRACE_MS);
                 let debounce = Duration::from_millis(FILE_CHANGES_DEBOUNCE_MS);
@@ -551,7 +546,7 @@ impl FileWatcherManager {
         let queue = Arc::clone(&self.poll_queue);
         let seq_gen = Arc::clone(&self.next_seq);
         thread::Builder::new()
-            .name(format!("deepchat-watch-poll-{}", &request.id))
+            .name(format!("deepchat-watch-poll-{}", request.id))
             .spawn(move || {
                 let targets = if request.includes.is_empty() {
                     vec![request.root_path.clone()]
@@ -645,10 +640,10 @@ impl FileWatcherManager {
     }
 
     pub fn unwatch(&self, watch_id: &str) {
-        if let Ok(mut map) = self.watches.lock() {
-            if let Some(handle) = map.remove(watch_id) {
-                handle.disposed.store(true, Ordering::SeqCst);
-            }
+        if let Ok(mut map) = self.watches.lock()
+            && let Some(handle) = map.remove(watch_id)
+        {
+            handle.disposed.store(true, Ordering::SeqCst);
         }
     }
 
@@ -678,10 +673,7 @@ impl FileWatcherManager {
                 Ok(json!({ "ok": true }))
             }
             "watcher.poll" => {
-                let since = params
-                    .get("sinceSeq")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                let since = params.get("sinceSeq").and_then(Value::as_u64).unwrap_or(0);
                 let (latest_seq, notifications) = self.poll_since(since);
                 Ok(json!({
                     "latestSeq": latest_seq,
@@ -718,35 +710,35 @@ fn visit_signatures(path: &Path, out: &mut HashMap<String, String>, depth: usize
         path.to_string_lossy().into_owned(),
         format!("{mtime}:{}", meta.len()),
     );
-    if meta.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for entry in entries.flatten() {
-                if out.len() >= 10_000 {
-                    break;
-                }
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if matches!(
-                    name_str.as_ref(),
-                    "node_modules" | "target" | ".next" | "dist" | "build" | "__pycache__"
-                ) {
-                    continue;
-                }
-                let child = entry.path();
-                if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    visit_signatures(&child, out, depth + 1);
-                } else if let Ok(cmeta) = entry.metadata() {
-                    let cmtime = cmeta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    out.insert(
-                        child.to_string_lossy().into_owned(),
-                        format!("{cmtime}:{}", cmeta.len()),
-                    );
-                }
+    if meta.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            if out.len() >= 10_000 {
+                break;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if matches!(
+                name_str.as_ref(),
+                "node_modules" | "target" | ".next" | "dist" | "build" | "__pycache__"
+            ) {
+                continue;
+            }
+            let child = entry.path();
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                visit_signatures(&child, out, depth + 1);
+            } else if let Ok(cmeta) = entry.metadata() {
+                let cmtime = cmeta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                out.insert(
+                    child.to_string_lossy().into_owned(),
+                    format!("{cmtime}:{}", cmeta.len()),
+                );
             }
         }
     }

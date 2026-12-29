@@ -32,9 +32,7 @@ pub enum CloudSyncConfig {
         prefix: String,
     },
     /// Local filesystem operator used in smoke/unit tests and local-folder sync targets.
-    Fs {
-        root: String,
-    },
+    Fs { root: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,13 +89,11 @@ pub fn build_operator(config: &CloudSyncConfig) -> Result<Operator, String> {
                 .access_key_id(access_key_id)
                 .secret_access_key(secret_access_key)
                 .root(&to_opendal_root(prefix));
-            Operator::new(builder)
-                .map_err(|e| format!("failed to construct S3 operator: {e}"))?
+            Operator::new(builder).map_err(|e| format!("failed to construct S3 operator: {e}"))?
         }
         CloudSyncConfig::Fs { root } => {
             let builder = services::Fs::default().root(root);
-            Operator::new(builder)
-                .map_err(|e| format!("failed to construct FS operator: {e}"))?
+            Operator::new(builder).map_err(|e| format!("failed to construct FS operator: {e}"))?
         }
     };
 
@@ -209,7 +205,7 @@ pub async fn list_remote_backups(config: &CloudSyncConfig) -> Result<Vec<SyncBac
             });
         }
     }
-    backups.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    backups.sort_by_key(|a| std::cmp::Reverse(a.created_at));
     Ok(backups)
 }
 
@@ -230,9 +226,12 @@ pub async fn download_latest(
         .read(&latest.file_name)
         .await
         .map_err(|e| format!("failed reading remote backup {}: {e}", latest.file_name))?;
-    let mut out = tokio::fs::File::create(&target_path)
-        .await
-        .map_err(|e| format!("failed creating local target {}: {e}", target_path.display()))?;
+    let mut out = tokio::fs::File::create(&target_path).await.map_err(|e| {
+        format!(
+            "failed creating local target {}: {e}",
+            target_path.display()
+        )
+    })?;
     out.write_all(&data.to_bytes())
         .await
         .map_err(|e| format!("failed writing downloaded backup: {e}"))?;
@@ -246,8 +245,8 @@ pub async fn handle_rpc(method: &str, params: &Value) -> Result<Value, String> {
     let config_val = params
         .get("config")
         .ok_or_else(|| format!("{method} requires config"))?;
-    let config: CloudSyncConfig =
-        serde_json::from_value(config_val.clone()).map_err(|e| format!("invalid cloud config: {e}"))?;
+    let config: CloudSyncConfig = serde_json::from_value(config_val.clone())
+        .map_err(|e| format!("invalid cloud config: {e}"))?;
 
     match method {
         "cloudStorage.testConnection" => {

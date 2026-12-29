@@ -62,7 +62,7 @@ pub fn sanitize_entry_path(name: &str) -> Result<String, String> {
         .split('/')
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
-    if parts.is_empty() || parts.iter().any(|p| *p == "..") {
+    if parts.is_empty() || parts.contains(&"..") {
         return Err("sync.error.noValidBackup".into());
     }
     Ok(parts.join("/"))
@@ -103,17 +103,18 @@ pub struct BackupEntrySpec {
 }
 
 /// Streams entries into a ZIP64 archive atomically (writes to `.tmp`, fsyncs, then renames).
-pub fn write_backup_archive(
-    target_zip: &Path,
-    entries: &[BackupEntrySpec],
-) -> Result<(), String> {
+pub fn write_backup_archive(target_zip: &Path, entries: &[BackupEntrySpec]) -> Result<(), String> {
     if entries.len() > MAX_BACKUP_ENTRIES {
         return Err("Backup contains too many entries".into());
     }
     if let Some(parent) = target_zip.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = PathBuf::from(format!("{}.tmp.{}", target_zip.display(), std::process::id()));
+    let tmp = PathBuf::from(format!(
+        "{}.tmp.{}",
+        target_zip.display(),
+        std::process::id()
+    ));
     let file = File::create(&tmp).map_err(|e| format!("failed creating backup zip: {e}"))?;
     #[cfg(unix)]
     {
@@ -261,29 +262,27 @@ pub fn locate_extracted_db(extract_dir: &Path) -> Option<(&'static str, PathBuf)
 fn export_portable_app_settings_json(conn: &Connection, user_data_dir: &Path) -> Vec<u8> {
     let mut map = Map::new();
     // Seed from existing on-disk app-settings.json if present
-    if let Ok(raw) = std::fs::read_to_string(user_data_dir.join("app-settings.json")) {
-        if let Ok(Value::Object(existing)) = serde_json::from_str::<Value>(&raw) {
-            for (k, v) in existing {
-                if !is_machine_local_setting(&k) {
-                    map.insert(k, v);
-                }
+    if let Ok(raw) = std::fs::read_to_string(user_data_dir.join("app-settings.json"))
+        && let Ok(Value::Object(existing)) = serde_json::from_str::<Value>(&raw)
+    {
+        for (k, v) in existing {
+            if !is_machine_local_setting(&k) {
+                map.insert(k, v);
             }
         }
     }
     // Overlay authoritative portable settings from SQLite `app_settings`
     if let Ok(mut stmt) =
         conn.prepare("SELECT key, value_json FROM app_settings WHERE sensitive = 0")
+        && let Ok(rows) =
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
     {
-        if let Ok(rows) = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        }) {
-            for (k, raw_v) in rows.flatten() {
-                if is_machine_local_setting(&k) {
-                    continue;
-                }
-                if let Ok(val) = serde_json::from_str::<Value>(&raw_v) {
-                    map.insert(k, val);
-                }
+        for (k, raw_v) in rows.flatten() {
+            if is_machine_local_setting(&k) {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(&raw_v) {
+                map.insert(k, val);
             }
         }
     }
@@ -414,14 +413,15 @@ pub fn import_sqlite_tables_incremental(
         return Err("sync.error.encryptedBackupPasswordMissing".into());
     }
 
-    let source_conn = open_sqlite_connection(source_db_path, source_password, true).map_err(|e| {
-        let msg = e.to_string();
-        if msg.contains("not a database") || msg.contains("malformed") || msg.contains("key") {
-            "sync.error.encryptedBackupPasswordMissing".to_string()
-        } else {
-            format!("failed opening backup db: {msg}")
-        }
-    })?;
+    let source_conn =
+        open_sqlite_connection(source_db_path, source_password, true).map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("not a database") || msg.contains("malformed") || msg.contains("key") {
+                "sync.error.encryptedBackupPasswordMissing".to_string()
+            } else {
+                format!("failed opening backup db: {msg}")
+            }
+        })?;
 
     let mut src_tables_stmt = source_conn
         .prepare(
@@ -441,13 +441,19 @@ pub fn import_sqlite_tables_incremental(
 
     let virtual_tables: Vec<String> = all_src_tables
         .iter()
-        .filter(|(_, sql)| sql.trim_start().to_ascii_uppercase().starts_with("CREATE VIRTUAL TABLE"))
+        .filter(|(_, sql)| {
+            sql.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("CREATE VIRTUAL TABLE")
+        })
         .map(|(n, _)| n.clone())
         .collect();
 
     let target_tables: HashSet<String> = {
         let mut stmt = target_conn
-            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))
@@ -503,12 +509,22 @@ pub fn import_sqlite_tables_incremental(
             }
         }
 
-        let select_cols = common.iter().map(|c| quote_ident(c)).collect::<Vec<_>>().join(", ");
-        let placeholders = (0..common.len()).map(|_| "?").collect::<Vec<_>>().join(", ");
-        let insert_verb = if overwrite { "INSERT OR REPLACE" } else { "INSERT OR IGNORE" };
-        let insert_sql = format!(
-            "{insert_verb} INTO {wrapped} ({select_cols}) VALUES ({placeholders})"
-        );
+        let select_cols = common
+            .iter()
+            .map(|c| quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let placeholders = (0..common.len())
+            .map(|_| "?")
+            .collect::<Vec<_>>()
+            .join(", ");
+        let insert_verb = if overwrite {
+            "INSERT OR REPLACE"
+        } else {
+            "INSERT OR IGNORE"
+        };
+        let insert_sql =
+            format!("{insert_verb} INTO {wrapped} ({select_cols}) VALUES ({placeholders})");
 
         let key_col_idx = if table == "app_settings" {
             common.iter().position(|c| c == "key")
@@ -528,21 +544,19 @@ pub fn import_sqlite_tables_incremental(
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let mut vals = Vec::with_capacity(common.len());
             for i in 0..common.len() {
-                let v: rusqlite::types::Value =
-                    row.get(i).unwrap_or(rusqlite::types::Value::Null);
+                let v: rusqlite::types::Value = row.get(i).unwrap_or(rusqlite::types::Value::Null);
                 vals.push(v);
             }
-            if let Some(kidx) = key_col_idx {
-                if let rusqlite::types::Value::Text(ref k) = vals[kidx] {
-                    if is_machine_local_setting(k) {
-                        continue;
-                    }
-                }
+            if let Some(kidx) = key_col_idx
+                && let rusqlite::types::Value::Text(ref k) = vals[kidx]
+                && is_machine_local_setting(k)
+            {
+                continue;
             }
-            if let Ok(changes) = insert_stmt.execute(params_from_iter(vals.iter())) {
-                if changes > 0 {
-                    table_inserted += changes;
-                }
+            if let Ok(changes) = insert_stmt.execute(params_from_iter(vals.iter()))
+                && changes > 0
+            {
+                table_inserted += changes;
             }
         }
         total_imported += table_inserted;
@@ -577,28 +591,28 @@ pub fn restore_configs_from_extracted(
 ) -> usize {
     let mut restored = 0usize;
     let app_settings_path = extract_dir.join(ELECTRON_APP_SETTINGS_ZIP_PATH);
-    if let Ok(raw) = std::fs::read_to_string(&app_settings_path) {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            for (k, v) in map {
-                if is_machine_local_setting(&k) {
-                    continue;
-                }
-                let sql = if overwrite {
-                    "INSERT OR REPLACE INTO app_settings (key, value_json, sensitive, updated_at) VALUES (?1, ?2, 0, ?3)"
-                } else {
-                    "INSERT OR IGNORE INTO app_settings (key, value_json, sensitive, updated_at) VALUES (?1, ?2, 0, ?3)"
-                };
-                if conn
-                    .execute(sql, params![k, v.to_string(), now])
-                    .unwrap_or(0)
-                    > 0
-                {
-                    restored += 1;
-                }
+    if let Ok(raw) = std::fs::read_to_string(&app_settings_path)
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        for (k, v) in map {
+            if is_machine_local_setting(&k) {
+                continue;
+            }
+            let sql = if overwrite {
+                "INSERT OR REPLACE INTO app_settings (key, value_json, sensitive, updated_at) VALUES (?1, ?2, 0, ?3)"
+            } else {
+                "INSERT OR IGNORE INTO app_settings (key, value_json, sensitive, updated_at) VALUES (?1, ?2, 0, ?3)"
+            };
+            if conn
+                .execute(sql, params![k, v.to_string(), now])
+                .unwrap_or(0)
+                > 0
+            {
+                restored += 1;
             }
         }
     }
@@ -609,10 +623,8 @@ pub fn restore_configs_from_extracted(
     ] {
         let src = extract_dir.join(zip_rel);
         let dst = user_data_dir.join(disk_name);
-        if src.is_file() && (overwrite || !dst.exists()) {
-            if std::fs::copy(&src, &dst).is_ok() {
-                restored += 1;
-            }
+        if src.is_file() && (overwrite || !dst.exists()) && std::fs::copy(&src, &dst).is_ok() {
+            restored += 1;
         }
     }
     restored
@@ -709,11 +721,17 @@ mod tests {
         extract_backup_archive(&zip_path, &out_dir).unwrap();
         let (kind, found_db) = locate_extracted_db(&out_dir).unwrap();
         assert_eq!(kind, "agent");
-        assert_eq!(std::fs::read(found_db).unwrap(), b"SQLite format 3\0payload");
+        assert_eq!(
+            std::fs::read(found_db).unwrap(),
+            b"SQLite format 3\0payload"
+        );
 
         assert!(sanitize_entry_path("../escape.txt").is_err());
         assert!(sanitize_entry_path("/etc/passwd").is_err());
-        assert_eq!(parse_backup_timestamp("backup-1700000000000.zip"), Some(1700000000000));
+        assert_eq!(
+            parse_backup_timestamp("backup-1700000000000.zip"),
+            Some(1700000000000)
+        );
         assert_eq!(parse_backup_timestamp("deepchat-backup-999.zip"), Some(999));
     }
 }

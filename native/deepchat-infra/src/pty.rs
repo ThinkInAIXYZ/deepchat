@@ -120,10 +120,10 @@ impl ReplayBuffer {
             return text;
         }
         let mut start = 0usize;
-        if let Some(nl) = text.find('\n') {
-            if nl < REPLAY_BOUNDARY_SEARCH {
-                start = nl + 1;
-            }
+        if let Some(nl) = text.find('\n')
+            && nl < REPLAY_BOUNDARY_SEARCH
+        {
+            start = nl + 1;
         }
         format!("{REPLAY_RESET}{}", &text[start..])
     }
@@ -381,16 +381,16 @@ impl SessionTerminalManager {
     ) -> Result<TerminalSnapshot, String> {
         {
             let mut guard = self.state.lock().map_err(|_| "terminal state poisoned")?;
-            if let Some(existing_id) = guard.by_session.get(session_id).cloned() {
-                if let Some(rec) = guard.by_id.get_mut(&existing_id) {
-                    if rec.owner_window_id != owner_window_id {
-                        return Err("[terminal:forbidden] Terminal belongs to another window".into());
-                    }
-                    if let Some(pty) = rec.pty.as_ref() {
-                        let _ = pty.resize(cols, rows);
-                    }
-                    return Ok(rec.snapshot());
+            if let Some(existing_id) = guard.by_session.get(session_id).cloned()
+                && let Some(rec) = guard.by_id.get_mut(&existing_id)
+            {
+                if rec.owner_window_id != owner_window_id {
+                    return Err("[terminal:forbidden] Terminal belongs to another window".into());
                 }
+                if let Some(pty) = rec.pty.as_ref() {
+                    let _ = pty.resize(cols, rows);
+                }
+                return Ok(rec.snapshot());
             }
         }
         self.spawn_terminal(session_id, owner_window_id, cwd, cols, rows, false)
@@ -491,11 +491,7 @@ impl SessionTerminalManager {
             };
             guard.shutting_down = true;
             guard.by_session.clear();
-            guard
-                .by_id
-                .drain()
-                .filter_map(|(_, rec)| rec.pty)
-                .collect()
+            guard.by_id.drain().filter_map(|(_, rec)| rec.pty).collect()
         };
         for pty in ptys {
             pty.terminate();
@@ -527,12 +523,12 @@ impl SessionTerminalManager {
             }
             let existing = if replace_existing {
                 if let Some(existing_id) = guard.by_session.get(session_id).cloned() {
-                    if let Some(rec) = guard.by_id.get(&existing_id) {
-                        if rec.owner_window_id != owner_window_id {
-                            return Err(
-                                "[terminal:forbidden] Terminal belongs to another window".into(),
-                            );
-                        }
+                    if let Some(rec) = guard.by_id.get(&existing_id)
+                        && rec.owner_window_id != owner_window_id
+                    {
+                        return Err(
+                            "[terminal:forbidden] Terminal belongs to another window".into()
+                        );
                     }
                     guard.by_session.remove(session_id);
                     guard.by_id.remove(&existing_id).and_then(|r| r.pty)
@@ -757,15 +753,15 @@ fn run_pty_reader_loop(
     let tail = decoder.finish();
     if !tail.is_empty() {
         let tail_utf16 = tail.encode_utf16().count();
-        if let Ok(mut guard) = state.lock() {
-            if let Some(rec) = guard.by_id.get_mut(&terminal_id) {
-                if pending.is_empty() {
-                    pending_offset = rec.output_end;
-                }
-                rec.replay.append(&tail);
-                rec.output_end += tail_utf16;
-                pending.push_str(&tail);
+        if let Ok(mut guard) = state.lock()
+            && let Some(rec) = guard.by_id.get_mut(&terminal_id)
+        {
+            if pending.is_empty() {
+                pending_offset = rec.output_end;
             }
+            rec.replay.append(&tail);
+            rec.output_end += tail_utf16;
+            pending.push_str(&tail);
         }
     }
     flush_pending(&mut pending, pending_offset);
@@ -798,10 +794,10 @@ fn evict_exited_locked(guard: &mut ManagerState) {
     }
     let to_remove = exited_ids.len() - TERMINAL_MAX_EXITED;
     for id in exited_ids.into_iter().take(to_remove) {
-        if let Some(rec) = guard.by_id.remove(&id) {
-            if guard.by_session.get(&rec.session_id).map(String::as_str) == Some(&id) {
-                guard.by_session.remove(&rec.session_id);
-            }
+        if let Some(rec) = guard.by_id.remove(&id)
+            && guard.by_session.get(&rec.session_id).map(String::as_str) == Some(&id)
+        {
+            guard.by_session.remove(&rec.session_id);
         }
     }
 }
@@ -836,6 +832,10 @@ impl RawPtyPool {
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "public PTY spawn signature kept backwards-compatible"
+    )]
     pub fn spawn(
         &self,
         command: &str,
@@ -943,19 +943,16 @@ impl RawPtyPool {
                     }
                 }
                 let tail = decoder.finish();
-                if !tail.is_empty() {
-                    if let Ok(mut guard) = records_reader.lock() {
-                        if let Some(rec) = guard.get_mut(&id_reader) {
-                            rec.output_chunks.push_back(tail.clone());
-                            rec.tail_buffer.push_str(&tail);
-                            if rec.tail_buffer.len() > rec.max_output_bytes {
-                                rec.truncated = true;
-                                rec.tail_buffer = retain_tail_at_char_boundary(
-                                    &rec.tail_buffer,
-                                    rec.max_output_bytes,
-                                );
-                            }
-                        }
+                if !tail.is_empty()
+                    && let Ok(mut guard) = records_reader.lock()
+                    && let Some(rec) = guard.get_mut(&id_reader)
+                {
+                    rec.output_chunks.push_back(tail.clone());
+                    rec.tail_buffer.push_str(&tail);
+                    if rec.tail_buffer.len() > rec.max_output_bytes {
+                        rec.truncated = true;
+                        rec.tail_buffer =
+                            retain_tail_at_char_boundary(&rec.tail_buffer, rec.max_output_bytes);
                     }
                 }
             })
@@ -973,11 +970,11 @@ impl RawPtyPool {
                     Err(_) => -1,
                 };
                 pty_wait.exited.store(true, Ordering::SeqCst);
-                if let Ok(mut guard) = records_wait.lock() {
-                    if let Some(rec) = guard.get_mut(&id_wait) {
-                        rec.exit_code = Some(code);
-                        rec.exited = true;
-                    }
+                if let Ok(mut guard) = records_wait.lock()
+                    && let Some(rec) = guard.get_mut(&id_wait)
+                {
+                    rec.exit_code = Some(code);
+                    rec.exited = true;
                 }
                 notify_wait.notify_all();
             })
@@ -1086,10 +1083,8 @@ impl RawPtyPool {
                     .get("maxOutputBytes")
                     .and_then(Value::as_u64)
                     .unwrap_or(1024 * 1024) as usize;
-                let env: Option<HashMap<String, String>> = params
-                    .get("env")
-                    .and_then(Value::as_object)
-                    .map(|obj| {
+                let env: Option<HashMap<String, String>> =
+                    params.get("env").and_then(Value::as_object).map(|obj| {
                         obj.iter()
                             .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
                             .collect()
@@ -1186,8 +1181,12 @@ mod tests {
 
         // Resize and send UTF-8 Chinese echo + exit
         assert!(mgr.resize(&snap.terminal_id, 1, 100, 30).unwrap());
-        mgr.write(&snap.terminal_id, 1, "printf 'DEEPCHAT_中文_OK\\n'; exit 0\n")
-            .unwrap();
+        mgr.write(
+            &snap.terminal_id,
+            1,
+            "printf 'DEEPCHAT_中文_OK\\n'; exit 0\n",
+        )
+        .unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut saw_output = false;

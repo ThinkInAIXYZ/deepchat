@@ -73,11 +73,11 @@ pub fn quarantine_database_files(db_path: &Path) -> Result<PathBuf, String> {
         sqlite_wal_path(db_path),
         sqlite_shm_path(db_path),
     ] {
-        if src.exists() {
-            if let Some(name) = src.file_name() {
-                std::fs::rename(&src, quarantine_dir.join(name))
-                    .map_err(|e| format!("failed moving {} to quarantine: {e}", src.display()))?;
-            }
+        if src.exists()
+            && let Some(name) = src.file_name()
+        {
+            std::fs::rename(&src, quarantine_dir.join(name))
+                .map_err(|e| format!("failed moving {} to quarantine: {e}", src.display()))?;
         }
     }
     Ok(quarantine_dir)
@@ -190,10 +190,10 @@ impl DatabaseSecurityManager {
         let Ok(val) = serde_json::from_str::<Value>(&raw) else {
             return DatabaseSecurityMetadata::default();
         };
-        if let Some(inner) = val.get("metadata") {
-            if let Ok(meta) = serde_json::from_value::<DatabaseSecurityMetadata>(inner.clone()) {
-                return meta;
-            }
+        if let Some(inner) = val.get("metadata")
+            && let Ok(meta) = serde_json::from_value::<DatabaseSecurityMetadata>(inner.clone())
+        {
+            return meta;
         }
         serde_json::from_value::<DatabaseSecurityMetadata>(val).unwrap_or_default()
     }

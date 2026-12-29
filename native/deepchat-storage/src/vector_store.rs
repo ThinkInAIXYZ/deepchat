@@ -67,11 +67,13 @@ pub fn encode_f32_blob(vec: &[f32]) -> Vec<u8> {
 
 /// Decodes little-endian `f32` byte blobs back into float slices.
 pub fn decode_f32_blob(blob: &[u8]) -> Vec<f32> {
-    if blob.len() % 4 != 0 {
+    if !blob.len().is_multiple_of(4) {
         return Vec::new();
     }
-    blob.chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+    blob.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
         .collect()
 }
 
@@ -247,7 +249,9 @@ impl SqliteVectorStore {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         {
             let mut stmt = tx
-                .prepare("INSERT OR REPLACE INTO memory_vector (memory_id, embedding) VALUES (?1, ?2)")
+                .prepare(
+                    "INSERT OR REPLACE INTO memory_vector (memory_id, embedding) VALUES (?1, ?2)",
+                )
                 .map_err(|e| e.to_string())?;
             for (id, vec) in records {
                 if vec.len() != self.dimensions {
@@ -302,10 +306,10 @@ impl SqliteVectorStore {
         let mut scored = Vec::new();
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let id: String = row.get(0).map_err(|e| e.to_string())?;
-            if let Some(allowed) = filter_ids {
-                if !allowed.contains(&id) {
-                    continue;
-                }
+            if let Some(allowed) = filter_ids
+                && !allowed.contains(&id)
+            {
+                continue;
             }
             let blob: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
             let vec = decode_f32_blob(&blob);
@@ -508,10 +512,10 @@ impl SqliteKnowledgeDb {
                 continue;
             }
             let (distance, score) = exact_distance(query, &vec, metric);
-            if let Some(min) = min_score {
-                if score < min {
-                    continue;
-                }
+            if let Some(min) = min_score
+                && score < min
+            {
+                continue;
             }
             // Discard losing candidates before materializing their metadata. Keep memory
             // proportional to the result limit, even on a large exact scan.
@@ -527,7 +531,11 @@ impl SqliteKnowledgeDb {
                     .get("from")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
-                    .or_else(|| obj.get("fileName").and_then(Value::as_str).filter(|s| !s.is_empty()))
+                    .or_else(|| {
+                        obj.get("fileName")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    })
                     .or(joined_name.as_deref())
                     .unwrap_or(&file_id)
                     .to_string();
@@ -535,7 +543,11 @@ impl SqliteKnowledgeDb {
                     .get("filePath")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
-                    .or_else(|| obj.get("source").and_then(Value::as_str).filter(|s| !s.is_empty()))
+                    .or_else(|| {
+                        obj.get("source")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    })
                     .or(joined_path.as_deref())
                     .unwrap_or("")
                     .to_string();
@@ -812,7 +824,11 @@ impl SqliteKnowledgeDb {
         Ok(())
     }
 
-    pub fn query_chunks(&self, file_id: Option<&str>, status: Option<&str>) -> Result<Vec<KnowledgeChunkRecord>, String> {
+    pub fn query_chunks(
+        &self,
+        file_id: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<Vec<KnowledgeChunkRecord>, String> {
         let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
         let mut stmt = conn
             .prepare("SELECT id, file_id, content, metadata, status, error FROM chunk")
@@ -893,10 +909,16 @@ impl VectorAndKnowledgeRegistry {
                     .and_then(Value::as_u64)
                     .ok_or_else(|| "vector.open requires dimensions".to_string())?
                     as usize;
-                let provider_id = params.get("providerId").and_then(Value::as_str).unwrap_or("");
+                let provider_id = params
+                    .get("providerId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let model_id = params.get("modelId").and_then(Value::as_str).unwrap_or("");
                 let metric = VectorMetric::parse(
-                    params.get("metric").and_then(Value::as_str).unwrap_or("cosine"),
+                    params
+                        .get("metric")
+                        .and_then(Value::as_str)
+                        .unwrap_or("cosine"),
                 );
                 let store = Arc::new(SqliteVectorStore::open_memory_store(
                     Path::new(db_path),
@@ -988,10 +1010,7 @@ impl VectorAndKnowledgeRegistry {
                 Ok(json!({ "ok": true }))
             }
             "vector.close" => {
-                let handle_id = params
-                    .get("handleId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let handle_id = params.get("handleId").and_then(Value::as_str).unwrap_or("");
                 self.memory_stores
                     .lock()
                     .ok()
@@ -1110,10 +1129,7 @@ impl VectorAndKnowledgeRegistry {
                 Ok(json!({ "ok": true }))
             }
             "knowledge.close" => {
-                let handle_id = params
-                    .get("handleId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let handle_id = params.get("handleId").and_then(Value::as_str).unwrap_or("");
                 self.knowledge_dbs
                     .lock()
                     .ok()
@@ -1121,10 +1137,7 @@ impl VectorAndKnowledgeRegistry {
                 Ok(json!({ "ok": true }))
             }
             "knowledge.destroy" => {
-                let handle_id = params
-                    .get("handleId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let handle_id = params.get("handleId").and_then(Value::as_str).unwrap_or("");
                 if let Some(db) = self
                     .knowledge_dbs
                     .lock()
@@ -1176,9 +1189,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("mem_vec.sqlite");
         let dim = 384;
-        let store =
-            SqliteVectorStore::open_memory_store(&db_path, dim, "openai", "text-3-small", VectorMetric::Cosine)
-                .unwrap();
+        let store = SqliteVectorStore::open_memory_store(
+            &db_path,
+            dim,
+            "openai",
+            "text-3-small",
+            VectorMetric::Cosine,
+        )
+        .unwrap();
 
         let mut records = Vec::with_capacity(1000);
         for i in 0..1000usize {
@@ -1200,7 +1218,10 @@ mod tests {
         assert_eq!(hits[0].id, "mem-42");
         assert!(hits[0].distance < 1e-6);
         assert!(hits[0].score > 0.999999);
-        assert!(elapsed_ms < 250.0, "exact scan took too long: {elapsed_ms}ms");
+        assert!(
+            elapsed_ms < 250.0,
+            "exact scan took too long: {elapsed_ms}ms"
+        );
     }
 
     #[test]
@@ -1257,13 +1278,14 @@ mod tests {
         })])
         .unwrap();
 
-        let hits_before = db
-            .similarity_query(&[1.0, 0.0, 0.0, 0.0], 5, None)
-            .unwrap();
+        let hits_before = db.similarity_query(&[1.0, 0.0, 0.0, 0.0], 5, None).unwrap();
         assert_eq!(hits_before.len(), 1);
         assert_eq!(hits_before[0]["metadata"]["from"], "spec.md");
         assert_eq!(hits_before[0]["metadata"]["filePath"], "/tmp/spec.md");
-        assert_eq!(hits_before[0]["metadata"]["content"], "SQLCipher vector cascade");
+        assert_eq!(
+            hits_before[0]["metadata"]["content"],
+            "SQLCipher vector cascade"
+        );
 
         // A rejected replacement must roll back the metadata, chunks and vectors together.
         let mut replacement = db.get_file("f1").unwrap().unwrap();

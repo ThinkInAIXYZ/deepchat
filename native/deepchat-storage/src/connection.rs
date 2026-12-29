@@ -88,30 +88,35 @@ pub fn open_sqlite_connection(
         // Note: `PRAGMA key` must be executed first, then `PRAGMA cipher_compatibility = 4`
         // to match `better-sqlite3-multiple-ciphers` (`cipher='sqlcipher'`, `legacy=4`).
         let key_sql = format!("PRAGMA key = {};", quote_sql_string(pass));
-        conn.execute_batch(&key_sql)
-            .map_err(|e| StorageOpenError::WrongKeyOrCorrupt(format!("SQLCipher key failed: {e}")))?;
+        conn.execute_batch(&key_sql).map_err(|e| {
+            StorageOpenError::WrongKeyOrCorrupt(format!("SQLCipher key failed: {e}"))
+        })?;
         conn.execute_batch(&format!(
             "PRAGMA cipher_compatibility = {SQLCIPHER_COMPATIBILITY_VERSION};"
         ))
         .map_err(|e| {
-            StorageOpenError::WrongKeyOrCorrupt(format!("SQLCipher compatibility pragma failed: {e}"))
+            StorageOpenError::WrongKeyOrCorrupt(format!(
+                "SQLCipher compatibility pragma failed: {e}"
+            ))
         })?;
     }
 
     // Verify the database is readable immediately (catches wrong password or corrupted header).
-    conn.query_row("SELECT count(*) FROM sqlite_master;", [], |r| r.get::<_, i64>(0))
-        .map_err(|e| {
-            let msg = e.to_string();
-            if msg.contains("not a database")
-                || msg.contains("malformed")
-                || msg.contains("SQLITE_NOTADB")
-                || msg.contains("SQLITE_CORRUPT")
-            {
-                StorageOpenError::WrongKeyOrCorrupt(msg)
-            } else {
-                StorageOpenError::Other(msg)
-            }
-        })?;
+    conn.query_row("SELECT count(*) FROM sqlite_master;", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("not a database")
+            || msg.contains("malformed")
+            || msg.contains("SQLITE_NOTADB")
+            || msg.contains("SQLITE_CORRUPT")
+        {
+            StorageOpenError::WrongKeyOrCorrupt(msg)
+        } else {
+            StorageOpenError::Other(msg)
+        }
+    })?;
 
     if !readonly {
         conn.execute_batch(
@@ -259,7 +264,10 @@ pub fn sql_value_ref_to_json(val: ValueRef<'_>) -> JsonValue {
     }
 }
 
-pub fn row_to_json_object(row: &rusqlite::Row<'_>, col_names: &[String]) -> rusqlite::Result<JsonValue> {
+pub fn row_to_json_object(
+    row: &rusqlite::Row<'_>,
+    col_names: &[String],
+) -> rusqlite::Result<JsonValue> {
     let mut obj = Map::with_capacity(col_names.len());
     for (idx, name) in col_names.iter().enumerate() {
         let val = row.get_ref(idx)?;
@@ -308,20 +316,19 @@ impl StorageRegistry {
     pub fn open(&self, db_path: &Path, password: Option<&str>) -> Result<String, StorageOpenError> {
         let canonical_key = normalize_db_key(db_path);
         // Reuse existing single-writer handle if already open for this path!
-        if let Ok(path_map) = self.by_path.lock() {
-            if let Some(existing_id) = path_map.get(&canonical_key) {
-                if let Ok(handles) = self.by_handle.lock() {
-                    if handles.contains_key(existing_id) {
-                        return Ok(existing_id.clone());
-                    }
-                }
-            }
+        if let Ok(path_map) = self.by_path.lock()
+            && let Some(existing_id) = path_map.get(&canonical_key)
+            && let Ok(handles) = self.by_handle.lock()
+            && handles.contains_key(existing_id)
+        {
+            return Ok(existing_id.clone());
         }
 
         let conn = open_sqlite_connection(db_path, password, false)?;
         let id = format!(
             "db-{}",
-            self.next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            self.next_id
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         );
         let managed = Arc::new(ManagedDb {
             path: db_path.to_path_buf(),
@@ -354,10 +361,10 @@ impl StorageRegistry {
             .and_then(|mut map| map.remove(handle_id));
         if let Some(managed) = removed {
             let key = normalize_db_key(&managed.path);
-            if let Ok(mut path_map) = self.by_path.lock() {
-                if path_map.get(&key).map(String::as_str) == Some(handle_id) {
-                    path_map.remove(&key);
-                }
+            if let Ok(mut path_map) = self.by_path.lock()
+                && path_map.get(&key).map(String::as_str) == Some(handle_id)
+            {
+                path_map.remove(&key);
             }
             // Drop connection cleanly after WAL checkpoint best-effort
             if let Ok(conn) = managed.conn.lock() {
@@ -394,12 +401,11 @@ impl StorageRegistry {
 }
 
 fn normalize_db_key(path: &Path) -> PathBuf {
-    if let Some(parent) = path.parent() {
-        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
-            if let Some(name) = path.file_name() {
-                return canon_parent.join(name);
-            }
-        }
+    if let Some(parent) = path.parent()
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+        && let Some(name) = path.file_name()
+    {
+        return canon_parent.join(name);
     }
     path.to_path_buf()
 }

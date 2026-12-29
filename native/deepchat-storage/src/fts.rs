@@ -34,7 +34,9 @@ pub fn build_fts5_match_query(raw: &str, match_all: bool) -> Option<String> {
 /// Checks whether a query contains CJK/non-ASCII characters or short punctuation
 /// where SQLite's unicode61 FTS5 tokenizer benefits from a `LIKE ... ESCAPE '\'` fallback.
 pub fn needs_substring_fallback(query: &str) -> bool {
-    query.chars().any(|c| !c.is_ascii_alphanumeric() && !c.is_whitespace())
+    query
+        .chars()
+        .any(|c| !c.is_ascii_alphanumeric() && !c.is_whitespace())
 }
 
 /// Searches an FTS5 virtual table first, transparently falling back to escaped `LIKE`
@@ -57,12 +59,13 @@ pub fn search_text_with_fts_fallback(
         let sql = format!(
             "SELECT {id_column} FROM {fts_table} WHERE {fts_table} MATCH ?1 ORDER BY bm25({fts_table}) LIMIT ?2"
         );
-        if let Ok(mut stmt) = conn.prepare(&sql) {
-            if let Ok(rows) = stmt.query_map(params![fts_expr, limit as i64], |r| r.get::<_, String>(0)) {
-                let ids: Vec<String> = rows.flatten().collect();
-                if !ids.is_empty() {
-                    return Ok((ids, "fts-only"));
-                }
+        if let Ok(mut stmt) = conn.prepare(&sql)
+            && let Ok(rows) =
+                stmt.query_map(params![fts_expr, limit as i64], |r| r.get::<_, String>(0))
+        {
+            let ids: Vec<String> = rows.flatten().collect();
+            if !ids.is_empty() {
+                return Ok((ids, "fts-only"));
             }
         }
     }
@@ -97,15 +100,29 @@ mod tests {
         )
         .unwrap();
 
-        let (ids1, strat1) =
-            search_text_with_fts_fallback(&conn, "docs_fts", "docs", "id", "content", "SQLCipher", 10)
-                .unwrap();
+        let (ids1, strat1) = search_text_with_fts_fallback(
+            &conn,
+            "docs_fts",
+            "docs",
+            "id",
+            "content",
+            "SQLCipher",
+            10,
+        )
+        .unwrap();
         assert_eq!(ids1, vec!["1"]);
         assert_eq!(strat1, "fts-only");
 
-        let (ids2, strat2) =
-            search_text_with_fts_fallback(&conn, "docs_fts", "docs", "id", "content", "深色主题", 10)
-                .unwrap();
+        let (ids2, strat2) = search_text_with_fts_fallback(
+            &conn,
+            "docs_fts",
+            "docs",
+            "id",
+            "content",
+            "深色主题",
+            10,
+        )
+        .unwrap();
         assert_eq!(ids2, vec!["2"]);
         assert_eq!(strat2, "like-fallback");
 

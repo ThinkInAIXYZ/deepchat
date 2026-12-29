@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
+#[cfg(target_os = "macos")]
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,6 +25,7 @@ pub const OCR_MAX_INPUT_BYTES: usize = 50 * 1024 * 1024;
 const RUST_OCR_CORE_VERSION: &str = "dim-ocr-native-1.0.0";
 const RUST_OCR_BUNDLE_ID: &str = "deepchat-native-ocr-v1";
 const OCR_TEMP_PREFIX: &str = "deepchat-rust-ocr-";
+const OCR_DEFAULT_PATH_DOCUMENT_TOKEN_LIMIT: usize = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -321,9 +324,9 @@ struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn create() -> Result<Self, String> {
-        let dir = std::env::temp_dir().join(format!("{OCR_TEMP_PREFIX}{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("failed to create OCR temp dir: {e}"))?;
+        let dir =
+            std::env::temp_dir().join(format!("{OCR_TEMP_PREFIX}{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create OCR temp dir: {e}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -358,8 +361,90 @@ pub fn cleanup_stale_ocr_temp_dirs() {
     }
 }
 
+struct PendingBytesGuard {
+    pending_bytes: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl PendingBytesGuard {
+    fn new(pending_bytes: Arc<AtomicUsize>, bytes: usize) -> Self {
+        pending_bytes.fetch_add(bytes, Ordering::Relaxed);
+        Self {
+            pending_bytes,
+            bytes,
+        }
+    }
+}
+
+impl Drop for PendingBytesGuard {
+    fn drop(&mut self) {
+        self.pending_bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+struct CancellationGuard {
+    active: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    request_id: Option<String>,
+}
+
+impl CancellationGuard {
+    fn register(
+        active: &Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+        request_id: Option<String>,
+        flag: &Arc<AtomicBool>,
+    ) -> Self {
+        if let Some(ref rid) = request_id
+            && let Ok(mut map) = active.lock()
+        {
+            map.insert(rid.clone(), Arc::clone(flag));
+        }
+        Self {
+            active: Arc::clone(active),
+            request_id,
+        }
+    }
+}
+
+impl Drop for CancellationGuard {
+    fn drop(&mut self) {
+        if let Some(ref rid) = self.request_id
+            && let Ok(mut map) = self.active.lock()
+        {
+            map.remove(rid);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathExtractKind {
+    Auto,
+    ImageOnly,
+    DocumentOnly,
+}
+
+enum InspectedPathMode {
+    Document,
+    DirectImage {
+        mime_type: String,
+        width: u32,
+        height: u32,
+        strategy: String,
+    },
+    DirectHeif {
+        mime_type: String,
+    },
+    PreprocessImage,
+}
+
+struct InspectedPathInput {
+    canonical_path: PathBuf,
+    byte_len: usize,
+    sha256: String,
+    mode: InspectedPathMode,
+}
+
 struct QueuedOcrJob {
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "inspected by scheduler priority unit tests")]
     priority: OcrPriority,
     cancelled: Arc<AtomicBool>,
     work: Box<dyn FnOnce() -> Result<Value, String> + Send + 'static>,
@@ -536,11 +621,11 @@ impl OcrPipeline {
     }
 
     pub fn cancel_request(&self, request_id: &str) -> bool {
-        if let Ok(map) = self.active_cancellations.lock() {
-            if let Some(flag) = map.get(request_id) {
-                flag.store(true, Ordering::SeqCst);
-                return true;
-            }
+        if let Ok(map) = self.active_cancellations.lock()
+            && let Some(flag) = map.get(request_id)
+        {
+            flag.store(true, Ordering::SeqCst);
+            return true;
         }
         false
     }
@@ -549,10 +634,14 @@ impl OcrPipeline {
         if let Ok(mut sched) = self.scheduler.lock() {
             sched.closed = true;
             while let Some(job) = sched.interactive.pop_front() {
-                let _ = job.reply.send(Err("closed: OCR scheduler is closed".into()));
+                let _ = job
+                    .reply
+                    .send(Err("closed: OCR scheduler is closed".into()));
             }
             while let Some(job) = sched.background.pop_front() {
-                let _ = job.reply.send(Err("closed: OCR scheduler is closed".into()));
+                let _ = job
+                    .reply
+                    .send(Err("closed: OCR scheduler is closed".into()));
             }
         }
         if let Ok(map) = self.active_cancellations.lock() {
@@ -595,13 +684,10 @@ impl OcrPipeline {
                 OcrPriority::Background => sched.background.push_back(job),
             }
         }
-        self.pending_bytes.fetch_add(input_bytes, Ordering::Relaxed);
+        let _pending_guard = PendingBytesGuard::new(Arc::clone(&self.pending_bytes), input_bytes);
         self.pump();
-        let res = rx
-            .await
-            .map_err(|_| "cancelled: OCR job channel dropped".to_string())?;
-        self.pending_bytes.fetch_sub(input_bytes, Ordering::Relaxed);
-        res
+        rx.await
+            .map_err(|_| "cancelled: OCR job channel dropped".to_string())?
     }
 
     fn pump(&self) {
@@ -660,21 +746,17 @@ impl OcrPipeline {
         let started = Instant::now();
         let sha = sha256_hex(&bytes);
         let cache_key = format!("img:{sha}:{RUST_OCR_CORE_VERSION}:{RUST_OCR_BUNDLE_ID}:{backend}");
-        if let Ok(mut cache) = self.cache.lock() {
-            if let Some(hit_json) = cache.get(&cache_key) {
-                if let Ok(mut parsed) = serde_json::from_str::<Value>(&hit_json) {
-                    parsed["cacheHit"] = json!(true);
-                    return Ok(parsed);
-                }
-            }
+        if let Ok(mut cache) = self.cache.lock()
+            && let Some(hit_json) = cache.get(&cache_key)
+            && let Ok(mut parsed) = serde_json::from_str::<Value>(&hit_json)
+        {
+            parsed["cacheHit"] = json!(true);
+            return Ok(parsed);
         }
 
         let cancelled = Arc::new(AtomicBool::new(false));
-        if let Some(ref rid) = request_id {
-            if let Ok(mut map) = self.active_cancellations.lock() {
-                map.insert(rid.clone(), Arc::clone(&cancelled));
-            }
-        }
+        let _cancel_guard =
+            CancellationGuard::register(&self.active_cancellations, request_id, &cancelled);
 
         let input_len = bytes.len();
         let cache_arc = Arc::clone(&self.cache);
@@ -682,56 +764,52 @@ impl OcrPipeline {
         let backend_clone = backend.clone();
         let cache_key_clone = cache_key.clone();
 
-        let res = self
-            .schedule_job(
-                priority,
-                Arc::clone(&cancelled),
-                input_len,
-                Box::new(move || {
-                    let pre_start = Instant::now();
-                    let (png_bytes, pre) = imaging::preprocess_ocr_image(&bytes)?;
-                    let pre_ms = pre_start.elapsed().as_secs_f64() * 1000.0;
-                    if cancelled_work.load(Ordering::SeqCst) {
-                        return Err("cancelled: OCR extraction was cancelled".into());
-                    }
+        self.schedule_job(
+            priority,
+            Arc::clone(&cancelled),
+            input_len,
+            Box::new(move || {
+                let pre_start = Instant::now();
+                let (png_bytes, pre) = imaging::preprocess_ocr_image_raw(&bytes)?;
+                let pre_ms = pre_start.elapsed().as_secs_f64() * 1000.0;
+                if cancelled_work.load(Ordering::SeqCst) {
+                    return Err("cancelled: OCR extraction was cancelled".into());
+                }
 
-                    let rec_start = Instant::now();
-                    let doc = run_dim_ocr_on_bytes(&png_bytes, "input.png")?;
-                    let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
-                    let text = doc.text.trim().to_string();
-                    let token_count = estimate_tokens(&text);
-                    let engine = Self::engine_info(&backend_clone, &pre.strategy);
-                    let out = json!({
-                        "text": text,
-                        "tokenCount": token_count,
-                        "truncated": false,
-                        "mimeType": pre.mime_type,
-                        "imageWidth": pre.width,
-                        "imageHeight": pre.height,
-                        "strategy": pre.strategy,
-                        "engine": engine,
-                        "cacheHit": false,
-                        "timingMs": {
-                            "snapshot": 0.0,
-                            "preprocessing": pre_ms,
-                            "recognition": rec_ms,
-                            "total": started.elapsed().as_secs_f64() * 1000.0,
-                        }
-                    });
-                    if let Ok(mut cache) = cache_arc.lock() {
-                        cache.put(cache_key_clone, out.to_string());
-                    }
-                    Ok(out)
-                }),
-            )
-            .await;
+                let rec_start = Instant::now();
+                let doc = run_dim_ocr_on_bytes(&png_bytes, "input.png")?;
+                let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
+                let out = build_image_ocr_payload(
+                    doc.text.trim(),
+                    &pre.mime_type,
+                    pre.width,
+                    pre.height,
+                    &pre.strategy,
+                    &backend_clone,
+                    pre_ms,
+                    rec_ms,
+                    started.elapsed().as_secs_f64() * 1000.0,
+                );
+                if let Ok(mut cache) = cache_arc.lock() {
+                    cache.put(cache_key_clone, out.to_string());
+                }
+                Ok(out)
+            }),
+        )
+        .await
+    }
 
-        if let Some(ref rid) = request_id {
-            if let Ok(mut map) = self.active_cancellations.lock() {
-                map.remove(rid);
-            }
-        }
-        res
+    /// Typed async direct path for in-memory image OCR using the bounded `spawn_blocking`
+    /// scheduler and encrypted cache without creating nested Tokio runtimes.
+    pub async fn extract_image_bytes_async(
+        &self,
+        bytes: Vec<u8>,
+        priority: OcrPriority,
+    ) -> Result<OcrImageResult, String> {
+        let out = self
+            .extract_image_bytes(bytes, "auto".to_string(), priority, None)
+            .await?;
+        serde_json::from_value(out).map_err(|e| format!("invalid OCR image result: {e}"))
     }
 
     pub async fn extract_document_bytes(
@@ -753,21 +831,17 @@ impl OcrPipeline {
         let cache_key = format!(
             "doc:{sha}:{RUST_OCR_CORE_VERSION}:{RUST_OCR_BUNDLE_ID}:{backend}:{generation_token_limit}"
         );
-        if let Ok(mut cache) = self.cache.lock() {
-            if let Some(hit_json) = cache.get(&cache_key) {
-                if let Ok(mut parsed) = serde_json::from_str::<Value>(&hit_json) {
-                    parsed["cacheHit"] = json!(true);
-                    return Ok(parsed);
-                }
-            }
+        if let Ok(mut cache) = self.cache.lock()
+            && let Some(hit_json) = cache.get(&cache_key)
+            && let Ok(mut parsed) = serde_json::from_str::<Value>(&hit_json)
+        {
+            parsed["cacheHit"] = json!(true);
+            return Ok(parsed);
         }
 
         let cancelled = Arc::new(AtomicBool::new(false));
-        if let Some(ref rid) = request_id {
-            if let Ok(mut map) = self.active_cancellations.lock() {
-                map.insert(rid.clone(), Arc::clone(&cancelled));
-            }
-        }
+        let _cancel_guard =
+            CancellationGuard::register(&self.active_cancellations, request_id, &cancelled);
 
         let input_len = bytes.len();
         let cache_arc = Arc::clone(&self.cache);
@@ -775,78 +849,258 @@ impl OcrPipeline {
         let backend_clone = backend.clone();
         let cache_key_clone = cache_key.clone();
 
-        let res = self
-            .schedule_job(
+        self.schedule_job(
+            priority,
+            Arc::clone(&cancelled),
+            input_len,
+            Box::new(move || {
+                if cancelled_work.load(Ordering::SeqCst) {
+                    return Err("cancelled: OCR document extraction was cancelled".into());
+                }
+                let rec_start = Instant::now();
+                let doc = run_dim_ocr_on_bytes(&bytes, "document.pdf")?;
+                let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
+                let out = build_document_ocr_payload(
+                    &doc,
+                    &backend_clone,
+                    generation_token_limit,
+                    rec_ms,
+                    started.elapsed().as_secs_f64() * 1000.0,
+                );
+                if let Ok(mut cache) = cache_arc.lock() {
+                    cache.put(cache_key_clone, out.to_string());
+                }
+                Ok(out)
+            }),
+        )
+        .await
+    }
+
+    /// Typed async direct path for in-memory PDF OCR using the bounded `spawn_blocking`
+    /// scheduler and encrypted cache without creating nested Tokio runtimes.
+    pub async fn extract_document_bytes_async(
+        &self,
+        bytes: Vec<u8>,
+        generation_token_limit: usize,
+        priority: OcrPriority,
+    ) -> Result<OcrDocumentResult, String> {
+        let out = self
+            .extract_document_bytes(
+                bytes,
+                "auto".to_string(),
+                generation_token_limit,
                 priority,
-                Arc::clone(&cancelled),
-                input_len,
-                Box::new(move || {
-                    if cancelled_work.load(Ordering::SeqCst) {
-                        return Err("cancelled: OCR document extraction was cancelled".into());
-                    }
-                    let rec_start = Instant::now();
-                    let doc = run_dim_ocr_on_bytes(&bytes, "document.pdf")?;
-                    let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
-
-                    let mut assembled = String::new();
-                    let mut spans = Vec::new();
-                    let mut total_tokens = 0usize;
-                    let mut truncated = false;
-                    for page in &doc.pages {
-                        if !assembled.is_empty() {
-                            assembled.push_str("\n\n");
-                        }
-                        let start = assembled.len();
-                        let page_text = page.text.trim();
-                        let page_tokens = estimate_tokens(page_text);
-                        if total_tokens + page_tokens > generation_token_limit {
-                            truncated = true;
-                            break;
-                        }
-                        assembled.push_str(page_text);
-                        let end = assembled.len();
-                        total_tokens += page_tokens;
-                        spans.push(OcrDocumentPageSpan {
-                            page_number: page.page,
-                            start,
-                            end,
-                            complete: true,
-                        });
-                    }
-
-                    let engine = Self::engine_info(&backend_clone, "bounded-960");
-                    let out = json!({
-                        "text": assembled,
-                        "tokenCount": total_tokens,
-                        "truncated": truncated,
-                        "mimeType": "application/pdf",
-                        "pageSpans": spans,
-                        "artifactTermination": if truncated { "stopped_by_output_limit" } else { "request_complete" },
-                        "generationOutputLimitReached": truncated,
-                        "generationTokenLimit": generation_token_limit,
-                        "emittedPages": spans.len(),
-                        "engine": engine,
-                        "cacheHit": false,
-                        "timingMs": {
-                            "snapshot": 0.0,
-                            "recognition": rec_ms,
-                            "total": started.elapsed().as_secs_f64() * 1000.0,
-                        }
-                    });
-                    if let Ok(mut cache) = cache_arc.lock() {
-                        cache.put(cache_key_clone, out.to_string());
-                    }
-                    Ok(out)
-                }),
+                None,
             )
-            .await;
+            .await?;
+        serde_json::from_value(out).map_err(|e| format!("invalid OCR document result: {e}"))
+    }
 
-        if let Some(ref rid) = request_id {
-            if let Ok(mut map) = self.active_cancellations.lock() {
-                map.remove(rid);
-            }
+    /// Clean async direct path for OCR on an existing image or PDF file on disk.
+    ///
+    /// Runs file inspection, hashing, and in-process `dim_ocr` execution on Tokio's blocking pool
+    /// via the bounded priority scheduler, sharing the encrypted OCR cache and passing supported
+    /// files directly to `dim_ocr` without spawning nested Tokio runtimes or copying input bytes
+    /// into temporary files.
+    pub async fn extract_path_async(&self, path: &Path) -> Result<String, String> {
+        let out = self
+            .extract_path_value_async(
+                path,
+                "auto".to_string(),
+                OCR_DEFAULT_PATH_DOCUMENT_TOKEN_LIMIT,
+                OcrPriority::Interactive,
+                None,
+            )
+            .await?;
+        Ok(out
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string())
+    }
+
+    /// Full-payload async direct path for OCR on an existing image or PDF file on disk.
+    pub async fn extract_path_value_async(
+        &self,
+        path: &Path,
+        backend: String,
+        generation_token_limit: usize,
+        priority: OcrPriority,
+        request_id: Option<String>,
+    ) -> Result<Value, String> {
+        self.extract_path_internal(
+            path,
+            PathExtractKind::Auto,
+            backend,
+            generation_token_limit,
+            priority,
+            request_id,
+        )
+        .await
+    }
+
+    async fn extract_path_internal(
+        &self,
+        path: &Path,
+        kind: PathExtractKind,
+        backend: String,
+        generation_token_limit: usize,
+        priority: OcrPriority,
+        request_id: Option<String>,
+    ) -> Result<Value, String> {
+        if self.scheduler.lock().map(|s| s.closed).unwrap_or(true) {
+            return Err("closed: OCR scheduler is closed".into());
         }
-        res
+
+        let started = Instant::now();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let _cancel_guard =
+            CancellationGuard::register(&self.active_cancellations, request_id, &cancelled);
+
+        let path_owned = path.to_path_buf();
+        let inspected =
+            tokio::task::spawn_blocking(move || inspect_path_for_ocr(&path_owned, kind))
+                .await
+                .map_err(|e| format!("OCR path inspection task failed: {e}"))??;
+
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled: OCR extraction was cancelled".into());
+        }
+
+        let is_document = matches!(inspected.mode, InspectedPathMode::Document);
+        let cache_key = if is_document {
+            format!(
+                "doc:{}:{RUST_OCR_CORE_VERSION}:{RUST_OCR_BUNDLE_ID}:{backend}:{generation_token_limit}",
+                inspected.sha256
+            )
+        } else {
+            format!(
+                "img:{}:{RUST_OCR_CORE_VERSION}:{RUST_OCR_BUNDLE_ID}:{backend}",
+                inspected.sha256
+            )
+        };
+
+        if let Ok(mut cache) = self.cache.lock()
+            && let Some(hit_json) = cache.get(&cache_key)
+            && let Ok(mut parsed) = serde_json::from_str::<Value>(&hit_json)
+        {
+            parsed["cacheHit"] = json!(true);
+            return Ok(parsed);
+        }
+
+        let input_len = inspected.byte_len;
+        let cache_arc = Arc::clone(&self.cache);
+        let cancelled_work = Arc::clone(&cancelled);
+        let backend_clone = backend.clone();
+        let cache_key_clone = cache_key.clone();
+
+        self.schedule_job(
+            priority,
+            Arc::clone(&cancelled),
+            input_len,
+            Box::new(move || {
+                if cancelled_work.load(Ordering::SeqCst) {
+                    return Err("cancelled: OCR extraction was cancelled".into());
+                }
+
+                let out = match inspected.mode {
+                    InspectedPathMode::Document => {
+                        let rec_start = Instant::now();
+                        let doc = run_dim_ocr_on_path(&inspected.canonical_path)?;
+                        let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
+                        build_document_ocr_payload(
+                            &doc,
+                            &backend_clone,
+                            generation_token_limit,
+                            rec_ms,
+                            started.elapsed().as_secs_f64() * 1000.0,
+                        )
+                    }
+                    InspectedPathMode::DirectImage {
+                        mime_type,
+                        width,
+                        height,
+                        strategy,
+                    } => {
+                        let rec_start = Instant::now();
+                        let doc = run_dim_ocr_on_path(&inspected.canonical_path)?;
+                        let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
+                        build_image_ocr_payload(
+                            doc.text.trim(),
+                            &mime_type,
+                            width,
+                            height,
+                            &strategy,
+                            &backend_clone,
+                            0.0,
+                            rec_ms,
+                            started.elapsed().as_secs_f64() * 1000.0,
+                        )
+                    }
+                    InspectedPathMode::DirectHeif { mime_type } => {
+                        let rec_start = Instant::now();
+                        let doc = run_dim_ocr_on_path(&inspected.canonical_path)?;
+                        let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
+                        let (width, height) = doc
+                            .pages
+                            .first()
+                            .map(|p| (p.width, p.height))
+                            .unwrap_or((0, 0));
+                        let strategy =
+                            if width.max(height) <= imaging::OCR_BOUNDED_STRATEGY_THRESHOLD {
+                                "bounded-960"
+                            } else {
+                                "tiled-v1"
+                            };
+                        build_image_ocr_payload(
+                            doc.text.trim(),
+                            &mime_type,
+                            width,
+                            height,
+                            strategy,
+                            &backend_clone,
+                            0.0,
+                            rec_ms,
+                            started.elapsed().as_secs_f64() * 1000.0,
+                        )
+                    }
+                    InspectedPathMode::PreprocessImage => {
+                        let pre_start = Instant::now();
+                        let bytes = std::fs::read(&inspected.canonical_path).map_err(|e| {
+                            format!(
+                                "failed to read OCR file {}: {e}",
+                                inspected.canonical_path.display()
+                            )
+                        })?;
+                        let (png_bytes, pre) = imaging::preprocess_ocr_image_raw(&bytes)?;
+                        let pre_ms = pre_start.elapsed().as_secs_f64() * 1000.0;
+                        if cancelled_work.load(Ordering::SeqCst) {
+                            return Err("cancelled: OCR extraction was cancelled".into());
+                        }
+                        let rec_start = Instant::now();
+                        let doc = run_dim_ocr_on_bytes(&png_bytes, "input.png")?;
+                        let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
+                        build_image_ocr_payload(
+                            doc.text.trim(),
+                            &pre.mime_type,
+                            pre.width,
+                            pre.height,
+                            &pre.strategy,
+                            &backend_clone,
+                            pre_ms,
+                            rec_ms,
+                            started.elapsed().as_secs_f64() * 1000.0,
+                        )
+                    }
+                };
+
+                if let Ok(mut cache) = cache_arc.lock() {
+                    cache.put(cache_key_clone, out.to_string());
+                }
+                Ok(out)
+            }),
+        )
+        .await
     }
 
     pub async fn handle_rpc(&self, method: &str, params: &Value) -> Result<Value, String> {
@@ -864,7 +1118,6 @@ impl OcrPipeline {
                 Ok(json!({ "cancelled": self.cancel_request(id) }))
             }
             "ocr.extractImage" => {
-                let bytes = read_ocr_input_bytes(params)?;
                 let backend = params
                     .get("backend")
                     .and_then(Value::as_str)
@@ -875,11 +1128,25 @@ impl OcrPipeline {
                     .get("requestId")
                     .and_then(Value::as_str)
                     .map(String::from);
+                if params.get("base64").and_then(Value::as_str).is_none()
+                    && let Some(file_path) = params.get("filePath").and_then(Value::as_str)
+                {
+                    return self
+                        .extract_path_internal(
+                            Path::new(file_path),
+                            PathExtractKind::ImageOnly,
+                            backend,
+                            OCR_DEFAULT_PATH_DOCUMENT_TOKEN_LIMIT,
+                            priority,
+                            request_id,
+                        )
+                        .await;
+                }
+                let bytes = read_ocr_input_bytes(params)?;
                 self.extract_image_bytes(bytes, backend, priority, request_id)
                     .await
             }
             "ocr.extractDocument" => {
-                let bytes = read_ocr_input_bytes(params)?;
                 let backend = params
                     .get("backend")
                     .and_then(Value::as_str)
@@ -894,12 +1161,250 @@ impl OcrPipeline {
                     .get("requestId")
                     .and_then(Value::as_str)
                     .map(String::from);
+                if params.get("base64").and_then(Value::as_str).is_none()
+                    && let Some(file_path) = params.get("filePath").and_then(Value::as_str)
+                {
+                    return self
+                        .extract_path_internal(
+                            Path::new(file_path),
+                            PathExtractKind::DocumentOnly,
+                            backend,
+                            limit,
+                            priority,
+                            request_id,
+                        )
+                        .await;
+                }
+                let bytes = read_ocr_input_bytes(params)?;
                 self.extract_document_bytes(bytes, backend, limit, priority, request_id)
                     .await
             }
             _ => Err(format!("unsupported ocr method: {method}")),
         }
     }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal payload builder mirroring the JSON OCR response schema"
+)]
+fn build_image_ocr_payload(
+    text: &str,
+    mime_type: &str,
+    width: u32,
+    height: u32,
+    strategy: &str,
+    backend: &str,
+    pre_ms: f64,
+    rec_ms: f64,
+    total_ms: f64,
+) -> Value {
+    let token_count = estimate_tokens(text);
+    let engine = OcrPipeline::engine_info(backend, strategy);
+    json!({
+        "text": text,
+        "tokenCount": token_count,
+        "truncated": false,
+        "mimeType": mime_type,
+        "imageWidth": width,
+        "imageHeight": height,
+        "strategy": strategy,
+        "engine": engine,
+        "cacheHit": false,
+        "timingMs": {
+            "snapshot": 0.0,
+            "preprocessing": pre_ms,
+            "recognition": rec_ms,
+            "total": total_ms,
+        }
+    })
+}
+
+fn build_document_ocr_payload(
+    doc: &dim_ocr::Document,
+    backend: &str,
+    generation_token_limit: usize,
+    rec_ms: f64,
+    total_ms: f64,
+) -> Value {
+    let mut assembled = String::new();
+    let mut spans = Vec::new();
+    let mut total_tokens = 0usize;
+    let mut truncated = false;
+    for page in &doc.pages {
+        if !assembled.is_empty() {
+            assembled.push_str("\n\n");
+        }
+        let start = assembled.len();
+        let page_text = page.text.trim();
+        let page_tokens = estimate_tokens(page_text);
+        if total_tokens + page_tokens > generation_token_limit {
+            truncated = true;
+            break;
+        }
+        assembled.push_str(page_text);
+        let end = assembled.len();
+        total_tokens += page_tokens;
+        spans.push(OcrDocumentPageSpan {
+            page_number: page.page,
+            start,
+            end,
+            complete: true,
+        });
+    }
+
+    let engine = OcrPipeline::engine_info(backend, "bounded-960");
+    json!({
+        "text": assembled,
+        "tokenCount": total_tokens,
+        "truncated": truncated,
+        "mimeType": "application/pdf",
+        "pageSpans": spans,
+        "artifactTermination": if truncated { "stopped_by_output_limit" } else { "request_complete" },
+        "generationOutputLimitReached": truncated,
+        "generationTokenLimit": generation_token_limit,
+        "emittedPages": spans.len(),
+        "engine": engine,
+        "cacheHit": false,
+        "timingMs": {
+            "snapshot": 0.0,
+            "recognition": rec_ms,
+            "total": total_ms,
+        }
+    })
+}
+
+fn sniff_heif_mime(prefix: &[u8]) -> Option<&'static str> {
+    if prefix.len() < 12 || &prefix[4..8] != b"ftyp" {
+        return None;
+    }
+    match &prefix[8..12] {
+        b"heic" | b"heix" | b"hevc" | b"hevx" => Some("image/heic"),
+        b"mif1" | b"msf1" | b"heif" => Some("image/heif"),
+        _ => None,
+    }
+}
+
+fn stream_hash_and_prefix(path: &Path) -> Result<(String, Vec<u8>), String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("failed to read OCR file {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut prefix = Vec::with_capacity(1024);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("failed to read OCR file {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        if prefix.len() < 1024 {
+            let take = (1024 - prefix.len()).min(n);
+            prefix.extend_from_slice(&buf[..take]);
+        }
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Ok((hex, prefix))
+}
+
+fn inspect_path_for_ocr(path: &Path, kind: PathExtractKind) -> Result<InspectedPathInput, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("failed to stat OCR file {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "invalid_input: OCR path is not a regular file: {}",
+            path.display()
+        ));
+    }
+    let len = meta.len() as usize;
+    if len == 0 {
+        return Err(match kind {
+            PathExtractKind::DocumentOnly => "empty_input: OCR PDF input is empty".into(),
+            _ => "empty_input: OCR input is empty".into(),
+        });
+    }
+    if len > OCR_MAX_INPUT_BYTES {
+        return Err(match kind {
+            PathExtractKind::DocumentOnly => {
+                "input_too_large: OCR PDF input exceeds 50 MB limit".into()
+            }
+            _ => "input_too_large: OCR input exceeds 50 MB limit".into(),
+        });
+    }
+
+    let canonical_path = std::fs::canonicalize(path)
+        .map_err(|e| format!("failed to resolve OCR file {}: {e}", path.display()))?;
+    let (sha256, prefix) = stream_hash_and_prefix(&canonical_path)?;
+    let is_pdf = prefix.windows(5).any(|w| w == b"%PDF-");
+
+    let mode = match kind {
+        PathExtractKind::DocumentOnly => InspectedPathMode::Document,
+        PathExtractKind::Auto if is_pdf => InspectedPathMode::Document,
+        PathExtractKind::Auto | PathExtractKind::ImageOnly => {
+            if let Some(heif_mime) = sniff_heif_mime(&prefix) {
+                InspectedPathMode::DirectHeif {
+                    mime_type: heif_mime.to_string(),
+                }
+            } else {
+                let mime = imaging::sniff_ocr_mime(&prefix)?;
+                let reader = image::ImageReader::open(&canonical_path)
+                    .map_err(|e| format!("failed to open OCR image: {e}"))?
+                    .with_guessed_format()
+                    .map_err(|e| format!("failed to probe image format: {e}"))?;
+                let (width, height) = reader
+                    .into_dimensions()
+                    .map_err(|e| format!("failed to read image dimensions: {e}"))?;
+                if width == 0 || height == 0 {
+                    return Err("invalid_image_dimensions: OCR image dimensions are invalid".into());
+                }
+                if width > imaging::OCR_MAX_IMAGE_SIDE
+                    || height > imaging::OCR_MAX_IMAGE_SIDE
+                    || (width as u64) * (height as u64) > imaging::OCR_MAX_DECODED_PIXELS
+                {
+                    return Err(
+                        "image_dimensions_exceeded: OCR image exceeds the decoded dimension limit"
+                            .into(),
+                    );
+                }
+
+                let vision_direct_format = matches!(
+                    mime,
+                    "image/png" | "image/jpeg" | "image/webp" | "image/tiff"
+                );
+                let fits_direct_bounds = width <= imaging::OCR_MAX_NORMALIZED_SIDE
+                    && height <= imaging::OCR_MAX_NORMALIZED_SIDE
+                    && (width as u64) * (height as u64) <= dim_ocr::MAX_PAGE_PIXELS;
+
+                if cfg!(target_os = "macos") && vision_direct_format && fits_direct_bounds {
+                    let strategy = if width.max(height) <= imaging::OCR_BOUNDED_STRATEGY_THRESHOLD {
+                        "bounded-960"
+                    } else {
+                        "tiled-v1"
+                    };
+                    InspectedPathMode::DirectImage {
+                        mime_type: mime.to_string(),
+                        width,
+                        height,
+                        strategy: strategy.to_string(),
+                    }
+                } else {
+                    InspectedPathMode::PreprocessImage
+                }
+            }
+        }
+    };
+
+    Ok(InspectedPathInput {
+        canonical_path,
+        byte_len: len,
+        sha256,
+        mode,
+    })
 }
 
 fn parse_priority(params: &Value) -> OcrPriority {
@@ -927,22 +1432,18 @@ fn read_ocr_input_bytes(params: &Value) -> Result<Vec<u8>, String> {
     Err("OCR request requires base64 or filePath".into())
 }
 
-fn run_dim_ocr_on_bytes(bytes: &[u8], file_name: &str) -> Result<dim_ocr::Document, String> {
-    let work_dir = TempDirGuard::create()?;
-    let input_path = work_dir.path().join(file_name);
-    let artifacts_dir = work_dir.path().join("artifacts");
-    std::fs::create_dir_all(&artifacts_dir)
-        .map_err(|e| format!("failed to create OCR artifacts dir: {e}"))?;
-    std::fs::write(&input_path, bytes)
-        .map_err(|e| format!("failed to write OCR temp input: {e}"))?;
-
+#[cfg(target_os = "macos")]
+fn run_dim_ocr_helper(
+    input_path: &Path,
+    artifacts_dir: &Path,
+) -> Result<dim_ocr::Document, String> {
     let args = vec![
         OsString::from("--input"),
         input_path.as_os_str().to_os_string(),
         OsString::from("--artifacts"),
         artifacts_dir.as_os_str().to_os_string(),
         OsString::from("--output-mode"),
-        OsString::from("layout"),
+        OsString::from("text"),
     ];
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -961,6 +1462,46 @@ fn run_dim_ocr_on_bytes(bytes: &[u8], file_name: &str) -> Result<dim_ocr::Docume
         .map_err(|e| format!("failed reading OCR result.json: {e}"))?;
     serde_json::from_str::<dim_ocr::Document>(&raw)
         .map_err(|e| format!("invalid OCR result.json: {e}"))
+}
+
+fn run_dim_ocr_on_path(input_path: &Path) -> Result<dim_ocr::Document, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = input_path;
+        return Err("unavailable: Apple Vision text recognition requires macOS".into());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let canonical = std::fs::canonicalize(input_path).map_err(|e| {
+            format!(
+                "invalid_input: failed to resolve OCR input path {}: {e}",
+                input_path.display()
+            )
+        })?;
+        let artifacts_dir = TempDirGuard::create()?;
+        run_dim_ocr_helper(&canonical, artifacts_dir.path())
+    }
+}
+
+fn run_dim_ocr_on_bytes(bytes: &[u8], file_name: &str) -> Result<dim_ocr::Document, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (bytes, file_name);
+        return Err("unavailable: Apple Vision text recognition requires macOS".into());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let work_dir = TempDirGuard::create()?;
+        let input_path = work_dir.path().join(file_name);
+        let artifacts_dir = work_dir.path().join("artifacts");
+        std::fs::create_dir_all(&artifacts_dir)
+            .map_err(|e| format!("failed to create OCR artifacts dir: {e}"))?;
+        std::fs::write(&input_path, bytes)
+            .map_err(|e| format!("failed to write OCR temp input: {e}"))?;
+        run_dim_ocr_helper(&input_path, &artifacts_dir)
+    }
 }
 
 #[cfg(test)]
@@ -1031,9 +1572,7 @@ mod tests {
             work: Box::new(|| Ok(json!("bg"))),
             reply: tx,
         });
-        let order: Vec<OcrPriority> = (0..6)
-            .map(|_| state.pop_next().unwrap().priority)
-            .collect();
+        let order: Vec<OcrPriority> = (0..6).map(|_| state.pop_next().unwrap().priority).collect();
         assert_eq!(
             order,
             vec![
@@ -1045,6 +1584,201 @@ mod tests {
                 OcrPriority::Interactive,
             ]
         );
+        pipeline.close();
+    }
+
+    fn minimal_text_pdf(text: &str) -> Vec<u8> {
+        let stream = format!("BT /F1 18 Tf 40 120 Td ({text}) Tj ET");
+        let obj1 = "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n".to_string();
+        let obj2 = "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n".to_string();
+        let obj3 = "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj\n".to_string();
+        let obj4 = format!(
+            "4 0 obj << /Length {} >> stream\n{stream}\nendstream endobj\n",
+            stream.len()
+        );
+        let obj5 =
+            "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n".to_string();
+
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for obj in [&obj1, &obj2, &obj3, &obj4, &obj5] {
+            offsets.push(pdf.len());
+            pdf.push_str(obj);
+        }
+        let xref_pos = pdf.len();
+        pdf.push_str("xref\n0 6\n0000000000 65535 f \n");
+        for off in offsets {
+            pdf.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer << /Size 6 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+        ));
+        pdf.into_bytes()
+    }
+
+    fn minimal_png(width: u32, height: u32) -> Vec<u8> {
+        use image::ImageEncoder;
+        let img = image::RgbImage::from_pixel(width, height, image::Rgb([255, 255, 255]));
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(img.as_raw(), width, height, image::ColorType::Rgb8.into())
+            .unwrap();
+        out
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn async_ocr_path_and_bytes_helpers_validate_cache_and_run_without_nested_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipeline = OcrPipeline::new(dir.path().to_path_buf(), Some([11u8; 32]));
+
+        // 1. Input validation errors without panicking or leaking pending_bytes.
+        let missing = dir.path().join("does-not-exist.png");
+        assert!(pipeline.extract_path_async(&missing).await.is_err());
+
+        let empty_path = dir.path().join("empty.png");
+        std::fs::write(&empty_path, b"").unwrap();
+        let err = pipeline.extract_path_async(&empty_path).await.unwrap_err();
+        assert!(err.starts_with("empty_input:"), "unexpected err: {err}");
+
+        let txt_path = dir.path().join("note.txt");
+        std::fs::write(&txt_path, b"not an image or pdf").unwrap();
+        let err = pipeline.extract_path_async(&txt_path).await.unwrap_err();
+        assert!(
+            err.starts_with("unsupported_format:"),
+            "unexpected err: {err}"
+        );
+
+        let err = pipeline
+            .extract_image_bytes_async(Vec::new(), OcrPriority::Interactive)
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("empty_input:"), "unexpected err: {err}");
+
+        // 2. Inspect path classification for direct vs preprocessed OCR routing.
+        let png_bytes = minimal_png(64, 32);
+        let png_path = dir.path().join("sample.png");
+        std::fs::write(&png_path, &png_bytes).unwrap();
+        let inspected_png = inspect_path_for_ocr(&png_path, PathExtractKind::Auto).unwrap();
+        assert_eq!(inspected_png.sha256, sha256_hex(&png_bytes));
+        if cfg!(target_os = "macos") {
+            assert!(matches!(
+                inspected_png.mode,
+                InspectedPathMode::DirectImage {
+                    width: 64,
+                    height: 32,
+                    ..
+                }
+            ));
+        }
+
+        let pdf_bytes = minimal_text_pdf("Hello DeepChat OCR");
+        let pdf_path = dir.path().join("doc.pdf");
+        std::fs::write(&pdf_path, &pdf_bytes).unwrap();
+        let inspected_pdf = inspect_path_for_ocr(&pdf_path, PathExtractKind::Auto).unwrap();
+        assert!(matches!(inspected_pdf.mode, InspectedPathMode::Document));
+
+        // 3. Shared encrypted cache works across extract_path_async, extract_image_bytes_async,
+        //    and handle_rpc("ocr.extractImage", { filePath }) on every platform with zero temp churn.
+        let png_sha = sha256_hex(&png_bytes);
+        let img_cache_key =
+            format!("img:{png_sha}:{RUST_OCR_CORE_VERSION}:{RUST_OCR_BUNDLE_ID}:auto");
+        let seeded = build_image_ocr_payload(
+            "Cached OCR text",
+            "image/png",
+            64,
+            32,
+            "bounded-960",
+            "auto",
+            0.0,
+            1.0,
+            1.0,
+        );
+        pipeline
+            .cache
+            .lock()
+            .unwrap()
+            .put(img_cache_key, seeded.to_string());
+
+        let text = pipeline.extract_path_async(&png_path).await.unwrap();
+        assert_eq!(text, "Cached OCR text");
+
+        let typed = pipeline
+            .extract_image_bytes_async(png_bytes, OcrPriority::Interactive)
+            .await
+            .unwrap();
+        assert!(typed.cache_hit);
+        assert_eq!(typed.text, "Cached OCR text");
+        assert_eq!(typed.mime_type, "image/png");
+        assert_eq!((typed.image_width, typed.image_height), (64, 32));
+
+        let rpc_hit = pipeline
+            .handle_rpc(
+                "ocr.extractImage",
+                &json!({ "filePath": png_path.to_string_lossy() }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rpc_hit["cacheHit"], json!(true));
+        assert_eq!(rpc_hit["text"], json!("Cached OCR text"));
+
+        // 4. On macOS, run real in-process dim_ocr PDF extraction directly from disk path inside a
+        //    current_thread Tokio runtime (proves zero nested Tokio runtime creation, direct path
+        //    pass-through without copying the PDF, and shared cache hit on extract_document_bytes_async).
+        if OcrPipeline::is_native_ocr_available() {
+            let extracted_text = pipeline.extract_path_async(&pdf_path).await.unwrap();
+            assert!(
+                extracted_text.contains("Hello DeepChat OCR"),
+                "expected PDF text, got: {extracted_text:?}"
+            );
+
+            let typed_doc = pipeline
+                .extract_document_bytes_async(pdf_bytes, 16_384, OcrPriority::Background)
+                .await
+                .unwrap();
+            assert!(typed_doc.cache_hit);
+            assert!(typed_doc.text.contains("Hello DeepChat OCR"));
+            assert_eq!(typed_doc.emitted_pages, 1);
+        }
+
+        // Verify pending_bytes counter and cancellation registry never leaked.
+        assert_eq!(pipeline.pending_bytes.load(Ordering::Relaxed), 0);
+        assert!(pipeline.active_cancellations.lock().unwrap().is_empty());
+
+        // Closed pipeline rejects new path requests cleanly.
+        pipeline.close();
+        let closed_err = pipeline.extract_path_async(&png_path).await.unwrap_err();
+        assert!(
+            closed_err.starts_with("closed:"),
+            "unexpected err: {closed_err}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "manual check: invokes Apple Vision VNRecognizeTextRequest"]
+    async fn apple_vision_direct_image_path_and_bytes_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipeline = OcrPipeline::new(dir.path().to_path_buf(), Some([13u8; 32]));
+        let png_bytes = minimal_png(64, 32);
+        let png_path = dir.path().join("vision.png");
+        std::fs::write(&png_path, &png_bytes).unwrap();
+
+        let first = pipeline
+            .extract_path_value_async(
+                &png_path,
+                "auto".into(),
+                16_384,
+                OcrPriority::Interactive,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["cacheHit"], json!(false));
+
+        let typed = pipeline
+            .extract_image_bytes_async(png_bytes, OcrPriority::Interactive)
+            .await
+            .unwrap();
+        assert!(typed.cache_hit);
         pipeline.close();
     }
 }

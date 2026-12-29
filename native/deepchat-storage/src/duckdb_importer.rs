@@ -49,10 +49,10 @@ pub fn inspect_legacy_duckdb_directory(dir: &Path) -> LegacyDuckdbScanResult {
     };
     if requires_reembed {
         let marker: PathBuf = dir.join(".legacy-duckdb-preserved.json");
-        if !marker.exists() {
-            if let Ok(json) = serde_json::to_string_pretty(&result) {
-                let _ = std::fs::write(marker, json);
-            }
+        if !marker.exists()
+            && let Ok(json) = serde_json::to_string_pretty(&result)
+        {
+            let _ = std::fs::write(marker, json);
         }
     }
     result
@@ -72,7 +72,10 @@ mod tests {
         assert!(res.requires_reembed);
         assert!(res.preserved);
         assert_eq!(res.detected_files.len(), 1);
-        assert!(legacy.exists(), "legacy DuckDB file must never be silently deleted");
+        assert!(
+            legacy.exists(),
+            "legacy DuckDB file must never be silently deleted"
+        );
         assert!(dir.path().join(".legacy-duckdb-preserved.json").exists());
     }
 }

@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -252,7 +252,10 @@ pub fn dispatch_proxy_method(
                 .get("sql")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("{method} requires sql"))?;
-            let pluck = params.get("pluck").and_then(Value::as_bool).unwrap_or(false);
+            let pluck = params
+                .get("pluck")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let raw = params.get("raw").and_then(Value::as_bool).unwrap_or(false);
             let args = extract_sql_params(params);
             let managed = registry.get(handle_id)?;
@@ -298,7 +301,10 @@ pub fn dispatch_proxy_method(
                 .get("pragma")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "db.pragma requires pragma".to_string())?;
-            let simple = params.get("simple").and_then(Value::as_bool).unwrap_or(false);
+            let simple = params
+                .get("simple")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let managed = registry.get(handle_id)?;
             let conn = managed.conn.lock().map_err(|_| "db lock poisoned")?;
             let sql = format!("PRAGMA {pragma}");

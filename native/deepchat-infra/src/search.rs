@@ -96,10 +96,10 @@ fn is_binary_or_sensitive(path: &Path) -> bool {
     {
         return true;
     }
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        if BINARY_EXTENSIONS.contains(&ext.to_lowercase().as_str()) {
-            return true;
-        }
+    if let Some(ext) = path.extension().and_then(|e| e.to_str())
+        && BINARY_EXTENSIONS.contains(&ext.to_lowercase().as_str())
+    {
+        return true;
     }
     false
 }
@@ -186,11 +186,7 @@ fn build_scope_matcher(path_scope: &[String]) -> Option<GlobSet> {
             added = true;
         }
     }
-    if added {
-        builder.build().ok()
-    } else {
-        None
-    }
+    if added { builder.build().ok() } else { None }
 }
 
 fn walk_workspace_files(root: &Path, extra_excludes: &[String]) -> Vec<String> {
@@ -244,10 +240,10 @@ pub fn find_files(
     let mut hits: Vec<FileSearchHit> = Vec::new();
 
     for rel in files {
-        if let Some(ref gs) = scope {
-            if !gs.is_match(&rel) {
-                continue;
-            }
+        if let Some(ref gs) = scope
+            && !gs.is_match(&rel)
+        {
+            continue;
         }
         if let Some(score) = fuzzy_score(&rel, query) {
             hits.push(FileSearchHit { path: rel, score });
@@ -338,10 +334,10 @@ pub fn grep_files(
     let mut dedup: HashMap<String, GrepHit> = HashMap::new();
 
     for rel in files {
-        if let Some(ref gs) = scope {
-            if !gs.is_match(&rel) {
-                continue;
-            }
+        if let Some(ref gs) = scope
+            && !gs.is_match(&rel)
+        {
+            continue;
         }
         let full = root.join(&rel);
         if is_binary_or_sensitive(&full) {
@@ -480,10 +476,7 @@ pub fn handle_rpc(method: &str, params: &Value) -> Result<Value, String> {
                 .get("maxResults")
                 .and_then(Value::as_u64)
                 .unwrap_or(50) as usize;
-            let page_index = params
-                .get("pageIndex")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
+            let page_index = params.get("pageIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
             let hits = glob_files(root, pattern, max_results, page_index)?;
             Ok(json!({ "hits": hits }))
         }

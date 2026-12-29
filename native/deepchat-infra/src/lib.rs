@@ -55,7 +55,11 @@ impl InfraServices {
 
     /// Dispatches Wave 1 reverse `host_req` calls originating from Node modules that
     /// have not yet migrated to Rust (e.g. Sync cloud storage, ACP PTY, image helpers, OCR).
-    pub async fn handle_host_request(&self, method: &str, params: &Value) -> Option<Result<Value, String>> {
+    pub async fn handle_host_request(
+        &self,
+        method: &str,
+        params: &Value,
+    ) -> Option<Result<Value, String>> {
         if method.starts_with("pty.") {
             return Some(self.raw_ptys.handle_rpc(method, params));
         }
@@ -72,9 +76,11 @@ impl InfraServices {
             let method_owned = method.to_string();
             let params_owned = params.clone();
             return Some(
-                tokio::task::spawn_blocking(move || imaging::handle_rpc(&method_owned, &params_owned))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("image task join error: {e}"))),
+                tokio::task::spawn_blocking(move || {
+                    imaging::handle_rpc(&method_owned, &params_owned)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("image task join error: {e}"))),
             );
         }
         if method.starts_with("ocr.") {

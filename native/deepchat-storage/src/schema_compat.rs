@@ -167,9 +167,12 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("import_key", "TEXT"),
             col("status", "TEXT"),
             col("source_db_path", "TEXT"),
+            col_add("started_at", "INTEGER", "ALTER TABLE legacy_import_status ADD COLUMN started_at INTEGER DEFAULT NULL;", false),
+            col_add("finished_at", "INTEGER", "ALTER TABLE legacy_import_status ADD COLUMN finished_at INTEGER DEFAULT NULL;", false),
             col("imported_sessions", "INTEGER"),
             col("imported_messages", "INTEGER"),
             col("imported_search_results", "INTEGER"),
+            col_add("error", "TEXT", "ALTER TABLE legacy_import_status ADD COLUMN error TEXT DEFAULT NULL;", false),
             col("updated_at", "INTEGER"),
         ],
         indexes: &[],
@@ -256,6 +259,7 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("cache_key", "TEXT"),
             col("provider_id", "TEXT"),
             col("model_id", "TEXT"),
+            col_add("source", "TEXT", "ALTER TABLE model_configs ADD COLUMN source TEXT;", false),
             col("config_json", "TEXT"),
             col("created_at", "INTEGER"),
             col("updated_at", "INTEGER"),
@@ -277,6 +281,30 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("model_id", "TEXT"),
             col("enabled", "INTEGER"),
             col("updated_at", "INTEGER"),
+        ],
+        indexes: &[],
+    },
+    TableSpec {
+        name: "provider_catalog_state",
+        create_sql: "CREATE TABLE IF NOT EXISTS provider_catalog_state (
+            provider_id TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL DEFAULT 0,
+            fetched_at INTEGER,
+            source TEXT,
+            last_refresh_reason TEXT,
+            last_error_code TEXT,
+            last_error_at INTEGER,
+            updated_at INTEGER NOT NULL
+        );",
+        columns: &[
+            col("provider_id", "TEXT"),
+            col_add("revision", "INTEGER", "ALTER TABLE provider_catalog_state ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;", true),
+            col_add("fetched_at", "INTEGER", "ALTER TABLE provider_catalog_state ADD COLUMN fetched_at INTEGER;", false),
+            col_add("source", "TEXT", "ALTER TABLE provider_catalog_state ADD COLUMN source TEXT;", false),
+            col_add("last_refresh_reason", "TEXT", "ALTER TABLE provider_catalog_state ADD COLUMN last_refresh_reason TEXT;", false),
+            col_add("last_error_code", "TEXT", "ALTER TABLE provider_catalog_state ADD COLUMN last_error_code TEXT;", false),
+            col_add("last_error_at", "INTEGER", "ALTER TABLE provider_catalog_state ADD COLUMN last_error_at INTEGER;", false),
+            col_typed("updated_at", "INTEGER"),
         ],
         indexes: &[],
     },
@@ -304,10 +332,27 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("name", "TEXT"),
             col("enabled", "INTEGER"),
             col("protected", "INTEGER"),
+            col_add("description", "TEXT", "ALTER TABLE agents ADD COLUMN description TEXT;", false),
+            col_add("icon", "TEXT", "ALTER TABLE agents ADD COLUMN icon TEXT;", false),
             col_add("avatar_json", "TEXT", "ALTER TABLE agents ADD COLUMN avatar_json TEXT;", false),
+            col_add("config_json", "TEXT", "ALTER TABLE agents ADD COLUMN config_json TEXT;", false),
             col_add("state_json", "TEXT", "ALTER TABLE agents ADD COLUMN state_json TEXT;", false),
             col("created_at", "INTEGER"),
             col("updated_at", "INTEGER"),
+        ],
+        indexes: &[],
+    },
+    TableSpec {
+        name: "agent_catalog_settings",
+        create_sql: "CREATE TABLE IF NOT EXISTS agent_catalog_settings (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+        columns: &[
+            col("key", "TEXT"),
+            col("value_json", "TEXT"),
+            col_typed("updated_at", "INTEGER"),
         ],
         indexes: &[],
     },
@@ -322,6 +367,7 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         columns: &[
             col("path", "TEXT"),
             col("name", "TEXT"),
+            col_add("icon", "TEXT", "ALTER TABLE new_projects ADD COLUMN icon TEXT;", false),
             col("last_accessed_at", "INTEGER"),
         ],
         indexes: &[],
@@ -355,6 +401,8 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("path", "TEXT"),
             col("status", "TEXT"),
             col("sort_order", "INTEGER"),
+            col_add("archived_at", "INTEGER", "ALTER TABLE new_environment_preferences ADD COLUMN archived_at INTEGER;", false),
+            col_add("removed_at", "INTEGER", "ALTER TABLE new_environment_preferences ADD COLUMN removed_at INTEGER;", false),
             col("updated_at", "INTEGER"),
         ],
         indexes: &[],
@@ -411,6 +459,15 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         ],
     },
     TableSpec {
+        name: "session_reference_epochs",
+        create_sql: "CREATE TABLE IF NOT EXISTS session_reference_epochs (
+            session_id TEXT PRIMARY KEY,
+            epoch TEXT NOT NULL
+        );",
+        columns: &[col("session_id", "TEXT"), col("epoch", "TEXT")],
+        indexes: &[],
+    },
+    TableSpec {
         name: "deepchat_sessions",
         create_sql: "CREATE TABLE IF NOT EXISTS deepchat_sessions (
             id TEXT PRIMARY KEY,
@@ -429,6 +486,7 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             summary_text TEXT,
             summary_cursor_order_seq INTEGER NOT NULL DEFAULT 1,
             summary_updated_at INTEGER,
+            summary_verified INTEGER NOT NULL DEFAULT 0,
             timeout_ms INTEGER,
             force_interleaved_thinking_compat INTEGER,
             image_generation_options_json TEXT,
@@ -452,6 +510,7 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col_add("summary_text", "TEXT", "ALTER TABLE deepchat_sessions ADD COLUMN summary_text TEXT;", false),
             col_add("summary_cursor_order_seq", "INTEGER", "ALTER TABLE deepchat_sessions ADD COLUMN summary_cursor_order_seq INTEGER NOT NULL DEFAULT 1;", true),
             col_add("summary_updated_at", "INTEGER", "ALTER TABLE deepchat_sessions ADD COLUMN summary_updated_at INTEGER;", false),
+            col_add("summary_verified", "INTEGER", "ALTER TABLE deepchat_sessions ADD COLUMN summary_verified INTEGER NOT NULL DEFAULT 0;", true),
             col_add("timeout_ms", "INTEGER", "ALTER TABLE deepchat_sessions ADD COLUMN timeout_ms INTEGER;", false),
             col_add("force_interleaved_thinking_compat", "INTEGER", "ALTER TABLE deepchat_sessions ADD COLUMN force_interleaved_thinking_compat INTEGER;", true),
             col_add("image_generation_options_json", "TEXT", "ALTER TABLE deepchat_sessions ADD COLUMN image_generation_options_json TEXT;", false),
@@ -471,6 +530,7 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             status TEXT DEFAULT 'pending',
             is_context_edge INTEGER DEFAULT 0,
             metadata TEXT DEFAULT '{}',
+            dim_context TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );",
@@ -483,12 +543,85 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("status", "TEXT"),
             col("is_context_edge", "INTEGER"),
             col("metadata", "TEXT"),
+            col_add("dim_context", "TEXT", "ALTER TABLE deepchat_messages ADD COLUMN dim_context TEXT;", false),
             col("created_at", "INTEGER"),
             col("updated_at", "INTEGER"),
         ],
         indexes: &[IndexSpec {
             name: "idx_deepchat_messages_session",
             create_sql: "CREATE INDEX IF NOT EXISTS idx_deepchat_messages_session ON deepchat_messages(session_id, order_seq);",
+        }],
+    },
+    TableSpec {
+        name: "deepchat_skill_drafts",
+        create_sql: "CREATE TABLE IF NOT EXISTS deepchat_skill_drafts (
+            id TEXT PRIMARY KEY,
+            message_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            files TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+        columns: &[
+            col("id", "TEXT"),
+            col("message_id", "TEXT"),
+            col_typed("revision", "INTEGER"),
+            col("files", "TEXT"),
+            col_typed("updated_at", "INTEGER"),
+        ],
+        indexes: &[IndexSpec {
+            name: "idx_skill_draft_message",
+            create_sql: "CREATE INDEX IF NOT EXISTS idx_skill_draft_message ON deepchat_skill_drafts(message_id);",
+        }],
+    },
+    TableSpec {
+        name: "deepchat_dim_sessions",
+        create_sql: "CREATE TABLE IF NOT EXISTS deepchat_dim_sessions (
+            session_id TEXT PRIMARY KEY,
+            dim_id TEXT NOT NULL UNIQUE,
+            config TEXT NOT NULL,
+            through_order INTEGER NOT NULL DEFAULT 0,
+            head INTEGER NOT NULL DEFAULT 0,
+            invalidated INTEGER NOT NULL DEFAULT 0,
+            open_run TEXT
+        );",
+        columns: &[
+            col("session_id", "TEXT"),
+            col("dim_id", "TEXT"),
+            col("config", "TEXT"),
+            col_add("through_order", "INTEGER", "ALTER TABLE deepchat_dim_sessions ADD COLUMN through_order INTEGER NOT NULL DEFAULT 0;", true),
+            col_add("head", "INTEGER", "ALTER TABLE deepchat_dim_sessions ADD COLUMN head INTEGER NOT NULL DEFAULT 0;", true),
+            col_add("invalidated", "INTEGER", "ALTER TABLE deepchat_dim_sessions ADD COLUMN invalidated INTEGER NOT NULL DEFAULT 0;", true),
+            col_add("open_run", "TEXT", "ALTER TABLE deepchat_dim_sessions ADD COLUMN open_run TEXT;", false),
+        ],
+        indexes: &[],
+    },
+    TableSpec {
+        name: "deepchat_dim_events",
+        create_sql: "CREATE TABLE IF NOT EXISTS deepchat_dim_events (
+            dim_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            event_id TEXT NOT NULL,
+            run_id TEXT,
+            input_order INTEGER,
+            request_base TEXT,
+            record BLOB NOT NULL,
+            PRIMARY KEY(dim_id, branch, sequence),
+            UNIQUE(dim_id, branch, event_id)
+        ) WITHOUT ROWID;",
+        columns: &[
+            col("dim_id", "TEXT"),
+            col("branch", "TEXT"),
+            col_typed("sequence", "INTEGER"),
+            col("event_id", "TEXT"),
+            col_add("run_id", "TEXT", "ALTER TABLE deepchat_dim_events ADD COLUMN run_id TEXT;", false),
+            col_add("input_order", "INTEGER", "ALTER TABLE deepchat_dim_events ADD COLUMN input_order INTEGER;", false),
+            col_add("request_base", "TEXT", "ALTER TABLE deepchat_dim_events ADD COLUMN request_base TEXT;", false),
+            col_typed("record", "BLOB"),
+        ],
+        indexes: &[IndexSpec {
+            name: "idx_dim_run",
+            create_sql: "CREATE INDEX IF NOT EXISTS idx_dim_run ON deepchat_dim_events(dim_id, run_id);",
         }],
     },
     TableSpec {
@@ -516,6 +649,16 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("block_index", "INTEGER"),
             col("block_type", "TEXT"),
             col("status", "TEXT"),
+            col_add("text_content", "TEXT", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN text_content TEXT;", false),
+            col_add("tool_call_id", "TEXT", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN tool_call_id TEXT;", false),
+            col_add("tool_name", "TEXT", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN tool_name TEXT;", false),
+            col_add("tool_params", "TEXT", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN tool_params TEXT;", false),
+            col_add("tool_response", "TEXT", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN tool_response TEXT;", false),
+            col_add("action_type", "TEXT", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN action_type TEXT;", false),
+            col_add("image_mime_type", "TEXT", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN image_mime_type TEXT;", false),
+            col_add("reasoning_start_at", "INTEGER", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN reasoning_start_at INTEGER;", false),
+            col_add("reasoning_end_at", "INTEGER", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN reasoning_end_at INTEGER;", false),
+            col_add("extra_json", "TEXT", "ALTER TABLE deepchat_assistant_blocks ADD COLUMN extra_json TEXT;", false),
             col("updated_at", "INTEGER"),
         ],
         indexes: &[],
@@ -541,7 +684,13 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("id", "TEXT"),
             col("message_id", "TEXT"),
             col("session_id", "TEXT"),
+            col_add("provider_id", "TEXT", "ALTER TABLE deepchat_message_traces ADD COLUMN provider_id TEXT NOT NULL DEFAULT '';", false),
+            col_add("model_id", "TEXT", "ALTER TABLE deepchat_message_traces ADD COLUMN model_id TEXT NOT NULL DEFAULT '';", false),
             col_add("request_seq", "INTEGER", "ALTER TABLE deepchat_message_traces ADD COLUMN request_seq INTEGER NOT NULL DEFAULT 1;", false),
+            col_add("endpoint", "TEXT", "ALTER TABLE deepchat_message_traces ADD COLUMN endpoint TEXT NOT NULL DEFAULT '';", false),
+            col_add("headers_json", "TEXT", "ALTER TABLE deepchat_message_traces ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}';", false),
+            col_add("body_json", "TEXT", "ALTER TABLE deepchat_message_traces ADD COLUMN body_json TEXT NOT NULL DEFAULT '{}';", false),
+            col_add("truncated", "INTEGER", "ALTER TABLE deepchat_message_traces ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;", false),
             col_add("logical_round", "INTEGER", "ALTER TABLE deepchat_message_traces ADD COLUMN logical_round INTEGER;", false),
             col_add("physical_attempt", "INTEGER", "ALTER TABLE deepchat_message_traces ADD COLUMN physical_attempt INTEGER;", false),
             col("created_at", "INTEGER"),
@@ -564,6 +713,7 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("id", "TEXT"),
             col("message_id", "TEXT"),
             col("session_id", "TEXT"),
+            col_add("results_json", "TEXT", "ALTER TABLE deepchat_message_search_results ADD COLUMN results_json TEXT NOT NULL DEFAULT '[]';", false),
             col("created_at", "INTEGER"),
         ],
         indexes: &[],
@@ -592,6 +742,8 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("mode", "TEXT"),
             col("state", "TEXT"),
             col("payload_json", "TEXT"),
+            col_add("queue_order", "INTEGER", "ALTER TABLE deepchat_pending_inputs ADD COLUMN queue_order INTEGER;", false),
+            col_add("claimed_at", "INTEGER", "ALTER TABLE deepchat_pending_inputs ADD COLUMN claimed_at INTEGER;", false),
             col_add("consumed_at", "INTEGER", "ALTER TABLE deepchat_pending_inputs ADD COLUMN consumed_at INTEGER;", false),
             col_add("blocking_json", "TEXT", "ALTER TABLE deepchat_pending_inputs ADD COLUMN blocking_json TEXT;", true),
             col_add("message_ids_json", "TEXT", "ALTER TABLE deepchat_pending_inputs ADD COLUMN message_ids_json TEXT NOT NULL DEFAULT '[]';", true),
@@ -629,6 +781,7 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         );",
         columns: &[
             col("usage_id", "TEXT"),
+            col_add("message_id", "TEXT", "ALTER TABLE deepchat_usage_stats ADD COLUMN message_id TEXT;", false),
             col_add("usage_category", "TEXT", "ALTER TABLE deepchat_usage_stats ADD COLUMN usage_category TEXT NOT NULL DEFAULT 'chat';", true),
             col_add("compaction_attempt_id", "TEXT", "ALTER TABLE deepchat_usage_stats ADD COLUMN compaction_attempt_id TEXT;", false),
             col_add("provider_call_id", "TEXT", "ALTER TABLE deepchat_usage_stats ADD COLUMN provider_call_id TEXT;", false),
@@ -637,7 +790,12 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("usage_date", "TEXT"),
             col("provider_id", "TEXT"),
             col("model_id", "TEXT"),
+            col_add("input_tokens", "INTEGER", "ALTER TABLE deepchat_usage_stats ADD COLUMN input_tokens INTEGER;", false),
+            col_add("output_tokens", "INTEGER", "ALTER TABLE deepchat_usage_stats ADD COLUMN output_tokens INTEGER;", false),
+            col_add("total_tokens", "INTEGER", "ALTER TABLE deepchat_usage_stats ADD COLUMN total_tokens INTEGER;", false),
+            col_add("cached_input_tokens", "INTEGER", "ALTER TABLE deepchat_usage_stats ADD COLUMN cached_input_tokens INTEGER;", false),
             col_add("cache_write_input_tokens", "INTEGER", "ALTER TABLE deepchat_usage_stats ADD COLUMN cache_write_input_tokens INTEGER;", true),
+            col_add("source", "TEXT", "ALTER TABLE deepchat_usage_stats ADD COLUMN source TEXT NOT NULL DEFAULT 'live';", false),
             col("created_at", "INTEGER"),
             col("updated_at", "INTEGER"),
         ],
@@ -666,7 +824,13 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("session_id", "TEXT"),
             col("entry_id", "INTEGER"),
             col("kind", "TEXT"),
+            col_add("name", "TEXT", "ALTER TABLE deepchat_tape_entries ADD COLUMN name TEXT;", false),
+            col_add("source_type", "TEXT", "ALTER TABLE deepchat_tape_entries ADD COLUMN source_type TEXT;", false),
+            col_add("source_id", "TEXT", "ALTER TABLE deepchat_tape_entries ADD COLUMN source_id TEXT;", false),
+            col_add("source_seq", "INTEGER", "ALTER TABLE deepchat_tape_entries ADD COLUMN source_seq INTEGER;", false),
+            col_add("provenance_key", "TEXT", "ALTER TABLE deepchat_tape_entries ADD COLUMN provenance_key TEXT;", false),
             col("payload_json", "TEXT"),
+            col_add("meta_json", "TEXT", "ALTER TABLE deepchat_tape_entries ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';", false),
             col("created_at", "INTEGER"),
         ],
         indexes: &[IndexSpec {
@@ -693,6 +857,84 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         indexes: &[],
     },
     TableSpec {
+        name: "deepchat_html_render_panels",
+        create_sql: "CREATE TABLE IF NOT EXISTS deepchat_html_render_panels (
+            panel_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            message_id TEXT,
+            block_id TEXT,
+            title TEXT NOT NULL,
+            html TEXT NOT NULL,
+            height INTEGER,
+            sections_json TEXT NOT NULL DEFAULT '[]',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+        columns: &[
+            col("panel_id", "TEXT"),
+            col("session_id", "TEXT"),
+            col_add("message_id", "TEXT", "ALTER TABLE deepchat_html_render_panels ADD COLUMN message_id TEXT;", false),
+            col_add("block_id", "TEXT", "ALTER TABLE deepchat_html_render_panels ADD COLUMN block_id TEXT;", false),
+            col("title", "TEXT"),
+            col("html", "TEXT"),
+            col_add("height", "INTEGER", "ALTER TABLE deepchat_html_render_panels ADD COLUMN height INTEGER;", false),
+            col_add("sections_json", "TEXT", "ALTER TABLE deepchat_html_render_panels ADD COLUMN sections_json TEXT NOT NULL DEFAULT '[]';", false),
+            col_typed("created_at", "INTEGER"),
+            col_typed("updated_at", "INTEGER"),
+        ],
+        indexes: &[IndexSpec {
+            name: "idx_html_render_panels_session",
+            create_sql: "CREATE INDEX IF NOT EXISTS idx_html_render_panels_session ON deepchat_html_render_panels(session_id, updated_at DESC);",
+        }],
+    },
+    TableSpec {
+        name: "scheduled_triggers",
+        create_sql: "CREATE TABLE IF NOT EXISTS scheduled_triggers (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            workspace TEXT,
+            timezone TEXT NOT NULL DEFAULT 'UTC',
+            trigger_at INTEGER NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            dedup_key TEXT,
+            dispatched_at INTEGER,
+            completed_at INTEGER,
+            run_id TEXT,
+            error TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+        columns: &[
+            col("id", "TEXT"),
+            col("kind", "TEXT"),
+            col("session_id", "TEXT"),
+            col_add("workspace", "TEXT", "ALTER TABLE scheduled_triggers ADD COLUMN workspace TEXT;", false),
+            col_add("timezone", "TEXT", "ALTER TABLE scheduled_triggers ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';", false),
+            col_typed("trigger_at", "INTEGER"),
+            col_add("prompt", "TEXT", "ALTER TABLE scheduled_triggers ADD COLUMN prompt TEXT NOT NULL DEFAULT '';", false),
+            col_add("status", "TEXT", "ALTER TABLE scheduled_triggers ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';", false),
+            col_add("dedup_key", "TEXT", "ALTER TABLE scheduled_triggers ADD COLUMN dedup_key TEXT;", false),
+            col_add("dispatched_at", "INTEGER", "ALTER TABLE scheduled_triggers ADD COLUMN dispatched_at INTEGER;", false),
+            col_add("completed_at", "INTEGER", "ALTER TABLE scheduled_triggers ADD COLUMN completed_at INTEGER;", false),
+            col_add("run_id", "TEXT", "ALTER TABLE scheduled_triggers ADD COLUMN run_id TEXT;", false),
+            col_add("error", "TEXT", "ALTER TABLE scheduled_triggers ADD COLUMN error TEXT;", false),
+            col_typed("created_at", "INTEGER"),
+            col_typed("updated_at", "INTEGER"),
+        ],
+        indexes: &[
+            IndexSpec {
+                name: "idx_scheduled_triggers_due",
+                create_sql: "CREATE INDEX IF NOT EXISTS idx_scheduled_triggers_due ON scheduled_triggers(status, trigger_at ASC);",
+            },
+            IndexSpec {
+                name: "idx_scheduled_triggers_session",
+                create_sql: "CREATE INDEX IF NOT EXISTS idx_scheduled_triggers_session ON scheduled_triggers(session_id, kind, status);",
+            },
+        ],
+    },
+    TableSpec {
         name: "live_delegations",
         create_sql: "CREATE TABLE IF NOT EXISTS live_delegations (
             delegation_id TEXT PRIMARY KEY,
@@ -712,11 +954,14 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         columns: &[
             col("delegation_id", "TEXT"),
             col("parent_session_id", "TEXT"),
+            col("child_session_id", "TEXT"),
             col("slot_id", "TEXT"),
             col("target_agent_id", "TEXT"),
             col("title", "TEXT"),
             col("status", "TEXT"),
             col_typed("last_turn_seq", "INTEGER"),
+            col_add("last_summary", "TEXT", "ALTER TABLE live_delegations ADD COLUMN last_summary TEXT;", false),
+            col_add("last_error", "TEXT", "ALTER TABLE live_delegations ADD COLUMN last_error TEXT;", false),
             col_typed("created_at", "INTEGER"),
             col_typed("updated_at", "INTEGER"),
             col_typed("revision", "INTEGER"),
@@ -747,14 +992,25 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             result_ref_json TEXT,
             evaluation_json TEXT,
             evaluation_ref_json TEXT,
+            dim_request_id TEXT,
+            parent_message_id TEXT,
             UNIQUE (delegation_id, seq)
         );",
         columns: &[
             col("delegation_id", "TEXT"),
             col_typed("seq", "INTEGER"),
             col("status", "TEXT"),
+            col_add("error", "TEXT", "ALTER TABLE live_delegation_turns ADD COLUMN error TEXT;", false),
+            col_add("tape_receipt_json", "TEXT", "ALTER TABLE live_delegation_turns ADD COLUMN tape_receipt_json TEXT;", false),
             col_typed("created_at", "INTEGER"),
             col_typed("updated_at", "INTEGER"),
+            col_add("effect_state", "TEXT", "ALTER TABLE live_delegation_turns ADD COLUMN effect_state TEXT NOT NULL DEFAULT 'none';", false),
+            col_add("effect_evidence_json", "TEXT", "ALTER TABLE live_delegation_turns ADD COLUMN effect_evidence_json TEXT;", false),
+            col_add("result_ref_json", "TEXT", "ALTER TABLE live_delegation_turns ADD COLUMN result_ref_json TEXT;", false),
+            col_add("evaluation_json", "TEXT", "ALTER TABLE live_delegation_turns ADD COLUMN evaluation_json TEXT;", false),
+            col_add("evaluation_ref_json", "TEXT", "ALTER TABLE live_delegation_turns ADD COLUMN evaluation_ref_json TEXT;", false),
+            col_add("dim_request_id", "TEXT", "ALTER TABLE live_delegation_turns ADD COLUMN dim_request_id TEXT;", false),
+            col_add("parent_message_id", "TEXT", "ALTER TABLE live_delegation_turns ADD COLUMN parent_message_id TEXT;", false),
         ],
         indexes: &[],
     },
@@ -769,6 +1025,7 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             content TEXT NOT NULL DEFAULT '',
             related_turn_id TEXT REFERENCES live_delegation_turns(turn_id) ON DELETE SET NULL,
             consumed_by_turn_id TEXT REFERENCES live_delegation_turns(turn_id) ON DELETE SET NULL,
+            consumed_by_dim_run TEXT,
             created_at INTEGER NOT NULL,
             evaluation_json TEXT,
             evaluation_ref_json TEXT
@@ -782,9 +1039,60 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
                 "ALTER TABLE live_delegation_events ADD COLUMN parent_session_id TEXT NOT NULL DEFAULT '';",
                 false,
             ),
+            col_add(
+                "direction",
+                "TEXT",
+                "ALTER TABLE live_delegation_events ADD COLUMN direction TEXT NOT NULL DEFAULT 'outbound';",
+                false,
+            ),
+            col_add(
+                "kind",
+                "TEXT",
+                "ALTER TABLE live_delegation_events ADD COLUMN kind TEXT NOT NULL DEFAULT 'event';",
+                false,
+            ),
+            col_add(
+                "content",
+                "TEXT",
+                "ALTER TABLE live_delegation_events ADD COLUMN content TEXT NOT NULL DEFAULT '';",
+                false,
+            ),
+            col_add(
+                "related_turn_id",
+                "TEXT",
+                "ALTER TABLE live_delegation_events ADD COLUMN related_turn_id TEXT;",
+                false,
+            ),
+            col_add(
+                "consumed_by_turn_id",
+                "TEXT",
+                "ALTER TABLE live_delegation_events ADD COLUMN consumed_by_turn_id TEXT;",
+                false,
+            ),
+            col_add(
+                "consumed_by_dim_run",
+                "TEXT",
+                "ALTER TABLE live_delegation_events ADD COLUMN consumed_by_dim_run TEXT;",
+                false,
+            ),
             col_typed("created_at", "INTEGER"),
+            col_add(
+                "evaluation_json",
+                "TEXT",
+                "ALTER TABLE live_delegation_events ADD COLUMN evaluation_json TEXT;",
+                false,
+            ),
+            col_add(
+                "evaluation_ref_json",
+                "TEXT",
+                "ALTER TABLE live_delegation_events ADD COLUMN evaluation_ref_json TEXT;",
+                false,
+            ),
         ],
-        indexes: &[],
+        indexes: &[IndexSpec {
+            name: "idx_pending_child_reports",
+            create_sql: "CREATE INDEX IF NOT EXISTS idx_pending_child_reports ON live_delegation_events(parent_session_id, event_id) WHERE direction='child_to_parent';",
+        }],
     },
     TableSpec {
         name: "agent_memory",
@@ -839,7 +1147,9 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("status", "TEXT"),
             col_add("lifecycle_state", "TEXT", "ALTER TABLE agent_memory ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'active';", false),
             col_add("embedding_state", "TEXT", "ALTER TABLE agent_memory ADD COLUMN embedding_state TEXT NOT NULL DEFAULT 'pending';", false),
+            col_add("source_session", "TEXT", "ALTER TABLE agent_memory ADD COLUMN source_session TEXT;", false),
             col_add("source_entry_ids", "TEXT", "ALTER TABLE agent_memory ADD COLUMN source_entry_ids TEXT;", false),
+            col_add("superseded_by", "TEXT", "ALTER TABLE agent_memory ADD COLUMN superseded_by TEXT;", false),
             col_add("confidence", "REAL", "ALTER TABLE agent_memory ADD COLUMN confidence REAL;", false),
             col_add("temporal_kind", "TEXT", "ALTER TABLE agent_memory ADD COLUMN temporal_kind TEXT NOT NULL DEFAULT 'atemporal';", false),
             col_add("valid_from", "INTEGER", "ALTER TABLE agent_memory ADD COLUMN valid_from INTEGER;", false),
@@ -853,8 +1163,12 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col_add("is_anchor", "INTEGER", "ALTER TABLE agent_memory ADD COLUMN is_anchor INTEGER NOT NULL DEFAULT 0;", false),
             col_add("provenance_key", "TEXT", "ALTER TABLE agent_memory ADD COLUMN provenance_key TEXT;", false),
             col("created_at", "INTEGER"),
+            col_add("last_accessed", "INTEGER", "ALTER TABLE agent_memory ADD COLUMN last_accessed INTEGER;", false),
+            col_add("access_count", "INTEGER", "ALTER TABLE agent_memory ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0;", false),
             col_add("decision_revision", "INTEGER", "ALTER TABLE agent_memory ADD COLUMN decision_revision INTEGER NOT NULL DEFAULT 1;", false),
             col_add("decay_score", "REAL", "ALTER TABLE agent_memory ADD COLUMN decay_score REAL;", false),
+            col_add("embedding_id", "TEXT", "ALTER TABLE agent_memory ADD COLUMN embedding_id TEXT;", false),
+            col_add("embedding_dim", "INTEGER", "ALTER TABLE agent_memory ADD COLUMN embedding_dim INTEGER;", false),
             col_add("embedding_model", "TEXT", "ALTER TABLE agent_memory ADD COLUMN embedding_model TEXT;", false),
             col_add("last_consolidated_at", "INTEGER", "ALTER TABLE agent_memory ADD COLUMN last_consolidated_at INTEGER;", false),
         ],
@@ -862,6 +1176,21 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             name: "idx_agent_memory_agent_created",
             create_sql: "CREATE INDEX IF NOT EXISTS idx_agent_memory_agent_created ON agent_memory(agent_id, status, created_at DESC);",
         }],
+    },
+    TableSpec {
+        name: "agent_memory_fts",
+        create_sql: "CREATE VIRTUAL TABLE IF NOT EXISTS agent_memory_fts USING fts5(
+            memory_id UNINDEXED,
+            agent_scope,
+            content,
+            tokenize='unicode61'
+        );",
+        columns: &[
+            col("memory_id", ""),
+            col("agent_scope", ""),
+            col("content", ""),
+        ],
+        indexes: &[],
     },
     TableSpec {
         name: "agent_memory_tombstone",
@@ -904,7 +1233,13 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("agent_id", "TEXT"),
             col("event_type", "TEXT"),
             col("actor_type", "TEXT"),
+            col_add("session_id", "TEXT", "ALTER TABLE agent_memory_audit ADD COLUMN session_id TEXT;", false),
+            col_add("input_refs_json", "TEXT", "ALTER TABLE agent_memory_audit ADD COLUMN input_refs_json TEXT NOT NULL DEFAULT '{}';", false),
+            col_add("output_refs_json", "TEXT", "ALTER TABLE agent_memory_audit ADD COLUMN output_refs_json TEXT NOT NULL DEFAULT '{}';", false),
+            col_add("model_provider_id", "TEXT", "ALTER TABLE agent_memory_audit ADD COLUMN model_provider_id TEXT;", false),
+            col_add("model_id", "TEXT", "ALTER TABLE agent_memory_audit ADD COLUMN model_id TEXT;", false),
             col("status", "TEXT"),
+            col_add("reason", "TEXT", "ALTER TABLE agent_memory_audit ADD COLUMN reason TEXT;", false),
             col("created_at", "INTEGER"),
             col_add("memory_ref_id", "TEXT", "ALTER TABLE agent_memory_audit ADD COLUMN memory_ref_id TEXT;", false),
         ],
@@ -978,6 +1313,7 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         columns: &[
             col("name", "TEXT"),
             col("config_json", "TEXT"),
+            col_add("sort_order", "INTEGER", "ALTER TABLE mcp_servers ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;", false),
             col("created_at", "INTEGER"),
             col("updated_at", "INTEGER"),
         ],
@@ -1025,10 +1361,27 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         columns: &[
             col("id", "TEXT"),
             col("name", "TEXT"),
+            col_add("description", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN description TEXT;", false),
             col("enabled", "INTEGER"),
             col("status", "TEXT"),
+            col_add("cron_expr", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN cron_expr TEXT NOT NULL DEFAULT '';", false),
+            col_add("timezone", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';", false),
+            col_add("agent_id", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN agent_id TEXT;", false),
+            col_add("next_run_at", "INTEGER", "ALTER TABLE cron_jobs ADD COLUMN next_run_at INTEGER;", false),
+            col_add("misfire_policy", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN misfire_policy TEXT NOT NULL DEFAULT 'skip';", false),
+            col_add("max_catch_up_runs", "INTEGER", "ALTER TABLE cron_jobs ADD COLUMN max_catch_up_runs INTEGER;", false),
+            col_add("schedule_error", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN schedule_error TEXT;", false),
+            col_add("task_prompt", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN task_prompt TEXT NOT NULL DEFAULT '';", false),
+            col_add("task_system_instruction", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN task_system_instruction TEXT;", false),
+            col_add("task_output_mode", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN task_output_mode TEXT NOT NULL DEFAULT 'final_message';", false),
+            col_add("model_policy", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN model_policy TEXT NOT NULL DEFAULT 'follow_agent';", false),
+            col_add("tool_policy", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN tool_policy TEXT NOT NULL DEFAULT 'follow_agent';", false),
+            col_add("permission_policy", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN permission_policy TEXT NOT NULL DEFAULT 'follow_agent';", false),
             col_add("session_mode", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN session_mode TEXT NOT NULL DEFAULT 'new_session';", true),
             col_add("reuse_session_id", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN reuse_session_id TEXT;", false),
+            col_add("runtime_json", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN runtime_json TEXT NOT NULL DEFAULT '{}';", false),
+            col_add("agent_snapshot_json", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN agent_snapshot_json TEXT;", false),
+            col_add("delivery_json", "TEXT", "ALTER TABLE cron_jobs ADD COLUMN delivery_json TEXT NOT NULL DEFAULT '{}';", false),
             col("created_at", "INTEGER"),
             col("updated_at", "INTEGER"),
         ],
@@ -1057,8 +1410,20 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         columns: &[
             col("id", "TEXT"),
             col("job_id", "TEXT"),
+            col_add("session_id", "TEXT", "ALTER TABLE cron_job_runs ADD COLUMN session_id TEXT;", false),
+            col_add("scheduled_at", "INTEGER", "ALTER TABLE cron_job_runs ADD COLUMN scheduled_at INTEGER NOT NULL DEFAULT 0;", false),
+            col_add("queued_at", "INTEGER", "ALTER TABLE cron_job_runs ADD COLUMN queued_at INTEGER NOT NULL DEFAULT 0;", false),
+            col_add("started_at", "INTEGER", "ALTER TABLE cron_job_runs ADD COLUMN started_at INTEGER;", false),
+            col_add("completed_at", "INTEGER", "ALTER TABLE cron_job_runs ADD COLUMN completed_at INTEGER;", false),
             col("status", "TEXT"),
+            col_add("reason", "TEXT", "ALTER TABLE cron_job_runs ADD COLUMN reason TEXT NOT NULL DEFAULT 'scheduled';", false),
+            col_add("output_message_id", "TEXT", "ALTER TABLE cron_job_runs ADD COLUMN output_message_id TEXT;", false),
+            col_add("output_preview", "TEXT", "ALTER TABLE cron_job_runs ADD COLUMN output_preview TEXT;", false),
+            col_add("error", "TEXT", "ALTER TABLE cron_job_runs ADD COLUMN error TEXT;", false),
+            col_add("claimed_at", "INTEGER", "ALTER TABLE cron_job_runs ADD COLUMN claimed_at INTEGER;", false),
+            col_add("claim_owner", "TEXT", "ALTER TABLE cron_job_runs ADD COLUMN claim_owner TEXT;", false),
             col("created_at", "INTEGER"),
+            col_add("updated_at", "INTEGER", "ALTER TABLE cron_job_runs ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;", false),
         ],
         indexes: &[IndexSpec {
             name: "idx_cron_runs_job_started",
@@ -1083,7 +1448,13 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
             col("id", "TEXT"),
             col("job_id", "TEXT"),
             col("run_id", "TEXT"),
+            col_add("target_type", "TEXT", "ALTER TABLE cron_job_deliveries ADD COLUMN target_type TEXT NOT NULL DEFAULT 'remote';", false),
+            col_add("target_json", "TEXT", "ALTER TABLE cron_job_deliveries ADD COLUMN target_json TEXT NOT NULL DEFAULT '{}';", false),
             col("status", "TEXT"),
+            col_add("remote_message_id", "TEXT", "ALTER TABLE cron_job_deliveries ADD COLUMN remote_message_id TEXT;", false),
+            col_add("error", "TEXT", "ALTER TABLE cron_job_deliveries ADD COLUMN error TEXT;", false),
+            col_add("created_at", "INTEGER", "ALTER TABLE cron_job_deliveries ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;", false),
+            col_add("updated_at", "INTEGER", "ALTER TABLE cron_job_deliveries ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;", false),
         ],
         indexes: &[],
     },
@@ -1103,6 +1474,11 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         columns: &[
             col("id", "TEXT"),
             col("agent_id", "TEXT"),
+            col_add("workdir", "TEXT", "ALTER TABLE acp_sessions ADD COLUMN workdir TEXT;", false),
+            col_add("remote_session_id", "TEXT", "ALTER TABLE acp_sessions ADD COLUMN remote_session_id TEXT;", false),
+            col_add("fingerprint", "TEXT", "ALTER TABLE acp_sessions ADD COLUMN fingerprint TEXT;", false),
+            col_add("status", "TEXT", "ALTER TABLE acp_sessions ADD COLUMN status TEXT NOT NULL DEFAULT 'idle';", false),
+            col_add("config_json", "TEXT", "ALTER TABLE acp_sessions ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}';", false),
             col("created_at", "INTEGER"),
             col("updated_at", "INTEGER"),
         ],
@@ -1136,11 +1512,41 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
                 "ALTER TABLE acp_turns ADD COLUMN conversation_id TEXT NOT NULL DEFAULT '';",
                 false,
             ),
+            col_add(
+                "user_message_id",
+                "TEXT",
+                "ALTER TABLE acp_turns ADD COLUMN user_message_id TEXT;",
+                false,
+            ),
             col("status", "TEXT"),
+            col_add(
+                "stop_reason",
+                "TEXT",
+                "ALTER TABLE acp_turns ADD COLUMN stop_reason TEXT;",
+                false,
+            ),
             col_add(
                 "started_at",
                 "INTEGER",
                 "ALTER TABLE acp_turns ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0;",
+                false,
+            ),
+            col_add(
+                "completed_at",
+                "INTEGER",
+                "ALTER TABLE acp_turns ADD COLUMN completed_at INTEGER;",
+                false,
+            ),
+            col_add(
+                "prompt",
+                "TEXT",
+                "ALTER TABLE acp_turns ADD COLUMN prompt TEXT NOT NULL DEFAULT '';",
+                false,
+            ),
+            col_add(
+                "response_json",
+                "TEXT",
+                "ALTER TABLE acp_turns ADD COLUMN response_json TEXT NOT NULL DEFAULT '{}';",
                 false,
             ),
         ],
@@ -1201,8 +1607,10 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         );",
         columns: &[
             col("id", "TEXT"),
+            col_add("device_id", "TEXT", "ALTER TABLE sync_host_audit ADD COLUMN device_id TEXT;", false),
             col("action", "TEXT"),
             col("status", "TEXT"),
+            col_add("detail", "TEXT", "ALTER TABLE sync_host_audit ADD COLUMN detail TEXT;", false),
             col("created_at", "INTEGER"),
         ],
         indexes: &[],
@@ -1220,6 +1628,9 @@ const SCHEMA_CATALOG: &[TableSpec] = &[
         columns: &[
             col("provider_id", "TEXT"),
             col("state", "TEXT"),
+            col_add("encrypted_tokens", "TEXT", "ALTER TABLE oauth_sessions ADD COLUMN encrypted_tokens TEXT NOT NULL DEFAULT '';", false),
+            col_add("metadata_json", "TEXT", "ALTER TABLE oauth_sessions ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';", false),
+            col_add("expires_at", "INTEGER", "ALTER TABLE oauth_sessions ADD COLUMN expires_at INTEGER;", false),
             col("updated_at", "INTEGER"),
         ],
         indexes: &[],
@@ -1260,7 +1671,10 @@ pub fn list_columns(conn: &Connection, table: &str) -> Result<HashMap<String, St
         .query_map([], |r| {
             Ok((
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2).unwrap_or_default().trim().to_uppercase(),
+                r.get::<_, String>(2)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_uppercase(),
             ))
         })
         .map_err(|e| e.to_string())?;
@@ -1287,7 +1701,7 @@ pub fn list_indexes(conn: &Connection, table: &str) -> Result<HashSet<String>, S
     Ok(out)
 }
 
-/// Verifies SQLite `PRAGMA integrity_check(1)` plus all required Electron 1.2.x tables,
+/// Verifies SQLite `PRAGMA integrity_check(1)` plus all required DeepChat + Dim tables,
 /// columns, declared column types, and indexes.
 pub fn diagnose_database_schema(conn: &Connection) -> Result<DatabaseSchemaDiagnosis, String> {
     let checked_at = now_ms();
@@ -1309,7 +1723,7 @@ pub fn diagnose_database_schema(conn: &Connection) -> Result<DatabaseSchemaDiagn
         });
     }
 
-    // 2. Inspect required Electron 1.2.x tables, columns, and indexes
+    // 2. Inspect required DeepChat + Dim tables, columns, and indexes
     let existing_tables = list_tables(conn)?;
     for table in SCHEMA_CATALOG {
         if !existing_tables.contains(table.name) {
@@ -1395,7 +1809,7 @@ pub fn diagnose_database_schema(conn: &Connection) -> Result<DatabaseSchemaDiagn
     })
 }
 
-/// Repairs missing Electron 1.2.x tables, columns, and indexes safely with a pre-repair backup
+/// Repairs missing DeepChat + Dim tables, columns, and indexes safely with a pre-repair backup
 /// snapshot (after WAL checkpoint) and returns the exact `DatabaseRepairReport` contract shape.
 pub fn repair_database_schema(
     conn: &Connection,
@@ -1462,20 +1876,17 @@ pub fn repair_database_schema(
         }
 
         for issue in &table_issues {
-            if issue.kind == "missing_column" {
-                if let Some(col_spec) = table.columns.iter().find(|c| c.name == issue.name) {
-                    if let Some(add_sql) = col_spec.add_column_sql {
-                        if conn.execute_batch(add_sql).is_ok() {
-                            attempted_keys.insert(issue_key(issue));
-                        }
-                    }
-                }
-            } else if issue.kind == "missing_index" {
-                if let Some(idx_spec) = table.indexes.iter().find(|ix| ix.name == issue.name) {
-                    if conn.execute_batch(idx_spec.create_sql).is_ok() {
-                        attempted_keys.insert(issue_key(issue));
-                    }
-                }
+            if issue.kind == "missing_column"
+                && let Some(col_spec) = table.columns.iter().find(|c| c.name == issue.name)
+                && let Some(add_sql) = col_spec.add_column_sql
+                && conn.execute_batch(add_sql).is_ok()
+            {
+                attempted_keys.insert(issue_key(issue));
+            } else if issue.kind == "missing_index"
+                && let Some(idx_spec) = table.indexes.iter().find(|ix| ix.name == issue.name)
+                && conn.execute_batch(idx_spec.create_sql).is_ok()
+            {
+                attempted_keys.insert(issue_key(issue));
             }
         }
     }
@@ -1562,5 +1973,270 @@ mod tests {
         assert_eq!(second.status, "healthy");
         assert!(second.diagnosis_before_repair.is_healthy);
         assert!(second.backup_path.is_none());
+    }
+
+    #[test]
+    fn diagnoses_and_repairs_dim_draft_catalog_and_delegation_schema_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("agent.db");
+        let conn = open_sqlite_connection(&db_path, None, false).unwrap();
+
+        // Seed pre-Dim tables missing the newer Dim, summary verification, and delegation columns.
+        conn.execute_batch(
+            "CREATE TABLE deepchat_sessions (
+                id TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL DEFAULT '',
+                model_id TEXT NOT NULL DEFAULT '',
+                permission_mode TEXT NOT NULL DEFAULT 'full_access'
+            );
+            CREATE TABLE deepchat_messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                order_seq INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                is_context_edge INTEGER DEFAULT 0,
+                metadata TEXT DEFAULT '{}',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE live_delegation_turns (
+                turn_id TEXT PRIMARY KEY,
+                delegation_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE live_delegation_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                delegation_id TEXT NOT NULL,
+                parent_session_id TEXT NOT NULL DEFAULT '',
+                direction TEXT NOT NULL DEFAULT 'outbound',
+                kind TEXT NOT NULL DEFAULT 'event',
+                content TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+
+        let diag = diagnose_database_schema(&conn).unwrap();
+        assert!(!diag.is_healthy);
+        assert!(
+            diag.manual_issues.is_empty(),
+            "unexpected manual issues: {:?}",
+            diag.manual_issues
+        );
+
+        let has_issue = |kind: &str, table: &str, name: &str| {
+            diag.issues
+                .iter()
+                .any(|i| i.kind == kind && i.table == table && i.name == name && i.repairable)
+        };
+
+        for table in [
+            "deepchat_dim_sessions",
+            "deepchat_dim_events",
+            "deepchat_skill_drafts",
+            "session_reference_epochs",
+            "provider_catalog_state",
+            "agent_catalog_settings",
+            "deepchat_html_render_panels",
+            "scheduled_triggers",
+            "agent_memory_fts",
+        ] {
+            assert!(
+                has_issue("missing_table", table, table),
+                "expected repairable missing_table for {table}"
+            );
+        }
+        assert!(has_issue(
+            "missing_column",
+            "deepchat_messages",
+            "dim_context"
+        ));
+        assert!(has_issue(
+            "missing_column",
+            "deepchat_sessions",
+            "summary_verified"
+        ));
+        assert!(has_issue(
+            "missing_column",
+            "live_delegation_events",
+            "consumed_by_dim_run"
+        ));
+        assert!(has_issue(
+            "missing_index",
+            "live_delegation_events",
+            "idx_pending_child_reports"
+        ));
+        assert!(has_issue(
+            "missing_column",
+            "live_delegation_turns",
+            "dim_request_id"
+        ));
+        assert!(has_issue(
+            "missing_column",
+            "live_delegation_turns",
+            "parent_message_id"
+        ));
+
+        let report = repair_database_schema(&conn, Some(&db_path)).unwrap();
+        assert_eq!(report.status, "repaired");
+        assert!(report.diagnosis_after_repair.is_healthy);
+        assert!(report.remaining_issues.is_empty());
+
+        // Verify recreated tables, columns, and indexes work end-to-end.
+        assert!(
+            list_indexes(&conn, "deepchat_dim_events")
+                .unwrap()
+                .contains("idx_dim_run")
+        );
+        assert!(
+            list_indexes(&conn, "deepchat_skill_drafts")
+                .unwrap()
+                .contains("idx_skill_draft_message")
+        );
+        assert!(
+            list_indexes(&conn, "live_delegation_events")
+                .unwrap()
+                .contains("idx_pending_child_reports")
+        );
+        assert!(
+            list_indexes(&conn, "deepchat_html_render_panels")
+                .unwrap()
+                .contains("idx_html_render_panels_session")
+        );
+        assert!(
+            list_indexes(&conn, "scheduled_triggers")
+                .unwrap()
+                .contains("idx_scheduled_triggers_due")
+        );
+        assert!(
+            list_indexes(&conn, "scheduled_triggers")
+                .unwrap()
+                .contains("idx_scheduled_triggers_session")
+        );
+
+        conn.execute_batch(
+            "INSERT INTO deepchat_dim_sessions (session_id, dim_id, config)
+             VALUES ('s1', 'd1', '{}');
+             INSERT INTO deepchat_dim_events (dim_id, branch, sequence, event_id, run_id, input_order, request_base, record)
+             VALUES ('d1', 'main', 1, 'ev1', 'run1', 1, 'base', X'0102');
+             INSERT INTO deepchat_skill_drafts (id, message_id, revision, files, updated_at)
+             VALUES ('dr1', 'm1', 1, '{}', 100);
+             INSERT INTO session_reference_epochs (session_id, epoch)
+             VALUES ('s1', 'ep1');
+             INSERT INTO provider_catalog_state (provider_id, revision, updated_at)
+             VALUES ('openai', 1, 100);
+             INSERT INTO agent_catalog_settings (key, value_json, updated_at)
+             VALUES ('default', '{}', 100);
+             INSERT INTO deepchat_messages (id, session_id, order_seq, role, content, dim_context, created_at, updated_at)
+             VALUES ('m1', 's1', 1, 'user', 'hi', '{}', 100, 100);
+             INSERT INTO deepchat_sessions (id, summary_verified)
+             VALUES ('s1', 1);
+             INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, consumed_by_dim_run, created_at)
+             VALUES ('del1', 's1', 'child_to_parent', 'run1', 100);
+             INSERT INTO agent_memory_fts (memory_id, agent_scope, content)
+             VALUES ('mem1', 'deepchat', 'remember rust schema');",
+        )
+        .unwrap();
+
+        let fts_hits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM agent_memory_fts WHERE agent_memory_fts MATCH 'schema'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fts_hits, 1);
+    }
+
+    #[test]
+    fn diagnoses_and_repairs_dim_events_request_base_column_and_index_and_flags_blob_type_mismatch()
+    {
+        let conn = Connection::open_in_memory().unwrap();
+        let initial = repair_database_schema(&conn, None).unwrap();
+        assert_eq!(initial.status, "repaired");
+        assert!(initial.diagnosis_after_repair.is_healthy);
+
+        // Drop and recreate deepchat_dim_events without request_base and without idx_dim_run.
+        conn.execute_batch(
+            "DROP TABLE deepchat_dim_events;
+             CREATE TABLE deepchat_dim_events (
+                 dim_id TEXT NOT NULL,
+                 branch TEXT NOT NULL,
+                 sequence INTEGER NOT NULL,
+                 event_id TEXT NOT NULL,
+                 run_id TEXT,
+                 input_order INTEGER,
+                 record BLOB NOT NULL,
+                 PRIMARY KEY(dim_id, branch, sequence),
+                 UNIQUE(dim_id, branch, event_id)
+             ) WITHOUT ROWID;",
+        )
+        .unwrap();
+
+        let diag = diagnose_database_schema(&conn).unwrap();
+        assert!(!diag.is_healthy);
+        assert!(diag.issues.iter().any(|i| {
+            i.kind == "missing_column"
+                && i.table == "deepchat_dim_events"
+                && i.name == "request_base"
+                && i.repairable
+        }));
+        assert!(diag.issues.iter().any(|i| {
+            i.kind == "missing_index"
+                && i.table == "deepchat_dim_events"
+                && i.name == "idx_dim_run"
+                && i.repairable
+        }));
+
+        let repaired = repair_database_schema(&conn, None).unwrap();
+        assert_eq!(repaired.status, "repaired");
+        assert!(repaired.diagnosis_after_repair.is_healthy);
+        assert!(
+            list_columns(&conn, "deepchat_dim_events")
+                .unwrap()
+                .contains_key("request_base")
+        );
+        assert!(
+            list_indexes(&conn, "deepchat_dim_events")
+                .unwrap()
+                .contains("idx_dim_run")
+        );
+
+        // Corrupt declared type of deepchat_dim_events.record (TEXT instead of BLOB) -> manual issue.
+        conn.execute_batch(
+            "DROP TABLE deepchat_dim_events;
+             CREATE TABLE deepchat_dim_events (
+                 dim_id TEXT NOT NULL,
+                 branch TEXT NOT NULL,
+                 sequence INTEGER NOT NULL,
+                 event_id TEXT NOT NULL,
+                 run_id TEXT,
+                 input_order INTEGER,
+                 request_base TEXT,
+                 record TEXT NOT NULL,
+                 PRIMARY KEY(dim_id, branch, sequence),
+                 UNIQUE(dim_id, branch, event_id)
+             ) WITHOUT ROWID;
+             CREATE INDEX idx_dim_run ON deepchat_dim_events(dim_id, run_id);",
+        )
+        .unwrap();
+
+        let mismatch_report = repair_database_schema(&conn, None).unwrap();
+        assert_eq!(mismatch_report.status, "manual-action-required");
+        assert!(mismatch_report.remaining_issues.iter().any(|i| {
+            i.kind == "column_type_mismatch"
+                && i.table == "deepchat_dim_events"
+                && i.name == "record"
+                && !i.repairable
+                && i.expected_type.as_deref() == Some("BLOB")
+                && i.actual_type.as_deref() == Some("TEXT")
+        }));
     }
 }
