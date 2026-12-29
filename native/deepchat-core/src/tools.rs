@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -327,21 +327,22 @@ pub(crate) fn canonicalize_tool_name(raw: &str) -> String {
     }
 }
 
+// One Electron preference can cover several native tools. Share the expansion
+// with the composer without turning preference names into executable aliases.
+static DISABLED_TOOL_ALIASES: LazyLock<HashMap<&str, Vec<&str>>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../src/shared/lib/disabledToolAliases.json"
+    ))
+    .expect("invalid embedded tool preference aliases")
+});
+
 pub(crate) fn is_tool_disabled(raw_name: &str, disabled: &HashSet<String>) -> bool {
-    let trimmed = raw_name.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let canon = canonicalize_tool_name(trimmed);
-    if disabled.contains(trimmed) || disabled.contains(&canon) {
-        return true;
-    }
-    match canon.as_str() {
-        "read_file" => disabled.contains("read"),
-        "write_file" => disabled.contains("write"),
-        "edit_text" => disabled.contains("edit"),
-        _ => false,
-    }
+    let name = raw_name.trim();
+    disabled.contains(name)
+        || disabled.contains(&canonicalize_tool_name(name))
+        || DISABLED_TOOL_ALIASES
+            .get(name)
+            .is_some_and(|targets| targets.iter().any(|tool| disabled.contains(*tool)))
 }
 
 pub(crate) fn canonicalize_disabled_tool_names(raw: &[String]) -> Vec<String> {
@@ -351,22 +352,10 @@ pub(crate) fn canonicalize_disabled_tool_names(raw: &[String]) -> Vec<String> {
         if trimmed.is_empty() {
             continue;
         }
-        match trimmed {
-            "apply_patch" => {
-                set.insert("write".to_string());
-                set.insert("edit".to_string());
-            }
-            "str_replace_editor" => {
-                set.insert("read".to_string());
-                set.insert("write".to_string());
-                set.insert("edit".to_string());
-            }
-            _ => {
-                let canon = canonicalize_tool_name(trimmed);
-                if !canon.is_empty() {
-                    set.insert(canon);
-                }
-            }
+        if let Some(targets) = DISABLED_TOOL_ALIASES.get(trimmed) {
+            set.extend(targets.iter().map(|name| name.to_string()));
+        } else {
+            set.insert(canonicalize_tool_name(trimmed));
         }
     }
     set.into_iter().collect()

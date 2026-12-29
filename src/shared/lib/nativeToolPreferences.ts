@@ -1,16 +1,6 @@
-const nativeNames: Readonly<Record<string, readonly string[]>> = {
-  exec_stop: ['process'],
-  question: ['ask_user'],
-  deepchat_question: ['ask_user'],
-  cronjob: ['schedule'],
-  deepchat_subagents: ['agent'],
-  subagent_orchestrator: ['agent'],
-  skill_list: ['skill'],
-  skill_view: ['skill'],
-  skill_run: ['skill'],
-  apply_patch: ['write', 'edit'],
-  str_replace_editor: ['read', 'write', 'edit']
-}
+import aliases from './disabledToolAliases.json'
+
+const nativeNames: Readonly<Record<string, readonly string[]>> = aliases
 
 // The old macOS plugin used this name in persisted session and agent tool preferences.
 export function currentComputerUseToolName(name: string): string {

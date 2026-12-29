@@ -10279,7 +10279,10 @@ mod tests {
         assert_eq!(parent["permissionMode"], "auto_approve");
         assert_eq!(parent["toolModeOverride"], "code");
         assert_eq!(parent["generationSettings"]["systemPrompt"], "Parent");
-        assert_eq!(parent["disabledAgentTools"], json!(["edit", "write"]));
+        assert_eq!(
+            parent["disabledAgentTools"],
+            json!(["edit_text", "write_file"])
+        );
         let draft = svc
             .create_session("deepchat", "Draft", None, "openai", "model", true)
             .unwrap();
@@ -10311,13 +10314,13 @@ mod tests {
                 "deepchat",
                 "Parent",
                 "auto_approve",
-                json!(["edit", "write"]),
+                json!(["edit_text", "write_file"]),
             ),
             (
                 "helper",
                 "Helper",
                 "default",
-                json!(["edit", "process", "write"]),
+                json!(["edit_text", "process", "write_file"]),
             ),
         ] {
             let result = spawn(target).unwrap();

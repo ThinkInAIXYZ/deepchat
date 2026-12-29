@@ -4348,11 +4348,14 @@ rl.on('line', (line) => {
             1
         );
 
-        // T02: Legacy `exec_stop` persisted directly in DB still disables `process` in LLM payload
+        // Electron preferences on disk must constrain the actual model request.
         schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
             conn.execute(
                 "UPDATE new_sessions SET disabled_agent_tools = ?1 WHERE id = ?2",
-                rusqlite::params![r#"["exec_stop","read_file"]"#, sb],
+                rusqlite::params![
+                    r#"["exec_stop","read","glob","grep","load_url","cdp_send","get_browser_status"]"#,
+                    sb
+                ],
             )
             .unwrap();
             Ok(())
@@ -4362,13 +4365,28 @@ rl.on('line', (line) => {
             .handle_route("sessions.getDisabledAgentTools", &json!({ "sessionId": sb }), 1)
             .await
             .unwrap();
-        assert_eq!(
-            read_disabled["disabledAgentTools"],
-            json!(["process", "read_file"])
-        );
+        let disabled = read_disabled["disabledAgentTools"].as_array().unwrap();
         let tools_legacy_disabled = send_and_capture_tools(sb.clone()).await;
-        assert!(!tools_legacy_disabled.contains(&"process".to_string()));
-        assert!(!tools_legacy_disabled.contains(&"read_file".to_string()));
+        for name in [
+            "process",
+            "read_file",
+            "find_files",
+            "list_dir",
+            "grep_search",
+        ] {
+            assert!(disabled.contains(&json!(name)));
+            assert!(!tools_legacy_disabled.iter().any(|tool| tool == name));
+        }
+        assert!(
+            tools_agent
+                .iter()
+                .any(|tool| tool.starts_with("yo_browser_"))
+        );
+        assert!(
+            !tools_legacy_disabled
+                .iter()
+                .any(|tool| tool.starts_with("yo_browser_"))
+        );
 
         // Re-enabling `process` via canonical update restores `process` while keeping `read_file` off
         core.handle_route(
@@ -4379,6 +4397,11 @@ rl.on('line', (line) => {
         .await
         .unwrap();
         let tools_reenabled = send_and_capture_tools(sb.clone()).await;
+        assert!(
+            tools_reenabled
+                .iter()
+                .any(|tool| tool == "yo_browser_navigate")
+        );
         assert!(tools_reenabled.contains(&"process".to_string()));
         assert!(!tools_reenabled.contains(&"read_file".to_string()));
 
