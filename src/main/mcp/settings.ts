@@ -683,6 +683,17 @@ const DEFAULT_MCP_SERVERS = {
       type: 'http' as MCPServerType,
       baseUrl: 'https://api.supabird.io/mcp'
     },
+    'wireseal-docs': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Wireseal Docs MCP: read-only zero-auth docs search, live zero-card free model catalog, provider Observatory health, and Ed25519 receipt verification. No account or API key required. For the full Wireseal MCP gateway, see https://wireseal.dev/developers.',
+      icons: '🦭',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.wireseal.dev/docs/mcp'
+    },
     'mint-free-3d-models': {
       command: '',
       args: [],
