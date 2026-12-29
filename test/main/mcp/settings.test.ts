@@ -522,6 +522,42 @@ describe('McpSettings', () => {
     })
   })
 
+  it('keeps Worker Planner opt-in and respects existing settings', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const name = 'primitive-worker-planner'
+
+    expect((await helper.getMcpServers())[name].enabled).toBe(false)
+
+    await helper.setMcpServers({})
+    const preset = (await helper.getMcpServers())[name]
+    expect(preset).toMatchObject({
+      type: 'stdio',
+      command: 'npx',
+      args: [
+        '--workspaces=false',
+        '--ignore-scripts',
+        '--engine-strict',
+        '--yes',
+        '@primitivesystemsdev/first-worker@0.66.1',
+        '--mcp'
+      ],
+      enabled: false
+    })
+    expect(preset.env).toEqual({})
+
+    const manual = { ...preset, command: 'node', args: ['planner.mjs'], enabled: true }
+    await helper.setMcpServers({ [name]: manual })
+    expect((await helper.getMcpServers())[name]).toMatchObject({
+      command: manual.command,
+      args: manual.args,
+      enabled: true
+    })
+
+    await helper.removeMcpServer(name)
+    expect((await helper.getMcpServers())[name]).toBeUndefined()
+  })
+
   it('adds the disabled Revenue Scout preset with only read permissions', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
