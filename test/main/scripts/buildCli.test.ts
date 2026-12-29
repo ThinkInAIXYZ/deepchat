@@ -76,7 +76,8 @@ describe('CLI bundle', () => {
       expect(WINDOWS_LAUNCHER).toContain('toolchains\\node')
       expect(WINDOWS_LAUNCHER).toContain('Node.js ^>=20')
     } finally {
-      await rm(temporaryDirectory, { recursive: true })
+      // Windows can briefly hold the bundled node.exe open after the launcher exits.
+      await rm(temporaryDirectory, { recursive: true, maxRetries: 5 })
     }
   }, CLI_BUILD_TEST_TIMEOUT_MS)
 
