@@ -538,7 +538,8 @@ impl Product {
         let question = Question {
             batch: questions,
             methods: methods.clone(),
-            cancel: self.turn.cancel.clone(),
+            // Remote deliveries must end with this question, even on a desktop answer.
+            cancel: self.turn.cancel.child_token().drop_guard(),
             params: json!({
                 "sessionId": sha256_hex(&self.sid),
                 "branchId": types::ROOT_BRANCH_ID,
@@ -818,7 +819,7 @@ impl Product {
 pub(in crate::chat) struct Question {
     pub(in crate::chat) batch: Vec<Value>,
     methods: Arc<SessionMethods>,
-    cancel: CancellationToken,
+    pub(in crate::chat) cancel: tokio_util::sync::DropGuard,
     params: Value,
 }
 
@@ -848,7 +849,7 @@ impl Question {
         key: &str,
         decision: ToolInteractionDecision,
     ) -> Result<bool, String> {
-        if self.cancel.is_cancelled() {
+        if self.cancel.token().is_cancelled() {
             return Ok(false);
         }
         let mut params = self.params.clone();
@@ -872,7 +873,7 @@ impl Question {
             &self.methods,
             "session.question.respond",
             params,
-            self.cancel.clone(),
+            self.cancel.token().clone(),
         )
         .await
         {

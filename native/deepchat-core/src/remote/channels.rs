@@ -30,7 +30,7 @@ struct QueuedTurn {
     msg: Inbound,
     stopped: bool,
     assistant: Option<String>,
-    question: Option<(String, Vec<Value>)>,
+    question: Option<(String, Vec<Value>, tokio_util::sync::DropGuard)>,
 }
 
 #[derive(Default, Clone)]
@@ -716,6 +716,7 @@ impl Transport {
                     m,
                     sid,
                     "Finish the current turn or use /stop before starting a new session. Use /pending to review a question.".into(),
+                    self.cancel.clone(),
                 );
                 return Ok(());
             }
@@ -754,11 +755,13 @@ impl Transport {
                     svc.sessions.get_session_status(&sid)
                 ))
             }
-            _ => self.control(svc, &sid, &m),
-        };
-        if let Some(reply) = reply {
+            _ => None,
+        }
+        .map(|text| (text, self.cancel.clone()))
+        .or_else(|| self.control(svc, &sid, &m));
+        if let Some((reply, until)) = reply {
             if !reply.is_empty() {
-                self.reply(svc, m, sid, reply);
+                self.reply(svc, m, sid, reply, until);
             }
         } else {
             self.queue(svc, sid, m);
@@ -772,12 +775,14 @@ impl Transport {
         m: Inbound,
         sid: String,
         reply: String,
+        until: CancellationToken,
     ) {
         let t = self.clone();
         let service = svc.clone();
         tokio::spawn(async move {
             tokio::select! {
-                _ = t.cancel.cancelled() => {},
+                biased;
+                _ = until.cancelled() => {},
                 result = t.send(&service, &m, Some(&sid), &reply) => {
                     if let Err(error) = result { t.error(&service, error); }
                 }
@@ -786,12 +791,18 @@ impl Transport {
     }
 
     // A stop or answer must bypass the work that is waiting for it, but never target a later turn.
-    fn control(&self, svc: &RemoteControlService, sid: &str, m: &Inbound) -> Option<String> {
+    fn control(
+        &self,
+        svc: &RemoteControlService,
+        sid: &str,
+        m: &Inbound,
+    ) -> Option<(String, CancellationToken)> {
+        let reply = |text: &str| Some((text.to_string(), self.cancel.clone()));
         let mut queues = self.queues.lock().unwrap();
         let Some(head) = queues.get_mut(sid).and_then(VecDeque::front_mut) else {
             return match m.text.as_str() {
-                "/stop" => Some("Nothing is running.".into()),
-                "/pending" => Some("No pending question.".into()),
+                "/stop" => reply("Nothing is running."),
+                "/pending" => reply("No pending question."),
                 _ => None,
             };
         };
@@ -799,30 +810,37 @@ impl Transport {
             !m.actor.is_empty() && m.actor == head.msg.actor && m.principal == head.msg.principal;
         if m.text == "/stop" {
             if !owns {
-                return Some("Only the sender can stop this turn.".into());
+                return reply("Only the sender can stop this turn.");
             }
             head.stopped = true;
+            head.question = None;
             if let (Some(chat), Some(id)) = (svc.chat.get(), &head.assistant) {
                 chat.stop_remote_turn(sid, id);
             }
-            return Some("Stop requested.".into());
+            return reply("Stop requested.");
         }
+        let question = head
+            .question
+            .as_ref()
+            .filter(|(_, _, guard)| !guard.token().is_cancelled());
         if m.text == "/pending" {
-            return Some(match &head.question {
-                Some((_, batch)) if owns && !head.stopped => questions::prompt(batch),
-                _ => "No pending question.".into(),
-            });
+            return match question {
+                Some((_, batch, guard)) if owns && !head.stopped => {
+                    Some((questions::prompt(batch), guard.token().clone()))
+                }
+                _ => reply("No pending question."),
+            };
         }
-        let (key, batch) = head.question.as_ref()?;
+        let (key, batch, guard) = question?;
         if head.stopped {
             return None;
         }
         if !owns {
-            return Some("This question is not awaiting your answer.".into());
+            return reply("This question is not awaiting your answer.");
         }
         let answers = match questions::parse(batch, &m.text) {
             Ok(answers) => answers,
-            Err(hint) => return Some(hint),
+            Err(hint) => return Some((hint, guard.token().clone())),
         };
         let resumed = svc
             .chat
@@ -830,14 +848,14 @@ impl Transport {
             .is_some_and(|chat| chat.answer_remote_question(sid, key, answers));
         head.question = None;
         if !resumed {
-            return Some("This question is no longer pending.".into());
+            return reply("This question is no longer pending.");
         }
         // QQ passive replies have a separate sequence and deadline for each incoming message.
         if self.channel == "qqbot" {
             head.msg.id.clone_from(&m.id);
             head.msg.timestamp = m.timestamp;
         }
-        Some(String::new())
+        reply("")
     }
 
     fn queue(self: &Arc<Self>, svc: &Arc<RemoteControlService>, sid: String, m: Inbound) {
@@ -982,7 +1000,7 @@ impl Transport {
         sid: &str,
         id: &str,
     ) -> Result<(), String> {
-        let mut prompted = String::new();
+        let mut prompted: Option<CancellationToken> = None;
         let mut card = None;
         let mut last_update = Instant::now();
         let mut last = String::new();
@@ -1026,21 +1044,31 @@ impl Transport {
                         }
                         continue;
                     }
-                    if !stopped && let Some(chat) = svc.chat.get() {
-                        let question = chat.pending_question(sid, &latest);
-                        if let Some((key, batch)) = question {
-                            if key != prompted {
-                                prompted.clone_from(&key);
-                                let prompt = questions::prompt(&batch);
-                                self.queues.lock().unwrap().get_mut(sid).unwrap()[0].question =
-                                    Some((key, batch));
-                                if let Err(error) = self.send(svc, m, Some(sid), &prompt).await {
-                                    self.error(svc, error);
+                    if !stopped
+                        && prompted
+                            .as_ref()
+                            .is_none_or(CancellationToken::is_cancelled)
+                        && let Some(chat) = svc.chat.get()
+                    {
+                        if let Some((key, batch, closed)) = chat.pending_question(sid, &latest) {
+                            let prompt = questions::prompt(&batch);
+                            // Dropping the queued question ends all sends for it, including
+                            // /pending and validation hints waiting behind a rate limit.
+                            let delivery = closed.child_token();
+                            prompted = Some(closed);
+                            self.queues.lock().unwrap().get_mut(sid).unwrap()[0].question =
+                                Some((key, batch, delivery.clone().drop_guard()));
+                            tokio::select! {
+                                biased;
+                                _ = delivery.cancelled() => {},
+                                result = self.send(svc, m, Some(sid), &prompt) => {
+                                    if let Err(error) = result {
+                                        self.error(svc, error);
+                                    }
                                 }
                             }
-                        } else if !prompted.is_empty() {
+                        } else if prompted.take().is_some() {
                             self.queues.lock().unwrap().get_mut(sid).unwrap()[0].question = None;
-                            prompted.clear();
                         }
                     }
                     text

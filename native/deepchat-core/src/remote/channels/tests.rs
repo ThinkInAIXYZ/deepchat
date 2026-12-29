@@ -771,10 +771,20 @@ async fn remote_questions_and_stop_bypass_the_waiting_turn_without_consuming_the
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (tx, mut rx) = mpsc::unbounded_channel();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let limit = Arc::new(AtomicBool::new(false));
+    let next = limit.clone();
     let server = serve(Router::new()
-        .route("/sendMessage",post(move |Json(v): Json<Value>| async move {
+        .route("/sendMessage",post(move |Json(v): Json<Value>| {
+            let limited = next.swap(false, Ordering::SeqCst);
             tx.send(field(&v,"text").to_owned()).unwrap();
-            Json(json!({"ok":true,"result":{"message_id":1}}))
+            async move {
+                if limited {
+                    (StatusCode::TOO_MANY_REQUESTS, Json(json!({"parameters":{"retry_after":1}})))
+                } else {
+                    (StatusCode::OK, Json(json!({"ok":true,"result":{"message_id":1}})))
+                }
+            }
         }))
         .route("/v1/chat/completions",post(|Json(body): Json<Value>| async move {
             let last = body["messages"].as_array().unwrap().last().unwrap();
@@ -844,15 +854,39 @@ async fn remote_questions_and_stop_bypass_the_waiting_turn_without_consuming_the
         assert_eq!(rx.recv().await.unwrap(), prompt);
         send(4, "1, 2\nonly logs");
         assert_eq!(rx.recv().await.unwrap(), "answered");
+        // An answer during backoff must release the send lock and suppress the retry.
+        limit.store(true, Ordering::SeqCst);
         send(5, "ask");
         assert_eq!(rx.recv().await.unwrap(), prompt);
         send(12, "/tmp/a\nYes");
         send(12, "/tmp/a\nYes");
         assert_eq!(rx.recv().await.unwrap(), "path answered");
+        limit.store(true, Ordering::SeqCst);
+        send(16, "ask");
+        assert_eq!(rx.recv().await.unwrap(), prompt);
+        let rows = core.sessions.list_messages(&original, -1).unwrap();
+        let message = field(rows.last().unwrap(), "id");
+        let (_, batch, _) = core.chat.pending_question(&original, message).unwrap();
+        let answers = questions::parse(&batch, "/tmp/a\nYes").unwrap();
+        let response = core
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId":original,"messageId":message,"toolCallId":"same",
+                    "response":{"kind":"question_option","answers":answers}
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response["resumed"], true);
+        assert_eq!(rx.recv().await.unwrap(), "path answered");
+        // Stop the initial prompt and any queued reminders during its retry delay.
+        limit.store(true, Ordering::SeqCst);
         send(13, "ask");
         assert_eq!(rx.recv().await.unwrap(), prompt);
         send(6, "next");
-        assert_eq!(rx.recv().await.unwrap(), prompt);
+        send(15, "/pending");
         send(7, "/stop");
         send(8, "next");
         let mut replies = [rx.recv().await.unwrap(), rx.recv().await.unwrap()];

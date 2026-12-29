@@ -1391,15 +1391,20 @@ impl ChatService {
         &self,
         sid: &str,
         assistant: &str,
-    ) -> Option<(String, Vec<Value>)> {
+    ) -> Option<(String, Vec<Value>, CancellationToken)> {
         self.pending_interactions
             .lock()
             .ok()?
             .iter()
             .find_map(|(key, entry)| {
-                let questions = &entry.question()?.batch;
-                (entry.session_id == sid && entry.message_id == assistant)
-                    .then(|| (key.clone(), questions.clone()))
+                let question = entry.question()?;
+                (entry.session_id == sid && entry.message_id == assistant).then(|| {
+                    (
+                        key.clone(),
+                        question.batch.clone(),
+                        question.cancel.token().clone(),
+                    )
+                })
             })
     }
 
