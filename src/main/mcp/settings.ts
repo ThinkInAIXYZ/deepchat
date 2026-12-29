@@ -672,6 +672,17 @@ const DEFAULT_MCP_SERVERS = {
       type: 'http' as MCPServerType,
       baseUrl: 'https://healthvietnam.com/mcp'
     },
+    supabird: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Can publish to your accounts. SupaBird preselects full access at sign-in. Choose drafts only or require approval before publishing if you want to limit access. Draft and schedule posts for X, LinkedIn, Threads, Bluesky and more. Sign in with your SupaBird account in the browser (OAuth). No API key required. SupaBird is a paid service with a free trial. Some actions use credits. Docs: https://github.com/Farid18baku/supabird-mcp',
+      icons: '🐦',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.supabird.io/mcp'
+    },
     'mint-free-3d-models': {
       command: '',
       args: [],
