@@ -3691,6 +3691,42 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('lists Trace Engine models and checks the key against the model list', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'trace-engine')!
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          object: 'list',
+          data: [{ id: 'llama3.2:3b', object: 'model', created: 0, owned_by: 'local' }]
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: { message: 'This app is not connected.' } }, { status: 401 })
+      )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'llama3.2:3b', providerId: 'trace-engine' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:47631/v1/models',
+      expect.objectContaining({ method: 'GET' })
+    )
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe(
+      'Bearer test-key'
+    )
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+  })
+
   it('checks OpenLLM by listing models without requiring an API key', async () => {
     const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'openllm')!
     expect(defaults).toBeDefined()

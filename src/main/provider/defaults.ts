@@ -593,6 +593,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'trace-engine',
+    name: 'Trace Engine',
+    baseUrl: 'http://127.0.0.1:47631/v1',
+    websites: {
+      official: 'https://yourtraceapp.com/engine',
+      apiKey: 'https://github.com/YourTraceApps/trace-engine#connect-an-app',
+      docs: 'https://github.com/YourTraceApps/trace-engine#readme',
+      models: 'https://github.com/YourTraceApps/trace-engine#what-it-does'
+    }
+  },
+  {
     id: 'openllm',
     name: 'OpenLLM',
     baseUrl: 'http://127.0.0.1:8787/v1',

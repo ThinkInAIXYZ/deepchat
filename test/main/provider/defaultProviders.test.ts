@@ -119,6 +119,23 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes Trace Engine as a disabled local OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'trace-engine',
+        name: 'Trace Engine',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'http://127.0.0.1:47631/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://yourtraceapp.com/engine',
+          defaultBaseUrl: 'http://127.0.0.1:47631/v1'
+        })
+      })
+    )
+  })
+
   it('includes OpenLLM as a disabled built-in provider pointing at the local daemon', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({

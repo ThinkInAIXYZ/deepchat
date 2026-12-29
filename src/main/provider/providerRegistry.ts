@@ -1299,6 +1299,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'trace-engine',
+    // Runs on this computer, but every app needs a key the user made for it (401 otherwise).
+    createDefinition({
+      ...OPENAI_BASE,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'openllm',
     createDefinition({
       ...OPENAI_BASE,
