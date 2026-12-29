@@ -14,6 +14,7 @@ export const SCENEPOND_BASE_URL = 'https://open.scenepond.ai/v1'
 export const DROPROUTER_BASE_URL = 'https://droprouter.com/v1'
 export const VOIGHT_BASE_URL = 'https://gateway.voight.xyz/v1'
 export const HARYAI_BASE_URL = 'https://api.haryai.com/v1'
+export const OAKLM_BASE_URL = 'https://api.oaklm.com/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
@@ -1085,6 +1086,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://haryai.com/en/dashboard',
       docs: 'https://haryai.com/en/docs/api',
       models: 'https://haryai.com/en/pricing'
+    }
+  },
+  {
+    id: 'oaklm',
+    name: 'OakLM',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: OAKLM_BASE_URL,
+    websites: {
+      official: 'https://oaklm.com',
+      apiKey: 'https://oaklm.com/#keys',
+      docs: 'https://oaklm.com/docs',
+      models: 'https://oaklm.com/models'
     }
   },
   {
