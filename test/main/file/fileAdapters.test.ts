@@ -373,6 +373,15 @@ describe('file adapters', () => {
     expect(await adapter.getLLMContent()).toContain('\tPrice\n2\t10\n2\n10')
   })
 
+  it('reads an RTF table cell with long padding in one pass', async () => {
+    const padding = ' '.repeat(100_000)
+    const rtf = String.raw`{\rtf1\ansi\trowd\cellx1800\cellx3600\pard\intbl Qty${padding}\cell 10\cell\row}`
+    const adapter = new RtfFileAdapter(await createTempFile('padded.rtf', rtf), 1024 * 1024)
+
+    // Takes milliseconds, or many seconds if every space starts a new scan
+    expect(await adapter.getContent()).toBe('Qty\t10')
+  }, 2000)
+
   // Header block as written by macOS TextEdit: \pardirnatural and \partightenfactor
   // start with "par", and every paragraph ends with a backslash before the newline.
   it('extracts RTF written by TextEdit without control-word residue', async () => {

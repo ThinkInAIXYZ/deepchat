@@ -80,9 +80,10 @@ function codePageEncoding(codePage: number): string {
   return CODE_PAGE_ENCODINGS[codePage] ?? 'windows-1252'
 }
 
-// Drops the spaces and tabs around line breaks
+// Drops the spaces and tabs around line breaks. A match can only begin where a run of them
+// begins, so long padding without a line break is scanned once
 function trimLines(text: string): string {
-  return text.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n')
+  return text.replace(/(?<![ \t])[ \t]*\n[ \t\n]*/g, (run) => run.replace(/[ \t]+/g, ''))
 }
 
 function stripRtfToText(content: string): string {
@@ -115,7 +116,7 @@ function stripRtfToText(content: string): string {
   }
   const endCell = () => {
     flush()
-    cells.push(trimLines(out).trim())
+    cells.push(trimLines(out.trim()))
     out = ''
   }
   const endRow = () => {
