@@ -147,6 +147,7 @@ export class TraceEngineAuth {
   private async findPort(signal: AbortSignal): Promise<number> {
     const running = await readPort()
     if (running) return running
+    signal.throwIfAborted()
     if (await openApp()) {
       const deadline = Date.now() + START_TIMEOUT_MS
       while (Date.now() < deadline) {

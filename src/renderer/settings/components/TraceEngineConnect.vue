@@ -65,7 +65,8 @@ const connect = async () => {
     const code = await oauthClient.beginTraceEngineConnect()
     if (cancelled) return
     userCode.value = code
-    if (await oauthClient.finishTraceEngineConnect(props.provider.id)) emit('auth-success')
+    const connected = await oauthClient.finishTraceEngineConnect(props.provider.id)
+    if (connected && !cancelled) emit('auth-success')
   } catch (cause) {
     if (cancelled) return
     error.value = cause instanceof Error ? cause.message : String(cause)

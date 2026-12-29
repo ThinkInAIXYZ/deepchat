@@ -56,7 +56,7 @@ describe('TraceEngineConnect', () => {
     expect(wrapper.find('[data-testid="trace-engine-code"]').exists()).toBe(false)
   })
 
-  it('cancels without reporting success or an error', async () => {
+  it.each([false, true])('cancels quietly when approval ends with %s', async (approved) => {
     let finish = (_approved: boolean) => {}
     client.finishTraceEngineConnect.mockReturnValue(
       new Promise<boolean>((resolve) => (finish = resolve))
@@ -65,7 +65,7 @@ describe('TraceEngineConnect', () => {
     await wrapper.get('[data-testid="trace-engine-cancel-button"]').trigger('click')
     expect(client.cancelTraceEngineConnect).toHaveBeenCalledOnce()
 
-    finish(false)
+    finish(approved)
     await flushPromises()
     expect(wrapper.emitted('auth-success')).toBeUndefined()
     expect(wrapper.emitted('auth-error')).toBeUndefined()
