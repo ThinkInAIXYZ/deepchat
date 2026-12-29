@@ -756,6 +756,18 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // SpicyAPI's /v1/models lists text, image, video and audio models; keep text/chat models here.
+      if (this.provider.id.trim().toLowerCase() === 'spicyapi') {
+        const modality = typeof model.modality === 'string' ? model.modality : undefined
+        const task = typeof model.task === 'string' ? model.task : undefined
+        const isChat =
+          task === 'chat' ||
+          (task === undefined && (modality === 'text' || modelId.endsWith('/chat')))
+        if (!isChat) {
+          continue
+        }
+      }
+
       // Hopscotch lists each model's endpoints in `uniblock.endpoint_families`; the catalog also
       // has embedding, image, video and speech models.
       if (this.provider.id.trim().toLowerCase() === 'hopscotch') {

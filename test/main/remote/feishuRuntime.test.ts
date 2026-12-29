@@ -217,6 +217,49 @@ describe('FeishuRuntime', () => {
       }
     )
 
+    it.each([true, false])(
+      'sends nothing more after a disconnect and keeps the state of a newer turn (%s)',
+      async (hasNewerTurn) => {
+        const answer = 'A'.repeat(FEISHU_OUTBOUND_TEXT_LIMIT) + 'B'.repeat(1_000)
+        const { harness, getSnapshot } = await setup(1, answer)
+        getSnapshot.mockImplementation(async () => ({
+          messageId: 'msg-1',
+          text: answer,
+          traceText: '',
+          deliverySegments: [
+            { key: 'msg-1:0:answer', kind: 'answer', text: answer, sourceMessageId: 'msg-1' },
+            { key: 'msg-1:1:process', kind: 'process', text: 'exec', sourceMessageId: 'msg-1' }
+          ],
+          statusText: '',
+          finalText: answer,
+          completed: true,
+          pendingInteraction: null
+        }))
+        const sending = createDeferred<string>()
+        harness.client.sendMarkdown.mockImplementationOnce(async () => await sending.promise)
+
+        await harness.onMessage({ parsed: createParsedMessage() })
+        await vi.waitFor(() => expect(harness.client.sendMarkdown).toHaveBeenCalledOnce())
+        const endpointKey = harness.bindingStore.getRemoteDeliveryState.mock.lastCall[0]
+        await harness.runtime.stop()
+        if (hasNewerTurn) {
+          harness.bindingStore.rememberRemoteDeliveryState(endpointKey, {
+            sourceMessageId: 'msg-2',
+            segments: []
+          })
+        }
+        sending.resolve('om_1')
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        expect(harness.client.sendMarkdown).toHaveBeenCalledOnce()
+        expect(harness.bindingStore.getRemoteDeliveryState(endpointKey)).toMatchObject(
+          hasNewerTurn
+            ? { sourceMessageId: 'msg-2', segments: [] }
+            : { sourceMessageId: 'msg-1', segments: [{ messageIds: ['om_1'] }] }
+        )
+      }
+    )
+
     it('completes the first message when the answer continues in a second one', async () => {
       vi.useFakeTimers()
       try {
