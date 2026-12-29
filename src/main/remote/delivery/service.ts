@@ -1,5 +1,6 @@
 import type { CronJob, CronJobDeliveryTarget, CronJobRun } from '@shared/cronJobs'
 import type { RemoteBindingSummary, RemoteChannel } from '@shared/types/remote'
+import type { SessionWaitingInteraction } from '@/session/runtimeEvents'
 import { parseDiscordEndpointKey, parseWeixinIlinkEndpointKey } from '../types'
 import { chunkTelegramText } from '../channels/telegram/telegramOutbound'
 import type { ChannelManager } from '../runtime/manager'
@@ -18,6 +19,7 @@ export const REMOTE_DELIVERY_CHANNELS: readonly RemoteChannel[] = [
 export type RemoteDeliveryInput = {
   job: CronJob
   run: CronJobRun
+  waiting?: SessionWaitingInteraction
   target: Extract<CronJobDeliveryTarget, { type: 'remote' }>
 }
 
@@ -95,9 +97,12 @@ export class RemoteDelivery {
 
   private buildText(input: RemoteDeliveryInput): string {
     const body = (input.run.error || input.run.outputPreview || '').trim()
-    const lines = [`Scheduled task "${input.job.name}" ${input.run.status}.`]
+    const status = input.waiting ? 'is waiting for you' : input.run.status
+    const lines = [`Scheduled task "${input.job.name}" ${status}.`]
 
-    if (body) {
+    if (input.waiting) {
+      lines.push('', this.buildWaitingText(input.waiting))
+    } else if (body) {
       lines.push('', body)
     }
 
@@ -129,5 +134,13 @@ export class RemoteDelivery {
       return DISCORD_MESSAGE_LIMIT
     }
     return DEFAULT_MESSAGE_LIMIT
+  }
+
+  private buildWaitingText({ type, actionBlock }: SessionWaitingInteraction): string {
+    const request =
+      type === 'question'
+        ? actionBlock.content?.trim() || 'The agent has a question.'
+        : `The agent needs your approval to use ${actionBlock.tool_call?.name || 'a tool'}.`
+    return `${request}\n\nOpen its session in DeepChat to respond.`
   }
 }
