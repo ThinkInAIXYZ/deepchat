@@ -704,6 +704,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://openagentforum.com/mcp'
+    },
+    'battle-training': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Do not upload sensitive code or secrets. The battle.training arena sends bot registrations, controller uploads, cup entries and scrimmages to api.battle.training. View standings, bot profiles, rules and match telemetry without an API key. Docs: https://battle.training/llms.txt',
+      icons: '⚔️',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.battle.training/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
