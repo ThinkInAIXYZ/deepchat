@@ -774,11 +774,14 @@ export class RemoteConversationRunner {
 
     const isAcpSession = await this.isSessionModelLocked(session)
     const interactionKey = getInteractionKey(interaction)
+    const requestId = isAcpSession && interaction.permission?.requestId
     const reply = this.deps.turn.respondToolInteraction(
       session.id,
       interaction.messageId,
       interaction.toolCallId,
-      response
+      requestId && response.kind === 'permission'
+        ? { ...response, permissionRequestId: requestId }
+        : response
     )
     if (this.awaitedReplies.has(interactionKey)) {
       this.awaitedReplies.set(

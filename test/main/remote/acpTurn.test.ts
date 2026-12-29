@@ -112,9 +112,11 @@ const createAcpSession = () => {
           _sessionId: string,
           _messageId: string,
           _toolCallId: string,
-          response: { granted: boolean }
+          response: { granted: boolean; permissionRequestId?: string }
         ) => {
-          if (!settle) throw new Error('Unknown ACP permission request')
+          if (!settle || response.permissionRequestId !== `request-${prompts.length}`) {
+            throw new Error('Unknown ACP permission request')
+          }
           settle(response.granted)
           return { resumed: false, handledInline: true }
         }
