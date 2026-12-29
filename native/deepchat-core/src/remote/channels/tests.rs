@@ -1058,7 +1058,19 @@ async fn acp_approvals_follow_the_bound_turn_across_app_and_chat_replies() {
                         title: "Edit".into(),
                         kind: Some("edit".into()),
                         command: None,
-                        raw_input: Some(json!({"oldText":"Draft","newText":"Final"})),
+                        raw_input: match n {
+                            1 => None,
+                            3 => Some(json!({"line": 42})),
+                            _ => Some(json!({"oldText":"Draft","newText":"Final"})),
+                        },
+                        content: if matches!(n, 1 | 3) {
+                            vec![json!({
+                                "type":"diff", "path":"report.txt", "oldText":"Draft",
+                                "newText":"Final", "_meta":{"marker":"private-metadata"}
+                            })]
+                        } else {
+                            vec![]
+                        },
                         locations: vec!["report.txt".into()],
                         options,
                     })
@@ -1161,6 +1173,10 @@ async fn acp_approvals_follow_the_bound_turn_across_app_and_chat_replies() {
                 assert!(
                     text.contains("report.txt") && text.contains("Draft") && text.contains("Final")
                 );
+                assert!(!text.contains("private-metadata"));
+                if seq == 4 {
+                    assert!(text.contains(r#""line":42"#));
+                }
                 assert_eq!(text.contains("ALLOW "), seq == 4);
                 assert_eq!(text.contains("DENY "), seq < 3);
                 assert_ne!(last, code(&part));

@@ -3124,13 +3124,7 @@ async fn await_acp_permission_decision(
     } else {
         prompt.title.clone()
     };
-    let tool_params = if let Some(ref raw) = prompt.raw_input {
-        raw.to_string()
-    } else if let Some(ref cmd) = prompt.command {
-        json!({ "command": cmd }).to_string()
-    } else {
-        "{}".to_string()
-    };
+    let (tool_params, content_omitted) = prompt.display_arguments();
     let options_val = serde_json::to_value(&prompt.options).unwrap_or_else(|_| json!([]));
     let perm_request_meta = json!({
         "toolName": prompt.title,
@@ -3166,6 +3160,7 @@ async fn await_acp_permission_decision(
             "agentId": prompt.agent_id,
             "acpRequestId": prompt.request_id,
             "acpOptions": options_val,
+            "acpContentOmitted": content_omitted,
             "permissionType": perm_type,
             "rememberable": rememberable,
         }

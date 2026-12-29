@@ -5,6 +5,9 @@ fn permission_choices(extra: &Value) -> &'static [&'static str] {
     if extra["toolSource"] != "acp" {
         return &["ALLOW", "DENY"];
     }
+    if extra["acpContentOmitted"] == true {
+        return &[];
+    }
     let Ok(options) =
         serde_json::from_value::<Vec<AcpPermissionOption>>(extra["acpOptions"].clone())
     else {

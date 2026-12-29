@@ -154,6 +154,8 @@ pub struct AcpPermissionPrompt {
     pub kind: Option<String>,
     pub command: Option<String>,
     pub raw_input: Option<Value>,
+    #[serde(default)]
+    pub content: Vec<Value>,
     pub locations: Vec<String>,
     pub options: Vec<AcpPermissionOption>,
 }
@@ -8474,8 +8476,57 @@ fn parse_permission_prompt(
         kind,
         command,
         raw_input,
+        content: match tool_call.get("content") {
+            Some(Value::Array(parts)) => parts.clone(),
+            None | Some(Value::Null) => Vec::new(),
+            // Malformed content must still prevent a partial remote approval.
+            Some(_) => vec![Value::Null],
+        },
         locations,
         options,
+    }
+}
+
+impl AcpPermissionPrompt {
+    // ACP can supply the entire edit as toolCall.content, independently of rawInput.
+    // Only project user-facing text. Never copy media or extension metadata into a prompt.
+    pub(crate) fn display_arguments(&self) -> (String, bool) {
+        let raw = self
+            .raw_input
+            .as_ref()
+            .filter(|v| !v.is_null())
+            .cloned()
+            .or_else(|| self.command.as_ref().map(|cmd| json!({"command": cmd})))
+            .unwrap_or_else(|| json!({}));
+        if self.content.is_empty() {
+            return (raw.to_string(), false);
+        }
+        let mut omitted = false;
+        let mut parts = Vec::new();
+        for part in &self.content {
+            let block = &part["content"];
+            let detail = match part["type"].as_str() {
+                Some("diff")
+                    if part["path"].as_str().is_some_and(|p| !p.trim().is_empty())
+                        && (part["oldText"].is_null() || part["oldText"].is_string())
+                        && part["newText"].is_string() =>
+                {
+                    json!({
+                        "type":"diff", "path":part["path"],
+                        "oldText":part["oldText"], "newText":part["newText"]
+                    })
+                }
+                Some("content") if block["type"] == "text" && block["text"].is_string() => {
+                    json!({"type":"text","text":block["text"]})
+                }
+                _ => {
+                    omitted = true;
+                    json!({"omitted":true})
+                }
+            };
+            parts.push(detail);
+        }
+        (json!({"rawInput":raw,"content":parts}).to_string(), omitted)
     }
 }
 
@@ -10238,6 +10289,16 @@ rl.on('line', (line) => {
           options
         }
       };
+      if (mode === 'REJECT_ONLY') {
+        req.params.toolCall = {
+          toolCallId: 'edit', title: 'Edit', kind: 'edit',
+          content: [
+            { type: 'diff', path: 'report.txt', oldText: 'Draft', newText: 'Final' },
+            { type: 'content', content: { type: 'text', text: 'Status update' } },
+            { type: 'content', content: { type: 'image', data: 'private-media' } }
+          ]
+        };
+      }
       pendingPerm.set(String(permId), (reply) => {
         const outcome = reply.result?.outcome?.outcome ?? 'err';
         const optionId = reply.result?.outcome?.optionId ?? '';
@@ -10299,7 +10360,15 @@ rl.on('line', (line) => {
 
         // 2. reject_once with reject_once-only option
         let mut req = AcpSessionPromptRequest::new("sess-a03", "qa-a03", &wd, "REJECT_ONLY");
-        req.on_permission_request = Some(Arc::new(|_| Box::pin(async { AcpPermissionDecision::RejectOnce })));
+        req.on_permission_request = Some(Arc::new(|prompt| {
+            let (args, omitted) = prompt.display_arguments();
+            assert!(omitted && !args.contains("private-media"));
+            assert!(
+                args.contains("report.txt") && args.contains("Draft") && args.contains("Final")
+            );
+            assert!(args.contains("Status update"));
+            Box::pin(async { AcpPermissionDecision::RejectOnce })
+        }));
         let out = h.acp.run_acp_session_prompt(req).await.unwrap();
         assert_eq!(out.text, "perm:selected:reject_once");
 
