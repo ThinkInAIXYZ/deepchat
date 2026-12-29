@@ -88,7 +88,7 @@
   },
   "deleteMessage": {
     "title": "Eliminare questo messaggio?",
-    "description": "Questo eliminerà il messaggio e il contesto rigenerato successivo. L'azione non può essere annullata.",
+    "description": "Questo messaggio e tutti quelli successivi verranno eliminati. L'operazione non può essere annullata.",
     "confirm": "Elimina messaggio"
   }
 }

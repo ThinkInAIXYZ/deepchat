@@ -2121,13 +2121,8 @@ impl SessionService {
                     }
                     let removed: Vec<String> = self.database(|conn| {
                         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-                        let ids = tx.prepare("SELECT id FROM deepchat_messages WHERE session_id = ?1")
-                            .and_then(|mut stmt| stmt.query_map([sid], |r| r.get(0))?.collect())
-                            .map_err(|e| e.to_string())?;
+                        let ids = Self::remove_transcript_from(&tx, sid, i64::MIN)?;
                         for sql in [
-                            "DELETE FROM deepchat_assistant_blocks WHERE message_id IN
-                                (SELECT id FROM deepchat_messages WHERE session_id = ?1)",
-                            "DELETE FROM deepchat_messages WHERE session_id = ?1",
                             "DELETE FROM deepchat_pending_inputs WHERE session_id = ?1",
                             "DELETE FROM deepchat_dim_events WHERE dim_id =
                                 (SELECT dim_id FROM deepchat_dim_sessions WHERE session_id = ?1)",
@@ -2163,36 +2158,37 @@ impl SessionService {
                 let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
                 Some((|| {
                     let starts = self.turn_start.lock().map_err(|e| e.to_string())?;
-                    let owner = self.database(|db| {
+                    if starts.contains(sid) || self.is_session_run_active(sid) {
+                        return Err("Cannot delete messages during a turn or reset".into());
+                    }
+                    let removed = self.database(|db| {
                         let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
-                        let owner: String = tx.query_row(
-                            "DELETE FROM deepchat_messages WHERE id=?1 AND (?2='' OR session_id=?2)
-                             RETURNING session_id",
+                        let seq: i64 = tx.query_row(
+                            "SELECT order_seq FROM deepchat_messages WHERE id=?1 AND session_id=?2",
                             params![mid, sid], |r| r.get(0),
                         ).optional().map_err(|e| e.to_string())?
                             .ok_or("Message not found in session")?;
-                        if starts.contains(&owner) || self.is_session_run_active(&owner) {
-                            return Err("Cannot delete messages during a turn or reset".into());
-                        }
-                        tx.execute(
-                            "DELETE FROM deepchat_assistant_blocks WHERE message_id=?1",
-                            [mid],
+                        let pending: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM deepchat_pending_inputs
+                                WHERE session_id=?1 AND state!='consumed')",
+                            [sid], |r| r.get(0),
                         ).map_err(|e| e.to_string())?;
+                        if pending {
+                            return Err("Resolve pending inputs before deleting messages".into());
+                        }
+                        let removed = Self::remove_transcript_from(&tx, sid, seq)?;
+                        tx.execute(
+                            "UPDATE new_sessions SET updated_at=?1, revision=revision+1 WHERE id=?2",
+                            params![now_ms(), sid],
+                        ).map_err(|e|e.to_string())?;
                         tx.commit().map_err(|e| e.to_string())?;
-                        Ok(owner)
+                        Ok(removed)
                     })?;
                     drop(starts);
-                    if !owner.is_empty() {
-                        self.emit(
-                            "sessions.messages.changed",
-                            json!({
-                                "sessionId": owner,
-                                "messages": [],
-                                "removedMessageIds": [mid],
-                                "version": now_ms(),
-                            }),
-                        );
-                    }
+                    self.emit(
+                        "sessions.messages.changed",
+                        json!({"sessionId":sid, "messages":[], "removedMessageIds":removed, "version":now_ms()}),
+                    );
                     Ok(json!({ "deleted": true }))
                 })())
             }
@@ -3109,6 +3105,41 @@ impl SessionService {
         })
     }
 
+    // Remove the suffix and its projections in the caller's transaction.
+    // Imported Electron profiles also keep normalized user and search rows.
+    fn remove_transcript_from(
+        tx: &Connection,
+        sid: &str,
+        first: i64,
+    ) -> Result<Vec<String>, String> {
+        for table in [
+            "deepchat_assistant_blocks",
+            "deepchat_message_traces",
+            "deepchat_message_search_results",
+            "deepchat_search_documents",
+            "deepchat_user_message_links",
+            "deepchat_user_message_files",
+            "deepchat_user_messages",
+            "deepchat_html_render_panels",
+        ] {
+            if crate::schema::table_columns(tx, table).contains("message_id") {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM {table} WHERE message_id IN
+                        (SELECT id FROM deepchat_messages WHERE session_id=?1 AND order_seq>=?2)"
+                    ),
+                    params![sid, first],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.prepare(
+            "DELETE FROM deepchat_messages WHERE session_id=?1 AND order_seq>=?2 RETURNING id",
+        )
+        .and_then(|mut stmt| stmt.query_map(params![sid, first], |r| r.get(0))?.collect())
+        .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn retry_input(
         &self,
         sid: &str,
@@ -3194,27 +3225,12 @@ impl SessionService {
             }
             // An event-only retry replaces the assistant itself. The original
             // inbox receipt is immutable, even when the reply is retried in a fork.
-            let seq = if report.is_some() { seq - 1 } else { seq };
-            removed = tx
-                .prepare(
-                    "SELECT id FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2",
-                )
-                .and_then(|mut stmt| {
-                    stmt.query_map(params![sid, seq], |r| r.get(0))?
-                        .collect::<rusqlite::Result<Vec<String>>>()
-                })
-                .map_err(|e| e.to_string())?;
-            tx.execute(
-                "DELETE FROM deepchat_assistant_blocks WHERE message_id IN
-                (SELECT id FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2)",
-                params![sid, seq],
-            )
-            .map_err(|e| e.to_string())?;
-            tx.execute(
-                "DELETE FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2",
-                params![sid, seq],
-            )
-            .map_err(|e| e.to_string())?;
+            let first = if report.is_some() {
+                seq
+            } else {
+                seq.saturating_add(1)
+            };
+            removed = Self::remove_transcript_from(tx, sid, first)?;
         } else if let Some(event) = meta["delegationEvent"].as_i64() {
             if !matches!(Self::read_report(tx, sid, true, None)?,
                 Some(TaskInput::Report { event: pending, .. }) if pending == event)

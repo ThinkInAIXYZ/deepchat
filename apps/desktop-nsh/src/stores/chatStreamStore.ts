@@ -2636,7 +2636,7 @@ export async function forkFromMessage(sessionId: string, messageId: string): Pro
   }
 }
 
-export async function deleteSingleMessage(sessionId: string, messageId: string): Promise<boolean> {
+export async function deleteMessagesFrom(sessionId: string, messageId: string): Promise<boolean> {
   if (coreStatus().state === 'ready') {
     try {
       await createSessionClient().deleteMessage(sessionId, messageId)
@@ -2652,10 +2652,12 @@ export async function deleteSingleMessage(sessionId: string, messageId: string):
     return false
   }
   bumpSessionMutationRevision(sessionId)
-  messagesBySession.update((map) => ({
-    ...map,
-    [sessionId]: (map[sessionId] ?? []).filter((m) => m.id !== messageId)
-  }))
+  messagesBySession.update((map) => {
+    const rows = map[sessionId] ?? []
+    const first = rows.findIndex((message) => message.id === messageId)
+    // The native removal event may already have applied the same cut.
+    return first < 0 ? map : { ...map, [sessionId]: rows.slice(0, first) }
+  })
   return true
 }
 

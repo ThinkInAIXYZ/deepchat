@@ -88,7 +88,7 @@
   },
   "deleteMessage": {
     "title": "Hapus pesan ini?",
-    "description": "Ini akan menghapus pesan ini dan konteks yang dibuat ulang setelahnya. Tindakan ini tidak dapat dibatalkan.",
+    "description": "Pesan ini dan semua pesan setelahnya akan dihapus. Tindakan ini tidak dapat dibatalkan.",
     "confirm": "Hapus pesan"
   }
 }

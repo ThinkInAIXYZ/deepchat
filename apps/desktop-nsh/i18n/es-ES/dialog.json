@@ -88,7 +88,7 @@
   },
   "deleteMessage": {
     "title": "¿Eliminar este mensaje?",
-    "description": "Esto eliminará este mensaje y el contexto regenerado posterior. Esta acción no se puede deshacer.",
+    "description": "Se eliminarán este mensaje y todos los mensajes posteriores. Esta acción no se puede deshacer.",
     "confirm": "Eliminar mensaje"
   }
 }

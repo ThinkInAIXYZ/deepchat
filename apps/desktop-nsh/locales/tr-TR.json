@@ -1242,7 +1242,7 @@
     },
     "deleteMessage": {
       "confirm": "Mesajı sil",
-      "description": "Bu, mesajı ve ardından yeniden oluşturulan bağlamı siler. Bu işlem geri alınamaz.",
+      "description": "Bu mesaj ve bundan sonraki tüm mesajlar silinecek. Bu işlem geri alınamaz.",
       "title": "Bu mesaj silinsin mi?"
     },
     "error": {

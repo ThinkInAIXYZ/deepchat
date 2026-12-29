@@ -88,7 +88,7 @@
   },
   "deleteMessage": {
     "title": "Bu mesaj silinsin mi?",
-    "description": "Bu, mesajı ve ardından yeniden oluşturulan bağlamı siler. Bu işlem geri alınamaz.",
+    "description": "Bu mesaj ve bundan sonraki tüm mesajlar silinecek. Bu işlem geri alınamaz.",
     "confirm": "Mesajı sil"
   }
 }

@@ -1242,7 +1242,7 @@
     },
     "deleteMessage": {
       "confirm": "Slet besked",
-      "description": "Dette sletter beskeden og den efterfølgende regenererede kontekst. Handlingen kan ikke fortrydes.",
+      "description": "Denne besked og alle efterfølgende beskeder slettes. Handlingen kan ikke fortrydes.",
       "title": "Slet denne besked?"
     },
     "error": {

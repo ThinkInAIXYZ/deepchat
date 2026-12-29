@@ -88,7 +88,7 @@
   },
   "deleteMessage": {
     "title": "Xóa tin nhắn này?",
-    "description": "Thao tác này sẽ xóa tin nhắn này và ngữ cảnh được tạo lại sau đó. Không thể hoàn tác thao tác này.",
+    "description": "Tin nhắn này và tất cả tin nhắn sau đó sẽ bị xóa. Không thể hoàn tác thao tác này.",
     "confirm": "Xóa tin nhắn"
   }
 }

@@ -88,7 +88,7 @@
   },
   "deleteMessage": {
     "title": "Excluir esta mensagem?",
-    "description": "Isso excluirá esta mensagem e o contexto regenerado depois dela. Esta ação não pode ser desfeita.",
+    "description": "Esta mensagem e todas as mensagens seguintes serão excluídas. Esta ação não pode ser desfeita.",
     "confirm": "Excluir mensagem"
   }
 }

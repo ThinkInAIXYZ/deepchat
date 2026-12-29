@@ -1242,7 +1242,7 @@
     },
     "deleteMessage": {
       "confirm": "Excluir mensagem",
-      "description": "Isso excluirá esta mensagem e o contexto regenerado depois dela. Esta ação não pode ser desfeita.",
+      "description": "Esta mensagem e todas as mensagens seguintes serão excluídas. Esta ação não pode ser desfeita.",
       "title": "Excluir esta mensagem?"
     },
     "error": {

@@ -1242,7 +1242,7 @@
     },
     "deleteMessage": {
       "confirm": "刪除訊息",
-      "description": "將刪除這條訊息以及後續重新生成的上下文，此操作無法復原。",
+      "description": "將刪除這則訊息及其後的所有訊息。此操作無法復原。",
       "title": "刪除這條訊息？"
     },
     "error": {

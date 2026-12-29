@@ -88,7 +88,7 @@
   },
   "deleteMessage": {
     "title": "Supprimer ce message ?",
-    "description": "Cela supprimera ce message ainsi que le contexte régénéré qui suit. Cette action est irréversible.",
+    "description": "Ce message et tous les messages suivants seront supprimés. Cette action est irréversible.",
     "confirm": "Supprimer le message"
   }
 }

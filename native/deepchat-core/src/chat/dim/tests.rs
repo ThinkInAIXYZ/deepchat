@@ -1811,7 +1811,7 @@ async fn clearing_an_inflight_turn_waits_for_settlement_and_starts_clean() {
 }
 
 #[tokio::test]
-async fn editing_and_forking_import_the_selected_transcript_once() {
+async fn edits_forks_and_deletions_import_the_selected_transcript_once() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -1860,10 +1860,30 @@ async fn editing_and_forking_import_the_selected_transcript_once() {
         "sent"
     );
     assert_eq!(send(&core, branch, "Continue-fork").await["status"], "sent");
+    core.handle_route(
+        "sessions.deleteMessage",
+        &json!({"sessionId":original,"messageId":rows[2]["id"]}),
+        1,
+    )
+    .await
+    .unwrap();
+    let kept = core.sessions.list_messages(&original, -1).unwrap();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1]["id"], first["id"]);
+    assert_eq!(core.sessions.list_messages(branch, -1).unwrap().len(), 4);
+    assert_eq!(
+        send(&core, &original, "After-delete").await["status"],
+        "sent"
+    );
     core.shutdown_async().await;
     let log = requests.lock().unwrap();
-    assert_eq!(log.len(), 4);
+    assert_eq!(log.len(), 5);
     for (history, present, absent) in [
+        (
+            &log[4],
+            ["After-edit", "Answer-1", "After-delete"],
+            ["Later-input", "Continue-source"],
+        ),
         (
             &log[2],
             ["After-edit", "Answer-1", "Later-input"],

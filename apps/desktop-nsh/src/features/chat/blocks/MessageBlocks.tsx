@@ -48,7 +48,7 @@ import {
   activeSearchMatches,
   chatSearchActiveIndex,
   chatSearchQuery,
-  deleteSingleMessage,
+  deleteMessagesFrom,
   editAndResubmitUserMessage,
   forkFromMessage,
   htmlRenderSectionRevision,
@@ -2359,7 +2359,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
           const target = activeMsg()
           if (deleteBusy()) return
           deleteBusy.set(true)
-          void deleteSingleMessage(target.sessionId, target.id).finally(() => {
+          void deleteMessagesFrom(target.sessionId, target.id).finally(() => {
             deleteBusy.set(false)
             deleteConfirmOpen.set(false)
           })

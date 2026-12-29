@@ -1242,7 +1242,7 @@
     },
     "deleteMessage": {
       "confirm": "删除消息",
-      "description": "将删除这条消息以及后续重新生成的上下文，此操作无法撤销。",
+      "description": "将删除这条消息及其后的所有消息。此操作无法撤销。",
       "title": "删除这条消息？"
     },
     "error": {

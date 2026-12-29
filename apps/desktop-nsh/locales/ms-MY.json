@@ -1242,7 +1242,7 @@
     },
     "deleteMessage": {
       "confirm": "Padam mesej",
-      "description": "Ini akan memadam mesej ini dan konteks dijana semula selepasnya. Tindakan ini tidak boleh dibuat asal.",
+      "description": "Mesej ini dan semua mesej selepasnya akan dipadamkan. Tindakan ini tidak boleh dibuat asal.",
       "title": "Padam mesej ini?"
     },
     "error": {

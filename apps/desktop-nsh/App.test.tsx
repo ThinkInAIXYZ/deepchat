@@ -323,7 +323,7 @@ test('shows sweep-only pre-output indicator, expandable live ThinkBlock, and ret
   await app.waitUntil(() => app.texts().some((line) => line.includes('Checking workspace files')))
 })
 
-test('centers modal ConfirmDialog inside the window and closes it on backdrop press', async () => {
+test('centers the delete dialog and removes subsequent messages only after confirmation', async () => {
   await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
   await app.press('id:sidebar-new-chat-btn')
@@ -347,6 +347,18 @@ test('centers modal ConfirmDialog inside the window and closes it on backdrop pr
   // Clicking the backdrop outside the centered card closes the dialog cleanly
   await app.press('id:delete-message-confirm-dialog-backdrop', { position: { x: 40, y: 40 } })
   await app.waitUntil(() => !app.shows('id:delete-message-confirm-dialog-card'))
+
+  await app.type('id:chat-composer-input', 'Later message')
+  await app.press('id:composer-send-btn')
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes('Echo (') && line.includes('Later message'))
+  )
+  await app.press('label:Delete message >> nth=1')
+  await app.waitUntil(() => app.shows('id:delete-message-confirm-dialog-card'))
+  expect(app.texts().some((line) => line.includes('all messages after it'))).toBe(true)
+  await app.press('id:delete-message-confirm-dialog-card >> text:Delete message')
+  await app.waitUntil(() => !app.shows('id:delete-message-confirm-dialog-card'))
+  expect(app.texts().some((line) => line.includes('Later message'))).toBe(false)
 })
 
 test('pastes file URIs without polluting composer text and preserves genuine pasted text (S02 / R06)', async () => {

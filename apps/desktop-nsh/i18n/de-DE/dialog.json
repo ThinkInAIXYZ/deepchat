@@ -88,7 +88,7 @@
   },
   "deleteMessage": {
     "title": "Diese Nachricht löschen?",
-    "description": "Dadurch werden diese Nachricht und der danach neu generierte Kontext gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.",
+    "description": "Diese Nachricht und alle nachfolgenden Nachrichten werden gelöscht. Das kann nicht rückgängig gemacht werden.",
     "confirm": "Nachricht löschen"
   }
 }

@@ -1242,7 +1242,7 @@
     },
     "deleteMessage": {
       "confirm": "Usuń wiadomość",
-      "description": "Spowoduje to usunięcie tej wiadomości oraz później wygenerowanego kontekstu. Tej czynności nie można cofnąć.",
+      "description": "Ta wiadomość i wszystkie kolejne wiadomości zostaną usunięte. Tej operacji nie można cofnąć.",
       "title": "Usunąć tę wiadomość?"
     },
     "error": {

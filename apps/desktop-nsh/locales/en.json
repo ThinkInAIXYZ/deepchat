@@ -1242,7 +1242,7 @@
     },
     "deleteMessage": {
       "confirm": "Delete message",
-      "description": "This will delete this message and following regenerated context. This action cannot be undone.",
+      "description": "This message and all messages after it will be deleted. This cannot be undone.",
       "title": "Delete this message?"
     },
     "error": {
