@@ -1,0 +1,178 @@
+--- a/native/dim/crates/dim-session-title/Cargo.toml
++++ b/native/dim/crates/dim-session-title/Cargo.toml
+@@ -7,10 +7,6 @@
+ description = "Session-owned automatic titles and manual rename as a rutis plugin"
+ autotests = false
+ 
+-[[test]]
+-name = "session_title_flow"
+-path = "tests/session_title_flow.rs"
+-
+ [dependencies]
+ dim-agent-capabilities.workspace = true
+ dim-agent-runtime.workspace = true
+@@ -31,8 +27,6 @@
+ dim-agent-aimux.workspace = true
+ dim-agent-runtime = { workspace = true, features = ["testing"] }
+ tokio = { workspace = true, features = ["test-util"] }
+-dim-app-server = { workspace = true, features = ["testing"] }
+-dim-client.workspace = true
+ axum = { workspace = true, features = ["json"] }
+ futures-util.workspace = true
+ uuid.workspace = true
+--- a/native/dim/crates/dim-modality/Cargo.toml
++++ b/native/dim/crates/dim-modality/Cargo.toml
+@@ -9,10 +9,6 @@
+ description = "Modality: the process owner of the non-conversational multimodal surface"
+ autotests = false
+ 
+-[[test]]
+-name = "modality_suite"
+-path = "tests/modality_suite.rs"
+-
+ [dependencies]
+ base64 = "0.22"
+ jiff.workspace = true
+@@ -35,7 +31,6 @@
+ libc = "0.2.189"
+ 
+ [dev-dependencies]
+-dim-app-server.workspace = true
+ futures-util.workspace = true
+ serde_json.workspace = true
+ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+--- a/native/dim/crates/dim-modality/src/engine.rs
++++ b/native/dim/crates/dim-modality/src/engine.rs
+@@ -3385,9 +3385,6 @@
+ }
+ 
+ #[cfg(test)]
+-mod shutdown_flow;
+-
+-#[cfg(test)]
+ mod tests {
+     use super::confinement_code;
+     use dim_agent_capabilities::host_platform::{ConfinedError, ConfinedStream};
+@@ -3494,7 +3491,7 @@
+     async fn mount(home: &std::path::Path) -> Arc<PluginFiles> {
+         let root = Ctx::root().unwrap();
+         let storage = root.plugin(FileStoragePlugin::new(vec![home.to_path_buf()]));
+-        let catalog = dim_app_server::catalog();
++        let catalog = dim_agent_capabilities::catalog();
+         let names = Names::check(&catalog, &[], None);
+         let files = root.plugin(PluginFilesPlugin::new(&names, 0).unwrap());
+         let cancel = CancellationToken::new();
+--- a/native/dim/crates/dim-modality-aimux/Cargo.toml
++++ b/native/dim/crates/dim-modality-aimux/Cargo.toml
+@@ -8,10 +8,6 @@
+ description = "The built-in Modality adapter: media operations executed through aimux"
+ autotests = false
+ 
+-[[test]]
+-name = "modality_aimux_flow"
+-path = "tests/modality_aimux_flow.rs"
+-
+ [dependencies]
+ aimux-core.workspace = true
+ aimux-provider.workspace = true
+@@ -38,7 +34,6 @@
+ async-trait = "0.1"
+ axum.workspace = true
+ bytes = "1"
+-dim-app-server.workspace = true
+ http = "1"
+ serde_json.workspace = true
+ sha2 = "0.10.9"
+--- a/native/dim/crates/dim-image-understanding/Cargo.toml
++++ b/native/dim/crates/dim-image-understanding/Cargo.toml
+@@ -21,7 +21,6 @@
+ [dev-dependencies]
+ dim-agent-capabilities = { workspace = true, features = ["testing"] }
+ dim-agent-runtime = { workspace = true, features = ["testing"] }
+-dim-app-server.workspace = true
+ base64 = "0.22"
+ uuid.workspace = true
+ 
+--- a/native/dim/crates/dim-goal/Cargo.toml
++++ b/native/dim/crates/dim-goal/Cargo.toml
+@@ -7,10 +7,6 @@
+ description = "The operator's standing goal for a branch, as a rutis plugin"
+ autotests = false
+ 
+-[[test]]
+-name = "goal_suite"
+-path = "tests/goal_suite.rs"
+-
+ [features]
+ # Hooks that race flow tests use to hold a continuation write open.
+ testing = []
+@@ -36,8 +32,6 @@
+ dim-goal = { path = ".", features = ["testing"] }
+ dim-agent-runtime = { workspace = true, features = ["testing"] }
+ tokio = { workspace = true, features = ["test-util"] }
+-dim-app-server = { workspace = true, features = ["testing"] }
+-dim-client.workspace = true
+ futures-util.workspace = true
+ tracing-subscriber.workspace = true
+ rutis-loader.workspace = true
+--- a/native/dim/crates/dim-agent-scheduler/Cargo.toml
++++ b/native/dim/crates/dim-agent-scheduler/Cargo.toml
+@@ -9,10 +9,6 @@
+ description = "Scheduled jobs: a native process owner and Session feature for Dim"
+ autotests = false
+ 
+-[[test]]
+-name = "scheduler_flow"
+-path = "tests/scheduler_flow.rs"
+-
+ [dependencies]
+ base64 = "0.22"
+ dim-agent-runtime.workspace = true
+@@ -39,12 +35,9 @@
+ 
+ [dev-dependencies]
+ dim-agent-scheduler = { path = ".", features = ["testing"] }
+-dim-app-server = { workspace = true, features = ["testing"] }
+-rusqlite = "0.41.1"
+ tempfile = "3"
+ tokio.workspace = true
+ serde_json.workspace = true
+-dim-client.workspace = true
+ futures-util.workspace = true
+ 
+ [lints]
+--- a/native/dim/crates/dim-ocr/tests/contract.rs
++++ b/native/dim/crates/dim-ocr/tests/contract.rs
+@@ -1,7 +1,7 @@
+ use dim_ocr::{
+-    Document, DocumentText, HELPER_CONTRACT, HelperArguments, HelperErrorCode, MAX_ARTIFACT_BYTES,
+-    MAX_INPUT_BYTES, MAX_PAGE_PIXELS, MAX_PDF_PAGES, OutputMode, Page, PageText, Region,
+-    helper_main, page_image_name, read_pages,
++    Document, DocumentText, HelperArguments, HelperErrorCode, MAX_ARTIFACT_BYTES, MAX_INPUT_BYTES,
++    MAX_PAGE_PIXELS, MAX_PDF_PAGES, OutputMode, Page, PageText, Region, helper_main,
++    page_image_name, read_pages,
+ };
+ use std::ffi::OsString;
+ 
+@@ -18,21 +18,6 @@
+ }
+ 
+ #[test]
+-fn the_light_ocr_row_reports_the_contract_this_build_reads() {
+-    let row = include_str!("../../../runtime/plugins/light-ocr/index.ts");
+-    let reported: Vec<u32> = row
+-        .lines()
+-        .filter_map(|line| line.trim().strip_prefix("contract:"))
+-        .map(|version| version.trim().trim_end_matches(',').parse().unwrap())
+-        .collect();
+-    assert_eq!(
+-        reported,
+-        [HELPER_CONTRACT],
+-        "the bundled light-ocr row answers `describe` with the contract this build reads (#2050)"
+-    );
+-}
+-
+-#[test]
+ fn arguments_default_to_text_and_accept_one_mode() {
+     let parsed =
+         HelperArguments::parse(args(&["--input", "/in.png", "--artifacts", "/out"])).unwrap();

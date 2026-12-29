@@ -15,13 +15,13 @@ chrono = { version = "0.4", features = ["serde"] }
 croner = "4"
 deepchat-infra = { path = "../deepchat-infra" }
 deepchat-storage = { path = "../deepchat-storage" }
-dim-agent-aimux = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
-dim-agent-capabilities = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
-dim-agent-questions = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
-dim-agent-runtime = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
-dim-agent-types = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
-dim-codemode = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
-dim-session-title = { git = "https://github.com/arcships/dim.git", rev = "1c2d1c600615405081a9949c8998b6747cce4eb4" }
+dim-agent-aimux = { path = "../dim/crates/dim-agent-aimux" }
+dim-agent-capabilities = { path = "../dim/crates/dim-agent-capabilities" }
+dim-agent-questions = { path = "../dim/crates/dim-agent-questions" }
+dim-agent-runtime = { path = "../dim/crates/dim-agent-runtime" }
+dim-agent-types = { path = "../dim/crates/dim-agent-types" }
+dim-codemode = { path = "../dim/crates/dim-codemode" }
+dim-session-title = { path = "../dim/crates/dim-session-title" }
 encoding_rs = "0.8"
 futures-util = "0.3"
 hmac = "0.12"
@@ -57,3 +57,5 @@ zip = "9"
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]

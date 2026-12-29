@@ -207,10 +207,13 @@ impl Bridge {
             if !verified.contains(hook) {
                 continue;
             }
+            let Some(command) = hook.command(cfg!(windows)) else {
+                continue;
+            };
             let source = hook.source.to_string();
             payload["dim_source"] = json!(source);
             let request = SpawnWithStdinRequest {
-                command: hook.command(cfg!(windows)).into(),
+                command: command.into(),
                 program: None,
                 args: vec![],
                 cwd: cwd.into(),
@@ -226,8 +229,7 @@ impl Bridge {
                     ("DIM_PROJECT_DIR".into(), Some(cwd.into())),
                     (
                         "DIM_PLUGIN_ROOT".into(),
-                        hook.plugin_root
-                            .as_ref()
+                        hook.plugin_root()
                             .and_then(|r| r.to_str())
                             .map(String::from),
                     ),

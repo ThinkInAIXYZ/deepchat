@@ -22,3 +22,5 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]

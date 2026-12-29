@@ -1,3 +1,2 @@
-native/dim-host/Cargo.lock text eol=lf
-resources/dim-sdk/*.rs text eol=lf
-resources/dim-sdk/*.patch text eol=lf
+native/dim/** linguist-vendored
+native/dim/patches/*.patch text eol=lf
