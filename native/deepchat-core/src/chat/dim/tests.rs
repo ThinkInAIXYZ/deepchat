@@ -715,11 +715,33 @@ async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
     assert_eq!(parent.len(), 3);
     assert_eq!(parent[2]["role"], "assistant");
     assert!(metadata(&parent[2])["delegationEvent"].is_number());
+    // A reply created before private event snapshots has only its source receipt.
+    core.sessions
+        .database(|db| {
+            db.execute(
+                "UPDATE deepchat_messages SET dim_context=NULL WHERE id=?1",
+                [parent[2]["id"].as_str().unwrap()],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    append_runtime_event(&core.chat, &sid, "Late plugin update").await;
     core.shutdown_async().await;
     core.storage.shutdown();
     drop(core);
 
     let (core, _) = make_test_core(tmp.path());
+    let branch = core
+        .handle_route(
+            "sessions.fork",
+            &json!({
+                "sourceSessionId":sid,"targetMessageId":parent[2]["id"]
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let fork = branch["session"]["id"].as_str().unwrap();
     core.chat
         .regenerate_turn(&sid, parent[2]["id"].as_str())
         .await
@@ -734,27 +756,6 @@ async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
         metadata(&parent[2])["delegationEvent"]
     );
     assert_eq!(send(&core, &sid, "Continue").await["status"], "sent");
-    // A reply created before private event snapshots has only its source receipt.
-    core.sessions
-        .database(|db| {
-            db.execute(
-                "UPDATE deepchat_messages SET dim_context=NULL WHERE id=?1",
-                [after[2]["id"].as_str().unwrap()],
-            )
-            .map_err(|e| e.to_string())
-        })
-        .unwrap();
-    let branch = core
-        .handle_route(
-            "sessions.fork",
-            &json!({
-                "sourceSessionId":sid,"targetMessageId":after[2]["id"]
-            }),
-            1,
-        )
-        .await
-        .unwrap();
-    let fork = branch["session"]["id"].as_str().unwrap();
     core.handle_route("sessions.clearMessages", &json!({"sessionId":sid}), 1)
         .await
         .unwrap();
@@ -764,6 +765,13 @@ async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
         copy.iter()
             .all(|row| !row.to_string().contains("Picked Plum"))
     );
+    assert_eq!(send(&core, fork, "Check the copy").await["status"], "sent");
+    {
+        let log = requests.lock().unwrap();
+        let copied = log.last().unwrap().to_string();
+        assert_eq!(copied.matches("Late plugin update").count(), 1);
+        assert!(copied.find("Picked Plum").unwrap() < copied.find("Late plugin update").unwrap());
+    }
     core.chat
         .regenerate_turn(fork, copy[2]["id"].as_str())
         .await
@@ -788,7 +796,7 @@ async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
     assert_eq!(jobs["delegations"], json!([]));
     core.shutdown_async().await;
     let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 7);
+    assert_eq!(requests.len(), 8);
     for messages in &requests[2..] {
         let text = messages.to_string();
         assert_eq!(

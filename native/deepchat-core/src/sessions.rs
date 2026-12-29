@@ -851,15 +851,13 @@ impl SessionService {
         .map_err(|e| e.to_string())?
         .map(|row| {
             let (raw, mut saved) = row.map_err(|e| e.to_string())?;
-            // Older replies have a receipt in the original session only. Resolve
-            // it while the source still exists, before copying the transcript.
             if with_context
-                && saved.is_none()
                 && raw.role == "assistant"
                 && let Some(event) = message_metadata(&raw.metadata)["delegationEvent"].as_i64()
             {
-                saved = Self::read_report(conn, session_id, false, Some(event))?
-                    .and_then(TaskInput::report_snapshot);
+                TaskInput::resolve_report(&mut saved, event, || {
+                    Self::read_report(conn, session_id, false, Some(event))
+                })?;
             }
             let mut message = finalize_message_record(conn, raw);
             if let Some(saved) = saved {
@@ -3146,14 +3144,15 @@ impl SessionService {
         mid: Option<&str>,
     ) -> Result<(Value, Option<TaskInput>), String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let row = conn.query_row(
-                "SELECT id, session_id, order_seq, role, content, status, is_context_edge, metadata, created_at, updated_at
+            let (row, mut saved) = conn.query_row(
+                "SELECT id, session_id, order_seq, role, content, status, is_context_edge, metadata, created_at, updated_at, dim_context
                  FROM deepchat_messages WHERE session_id = ?1 AND (role = 'user' OR (
                      role = 'assistant' AND json_valid(metadata)
                      AND json_type(metadata,'$.delegationEvent')='integer'))
                  AND (?2 IS NULL OR order_seq <= (SELECT order_seq FROM deepchat_messages WHERE session_id = ?1 AND id = ?2))
                  ORDER BY order_seq DESC LIMIT 1",
-                params![sid, mid], read_raw_message_row
+                params![sid, mid],
+                |r| Ok((read_raw_message_row(r)?, r.get::<_,Option<String>>(10)?)),
             ).map_err(|e| format!("Cannot locate retry input: {e}"))?;
             let input = finalize_message_record(conn, row);
             let task = if input["role"] == "assistant" {
@@ -3164,18 +3163,13 @@ impl SessionService {
                 let event = meta["delegationEvent"]
                     .as_i64()
                     .ok_or("Missing task event")?;
-                let saved = conn.query_row(
-                    "SELECT dim_context FROM deepchat_messages WHERE id=?1 AND session_id=?2",
-                    params![input["id"].as_str(),sid], |r|r.get::<_,Option<String>>(0)
-                ).map_err(|e|e.to_string())?;
-                    let report = match saved {
-                        Some(raw) => TaskInput::saved_report(&raw, event),
-                        None => Self::read_report(conn, sid, false, Some(event))?,
-                    };
-                    Some(report.ok_or("Original delegation result is no longer available")?)
-                } else {
-                    TaskInput::from_row(&input)
-                };
+                let report = TaskInput::resolve_report(&mut saved, event, || {
+                    Self::read_report(conn, sid, false, Some(event))
+                })?;
+                Some(report.ok_or("Original delegation result is no longer available")?)
+            } else {
+                TaskInput::from_row(&input)
+            };
             Ok((input, task))
         })
     }

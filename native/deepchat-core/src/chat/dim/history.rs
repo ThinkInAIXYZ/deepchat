@@ -129,25 +129,39 @@ impl TaskInput {
         }
     }
 
-    pub(crate) fn report_snapshot(self) -> Option<String> {
-        let Self::Report { event, context } = self else {
-            return None;
-        };
-        let entry = SavedContext {
-            after: Some(0),
-            event: Some(event),
-            blocks: vec![context],
-        };
-        serde_json::to_string(&[entry]).ok()
-    }
-
-    pub(crate) fn saved_report(raw: &str, event: i64) -> Option<Self> {
-        let entries: Vec<SavedContext> = serde_json::from_str(raw).ok()?;
-        let entry = entries
-            .into_iter()
-            .find(|e| e.event == Some(event) && e.after == Some(0))?;
-        let [context]: [String; 1] = entry.blocks.try_into().ok()?;
-        Some(Self::Report { event, context })
+    // Idle appends can create a partial snapshot on a pre-upgrade reply.
+    // Resolve the exact receipt while the source still owns its inbox.
+    pub(crate) fn resolve_report(
+        saved: &mut Option<String>,
+        event: i64,
+        lookup: impl FnOnce() -> Result<Option<Self>, String>,
+    ) -> Result<Option<Self>, String> {
+        let mut entries: Vec<SavedContext> =
+            serde_json::from_str(saved.as_deref().unwrap_or("[]")).map_err(|e| e.to_string())?;
+        for entry in &entries {
+            if entry.event == Some(event)
+                && entry.after == Some(0)
+                && let [context] = entry.blocks.as_slice()
+            {
+                return Ok(Some(Self::Report {
+                    event,
+                    context: context.clone(),
+                }));
+            }
+        }
+        let report = lookup()?;
+        if let Some(Self::Report { context, .. }) = &report {
+            entries.insert(
+                0,
+                SavedContext {
+                    after: Some(0),
+                    event: Some(event),
+                    blocks: vec![context.clone()],
+                },
+            );
+            *saved = Some(serde_json::to_string(&entries).map_err(|e| e.to_string())?);
+        }
+        Ok(report)
     }
 
     pub(super) fn marker(&self) -> types::InputBlock {
