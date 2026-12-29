@@ -300,6 +300,23 @@ describe('McpSettings', () => {
     expect(servers['mint-free-3d-models'].customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled Wireseal Docs preset without credentials for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers['wireseal-docs']).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://api.wireseal.dev/docs/mcp',
+      enabled: false
+    })
+    expect(servers['wireseal-docs'].customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled FeedMCP preset with browser sign-in for existing users', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()

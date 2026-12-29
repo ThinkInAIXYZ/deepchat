@@ -682,6 +682,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://mcp.mint.gg/mcp/library'
+    },
+    'wireseal-docs': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Wireseal Docs MCP: read-only zero-auth docs search, live zero-card free model catalog, provider Observatory health, and Ed25519 receipt verification. No account or API key required. For the full Wireseal MCP gateway, see https://wireseal.dev/developers.',
+      icons: '🦭',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.wireseal.dev/docs/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
