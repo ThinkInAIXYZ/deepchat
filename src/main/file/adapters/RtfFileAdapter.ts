@@ -192,10 +192,10 @@ function stripRtfToText(content: string): string {
           flush()
           out += SPECIAL_CHARACTERS[word[1]]
         }
-        if (word[1] === 'par' || word[1] === 'line') {
+        if (word[1] === 'par' || word[1] === 'line' || word[1] === 'row') {
           flush()
           out += '\n'
-        } else if (word[1] === 'tab') {
+        } else if (word[1] === 'tab' || word[1] === 'cell') {
           flush()
           out += '\t'
         } else if (word[1] === 'u' && word[2] !== undefined) {

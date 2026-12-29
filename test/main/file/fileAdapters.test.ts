@@ -341,6 +341,16 @@ describe('file adapters', () => {
     expect(content).toBe('Hello\nWorld')
   })
 
+  it('keeps values in separate cells and rows when reading an RTF table', async () => {
+    const rtf = String.raw`{\rtf1\ansi
+\trowd\cellx1800\cellx3600\pard\intbl Qty\cell Price\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl 2\cell 10\cell\row}`
+    const adapter = new RtfFileAdapter(await createTempFile('prices.rtf', rtf), 1024)
+
+    expect(await adapter.getContent()).toBe('Qty\tPrice\n2\t10')
+    expect(await adapter.getLLMContent()).toContain('Qty\tPrice\n2\t10')
+  })
+
   // Header block as written by macOS TextEdit: \pardirnatural and \partightenfactor
   // start with "par", and every paragraph ends with a backslash before the newline.
   it('extracts RTF written by TextEdit without control-word residue', async () => {
