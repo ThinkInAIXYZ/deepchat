@@ -671,6 +671,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://healthvietnam.com/mcp'
+    },
+    'mint-free-3d-models': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        "Mint Free 3D Models MCP: search more than 700 free CC0 3D models (Poly Haven, Kenney, Quaternius and more) and fetch direct GLB links. Read-only, no account or API key required. For Mint's full 3D, image, video and audio generation MCP server (OAuth, paid Credits), see https://docs.mint.gg/integrations/mcp.",
+      icons: '🧊',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.mint.gg/mcp/library'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
