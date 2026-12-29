@@ -2013,7 +2013,7 @@
     "addSkill": "Tilføj færdighed",
     "draftSuggestions": {
       "title": "Foreslå skill-kladder",
-      "description": "Når en opgave er færdig, kan agenten foreslå midlertidige og genanvendelige skill-kladder. Kladderne bliver i en midlertidig mappe, indtil du vælger at importere dem manuelt."
+      "description": "Efter en opgave kan agenten foreslå en skill til genbrug. Gennemse kladden i chatten, og installér eller kassér den. Den udløber 7 dage efter sidste ændring."
     },
     "conflict": {
       "description": "Skillen \"{name}\" findes allerede. Vil du overskrive?",

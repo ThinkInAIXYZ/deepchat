@@ -2080,7 +2080,7 @@
     "addSkill": "Ajouter une compétence",
     "draftSuggestions": {
       "title": "Suggérer des brouillons de compétences",
-      "description": "Une fois une tâche terminée, autorisez l'agent à suggérer des brouillons temporaires de compétences réutilisables. Les brouillons restent dans un dossier temporaire jusqu'à ce que vous choisissiez de les importer manuellement."
+      "description": "Après une tâche, l’agent peut proposer une compétence réutilisable. Consultez le brouillon dans la discussion pour l’installer ou le supprimer. Il expire 7 jours après la dernière modification."
     },
     "conflict": {
       "description": "La compétence nommée « {name} » existe déjà. Voulez-vous la remplacer ?",

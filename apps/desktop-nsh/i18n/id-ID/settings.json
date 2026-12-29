@@ -2294,8 +2294,8 @@
     "title": "Skills",
     "description": "Jelajahi semua Skill. Buka Skill untuk melihat pratinjau dan mengelola Agent yang diaktifkan.",
     "draftSuggestions": {
-      "title": "Disarankan curah hujan setelah misi Skill Draf",
-      "description": "Setelah tugas selesai, izinkan Agent menyarankan pembuatan draf skill sementara ketika proses yang dapat digunakan kembali diidentifikasi. Draf akan disimpan di direktori sementara terlebih dahulu, dan Anda perlu memutuskan secara manual apakah akan mengimpornya untuk instalasi."
+      "title": "Sarankan draf skill",
+      "description": "Setelah tugas selesai, agen dapat mengusulkan skill yang bisa digunakan kembali. Tinjau draf di obrolan untuk memasang atau membuangnya. Draf kedaluwarsa 7 hari setelah perubahan terakhir."
     },
     "openFolder": "buka folder",
     "addSkill": "Tambahkan skill",

@@ -1164,6 +1164,15 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_deepchat_messages_session ON deepchat_messages(session_id, order_seq);
 
+        CREATE TABLE IF NOT EXISTS deepchat_skill_drafts (
+            id TEXT PRIMARY KEY,
+            message_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            files TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_skill_draft_message ON deepchat_skill_drafts(message_id);
+
         CREATE TABLE IF NOT EXISTS deepchat_dim_sessions (
             session_id TEXT PRIMARY KEY,
             dim_id TEXT NOT NULL UNIQUE,
@@ -1588,7 +1597,11 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
     // Apply the same cleanup to single, bulk, draft, and synchronized deletions.
     crate::scheduler::ensure_scheduled_triggers_table(conn)?;
     conn.execute_batch(
-        "CREATE TRIGGER IF NOT EXISTS delete_session_reference_epoch AFTER DELETE ON new_sessions
+        "CREATE TRIGGER IF NOT EXISTS delete_skill_drafts AFTER DELETE ON deepchat_messages
+         BEGIN
+             DELETE FROM deepchat_skill_drafts WHERE message_id = OLD.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS delete_session_reference_epoch AFTER DELETE ON new_sessions
          BEGIN
              DELETE FROM session_reference_epochs WHERE session_id = OLD.id;
          END;
@@ -1599,6 +1612,7 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
          END;",
     )
     .map_err(|e| format!("failed ensuring session cleanup: {e}"))?;
+    crate::skills::purge_expired_drafts(conn)?;
 
     // Seed built-in default DeepChat agent if none exists.
     let now = now_ms();

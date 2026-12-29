@@ -656,9 +656,12 @@
       "confirmationTitle": "Skill-Entwurf",
       "previewTitle": "Vorschau des Entwurfsinhalts",
       "result": {
+        "changed": "Der Entwurf hat sich geändert. Prüfe die aktuellen Dateien erneut.",
+        "conflict": "Dieser Skill-Name ist bereits vergeben. Wähle einen anderen Namen für den Entwurf.",
         "discarded": "Skill-Entwurf verworfen.",
         "failed": "Skill-Entwurf konnte nicht verarbeitet werden: %{error}",
         "installed": "Skill-Entwurf installiert: %{name}",
+        "unavailable": "Dieser Entwurf ist nicht mehr verfügbar.",
         "viewed": "Die Vorschau des Entwurfsinhalts ist geöffnet. Wählen Sie Installieren oder Verwerfen."
       }
     },
@@ -5127,7 +5130,7 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "Nach Abschluss einer Aufgabe darf der Agent temporäre skill draft-Vorschläge erstellen, wenn wiederverwendbare Abläufe erkannt werden. draft wird zunächst in einem temporären Ordner gespeichert; Sie entscheiden manuell, ob er importiert und installiert wird.",
+        "description": "Nach einer Aufgabe kann der Agent einen wiederverwendbaren Skill vorschlagen. Prüfe den Entwurf im Chat und installiere oder verwirf ihn. Er verfällt 7 Tage nach der letzten Änderung.",
         "title": "Skill Draft nach Aufgabenende vorschlagen"
       },
       "edit": {

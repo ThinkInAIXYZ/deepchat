@@ -656,9 +656,12 @@
       "confirmationTitle": "Skill-kladde",
       "previewTitle": "Forhåndsvisning af kladdeindhold",
       "result": {
+        "changed": "Kladden er ændret. Gennemse de nyeste filer, før du beslutter dig.",
+        "conflict": "Navnet er allerede i brug. Vælg et andet navn til kladden.",
         "discarded": "Skill-kladden er kasseret.",
         "failed": "Kunne ikke håndtere skill-kladden: %{error}",
         "installed": "Skill-kladden er installeret: %{name}",
+        "unavailable": "Kladden er ikke længere tilgængelig.",
         "viewed": "Forhåndsvisningen af kladdeindholdet er åben. Vælg installér eller kassér."
       }
     },
@@ -5127,7 +5130,7 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "Når en opgave er færdig, kan agenten foreslå midlertidige og genanvendelige skill-kladder. Kladderne bliver i en midlertidig mappe, indtil du vælger at importere dem manuelt.",
+        "description": "Efter en opgave kan agenten foreslå en skill til genbrug. Gennemse kladden i chatten, og installér eller kassér den. Den udløber 7 dage efter sidste ændring.",
         "title": "Foreslå skill-kladder"
       },
       "edit": {

@@ -568,6 +568,9 @@
       "viewed": "Bản xem trước nội dung bản nháp đang mở. Hãy chọn cài đặt hoặc loại bỏ.",
       "installed": "Đã cài đặt bản nháp kỹ năng: {name}",
       "discarded": "Đã loại bỏ bản nháp kỹ năng.",
+      "changed": "Bản thảo đã thay đổi. Hãy xem lại các tệp mới nhất trước khi quyết định.",
+      "conflict": "Tên kỹ năng này đã được dùng. Hãy chọn tên khác cho bản thảo.",
+      "unavailable": "Bản thảo này không còn khả dụng.",
       "failed": "Không thể xử lý bản nháp kỹ năng: {error}"
     }
   },

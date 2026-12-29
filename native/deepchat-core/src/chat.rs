@@ -486,6 +486,7 @@ impl ChatService {
         let state = dim::Projection::new(turn.first_assistant.clone(), operator, skills);
         Arc::new(dim::Product {
             tasks: self.tasks.clone(),
+            skills: self.skills.clone(),
             notifications: self.notifications(session, &turn),
             sessions: self.sessions.clone(),
             events: self.events.clone(),

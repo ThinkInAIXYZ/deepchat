@@ -656,9 +656,12 @@
       "confirmationTitle": "Szkic umiejętności",
       "previewTitle": "Podgląd treści szkicu",
       "result": {
+        "changed": "Szkic uległ zmianie. Przed podjęciem decyzji sprawdź aktualne pliki.",
+        "conflict": "Ta nazwa umiejętności jest już zajęta. Wybierz inną nazwę szkicu.",
         "discarded": "Odrzucono szkic umiejętności.",
         "failed": "Nie udało się obsłużyć szkicu umiejętności: %{error}",
         "installed": "Zainstalowano szkic umiejętności: %{name}",
+        "unavailable": "Ten szkic nie jest już dostępny.",
         "viewed": "Podgląd treści szkicu jest otwarty. Wybierz instalację albo odrzucenie."
       }
     },
@@ -5127,7 +5130,7 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "Po ukończeniu zadania pozwól agentowi zasugerować tymczasowe projekty umiejętności wielokrotnego użytku. Wersje robocze pozostają w folderze tymczasowym, dopóki nie zdecydujesz się na ich ręczne zaimportowanie.",
+        "description": "Po zakończeniu zadania agent może zaproponować umiejętność do ponownego wykorzystania. Przejrzyj szkic na czacie i zainstaluj go lub odrzuć. Szkic wygasa 7 dni po ostatniej zmianie.",
         "title": "Sugeruj projekty umiejętności"
       },
       "edit": {

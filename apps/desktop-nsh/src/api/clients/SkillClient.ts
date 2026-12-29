@@ -2,6 +2,7 @@ import type { DeepchatBridge } from '@shared/contracts/bridge'
 import * as events from '@shared/contracts/events/skills.events'
 import * as routes from '@shared/contracts/routes/skills.routes'
 import type { DeepchatEventPayload } from '@shared/contracts/events'
+import type { DeepchatRouteInput } from '@shared/contracts/routes'
 
 import type {
   GitSkillInstallInput,
@@ -38,6 +39,10 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   async function getAllSkills() {
     const result = await bridge.invoke(routes.skillsListAllRoute.name, {})
     return result.skills
+  }
+
+  function reviewDraft(input: DeepchatRouteInput<'skills.reviewDraft'>) {
+    return bridge.invoke(routes.skillsReviewDraftRoute.name, input)
   }
 
   async function setSkillAssignments(agentId: string, skillNames: string[]) {
@@ -296,6 +301,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     getMetadataList,
     getUnifiedSkillCatalog,
     getAllSkills,
+    reviewDraft,
     setSkillAssignments,
     deleteSkill,
     getSkillsDir,

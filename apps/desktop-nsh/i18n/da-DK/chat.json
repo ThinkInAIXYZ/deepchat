@@ -568,6 +568,9 @@
       "viewed": "Forhåndsvisningen af kladdeindholdet er åben. Vælg installér eller kassér.",
       "installed": "Skill-kladden er installeret: {name}",
       "discarded": "Skill-kladden er kasseret.",
+      "changed": "Kladden er ændret. Gennemse de nyeste filer, før du beslutter dig.",
+      "conflict": "Navnet er allerede i brug. Vælg et andet navn til kladden.",
+      "unavailable": "Kladden er ikke længere tilgængelig.",
       "failed": "Kunne ikke håndtere skill-kladden: {error}"
     }
   },

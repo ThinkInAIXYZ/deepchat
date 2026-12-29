@@ -656,9 +656,12 @@
       "confirmationTitle": "Draf skill",
       "previewTitle": "Pratinjau konten draf",
       "result": {
+        "changed": "Draf telah berubah. Tinjau berkas terbaru sebelum memutuskan.",
+        "conflict": "Nama skill sudah digunakan. Pilih nama lain untuk draf.",
         "discarded": "Draf skill dibuang.",
         "failed": "Gagal menangani draf skill: %{error}",
         "installed": "Draf skill terinstal: %{name}",
+        "unavailable": "Draf ini tidak lagi tersedia.",
         "viewed": "Pratinjau konten draf terbuka. Pilih instal atau buang."
       }
     },
@@ -5127,8 +5130,8 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "Setelah tugas selesai, izinkan Agent menyarankan pembuatan draf skill sementara ketika proses yang dapat digunakan kembali diidentifikasi. Draf akan disimpan di direktori sementara terlebih dahulu, dan Anda perlu memutuskan secara manual apakah akan mengimpornya untuk instalasi.",
-        "title": "Disarankan curah hujan setelah misi Skill Draf"
+        "description": "Setelah tugas selesai, agen dapat mengusulkan skill yang bisa digunakan kembali. Tinjau draf di obrolan untuk memasang atau membuangnya. Draf kedaluwarsa 7 hari setelah perubahan terakhir.",
+        "title": "Sarankan draf skill"
       },
       "edit": {
         "allowedTools": "Alat tambahan",

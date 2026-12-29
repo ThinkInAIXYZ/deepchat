@@ -2295,7 +2295,7 @@
     "description": "Tüm Skill'lere göz atın. Bir Skill'i açarak önizleyin ve etkin Agents'ı yönetin.",
     "draftSuggestions": {
       "title": "Skill Taslakları Önerin",
-      "description": "Bir görev tamamlandıktan sonra, agent'nin geçici olarak yeniden kullanılabilir skill taslakları önermesine izin verin. Taslaklar, siz bunları manuel olarak içe aktarmayı seçene kadar geçici klasörde kalır."
+      "description": "Görev tamamlandığında ajan yeniden kullanılabilecek bir beceri önerebilir. Taslağı sohbette inceleyip yükleyin veya silin. Taslağın süresi son düzenlemeden 7 gün sonra dolar."
     },
     "openFolder": "Klasörü Aç",
     "addSkill": "Skill ekle",

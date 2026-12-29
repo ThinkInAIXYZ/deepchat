@@ -568,6 +568,9 @@
       "viewed": "Podgląd treści szkicu jest otwarty. Wybierz instalację albo odrzucenie.",
       "installed": "Zainstalowano szkic umiejętności: {name}",
       "discarded": "Odrzucono szkic umiejętności.",
+      "changed": "Szkic uległ zmianie. Przed podjęciem decyzji sprawdź aktualne pliki.",
+      "conflict": "Ta nazwa umiejętności jest już zajęta. Wybierz inną nazwę szkicu.",
+      "unavailable": "Ten szkic nie jest już dostępny.",
       "failed": "Nie udało się obsłużyć szkicu umiejętności: {error}"
     }
   },

@@ -568,6 +568,9 @@
       "viewed": "A prévia do conteúdo do rascunho está aberta. Escolha instalar ou descartar.",
       "installed": "Rascunho de skill instalado: {name}",
       "discarded": "Rascunho de skill descartado.",
+      "changed": "O rascunho mudou. Revise os arquivos atualizados antes de decidir.",
+      "conflict": "Esse nome de skill já está em uso. Escolha outro nome para o rascunho.",
+      "unavailable": "Este rascunho não está mais disponível.",
       "failed": "Falha ao lidar com o rascunho de skill: {error}"
     }
   },

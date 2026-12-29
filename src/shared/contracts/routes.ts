@@ -500,6 +500,7 @@ const DEEPCHAT_ROUTE_CATALOG_PART_5 = {
   [routes.skillsListMetadataRoute.name]: routes.skillsListMetadataRoute,
   [routes.skillsListCatalogRoute.name]: routes.skillsListCatalogRoute,
   [routes.skillsListAllRoute.name]: routes.skillsListAllRoute,
+  [routes.skillsReviewDraftRoute.name]: routes.skillsReviewDraftRoute,
   [routes.skillsSetAssignmentsRoute.name]: routes.skillsSetAssignmentsRoute,
   [routes.skillsDeleteRoute.name]: routes.skillsDeleteRoute,
   [routes.skillsListPublicRoute.name]: routes.skillsListPublicRoute,

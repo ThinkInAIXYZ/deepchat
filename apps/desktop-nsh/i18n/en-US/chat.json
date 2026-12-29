@@ -195,6 +195,9 @@
       "viewed": "Draft content preview is open. Choose install or discard.",
       "installed": "Installed skill draft: {name}",
       "discarded": "Discarded skill draft.",
+      "changed": "The draft changed. Review the latest files before you decide.",
+      "conflict": "This skill name is already in use. Choose another name for the draft.",
+      "unavailable": "This draft is no longer available.",
       "failed": "Failed to handle skill draft: {error}"
     }
   },

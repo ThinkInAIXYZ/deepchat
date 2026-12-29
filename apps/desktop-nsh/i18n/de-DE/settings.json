@@ -2295,7 +2295,7 @@
     "description": "Alle Skills durchsuchen. Öffne einen Skill, um eine Vorschau anzuzeigen und aktivierte Agents zu verwalten.",
     "draftSuggestions": {
       "title": "Skill Draft nach Aufgabenende vorschlagen",
-      "description": "Nach Abschluss einer Aufgabe darf der Agent temporäre skill draft-Vorschläge erstellen, wenn wiederverwendbare Abläufe erkannt werden. draft wird zunächst in einem temporären Ordner gespeichert; Sie entscheiden manuell, ob er importiert und installiert wird."
+      "description": "Nach einer Aufgabe kann der Agent einen wiederverwendbaren Skill vorschlagen. Prüfe den Entwurf im Chat und installiere oder verwirf ihn. Er verfällt 7 Tage nach der letzten Änderung."
     },
     "openFolder": "Ordner öffnen",
     "addSkill": "skill hinzufügen",

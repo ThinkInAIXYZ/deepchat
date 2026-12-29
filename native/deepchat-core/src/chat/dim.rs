@@ -341,6 +341,7 @@ impl DynPlugin for Anchor {
 
 pub(super) struct Product {
     pub tasks: TaskTracker,
+    pub skills: Arc<crate::skills::SkillService>,
     pub notifications: Option<mpsc::UnboundedSender<Value>>,
     pub sessions: Arc<SessionService>,
     pub events: CoreEventSink,

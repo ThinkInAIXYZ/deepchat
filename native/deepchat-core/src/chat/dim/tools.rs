@@ -53,6 +53,10 @@ impl ToolDriver for Bridge {
                         "requestId": context.request_id,
                     }))?;
                     let input = Value::Object(call.input);
+                    if name == "skill_manage" {
+                        let message = p.state.lock().unwrap().message_id.clone();
+                        return Ok(p.skills.manage_draft(&p.sid, &message, &input));
+                    }
                     let output = exec(p.sid.clone(), call.id.clone(), name.clone(), input).await;
                     Ok::<_, HostError>(output)
                 } => result?,
@@ -283,6 +287,13 @@ impl Product {
         };
         let mut names = HashSet::new();
         tools.retain(|t| {
+            if t.name == "skill_manage"
+                && (self.parent.is_some()
+                    || self.task_input.is_some()
+                    || !self.skills.drafts_enabled())
+            {
+                return false;
+            }
             t.name != RUN_JS_TOOL
                 && (t.name != "read_session" || self.parent.is_none())
                 && names.insert(t.name.clone())

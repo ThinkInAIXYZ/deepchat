@@ -384,7 +384,7 @@ pub(crate) fn is_builtin_tool_allowed_for_mode(
     }
     if matches!(
         canon.as_str(),
-        "write_file" | "edit_text" | "exec" | "exec_command" | "process"
+        "write_file" | "edit_text" | "exec" | "exec_command" | "process" | "skill_manage"
     ) {
         return tool_mode != "minimal";
     }
@@ -2840,6 +2840,9 @@ impl ToolsAndToolchainsService {
         if name == "ask_user" {
             return Err("ask_user requires an active interactive chat turn".into());
         }
+        if name == "skill_manage" {
+            return Err("Skill drafts require an interactive DeepChat message".into());
+        }
         if name == narrative::recall::RECALL_TOOL {
             return Err("recall requires an active Dim session".into());
         }
@@ -3656,6 +3659,28 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
                     "html": { "type": "string", "minLength": 1, "description": "HTML fragment for one section (max 512 KB, no document wrapper tags or remote resources)." }
                 },
                 "required": ["panelId", "sectionId", "html"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "skill_manage",
+            server_name: "deepchat-skills",
+            server_icon: "wrench",
+            server_description: "DeepChat skill drafts",
+            effect: "write",
+            mode: "sequential",
+            description: "Propose a temporary skill when the user explicitly asks or DeepChat enables suggestions. Only the user can install it. Never include credentials or personal data. Use create or edit with the complete SKILL.md, including name and description in YAML frontmatter. Other actions require the returned draftId.",
+            input_signature: "{ action: 'create' | 'edit' | 'write_file' | 'remove_file' | 'delete', draftId?: string, content?: string, filePath?: string, fileContent?: string }",
+            call_example: r#"{"action":"create","content":"---\nname: summarize\ndescription: Summarize a report\n---\nList the key findings."}"#,
+            parameters: json!({
+                "type":"object","additionalProperties":false,
+                "properties":{
+                    "action":{"type":"string","enum":["create","edit","write_file","remove_file","delete"]},
+                    "draftId":{"type":"string"},
+                    "content":{"type":"string","maxLength":100000},
+                    "filePath":{"type":"string","description":"Relative path inside references/, templates/, scripts/ or assets/."},
+                    "fileContent":{"type":"string","description":"Plain text only. Files are never executed.","maxLength":100000}
+                },
+                "required":["action"]
             }),
         },
         BuiltinToolSpec {

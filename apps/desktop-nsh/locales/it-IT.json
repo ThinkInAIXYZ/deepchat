@@ -656,9 +656,12 @@
       "confirmationTitle": "Bozza di skill",
       "previewTitle": "Anteprima del contenuto della bozza",
       "result": {
+        "changed": "La bozza è cambiata. Controlla i file aggiornati prima di decidere.",
+        "conflict": "Il nome della skill è già in uso. Scegli un altro nome per la bozza.",
         "discarded": "Bozza di skill scartata.",
         "failed": "Impossibile gestire la bozza di skill: %{error}",
         "installed": "Bozza di skill installata: %{name}",
+        "unavailable": "Questa bozza non è più disponibile.",
         "viewed": "L’anteprima del contenuto della bozza è aperta. Scegli se installarla o scartarla."
       }
     },
@@ -5127,7 +5130,7 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "Al termine di un'attività, consenti all'Agent di suggerire skill draft temporanei quando rileva flussi riutilizzabili. I draft vengono salvati prima in una directory temporanea e richiedono una tua decisione manuale per essere importati e installati.",
+        "description": "Al termine di un’attività, l’agente può suggerire una skill riutilizzabile. Esamina la bozza nella chat per installarla o scartarla. Scade 7 giorni dopo l’ultima modifica.",
         "title": "Suggerisci Skill Draft dopo le attività"
       },
       "edit": {

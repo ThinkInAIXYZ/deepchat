@@ -2295,7 +2295,7 @@
     "description": "Duyệt tất cả Skill. Mở một Skill để xem trước và quản lý các Agent đã bật.",
     "draftSuggestions": {
       "title": "Đề xuất bản thảo kỹ năng",
-      "description": "Sau khi hoàn thành một nhiệm vụ, hãy cho phép nhân viên đề xuất các bản nháp kỹ năng có thể sử dụng lại tạm thời. Các bản nháp vẫn nằm trong thư mục tạm thời cho đến khi bạn chọn nhập chúng theo cách thủ công."
+      "description": "Sau khi hoàn thành tác vụ, tác nhân có thể đề xuất kỹ năng dùng lại được. Xem xét bản thảo trong cuộc trò chuyện để cài đặt hoặc loại bỏ. Bản thảo hết hạn 7 ngày sau lần sửa cuối."
     },
     "openFolder": "Mở thư mục",
     "addSkill": "Thêm kỹ năng",

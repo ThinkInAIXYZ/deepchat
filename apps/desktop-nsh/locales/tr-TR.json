@@ -656,9 +656,12 @@
       "confirmationTitle": "Skill taslağı",
       "previewTitle": "Taslak içeriği önizlemesi",
       "result": {
+        "changed": "Taslak değişti. Karar vermeden önce güncel dosyaları inceleyin.",
+        "conflict": "Bu beceri adı zaten kullanılıyor. Taslak için başka bir ad seçin.",
         "discarded": "Skill taslağından vazgeçildi.",
         "failed": "Skill taslağı işlenemedi: %{error}",
         "installed": "Skill taslağı yüklendi: %{name}",
+        "unavailable": "Bu taslak artık kullanılamıyor.",
         "viewed": "Taslak içerik önizlemesi açık. Yüklemeyi veya vazgeçmeyi seçin."
       }
     },
@@ -5127,7 +5130,7 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "Bir görev tamamlandıktan sonra, agent'nin geçici olarak yeniden kullanılabilir skill taslakları önermesine izin verin. Taslaklar, siz bunları manuel olarak içe aktarmayı seçene kadar geçici klasörde kalır.",
+        "description": "Görev tamamlandığında ajan yeniden kullanılabilecek bir beceri önerebilir. Taslağı sohbette inceleyip yükleyin veya silin. Taslağın süresi son düzenlemeden 7 gün sonra dolar.",
         "title": "Skill Taslakları Önerin"
       },
       "edit": {

@@ -331,6 +331,133 @@ async fn append_runtime_event(chat: &super::ChatService, sid: &str, text: &str) 
 }
 
 #[tokio::test]
+async fn skill_drafts_require_desktop_review_of_the_current_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let sid = session(&core, "Reusable workflow");
+    let doc = "---\nname: release-notes\ndescription: Prepare release notes\n---\nGroup changes.";
+    let action = Arc::new(Mutex::new(Some(json!({"action":"create","content":doc}))));
+    let next = action.clone();
+    let suggestions = Arc::new(Mutex::new(Vec::new()));
+    let observed = suggestions.clone();
+    provider(&core, move |body, _| {
+        let Some(input) = next.lock().unwrap().take() else {
+            return reply(json!({"content":"Done"}), 22, 2);
+        };
+        observed
+            .lock()
+            .unwrap()
+            .push(body["messages"].to_string().contains("skill-drafts"));
+        let tool = if body["tools"][0]["function"]["name"] == "run_js" {
+            let code = format!("return await tools.call('skill_manage', {input})");
+            call(0, "add", "run_js", json!({"title":"Add notes","code":code}))
+        } else {
+            call(0, "draft", "skill_manage", input)
+        };
+        reply(json!({"tool_calls":[tool]}), 15, 3)
+    })
+    .await;
+    core.handle_route(
+        "sessions.setPermissionMode",
+        &json!({"sessionId":sid,"mode":"full_access"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let answer = send(&core, &sid, "Draft a release notes skill").await;
+    let blocks = message_blocks(&core, answer["id"].as_str().unwrap());
+    let call = blocks
+        .iter()
+        .find(|b| b["tool_call"]["name"] == "skill_manage")
+        .unwrap_or_else(|| panic!("Missing draft: {blocks:?}"));
+    assert_eq!(call["status"], "success", "{blocks:?}");
+    let result: Value =
+        serde_json::from_str(call["tool_call"]["response"].as_str().unwrap()).unwrap();
+    let id = &result["draftId"];
+    let view = json!({"sessionId":sid,"draftId":id,"action":"view"});
+    let route = "skills.reviewDraft";
+    let first = core.handle_route(route, &view, 1).await.unwrap();
+    assert_eq!(first["files"], json!({"SKILL.md":doc}));
+    let mut other = view.clone();
+    other["sessionId"] = json!(session(&core, "Other"));
+    assert_eq!(
+        core.handle_route(route, &other, 1).await.unwrap()["status"],
+        "unavailable"
+    );
+    let mut install =
+        json!({"sessionId":sid,"draftId":id,"action":"install","revision":first["revision"]});
+    *action.lock().unwrap() = Some(json!({
+        "action":"write_file","draftId":id,"filePath":"references/list.txt","fileContent":"New items"
+    }));
+    core.handle_route(
+        "config.setSkillDraftSuggestions",
+        &json!({"enabled":true}),
+        1,
+    )
+    .await
+    .unwrap();
+    core.handle_route(
+        "sessions.setToolMode",
+        &json!({"sessionId":sid,"override":"code"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let edited = send(&core, &sid, "Add a checklist").await;
+    assert_eq!(edited["status"], "sent");
+    assert_eq!(*suggestions.lock().unwrap(), [false, true]);
+    assert!(!edited["content"].as_str().unwrap().contains("skill-drafts"));
+    assert!(
+        message_blocks(&core, edited["id"].as_str().unwrap())
+            .iter()
+            .any(|b| b["tool_call"]["parentCallId"] == "add" && b["status"] == "success")
+    );
+    assert_eq!(
+        core.handle_route(route, &install, 1).await.unwrap()["status"],
+        "changed"
+    );
+    let root = tmp.path().join("skills/release-notes");
+    assert!(!root.exists());
+    core.shutdown_async().await;
+    core.storage.shutdown();
+    drop(core);
+
+    let (core, _) = make_test_core(tmp.path());
+    let latest = core.handle_route(route, &view, 1).await.unwrap();
+    assert_eq!(
+        latest["files"],
+        json!({"SKILL.md":doc,"references/list.txt":"New items"})
+    );
+    install["revision"] = latest["revision"].clone();
+    assert_eq!(
+        core.handle_route(route, &install, 1).await.unwrap()["status"],
+        "installed"
+    );
+    assert_eq!(std::fs::read_to_string(root.join("SKILL.md")).unwrap(), doc);
+    assert_eq!(
+        std::fs::read_to_string(root.join("references/list.txt")).unwrap(),
+        "New items"
+    );
+    assert_eq!(
+        core.handle_route(route, &view, 1).await.unwrap()["status"],
+        "unavailable"
+    );
+    let assigned = core
+        .handle_route("skills.listPublic", &json!({"agentId":"deepchat"}), 1)
+        .await
+        .unwrap();
+    let skill = assigned["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "release-notes")
+        .unwrap();
+    assert_eq!(skill["enabled"], false);
+    assert_eq!(skill["sourceType"], "created");
+    core.shutdown_async().await;
+}
+
+#[tokio::test]
 async fn skill_steer_uses_the_admitted_library_until_the_next_run() {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());

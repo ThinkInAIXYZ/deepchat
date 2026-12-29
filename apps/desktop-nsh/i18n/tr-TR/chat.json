@@ -568,6 +568,9 @@
       "viewed": "Taslak içerik önizlemesi açık. Yüklemeyi veya vazgeçmeyi seçin.",
       "installed": "Skill taslağı yüklendi: {name}",
       "discarded": "Skill taslağından vazgeçildi.",
+      "changed": "Taslak değişti. Karar vermeden önce güncel dosyaları inceleyin.",
+      "conflict": "Bu beceri adı zaten kullanılıyor. Taslak için başka bir ad seçin.",
+      "unavailable": "Bu taslak artık kullanılamıyor.",
       "failed": "Skill taslağı işlenemedi: {error}"
     }
   },

@@ -656,9 +656,12 @@
       "confirmationTitle": "Bản nháp kỹ năng",
       "previewTitle": "Xem trước nội dung bản nháp",
       "result": {
+        "changed": "Bản thảo đã thay đổi. Hãy xem lại các tệp mới nhất trước khi quyết định.",
+        "conflict": "Tên kỹ năng này đã được dùng. Hãy chọn tên khác cho bản thảo.",
         "discarded": "Đã loại bỏ bản nháp kỹ năng.",
         "failed": "Không thể xử lý bản nháp kỹ năng: %{error}",
         "installed": "Đã cài đặt bản nháp kỹ năng: %{name}",
+        "unavailable": "Bản thảo này không còn khả dụng.",
         "viewed": "Bản xem trước nội dung bản nháp đang mở. Hãy chọn cài đặt hoặc loại bỏ."
       }
     },
@@ -5127,7 +5130,7 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "Sau khi hoàn thành một nhiệm vụ, hãy cho phép nhân viên đề xuất các bản nháp kỹ năng có thể sử dụng lại tạm thời. Các bản nháp vẫn nằm trong thư mục tạm thời cho đến khi bạn chọn nhập chúng theo cách thủ công.",
+        "description": "Sau khi hoàn thành tác vụ, tác nhân có thể đề xuất kỹ năng dùng lại được. Xem xét bản thảo trong cuộc trò chuyện để cài đặt hoặc loại bỏ. Bản thảo hết hạn 7 ngày sau lần sửa cuối.",
         "title": "Đề xuất bản thảo kỹ năng"
       },
       "edit": {

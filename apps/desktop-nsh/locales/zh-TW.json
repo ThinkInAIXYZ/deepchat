@@ -656,9 +656,12 @@
       "confirmationTitle": "技能草稿",
       "previewTitle": "草稿內容預覽",
       "result": {
+        "changed": "草稿已更新，請重新檢視所有檔案後再決定。",
+        "conflict": "此技能名稱已使用，請變更草稿名稱。",
         "discarded": "已捨棄技能草稿。",
         "failed": "處理技能草稿失敗：%{error}",
         "installed": "已安裝技能草稿：%{name}",
+        "unavailable": "此草稿已失效。",
         "viewed": "已開啟草稿內容預覽。請選擇安裝或捨棄。"
       }
     },
@@ -5127,8 +5130,8 @@
         "successMessage": "skill %{name} 已在 DeepChat 中停用"
       },
       "draftSuggestions": {
-        "description": "任務完成後，允許 Agent 在識別到可重用流程時建議建立臨時 skill draft。draft 會先保存在暫存目錄，需你手動決定是否匯入安裝。",
-        "title": "任務後建議沉澱 Skill Draft"
+        "description": "完成任務後，允許 Agent 將可重複使用的流程整理成技能草稿。你可以在對話中查看所有檔案，再決定安裝或捨棄。草稿會在最後修改 7 天後過期。",
+        "title": "完成任務後建議建立技能草稿"
       },
       "edit": {
         "allowedTools": "額外工具",

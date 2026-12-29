@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 use tokio::process::Command;
 
+mod drafts;
+pub(crate) use drafts::purge_expired_drafts;
+
 const PUBLIC_SKILL_LIST_MAX_ITEMS: usize = 512;
 const MAX_SKILL_FILE_SIZE: u64 = 2 * 1024 * 1024;
 
@@ -808,7 +811,19 @@ impl SkillService {
             })
             .filter(|n| is_valid_skill_name(n))
             .ok_or_else(|| "Invalid skill folder name".to_string())?;
+        self.install_locked(base_name, conflict_strategy, source_type, |stage| {
+            copy_dir_recursive(source_dir, stage)
+        })
+    }
 
+    // All callers hold mutation_lock through validation, staging and installation.
+    fn install_locked(
+        &self,
+        base_name: String,
+        conflict_strategy: &str,
+        source_type: &str,
+        populate: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(String, bool, PathBuf), String> {
         let root = self.skills_root();
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
 
@@ -833,7 +848,10 @@ impl SkillService {
         }
 
         let stage = root.join(format!(".stage-{}", uuid::Uuid::new_v4()));
-        copy_dir_recursive(source_dir, &stage)?;
+        if let Err(error) = populate(&stage) {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(error);
+        }
         if !stage.join("SKILL.md").is_file() {
             let _ = std::fs::remove_dir_all(&stage);
             return Err("Staged skill validation failed: missing SKILL.md".into());
@@ -841,8 +859,12 @@ impl SkillService {
 
         let target = root.join(&target_name);
         let backup = root.join(format!(".bak-{}", uuid::Uuid::new_v4()));
-        let had_existing = target.exists();
+        let had_existing = target.is_symlink() || target.exists();
         if had_existing {
+            if conflict_strategy != "overwrite" {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Err(format!("Skill `{target_name}` already exists"));
+            }
             if let Err(e) = std::fs::rename(&target, &backup) {
                 let _ = std::fs::remove_dir_all(&stage);
                 return Err(format!("failed backing up existing skill: {e}"));
@@ -1680,6 +1702,7 @@ impl SkillService {
 
     pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
         match route {
+            "skills.reviewDraft" => Some(self.review_draft(input)),
             // === Public Strict Skill Routes (5 routes) ===
             "skills.listPublic" => {
                 let agent_id = input

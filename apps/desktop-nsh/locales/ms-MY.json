@@ -656,9 +656,12 @@
       "confirmationTitle": "Draf skill",
       "previewTitle": "Pratonton kandungan draf",
       "result": {
+        "changed": "Draf telah berubah. Semak fail terkini sebelum membuat keputusan.",
+        "conflict": "Nama skill ini sudah digunakan. Pilih nama lain untuk draf.",
         "discarded": "Draf skill telah dibuang.",
         "failed": "Gagal mengendalikan draf skill: %{error}",
         "installed": "Draf skill telah dipasang: %{name}",
+        "unavailable": "Draf ini tidak lagi tersedia.",
         "viewed": "Pratonton kandungan draf dibuka. Pilih pasang atau buang."
       }
     },
@@ -5127,8 +5130,8 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "Selepas tugasan selesai, benarkan Agent mencadangkan penjanaan skill draft sementara apabila proses boleh guna semula dikenal pasti. draft akan disimpan dalam direktori sementara dahulu dan anda perlu membuat keputusan secara manual sama ada untuk mengimport dan memasangnya.",
-        "title": "Adalah disyorkan untuk memendakan selepas misi Skill Draft"
+        "description": "Selepas tugas selesai, ejen boleh mencadangkan skill yang boleh digunakan semula. Semak draf dalam sembang untuk memasang atau membuangnya. Draf luput 7 hari selepas suntingan terakhir.",
+        "title": "Cadangkan draf skill"
       },
       "edit": {
         "allowedTools": "Alat tambahan",

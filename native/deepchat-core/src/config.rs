@@ -552,13 +552,11 @@ impl ConfigWorkspaceService {
             "config.getSkillDraftSuggestions" | "config.setSkillDraftSuggestions" => {
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     if route == "config.setSkillDraftSuggestions" {
-                        let en = input.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                        let en = input.get("enabled").and_then(Value::as_bool).ok_or("Missing enabled flag")?;
                         set_app_setting(conn, "skillDraftSuggestionsEnabled", &json!(en), false)?;
                         Ok(json!({ "enabled": en }))
                     } else {
-                        let en = get_app_setting(conn, "skillDraftSuggestionsEnabled")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(true);
+                        let en = get_app_setting(conn, "skillDraftSuggestionsEnabled") == Some(Value::Bool(true));
                         Ok(json!({ "enabled": en }))
                     }
                 }))

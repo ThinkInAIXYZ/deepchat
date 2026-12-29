@@ -656,9 +656,12 @@
       "confirmationTitle": "Skill Draft",
       "previewTitle": "Draft content preview",
       "result": {
+        "changed": "The draft changed. Review the latest files before you decide.",
+        "conflict": "This skill name is already in use. Choose another name for the draft.",
         "discarded": "Discarded skill draft.",
         "failed": "Failed to handle skill draft: %{error}",
         "installed": "Installed skill draft: %{name}",
+        "unavailable": "This draft is no longer available.",
         "viewed": "Draft content preview is open. Choose install or discard."
       }
     },
@@ -5127,7 +5130,7 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "After a task is complete, allow the agent to suggest temporary reusable skill drafts. Drafts stay in a temp folder until you choose to import them manually.",
+        "description": "After a task, the agent can suggest a reusable skill. Review the draft in chat to install or discard it. Drafts expire 7 days after the last edit.",
         "title": "Suggest Skill Drafts"
       },
       "edit": {

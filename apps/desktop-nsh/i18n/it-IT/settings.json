@@ -2295,7 +2295,7 @@
     "description": "Sfoglia tutti gli Skill. Apri uno Skill per visualizzarlo in anteprima e gestire gli Agent abilitati.",
     "draftSuggestions": {
       "title": "Suggerisci Skill Draft dopo le attività",
-      "description": "Al termine di un'attività, consenti all'Agent di suggerire skill draft temporanei quando rileva flussi riutilizzabili. I draft vengono salvati prima in una directory temporanea e richiedono una tua decisione manuale per essere importati e installati."
+      "description": "Al termine di un’attività, l’agente può suggerire una skill riutilizzabile. Esamina la bozza nella chat per installarla o scartarla. Scade 7 giorni dopo l’ultima modifica."
     },
     "openFolder": "Apri cartella",
     "addSkill": "Aggiungi skill",

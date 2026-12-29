@@ -656,9 +656,12 @@
       "confirmationTitle": "Brouillon de compétence",
       "previewTitle": "Aperçu du contenu du brouillon",
       "result": {
+        "changed": "Le brouillon a été modifié. Vérifiez les fichiers à jour avant de choisir.",
+        "conflict": "Ce nom de compétence est déjà utilisé. Choisissez un autre nom pour le brouillon.",
         "discarded": "Brouillon de compétence ignoré.",
         "failed": "Impossible de traiter le brouillon de compétence : %{error}",
         "installed": "Brouillon de compétence installé : %{name}",
+        "unavailable": "Ce brouillon n’est plus disponible.",
         "viewed": "L’aperçu du contenu du brouillon est ouvert. Choisissez de l’installer ou de l’ignorer."
       }
     },
@@ -5127,7 +5130,7 @@
         "successMessage": "Le Skill %{name} est désactivé dans DeepChat"
       },
       "draftSuggestions": {
-        "description": "Une fois une tâche terminée, autorisez l'agent à suggérer des brouillons temporaires de compétences réutilisables. Les brouillons restent dans un dossier temporaire jusqu'à ce que vous choisissiez de les importer manuellement.",
+        "description": "Après une tâche, l’agent peut proposer une compétence réutilisable. Consultez le brouillon dans la discussion pour l’installer ou le supprimer. Il expire 7 jours après la dernière modification.",
         "title": "Suggérer des brouillons de compétences"
       },
       "edit": {

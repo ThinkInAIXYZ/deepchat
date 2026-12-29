@@ -251,6 +251,27 @@ export const skillsListAllRoute = defineRouteContract({
   })
 })
 
+const SkillDraftScope = z.strictObject({ sessionId: EntityIdSchema, draftId: z.uuid() })
+const SkillDraftRevision = z.number().int().positive()
+
+export const skillsReviewDraftRoute = defineRouteContract({
+  name: 'skills.reviewDraft',
+  input: z.union([
+    SkillDraftScope.extend({ action: z.literal('view') }),
+    SkillDraftScope.extend({ action: z.enum(['install', 'discard']), revision: SkillDraftRevision })
+  ]),
+  output: z.discriminatedUnion('status', [
+    z.object({
+      status: z.literal('pending'),
+      name: PublicSkillNameSchema,
+      revision: SkillDraftRevision,
+      files: z.record(z.string(), z.string())
+    }),
+    z.object({ status: z.literal('installed'), name: PublicSkillNameSchema }),
+    z.object({ status: z.enum(['discarded', 'unavailable', 'changed', 'conflict']) })
+  ])
+})
+
 export const skillsSetAssignmentsRoute = defineRouteContract({
   name: 'skills.setAssignments',
   input: AgentSkillScopeSchema.extend({

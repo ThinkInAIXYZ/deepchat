@@ -568,6 +568,9 @@
       "viewed": "Pratinjau konten draf terbuka. Pilih instal atau buang.",
       "installed": "Draf skill terinstal: {name}",
       "discarded": "Draf skill dibuang.",
+      "changed": "Draf telah berubah. Tinjau berkas terbaru sebelum memutuskan.",
+      "conflict": "Nama skill sudah digunakan. Pilih nama lain untuk draf.",
+      "unavailable": "Draf ini tidak lagi tersedia.",
       "failed": "Gagal menangani draf skill: {error}"
     }
   },

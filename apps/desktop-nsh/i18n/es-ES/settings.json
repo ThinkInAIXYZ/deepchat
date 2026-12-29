@@ -2295,7 +2295,7 @@
     "description": "Explora todos los Skills. Abre un Skill para previsualizarlo y gestionar los Agents habilitados.",
     "draftSuggestions": {
       "title": "Sugerir Skill Drafts después de la tarea",
-      "description": "Cuando termine una tarea, permite que el Agent sugiera Skill Drafts temporales al detectar flujos reutilizables. Los drafts se guardan primero en un directorio temporal y debes decidir manualmente si importarlos e instalarlos."
+      "description": "Al terminar una tarea, el agente puede sugerir una skill reutilizable. Revisa el borrador en el chat para instalarlo o descartarlo. Caduca 7 días después del último cambio."
     },
     "openFolder": "Abrir carpeta",
     "addSkill": "Agregar Skill",

@@ -184,6 +184,13 @@ impl PrepareContext for Bridge {
             if enabled {
                 allowed.insert(RUN_JS_TOOL.into());
             }
+            // Code Mode only advertises run_js. Supply the opt-in independently
+            // of tool discovery and never persist it in the operator's history.
+            let draft_guidance = if allowed.contains("skill_manage") && (!p.code_mode || enabled) {
+                p.skills.draft_guidance()
+            } else {
+                ""
+            };
             p.state.lock().unwrap().allowed = allowed;
             let query = p.state.lock().unwrap().operator_text.clone();
             let recall = if let (Some(callback), Some(query)) = (&p.memory_recall, query) {
@@ -201,6 +208,7 @@ impl PrepareContext for Bridge {
             let skills = p.state.lock().unwrap().skills.prompt();
             for (source, content) in [
                 ("skills", skills.trim()),
+                ("skill-drafts", draft_guidance),
                 ("memory", recall.as_deref().unwrap_or_default().trim()),
             ] {
                 if !content.is_empty() {

@@ -2294,8 +2294,8 @@
     "title": "Skills",
     "description": "Semak imbas semua Skills. Buka Skill untuk pratonton dan urus Agents yang didayakan.",
     "draftSuggestions": {
-      "title": "Adalah disyorkan untuk memendakan selepas misi Skill Draft",
-      "description": "Selepas tugasan selesai, benarkan Agent mencadangkan penjanaan skill draft sementara apabila proses boleh guna semula dikenal pasti. draft akan disimpan dalam direktori sementara dahulu dan anda perlu membuat keputusan secara manual sama ada untuk mengimport dan memasangnya."
+      "title": "Cadangkan draf skill",
+      "description": "Selepas tugas selesai, ejen boleh mencadangkan skill yang boleh digunakan semula. Semak draf dalam sembang untuk memasang atau membuangnya. Draf luput 7 hari selepas suntingan terakhir."
     },
     "openFolder": "buka folder",
     "addSkill": "Tambah skill",

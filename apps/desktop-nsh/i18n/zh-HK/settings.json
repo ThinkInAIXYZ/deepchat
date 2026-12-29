@@ -2079,8 +2079,8 @@
   "skills": {
     "addSkill": "新增技能",
     "draftSuggestions": {
-      "title": "任務後建議沉澱 Skill Draft",
-      "description": "任務完成後，允許 Agent 在識別到可重用流程時建議生成臨時 skill draft。draft 會先保存在臨時目錄，需你手動決定是否導入安裝。"
+      "title": "完成任務後建議建立技能草稿",
+      "description": "完成任務後，允許 Agent 將可重用的流程整理成技能草稿。你可以在對話中查看所有檔案，再決定安裝或捨棄。草稿會在最後修改 7 天後過期。"
     },
     "conflict": {
       "description": "名為「{name}」的 skill 已存在。是否要覆蓋？",

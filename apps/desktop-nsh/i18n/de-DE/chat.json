@@ -568,6 +568,9 @@
       "viewed": "Die Vorschau des Entwurfsinhalts ist geöffnet. Wählen Sie Installieren oder Verwerfen.",
       "installed": "Skill-Entwurf installiert: {name}",
       "discarded": "Skill-Entwurf verworfen.",
+      "changed": "Der Entwurf hat sich geändert. Prüfe die aktuellen Dateien erneut.",
+      "conflict": "Dieser Skill-Name ist bereits vergeben. Wähle einen anderen Namen für den Entwurf.",
+      "unavailable": "Dieser Entwurf ist nicht mehr verfügbar.",
       "failed": "Skill-Entwurf konnte nicht verarbeitet werden: {error}"
     }
   },

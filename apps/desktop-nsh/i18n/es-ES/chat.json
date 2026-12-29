@@ -568,6 +568,9 @@
       "viewed": "La vista previa del contenido del borrador está abierta. Elige instalarlo o descartarlo.",
       "installed": "Borrador de skill instalado: {name}",
       "discarded": "Borrador de skill descartado.",
+      "changed": "El borrador ha cambiado. Revisa los archivos actualizados antes de decidir.",
+      "conflict": "El nombre de la skill ya está en uso. Elige otro nombre para el borrador.",
+      "unavailable": "Este borrador ya no está disponible.",
       "failed": "No se pudo gestionar el borrador de skill: {error}"
     }
   },

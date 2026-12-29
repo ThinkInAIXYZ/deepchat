@@ -568,6 +568,9 @@
       "viewed": "L’aperçu du contenu du brouillon est ouvert. Choisissez de l’installer ou de l’ignorer.",
       "installed": "Brouillon de compétence installé : {name}",
       "discarded": "Brouillon de compétence ignoré.",
+      "changed": "Le brouillon a été modifié. Vérifiez les fichiers à jour avant de choisir.",
+      "conflict": "Ce nom de compétence est déjà utilisé. Choisissez un autre nom pour le brouillon.",
+      "unavailable": "Ce brouillon n’est plus disponible.",
       "failed": "Impossible de traiter le brouillon de compétence : {error}"
     }
   },

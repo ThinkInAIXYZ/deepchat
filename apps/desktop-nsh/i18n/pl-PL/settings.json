@@ -2295,7 +2295,7 @@
     "description": "Przeglądaj wszystkie Skills. Otwórz Skill, aby go podejrzeć i zarządzać aktywowanymi Agents.",
     "draftSuggestions": {
       "title": "Sugeruj projekty umiejętności",
-      "description": "Po ukończeniu zadania pozwól agentowi zasugerować tymczasowe projekty umiejętności wielokrotnego użytku. Wersje robocze pozostają w folderze tymczasowym, dopóki nie zdecydujesz się na ich ręczne zaimportowanie."
+      "description": "Po zakończeniu zadania agent może zaproponować umiejętność do ponownego wykorzystania. Przejrzyj szkic na czacie i zainstaluj go lub odrzuć. Szkic wygasa 7 dni po ostatniej zmianie."
     },
     "openFolder": "Otwórz folder",
     "addSkill": "Dodaj umiejętność",

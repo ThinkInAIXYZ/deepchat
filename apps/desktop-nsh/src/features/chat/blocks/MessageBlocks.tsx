@@ -89,6 +89,7 @@ import {
 import { openMessageTraceDialog } from '../../inspector/TraceDialog'
 import { McpToolAppEmbed } from '../../mcp/McpAppView'
 import { openMessageMemoryImpact } from '../../settings/components/MessageMemoryImpactDialog'
+import { SkillDraftReview, skillDraftId } from './SkillDraftReview'
 
 function resolveSafeMediaSrc(uri?: string): string | null {
   if (!uri) return null
@@ -1113,6 +1114,10 @@ export function ToolCallBlock(props: {
         </BaseButton>
       </Collapsible>
 
+      <If when={props.sessionId && skillDraftId(props.block)}>
+        {(draftId) => <SkillDraftReview sessionId={props.sessionId!} draftId={draftId()} />}
+      </If>
+
       <If
         when={
           Boolean(props.block.htmlRender) &&
@@ -1231,7 +1236,7 @@ type RenderSegment =
 
 function isCollapsibleActivityBlock(block: ChatMessageBlock): boolean {
   if (block.status === 'streaming' || block.status === 'pending') return false
-  if (block.htmlRender || block.mcpResult) return false
+  if (block.htmlRender || block.mcpResult || skillDraftId(block)) return false
   if (block.type === 'tool_call') return true
   if (block.type === 'reasoning' && block.content.trim().length > 0) return true
   return false

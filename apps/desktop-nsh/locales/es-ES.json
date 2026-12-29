@@ -656,9 +656,12 @@
       "confirmationTitle": "Borrador de skill",
       "previewTitle": "Vista previa del contenido del borrador",
       "result": {
+        "changed": "El borrador ha cambiado. Revisa los archivos actualizados antes de decidir.",
+        "conflict": "El nombre de la skill ya está en uso. Elige otro nombre para el borrador.",
         "discarded": "Borrador de skill descartado.",
         "failed": "No se pudo gestionar el borrador de skill: %{error}",
         "installed": "Borrador de skill instalado: %{name}",
+        "unavailable": "Este borrador ya no está disponible.",
         "viewed": "La vista previa del contenido del borrador está abierta. Elige instalarlo o descartarlo."
       }
     },
@@ -5127,7 +5130,7 @@
         "successMessage": "Skill %{name} is disabled in DeepChat"
       },
       "draftSuggestions": {
-        "description": "Cuando termine una tarea, permite que el Agent sugiera Skill Drafts temporales al detectar flujos reutilizables. Los drafts se guardan primero en un directorio temporal y debes decidir manualmente si importarlos e instalarlos.",
+        "description": "Al terminar una tarea, el agente puede sugerir una skill reutilizable. Revisa el borrador en el chat para instalarlo o descartarlo. Caduca 7 días después del último cambio.",
         "title": "Sugerir Skill Drafts después de la tarea"
       },
       "edit": {
