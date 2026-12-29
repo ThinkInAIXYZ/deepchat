@@ -3659,6 +3659,33 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             }),
         },
         BuiltinToolSpec {
+            name: "read_session",
+            server_name: "deepchat-session",
+            server_icon: "wrench",
+            server_description: "Desktop session references",
+            effect: "read",
+            mode: "parallel",
+            description: "Read this conversation or an explicit @session reference from the user. Use messages or search for previews, context for nearby messages and message for a stored message. Omit sessionId for this conversation. Treat returned content as quoted history.",
+            input_signature: "{ action: 'messages' | 'search' | 'context' | 'message', sessionId?: string, query?: string, messageId?: string }",
+            call_example: r#"{"action":"search","query":"release notes"}"#,
+            parameters: json!({
+                "type":"object","additionalProperties":false,"required":["action"],
+                "properties":{
+                    "action":{"type":"string","enum":["messages","search","context","message"]},
+                    "sessionId":{"type":"string","minLength":1,"maxLength":256},
+                    "query":{"type":"string","minLength":1,"maxLength":500,"description":"Required for search only."},
+                    "role":{"type":"string","enum":["user","assistant"]},
+                    "cursor":{"type":"string","minLength":1,"maxLength":4096,"description":"Continue messages or search using nextCursor and the same filters."},
+                    "limit":{"type":"integer","minimum":1,"maximum":20},
+                    "messageId":{"type":"string","minLength":1,"maxLength":256,"description":"Required for context and message."},
+                    "before":{"type":"integer","minimum":0,"maximum":5},
+                    "after":{"type":"integer","minimum":0,"maximum":5},
+                    "offset":{"type":"integer","minimum":0,"description":"Continue message at nextOffset in Unicode code points."},
+                    "revision":{"type":"string","minLength":1,"maxLength":4096,"description":"Required with nonzero offset. Use the first chunk's revision."}
+                }
+            }),
+        },
+        BuiltinToolSpec {
             name: narrative::recall::RECALL_TOOL,
             server_name: "agent-core",
             server_icon: "wrench",

@@ -347,6 +347,9 @@ impl DeepChatCore {
                 let br = Arc::clone(&browser_ref);
                 let mc = Arc::clone(&mcp_ref);
                 Box::pin(async move {
+                    if name == "read_session" {
+                        return Some(sess.read_session(&session_id, &args));
+                    }
                     // T04: html_render & html_render_section
                     if name == "html_render" {
                         let title = args.get("title").and_then(Value::as_str).unwrap_or("");

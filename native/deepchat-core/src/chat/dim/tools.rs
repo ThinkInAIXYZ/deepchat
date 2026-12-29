@@ -284,6 +284,7 @@ impl Product {
         let mut names = HashSet::new();
         tools.retain(|t| {
             t.name != RUN_JS_TOOL
+                && (t.name != "read_session" || self.parent.is_none())
                 && names.insert(t.name.clone())
                 && !crate::tools::is_tool_disabled(&t.name, &disabled)
                 && crate::tools::is_builtin_tool_allowed_for_mode(

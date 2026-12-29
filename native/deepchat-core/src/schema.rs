@@ -1119,6 +1119,11 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_new_sessions_agent ON new_sessions(agent_id);
         CREATE INDEX IF NOT EXISTS idx_new_sessions_updated ON new_sessions(updated_at DESC);
 
+        CREATE TABLE IF NOT EXISTS session_reference_epochs (
+            session_id TEXT PRIMARY KEY,
+            epoch TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS deepchat_sessions (
             id TEXT PRIMARY KEY,
             provider_id TEXT NOT NULL DEFAULT '',
@@ -1583,7 +1588,11 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
     // Apply the same cleanup to single, bulk, draft, and synchronized deletions.
     crate::scheduler::ensure_scheduled_triggers_table(conn)?;
     conn.execute_batch(
-        "CREATE TRIGGER IF NOT EXISTS delete_session_dependents AFTER DELETE ON new_sessions
+        "CREATE TRIGGER IF NOT EXISTS delete_session_reference_epoch AFTER DELETE ON new_sessions
+         BEGIN
+             DELETE FROM session_reference_epochs WHERE session_id = OLD.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS delete_session_dependents AFTER DELETE ON new_sessions
          BEGIN
              DELETE FROM deepchat_html_render_panels WHERE session_id = OLD.id;
              DELETE FROM scheduled_triggers WHERE session_id = OLD.id;

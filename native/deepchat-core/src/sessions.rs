@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
+mod references;
+
 pub type CoreEventSink = Arc<dyn Fn(String, Value) + Send + Sync + 'static>;
 #[derive(Default, PartialEq)]
 pub(crate) struct ConversationHistory {
@@ -2110,6 +2112,7 @@ impl SessionService {
                     let removed: Vec<String> = self.database(|conn| {
                         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
                         let ids = Self::remove_transcript_from(&tx, sid, i64::MIN)?;
+                        references::reset(&tx, sid)?;
                         for sql in [
                             "DELETE FROM deepchat_pending_inputs WHERE session_id = ?1",
                             "DELETE FROM deepchat_dim_events WHERE dim_id =
@@ -2360,17 +2363,18 @@ impl SessionService {
                 let query = input.get("query").and_then(Value::as_str).unwrap_or("").trim();
                 let exclude = input.get("excludeSessionId").and_then(Value::as_str);
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let q_lower = query.to_ascii_lowercase();
+                    let q_lower = query.to_lowercase();
                     let mut stmt = conn
                         .prepare(
-                            "SELECT id, title, project_dir, agent_id, updated_at
-                             FROM new_sessions WHERE is_draft = 0
-                             ORDER BY updated_at DESC LIMIT 200",
+                            "SELECT id, substr(title, 1, 1024), project_dir, agent_id, updated_at
+                             FROM new_sessions WHERE is_draft = 0 AND session_kind = 'regular'
+                               AND (project_dir IS ?1 OR (?2 AND ?1 IS NULL))
+                             ORDER BY updated_at DESC, id",
                         )
                         .map_err(|e| e.to_string())?;
                     let mut items = Vec::new();
                     let rows = stmt
-                        .query_map([], |r| {
+                        .query_map(params![project_dir, route == "sessions.listTapeReferences"], |r| {
                             Ok((
                                 r.get::<_, String>(0)?,
                                 r.get::<_, String>(1)?,
@@ -2384,12 +2388,7 @@ impl SessionService {
                         if exclude == Some(id.as_str()) {
                             continue;
                         }
-                        if let Some(req_dir) = project_dir.filter(|s| !s.is_empty()) {
-                            if pdir.as_deref() != Some(req_dir) {
-                                continue;
-                            }
-                        }
-                        if !q_lower.is_empty() && !title.to_ascii_lowercase().contains(&q_lower) {
+                        if !q_lower.is_empty() && !title.to_lowercase().contains(&q_lower) {
                             continue;
                         }
                         items.push(json!({
@@ -2408,31 +2407,14 @@ impl SessionService {
             }
             "sessions.resolveReference" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let row = conn
-                        .query_row(
-                            "SELECT id, title, project_dir FROM new_sessions WHERE id = ?1",
-                            params![sid],
-                            |r| {
-                                Ok((
-                                    r.get::<_, String>(0)?,
-                                    r.get::<_, String>(1)?,
-                                    r.get::<_, Option<String>>(2)?,
-                                ))
-                            },
-                        )
-                        .optional()
-                        .map_err(|e| e.to_string())?
-                        .ok_or_else(|| format!("Session not found: {sid}"))?;
-                    let (incarnation, _) = tape_incarnation_and_max(conn, sid);
-                    Ok(json!({
-                        "reference": {
-                            "sessionId": row.0,
-                            "title": row.1,
-                            "projectDir": row.2,
-                            "tapeIncarnationId": incarnation,
-                        }
-                    }))
+                Some(self.database(|conn| {
+                    let reference = references::source(conn, sid)?;
+                    if let Some(epoch) = input["expectedTapeIncarnationId"].as_str()
+                        && reference["tapeIncarnationId"] != epoch
+                    {
+                        return Err("Session reference is stale after reset".into());
+                    }
+                    Ok(json!({ "reference": reference }))
                 }))
             }
             "sessions.searchHistory" => Some(self.handle_search_history(input)),

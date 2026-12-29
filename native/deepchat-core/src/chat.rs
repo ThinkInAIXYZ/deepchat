@@ -559,6 +559,15 @@ impl ChatService {
             return Err("message content cannot be empty".into());
         }
 
+        let session = self
+            .sessions
+            .get_session(session_id)?
+            .ok_or_else(|| format!("Session not found: {session_id}"))?;
+        let provider_id = session["providerId"].as_str().unwrap_or("").to_string();
+        if provider_id == "acp" && inline_items.iter().any(|item| item["type"] == "session") {
+            return Err("Session references require the built-in read_session tool".into());
+        }
+
         let mut turn_skills = active_skills.clone();
         for item in &inline_items {
             if item["type"] == "skill"
@@ -577,11 +586,6 @@ impl ChatService {
             self.sessions.activate_skills(session_id, &turn_skills)?;
         }
 
-        let session = self
-            .sessions
-            .get_session(session_id)?
-            .ok_or_else(|| format!("Session not found: {session_id}"))?;
-        let provider_id = session["providerId"].as_str().unwrap_or("").to_string();
         let model_id = session["modelId"].as_str().unwrap_or("").to_string();
         let acp_runner = if provider_id == "acp" {
             if report.is_some() {
@@ -3532,6 +3536,7 @@ fn is_read_only_tool_call(name: &str, raw_args: &str) -> bool {
             | "grep_search"
             | "web_fetch"
             | "recall"
+            | "read_session"
             | "memory_search"
             | "knowledge_search"
             | "yo_browser_screenshot"

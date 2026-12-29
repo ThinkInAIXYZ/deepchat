@@ -739,48 +739,45 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     }
 
     if (item.kind === 'session' && item.sessionId) {
-      let resolvedRef: UserMessageInlineItem | null = null
-      if (coreStatus().state === 'ready') {
-        try {
-          const resolved = await createSessionClient().resolveReference({
-            sessionId: item.sessionId
-          })
-          if (resolved?.reference) {
-            resolvedRef = {
-              type: 'session',
-              offset: current.length,
-              ...resolved.reference
-            }
-          }
-        } catch {
-          // fallback below
-        }
+      const seq = ++suggestionQuerySeq
+      const resolved = await createSessionClient()
+        .resolveReference({ sessionId: item.sessionId })
+        .catch(() => null)
+      if (
+        seq !== suggestionQuerySeq ||
+        sid !== activeSessionId() ||
+        aid !== currentAgentId() ||
+        text() !== current ||
+        isAcpSession()
+      ) {
+        return
       }
-      if (!resolvedRef) {
-        resolvedRef = {
-          type: 'session',
-          offset: current.length,
-          sessionId: item.sessionId,
-          title: item.label,
-          projectDir: currentProjectDir()
-        } as UserMessageInlineItem
+      if (!resolved?.reference || resolved.reference.sessionId !== item.sessionId) {
+        clearSuggestions()
+        suggestionsError.set(tr('chat.sessionReference.unavailableDescription'))
+        return
       }
       const replaced = current.replace(
         /(^|\s)@[^\s]*$/,
         (_m, lead: string) => `${lead}${item.insertText}`
       )
+      const resolvedRef: UserMessageInlineItem = {
+        ...resolved.reference,
+        type: 'session',
+        offset: replaced.length
+      }
       updateComposerDraft(
         sid,
-        (prev) => {
-          const alreadyPresent = prev.inlineItems.some(
-            (existing) => existing.type === 'session' && existing.sessionId === item.sessionId
-          )
-          return {
-            ...prev,
-            text: replaced,
-            inlineItems: alreadyPresent ? prev.inlineItems : [...prev.inlineItems, resolvedRef!]
-          }
-        },
+        (prev) => ({
+          ...prev,
+          text: replaced,
+          inlineItems: [
+            ...prev.inlineItems.filter(
+              (existing) => existing.type !== 'session' || existing.sessionId !== item.sessionId
+            ),
+            resolvedRef
+          ]
+        }),
         aid
       )
       clearSuggestions()
