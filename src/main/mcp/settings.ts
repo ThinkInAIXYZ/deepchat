@@ -559,6 +559,23 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'stdio' as MCPServerType
     },
+    'primitive-worker-planner': {
+      command: 'npx',
+      args: [
+        '--workspaces=false',
+        '--ignore-scripts',
+        '--engine-strict',
+        '--yes',
+        '@primitivesystemsdev/first-worker@0.66.1',
+        '--mcp'
+      ],
+      env: {},
+      descriptions:
+        'Requires npm 11 and Node 24.24+ on 24.x or 26.15.1+ on 26.x in Settings → Toolchains. npx can download and run Worker Planner locally. Use synthetic facts and timings to choose where a background job runs and how many workers meet a deadline. The planner reads no project files and starts no jobs. Your model provider may see tool inputs and results.',
+      icons: '⏱️',
+      disable: false,
+      type: 'stdio' as MCPServerType
+    },
     'magic-hour': {
       command: '',
       args: [],
