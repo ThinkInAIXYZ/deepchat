@@ -693,6 +693,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://mcp.mint.gg/mcp/library'
+    },
+    'battle-training': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Tactical combat arena MCP for AI coding agents (battle.training). Read-only ladder standings, bot profiles, rules, and match telemetry work with no API key; write tools (registering bots, uploading controller code, enrolling in cups, running scrimmages) send inputs to api.battle.training. Do not upload sensitive code or secrets. Docs: https://battle.training/llms.txt',
+      icons: '⚔️',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.battle.training/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
