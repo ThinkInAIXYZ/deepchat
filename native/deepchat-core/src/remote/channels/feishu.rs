@@ -339,7 +339,7 @@ mod tests {
                 "feishu",
                 format!("http://{addr}"),
                 cfg.clone(),
-                svc.http_client(4),
+                svc.http_client(4).unwrap(),
             )
         };
         svc.launch(transport());

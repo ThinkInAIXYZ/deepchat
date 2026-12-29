@@ -501,6 +501,7 @@ fn connection(
     // Vendor-specific endpoint rewriting, custom protocol flags, signed
     // requests and explicit no-proxy policy stay with the desktop adapter.
     let proxy = providers.proxy_settings();
+    let proxy_url = proxy.custom_url().map_err(HostError::failed)?;
     if p.custom || proxy.mode == "none" {
         return Ok(desktop_connection(p, secret));
     }
@@ -541,8 +542,7 @@ fn connection(
         base_url: base,
         network: ModelNetwork {
             timeout_ms: Some(300_000),
-            proxy: (proxy.mode == "custom" && !proxy.custom_proxy_url.is_empty())
-                .then_some(proxy.custom_proxy_url),
+            proxy: proxy_url.map(str::to_owned),
             ..Default::default()
         },
         headers: p.custom_headers.clone(),

@@ -255,7 +255,7 @@ impl SessionService {
         (self.events)(event.to_string(), payload);
     }
 
-    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+    fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
         if let Ok(g) = self.ctx.read() {
             if let Some(ctx) = g.as_ref() {
                 return ctx.http_client(timeout_secs);
@@ -264,7 +264,7 @@ impl SessionService {
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(timeout_secs))
             .build()
-            .unwrap_or_default()
+            .map_err(|_| "Cannot initialize HTTP client".into())
     }
 
     fn dispose_session_terminal(&self, session_id: &str) {
@@ -5409,7 +5409,7 @@ impl SessionService {
             }
         }
 
-        let client = self.http_client(120);
+        let client = self.http_client(120)?;
         let url = format!("{base}/images/generations");
         let mut req = client.post(&url).json(&body);
         if !secret.is_empty() {
@@ -5509,7 +5509,7 @@ impl SessionService {
             body["instructions"] = json!(inst);
         }
 
-        let client = self.http_client(120);
+        let client = self.http_client(120)?;
         let url = format!("{base}/audio/speech");
         let mut req = client.post(&url).json(&body);
         if !secret.is_empty() {
@@ -5572,7 +5572,7 @@ impl SessionService {
                 }
             }
         }
-        let client = self.http_client(300);
+        let client = self.http_client(300)?;
         let url = format!("{base}/videos/generations");
         let mut req = client.post(&url).json(&body);
         if !secret.is_empty() {
@@ -5667,7 +5667,7 @@ impl SessionService {
         let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
         let boundary = format!("----DeepChatBoundary{}", uuid::Uuid::new_v4().simple());
         let body = build_multipart_audio_body(&boundary, model_id, filename, mime_type, bytes);
-        let client = self.http_client(180);
+        let client = self.http_client(180)?;
         let url = format!("{base}/audio/transcriptions");
         let mut req = client
             .post(&url)

@@ -453,14 +453,14 @@ impl ConfigWorkspaceService {
             "config.getProxySettings" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 Ok(json!({
                     "mode": get_app_setting(conn, "proxyMode").and_then(|v| v.as_str().map(String::from)).unwrap_or_else(|| "system".into()),
-                    "customProxyUrl": get_app_setting(conn, "customProxyUrl").and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+                    "customProxyUrl": get_app_setting(conn, "customProxyUrl").and_then(|v| v.as_str().map(|s| s.trim().to_owned())).unwrap_or_default(),
                 }))
             })),
             "config.setProxyMode" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 let mode = input.get("mode").and_then(Value::as_str).unwrap_or("system");
                 set_app_setting(conn, "proxyMode", &json!(mode), false)?;
                 let url = get_app_setting(conn, "customProxyUrl")
-                    .and_then(|v| v.as_str().map(String::from))
+                    .and_then(|v| v.as_str().map(|s| s.trim().to_owned()))
                     .unwrap_or_default();
                 self.ctx.set_proxy(Some(mode), Some(&url));
                 Ok(json!({ "mode": mode, "customProxyUrl": url }))
@@ -3038,6 +3038,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_custom_proxy_routes_through_the_selected_listener() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_config_service(tmp.path());
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/models", origin.local_addr().unwrap());
+        let address = format!("http://{}", proxy.local_addr().unwrap());
+        let load = |saved: &str| {
+            with_main_db(&svc.storage, &svc.main_db_handle, |conn| {
+                set_app_setting(conn, "proxyMode", &json!("custom"), false)?;
+                set_app_setting(conn, "customProxyUrl", &json!(saved), false)
+            })
+            .unwrap();
+            svc.hydrate_proxy_from_db();
+        };
+        load(&format!("  {address} "));
+        let request = svc.ctx.http_client(3).unwrap().get(url);
+        tokio::select! {
+            result = proxy.accept() => { result.unwrap(); },
+            _ = origin.accept() => panic!("Bypassed the saved custom proxy"),
+            _ = request.send() => panic!("Expected a proxy connection"),
+        }
+        for invalid in ["", "http://user:secret@localhost:99999"] {
+            load(invalid);
+            assert_eq!(
+                svc.ctx.http_client(3).unwrap_err(),
+                "Invalid custom proxy URL"
+            );
+        }
+        svc.handle_route("config.setProxyMode", &json!({"mode":"none"}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(svc.ctx.http_client(3).is_ok());
+    }
+
+    #[tokio::test]
     async fn custom_proxy_accepts_local_authorities_and_rejects_invalid_edits() {
         let tmp = tempfile::tempdir().unwrap();
         let svc = make_test_config_service(tmp.path());
@@ -3050,6 +3087,7 @@ mod tests {
         }
         for bad in [
             "http:localhost",
+            " http://localhost:7890 ",
             "http://[::1]:",
             "http://-bad:80",
             "http://proxy:0",

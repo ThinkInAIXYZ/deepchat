@@ -1820,24 +1820,9 @@ impl ToolsAndToolchainsService {
             builder = builder.timeout(t);
         }
         if let Some(cfg) = proxy_cfg {
-            match cfg.mode.as_str() {
-                "none" => {
-                    builder = builder.no_proxy();
-                }
-                "custom" => {
-                    let trimmed = cfg.custom_proxy_url.trim();
-                    if !trimmed.is_empty() {
-                        let proxy = reqwest::Proxy::all(trimmed).map_err(|e| {
-                            ToolchainDownloadErr::new(
-                                "proxy",
-                                format!("Invalid custom proxy URL: {e}"),
-                            )
-                        })?;
-                        builder = builder.proxy(proxy);
-                    }
-                }
-                _ => {}
-            }
+            builder = cfg
+                .apply_to(builder)
+                .map_err(|e| ToolchainDownloadErr::new("proxy", e))?;
         }
         builder.build().map_err(|e| {
             ToolchainDownloadErr::new("http", format!("Failed initializing HTTP client: {e}"))
@@ -3380,6 +3365,7 @@ impl ToolsAndToolchainsService {
                     .read()
                     .ok()
                     .and_then(|g| g.as_ref().map(|c| c.http_client(30)))
+                    .transpose()?
                     .unwrap_or_default();
                 let resp = client
                     .get(parsed.as_str())

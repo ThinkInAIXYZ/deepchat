@@ -1402,7 +1402,7 @@ impl ProviderCatalogService {
         let _ = fs::create_dir_all(&cache_dir);
         let cache_file = cache_dir.join("providers.json");
 
-        let client = self.ctx.http_client(30);
+        let client = self.ctx.http_client(30)?;
         let mut req = client.get(url);
         if current_db.using_cached_file {
             let schema_ok = prev_meta
@@ -2231,7 +2231,7 @@ impl ProviderCatalogService {
         {
             body["dimensions"] = json!(dim);
         }
-        let mut req = self.ctx.http_client(60).post(url).json(&body);
+        let mut req = self.ctx.http_client(60)?.post(url).json(&body);
         for (key, value) in default_provider_headers(provider_id) {
             req = req.header(*key, *value);
         }
@@ -2614,28 +2614,6 @@ impl ProviderCatalogService {
         }
     }
 
-    fn http_client_no_redirect(&self, timeout_secs: u64) -> reqwest::Client {
-        let cfg = self.ctx.proxy_settings();
-        let mut builder = reqwest::Client::builder()
-            .timeout(Duration::from_secs(timeout_secs))
-            .redirect(reqwest::redirect::Policy::none());
-        match cfg.mode.as_str() {
-            "none" => {
-                builder = builder.no_proxy();
-            }
-            "custom" => {
-                let trimmed = cfg.custom_proxy_url.trim();
-                if !trimmed.is_empty() {
-                    if let Ok(proxy) = reqwest::Proxy::all(trimmed) {
-                        builder = builder.proxy(proxy);
-                    }
-                }
-            }
-            _ => {}
-        }
-        builder.build().unwrap_or_default()
-    }
-
     fn resolve_provider_effective_base_url(&self, p: &ProviderRecord) -> Result<String, String> {
         if p.api_type == "new-api" || p.id == "new-api" {
             return normalize_new_api_openai_base_url(&p.id, p.custom, Some(&p.base_url));
@@ -2813,7 +2791,12 @@ impl ProviderCatalogService {
             .map(|k| k.trim().to_ascii_lowercase())
             .filter(|k| !k.is_empty())
             .collect();
-        let client = self.http_client_no_redirect(timeout_secs);
+        let client = self
+            .ctx
+            .http_client_builder(timeout_secs)?
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "Cannot initialize provider client")?;
         let mut crossed_origin = false;
         let mut current_method = method;
         let mut current_body = body_json.cloned();
@@ -3386,7 +3369,7 @@ impl ProviderCatalogService {
             }
             let url = format!("https://bedrock.{region}.amazonaws.com/foundation-models");
             let headers = sign_aws_sigv4("GET", &url, region, "bedrock", ak, sk, None, b"")?;
-            let client = self.ctx.http_client(20);
+            let client = self.ctx.http_client(20)?;
             let mut req = client.get(&url);
             for (k, v) in headers {
                 req = req.header(k, v);
@@ -5882,7 +5865,7 @@ impl ProviderCatalogService {
                         .unwrap_or_else(|| "http://localhost:11434".into());
                     let endpoint = if running { "/api/ps" } else { "/api/tags" };
                     let url = format!("{}{endpoint}", base.trim_end_matches('/'));
-                    let client = self.ctx.http_client(10);
+                    let client = self.ctx.http_client(10)?;
                     let models = match client.get(&url).send().await {
                         Ok(r) if r.status().is_success() => r
                             .json::<Value>()
@@ -5905,7 +5888,7 @@ impl ProviderCatalogService {
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| "http://localhost:11434".into());
                     let url = format!("{}/api/pull", base.trim_end_matches('/'));
-                    let client = self.ctx.http_client(300);
+                    let client = self.ctx.http_client(300)?;
                     let resp = client
                         .post(&url)
                         .json(&json!({ "name": model_name, "stream": false }))
@@ -9705,26 +9688,6 @@ impl ProviderCatalogService {
         }))
     }
 
-    fn http_client_with_timeout_ms(&self, timeout_ms: u64) -> reqwest::Client {
-        let cfg = self.ctx.proxy_settings();
-        let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(timeout_ms));
-        match cfg.mode.as_str() {
-            "none" => {
-                builder = builder.no_proxy();
-            }
-            "custom" => {
-                let trimmed = cfg.custom_proxy_url.trim();
-                if !trimmed.is_empty() {
-                    if let Ok(proxy) = reqwest::Proxy::all(trimmed) {
-                        builder = builder.proxy(proxy);
-                    }
-                }
-            }
-            _ => {}
-        }
-        builder.build().unwrap_or_default()
-    }
-
     async fn fetch_modelscope_mcp_page(
         &self,
         client: &reqwest::Client,
@@ -9922,7 +9885,12 @@ impl ProviderCatalogService {
             .unwrap_or(50);
 
         let endpoint = resolve_modelscope_mcp_endpoint(&provider, endpoint_override)?;
-        let client = self.http_client_with_timeout_ms(timeout_ms);
+        let client = self
+            .ctx
+            .proxy_settings()
+            .apply_to(reqwest::Client::builder().timeout(Duration::from_millis(timeout_ms)))?
+            .build()
+            .map_err(|_| "Cannot initialize ModelScope client")?;
 
         let mut all_remote_entries: Vec<Value> = Vec::new();
         let mut seen_remote_keys: HashSet<String> = HashSet::new();

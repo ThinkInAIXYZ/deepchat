@@ -101,11 +101,11 @@ impl MemoryService {
         self.ctx.get().and_then(|c| c.master_key.as_ref())
     }
 
-    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+    fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
         self.ctx
             .get()
             .map(|c| c.http_client(timeout_secs))
-            .unwrap_or_else(|| self.http.clone())
+            .unwrap_or_else(|| Ok(self.http.clone()))
     }
 
     fn emit_memory_updated(
@@ -3575,7 +3575,7 @@ impl MemoryService {
             .unwrap_or(saved_timeout);
         let timeout_secs = ((timeout_ms as u64).div_ceil(1000)).clamp(5, 30);
 
-        let client = self.http_client(timeout_secs.min(10));
+        let client = self.http_client(timeout_secs.min(10))?;
         let mut req = client.get(format!("{base_url}/api/health"));
         if let Some(key) = api_key {
             req = req.bearer_auth(key);
@@ -3648,7 +3648,7 @@ impl MemoryService {
         let exported = self.export_nowledge_thread(session_id)?;
         let (base_url, api_key, timeout_ms) = self.read_nowledge_config_resolved()?;
         let timeout_secs = ((timeout_ms as u64).div_ceil(1000)).clamp(5, 60);
-        let client = self.http_client(timeout_secs);
+        let client = self.http_client(timeout_secs)?;
         let url = format!("{}/api/threads", base_url.trim_end_matches('/'));
         let mut req = client.post(&url).json(&exported["thread"]);
         if let Some(key) = api_key {

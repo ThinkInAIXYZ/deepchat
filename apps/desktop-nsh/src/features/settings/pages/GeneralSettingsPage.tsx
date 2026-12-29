@@ -618,7 +618,7 @@ export function GeneralSettingsPage() {
 
   const saveGeneral = async () => {
     const proxy = customProxyUrl().trim() ? customProxyUrl() : ''
-    if (proxyMode() === 'custom' && proxy && !isValidProxyUrl(proxy)) {
+    if (proxyMode() === 'custom' && !isValidProxyUrl(proxy)) {
       pushToast({ title: tr('settings.common.invalidProxyUrl'), tone: 'error' })
       return
     }

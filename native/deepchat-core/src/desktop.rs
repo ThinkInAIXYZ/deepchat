@@ -212,16 +212,17 @@ impl DesktopShellService {
         }
         self.emit("upgrade.status.changed", checking_payload);
 
-        let client = self
-            .ctx
-            .get()
-            .map(|c| c.http_client(15))
-            .unwrap_or_else(|| {
-                reqwest::Client::builder()
-                    .timeout(std::time::Duration::from_secs(15))
-                    .build()
-                    .unwrap_or_default()
-            });
+        let client = match self.ctx.get() {
+            Some(ctx) => ctx.http_client(15),
+            None => reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+                .map_err(|_| "Cannot initialize HTTP client".to_owned()),
+        };
+        let client = match client {
+            Ok(client) => client,
+            Err(error) => return self.record_upgrade_error(&error, check_type),
+        };
 
         let current_version = self.effective_version().to_string();
         let allow_prerelease = check_type == Some("beta")

@@ -67,7 +67,7 @@ async fn discord_and_qq_resume_deduplicate_and_filter_groups() {
             channel,
             format!("http://{addr}"),
             cfg,
-            svc.http_client(5),
+            svc.http_client(5).unwrap(),
         ));
         timeout(Duration::from_secs(10), async {
             assert_eq!(identified.recv().await.unwrap().0["op"], 2);
@@ -154,7 +154,7 @@ async fn ilink_polls_only_the_owner_and_keeps_credentials_out_of_settings() {
             ILINK,
             format!("http://{addr}"),
             cfg,
-            svc.http_client(4),
+            svc.http_client(4).unwrap(),
         ));
     }
     for _ in 0..2 {
@@ -224,7 +224,12 @@ async fn rate_limits_preserve_chat_order_and_stop_with_the_channel() {
     };
     timeout(Duration::from_secs(6), async {
         for channel in ["telegram", "discord"] {
-            let t = Transport::new(channel, base.clone(), json!({}), core.remote.http_client(2));
+            let t = Transport::new(
+                channel,
+                base.clone(),
+                json!({}),
+                core.remote.http_client(2).unwrap(),
+            );
             let send = |m, text| t.send(&core.remote, m, None, text);
             let (ready, start) = oneshot::channel();
             let requests = async {
@@ -310,7 +315,7 @@ async fn scheduled_delivery_records_acknowledgements_once_and_reports_rejections
             channel,
             base.clone(),
             cfg,
-            svc.http_client(2),
+            svc.http_client(2).unwrap(),
         ));
         svc.transports
             .lock()
@@ -487,7 +492,12 @@ async fn qq_truncates_only_overflowing_replies_within_direct_and_group_limits() 
             }),
         );
     let server = serve(app, listener).await;
-    let t = Transport::new("qqbot", base, json!({}), core.remote.http_client(5));
+    let t = Transport::new(
+        "qqbot",
+        base,
+        json!({}),
+        core.remote.http_client(5).unwrap(),
+    );
     for (group, max) in [(false, 4), (true, 5)] {
         for overflow in [false, true] {
             let msg = Inbound {
@@ -614,7 +624,7 @@ async fn cron_waits_for_the_steered_answer_and_never_publishes_cancelled_turns()
         "discord",
         base.clone(),
         cfg,
-        svc.http_client(3),
+        svc.http_client(3).unwrap(),
     ));
     svc.transports
         .lock()
@@ -820,7 +830,7 @@ async fn remote_questions_and_stop_bypass_the_waiting_turn_without_consuming_the
         "telegram",
         base,
         json!({}),
-        svc.http_client(3),
+        svc.http_client(3).unwrap(),
     ));
     let send = |id: i32, text: &str| {
         t.accept(
@@ -937,7 +947,7 @@ async fn feishu_preference_save_keeps_queued_messages_and_revocation_blocks_disp
         "feishu",
         base,
         cfg.clone(),
-        svc.http_client(3),
+        svc.http_client(3).unwrap(),
     ));
     svc.transports
         .lock()

@@ -199,7 +199,13 @@ impl RemoteControlService {
             }
             _ => return,
         };
-        self.launch(Transport::new(channel, base, cfg, self.http_client(40)));
+        match self.http_client(40) {
+            Ok(client) => self.launch(Transport::new(channel, base, cfg, client)),
+            Err(error) => self.set_channel_runtime(channel, |s| {
+                s.state = "error".into();
+                s.last_error = Some(error);
+            }),
+        }
     }
 
     fn setting(&self, key: &str) -> Value {
@@ -259,7 +265,7 @@ impl RemoteControlService {
             ILINK,
             base.trim_end_matches('/').into(),
             cfg,
-            self.http_client(45),
+            self.http_client(45)?,
         ));
         Ok(())
     }

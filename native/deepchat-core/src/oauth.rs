@@ -224,7 +224,7 @@ impl OAuthManager {
                 }
             }
         }
-        let client = self.ctx.http_client(20);
+        let client = self.ctx.http_client(20)?;
         let resp = client
             .get(GITHUB_COPILOT_TOKEN_URL)
             .header("Authorization", format!("token {oauth_token}"))
@@ -329,7 +329,7 @@ impl OAuthManager {
                 .ok_or("OAuth sign-in required")?;
             let client = self
                 .ctx
-                .http_client_builder(30)
+                .http_client_builder(30)?
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|_| "Cannot initialize OAuth client")?;
@@ -515,6 +515,7 @@ impl OAuthManager {
     }
 
     async fn start_chatgpt_login(&self) -> Result<Value, String> {
+        let client = self.ctx.http_client(30)?;
         self.cancel_flow("chatgpt");
         let (verifier, challenge) = generate_pkce_pair();
         let state = generate_random_b64url(24);
@@ -564,7 +565,6 @@ impl OAuthManager {
             };
 
             if let Ok(code) = callback_result {
-                let client = ctx.http_client(30);
                 let form = [
                     ("grant_type", "authorization_code"),
                     ("client_id", CHATGPT_DYNAMIC_CLIENT_ID),
@@ -653,7 +653,7 @@ impl OAuthManager {
 
     async fn start_xai_grok_device_login(&self) -> Result<Value, String> {
         self.cancel_flow("xai-grok");
-        let client = self.ctx.http_client(30);
+        let client = self.ctx.http_client(30)?;
         let disc = xai_discovery(&client).await?;
         let device_endpoint = disc
             .get("device_authorization_endpoint")
@@ -739,8 +739,7 @@ impl OAuthManager {
                     _ = &mut cancel_rx => break,
                     _ = tokio::time::sleep(std::time::Duration::from_secs(interval)) => {}
                 }
-                let http = ctx.http_client(30);
-                let Ok(resp) = http
+                let Ok(resp) = client
                     .post(&token_endpoint)
                     .header("User-Agent", "DeepChat/xai-grok-oauth")
                     .header("Content-Type", "application/x-www-form-urlencoded")
@@ -828,7 +827,7 @@ impl OAuthManager {
     }
 
     async fn start_github_copilot_device_login(&self, provider_id: &str) -> Result<Value, String> {
-        let client = self.ctx.http_client(30);
+        let client = self.ctx.http_client(30)?;
         let resp = client
             .post(GITHUB_DEVICE_CODE_URL)
             .header("Accept", "application/json")
@@ -939,8 +938,8 @@ impl OAuthManager {
                 let mut revocation_confirmed = existing.is_none();
                 if let Some(tok) = existing {
                     if let Some(rt) = tok.refresh_token.as_deref() {
-                        let client = self.ctx.http_client(15);
-                        if let Ok(resp) = client
+                        if let Ok(client) = self.ctx.http_client(15)
+                            && let Ok(resp) = client
                             .post(format!("{CHATGPT_ISSUER}/oauth/revoke"))
                             .header("Content-Type", "application/x-www-form-urlencoded")
                             .body(encode_form(&[

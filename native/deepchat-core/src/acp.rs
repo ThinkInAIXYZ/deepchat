@@ -1020,14 +1020,14 @@ impl AcpService {
         }
     }
 
-    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+    fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
         if let Some(ctx) = self.ctx.get() {
             ctx.http_client(timeout_secs)
         } else {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(timeout_secs))
                 .build()
-                .unwrap_or_default()
+                .map_err(|_| "Cannot initialize HTTP client".into())
         }
     }
 
@@ -1620,7 +1620,7 @@ impl AcpService {
         cmd_rel: &str,
     ) -> Result<(), String> {
         let resp = self
-            .http_client(120)
+            .http_client(120)?
             .get(archive_url)
             .send()
             .await
@@ -5086,7 +5086,11 @@ impl AcpService {
                 let cache_path = self.registry_cache_path();
                 let should_fetch = force || !cache_path.is_file();
                 if should_fetch {
-                    if let Ok(resp) = self.http_client(15).get(ACP_REGISTRY_URL).send().await {
+                    let client = match self.http_client(15) {
+                        Ok(client) => client,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    if let Ok(resp) = client.get(ACP_REGISTRY_URL).send().await {
                         if resp.status().is_success() {
                             if let Ok(text) = resp.text().await {
                                 if let Ok(v) = serde_json::from_str::<Value>(&text) {
@@ -5315,7 +5319,11 @@ impl AcpService {
                 }
                 // 3. Fetch allowlisted registry icon SVG if online
                 if icon_url.starts_with(ACP_REGISTRY_ICON_PREFIX) && icon_url.ends_with(".svg") {
-                    if let Ok(resp) = self.http_client(10).get(icon_url).send().await {
+                    let client = match self.http_client(10) {
+                        Ok(client) => client,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    if let Ok(resp) = client.get(icon_url).send().await {
                         if resp.status().is_success() {
                             if let Ok(raw) = resp.text().await {
                                 if let Some(clean) = sanitize_svg(&raw) {

@@ -22,6 +22,32 @@ impl Default for ProxySettings {
     }
 }
 
+impl ProxySettings {
+    pub(crate) fn custom_url(&self) -> Result<Option<&str>, String> {
+        if self.mode != "custom" {
+            return Ok(None);
+        }
+        if !CoreRuntimeContext::valid_proxy_url(&self.custom_proxy_url) {
+            return Err("Invalid custom proxy URL".into());
+        }
+        Ok(Some(&self.custom_proxy_url))
+    }
+
+    pub(crate) fn apply_to(
+        &self,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<reqwest::ClientBuilder, String> {
+        if let Some(url) = self.custom_url()? {
+            let proxy = reqwest::Proxy::all(url).map_err(|_| "Invalid custom proxy URL")?;
+            Ok(builder.proxy(proxy))
+        } else if self.mode == "none" {
+            Ok(builder.no_proxy())
+        } else {
+            Ok(builder)
+        }
+    }
+}
+
 /// Host capabilities injected by `apps/desktop-nsh/ext/deepchat-native` (or standalone CLI/tests).
 pub trait NativeHostBridge: Send + Sync {
     fn show_open_dialog(&self, params: &Value) -> Result<Value, String>;
@@ -186,10 +212,7 @@ impl CoreRuntimeContext {
     }
 
     pub fn proxy_settings(&self) -> ProxySettings {
-        self.proxy
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.proxy.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     // A proxy is an HTTP(S) authority. Validate the raw input before URL
@@ -233,48 +256,28 @@ impl CoreRuntimeContext {
     }
 
     pub fn set_proxy(&self, mode: Option<&str>, custom_proxy_url: Option<&str>) {
-        if let Ok(mut g) = self.proxy.write() {
-            if let Some(m) = mode {
-                g.mode = m.to_string();
-            }
-            if let Some(u) = custom_proxy_url {
-                // An invalid legacy value remains editable in settings.
-                g.custom_proxy_url = if Self::valid_proxy_url(u) {
-                    u.into()
-                } else {
-                    String::new()
-                };
-            }
+        let mut settings = self.proxy.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(mode) = mode {
+            settings.mode = mode.to_owned();
+        }
+        if let Some(url) = custom_proxy_url {
+            // Keep invalid legacy settings editable. The client must fail before dispatch.
+            settings.custom_proxy_url = url.trim().to_owned();
         }
     }
 
-    /// Builds a `reqwest::Client` honoring the active DeepChat proxy settings (`system` / `none` / `custom`).
-    pub fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
-        self.http_client_builder(timeout_secs)
+    pub fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
+        self.http_client_builder(timeout_secs)?
             .build()
-            .unwrap_or_default()
+            .map_err(|_| "Cannot initialize HTTP client".into())
     }
 
-    pub(crate) fn http_client_builder(&self, timeout_secs: u64) -> reqwest::ClientBuilder {
-        let cfg = self.proxy_settings();
-        let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
-        match cfg.mode.as_str() {
-            "none" => {
-                builder = builder.no_proxy();
-            }
-            "custom" => {
-                let trimmed = cfg.custom_proxy_url.trim();
-                if !trimmed.is_empty() {
-                    if let Ok(proxy) = reqwest::Proxy::all(trimmed) {
-                        builder = builder.proxy(proxy);
-                    }
-                }
-            }
-            _ => {
-                // "system": reqwest respects HTTP_PROXY / HTTPS_PROXY / ALL_PROXY env vars
-            }
-        }
-        builder
+    pub(crate) fn http_client_builder(
+        &self,
+        timeout_secs: u64,
+    ) -> Result<reqwest::ClientBuilder, String> {
+        self.proxy_settings()
+            .apply_to(reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs)))
     }
 
     /// Resolves a bundled asset path (e.g. `model-db/providers.json`, `skills`, `acp-registry/registry.json`,

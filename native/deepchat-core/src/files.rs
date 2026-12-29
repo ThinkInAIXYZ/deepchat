@@ -3580,7 +3580,7 @@ fn resolve_image_source(
         if is_private_or_loopback_host(host) {
             return Err("remote image URL points to a disallowed private/local address".into());
         }
-        let client = ctx.http_client(15);
+        let client = ctx.http_client(15)?;
         let url_owned = parsed.to_string();
         let hint_owned = mime_hint.map(String::from);
         let path_owned = parsed.path().to_string();

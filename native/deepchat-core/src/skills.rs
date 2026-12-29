@@ -260,14 +260,14 @@ impl SkillService {
         self.emit_catalog_changed("updated", None, None);
     }
 
-    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+    fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
         if let Some(ctx) = self.ctx.get() {
             ctx.http_client(timeout_secs)
         } else {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(timeout_secs))
                 .build()
-                .unwrap_or_default()
+                .map_err(|_| "Cannot initialize HTTP client".into())
         }
     }
 
@@ -730,7 +730,7 @@ impl SkillService {
         target_name_override: Option<&str>,
     ) -> Result<(String, bool, PathBuf), String> {
         let resp = self
-            .http_client(30)
+            .http_client(30)?
             .get(url_str)
             .send()
             .await

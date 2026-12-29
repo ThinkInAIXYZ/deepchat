@@ -247,13 +247,13 @@ impl NativeLlmEngine {
         }
     }
 
-    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+    fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
         if let Ok(guard) = self.ctx.read() {
             if let Some(ctx) = guard.as_ref() {
                 return ctx.http_client(timeout_secs);
             }
         }
-        self.http.clone()
+        Ok(self.http.clone())
     }
 
     fn master_key(&self) -> Option<[u8; 32]> {
@@ -629,7 +629,7 @@ impl NativeLlmEngine {
             );
         }
 
-        let client = self.http_client(300);
+        let client = self.http_client(300)?;
         let mut req = client.post(&url).json(&body);
         for (k, v) in default_provider_headers(&provider.id) {
             req = req.header(*k, *v);
@@ -888,7 +888,7 @@ impl NativeLlmEngine {
             );
         }
 
-        let client = self.http_client(300);
+        let client = self.http_client(300)?;
         let mut req = client.post(&url).json(&body);
         for (k, v) in default_provider_headers(&provider.id) {
             req = req.header(*k, *v);
@@ -1173,7 +1173,7 @@ impl NativeLlmEngine {
             );
         }
 
-        let client = self.http_client(300);
+        let client = self.http_client(300)?;
         let mut req = client
             .post(&url)
             .header("x-api-key", secret)
@@ -1425,7 +1425,7 @@ impl NativeLlmEngine {
             body["safetySettings"] = Value::Array(safety);
         }
 
-        let client = self.http_client(300);
+        let client = self.http_client(300)?;
         let mut req = client.post(&url).json(&body);
         for (k, v) in default_provider_headers(&provider.id) {
             req = req.header(*k, *v);
@@ -1623,7 +1623,7 @@ impl NativeLlmEngine {
             );
         }
 
-        let client = self.http_client(300);
+        let client = self.http_client(300)?;
         let mut req = client.post(&url).json(&body);
         for (k, v) in &provider.custom_headers {
             req = req.header(k, v);
@@ -1821,7 +1821,7 @@ impl NativeLlmEngine {
             session_token.as_deref(),
             &body_bytes,
         )?;
-        let client = self.http_client(300);
+        let client = self.http_client(300)?;
         let mut req = client.post(&url).header("content-type", "application/json");
         for (k, v) in signed_headers {
             req = req.header(k, v);

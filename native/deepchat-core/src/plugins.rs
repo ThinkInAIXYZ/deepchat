@@ -794,14 +794,14 @@ impl PluginSupervisor {
         mcp.unregister_plugin_mcp_servers_sync(plugin_id)
     }
 
-    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+    fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
         if let Some(ctx) = self.ctx.get() {
             ctx.http_client(timeout_secs)
         } else {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(timeout_secs))
                 .build()
-                .unwrap_or_default()
+                .map_err(|_| "Cannot initialize HTTP client".into())
         }
     }
 
@@ -1750,7 +1750,11 @@ impl PluginSupervisor {
                 } else {
                     format!("{api_base}/api/health")
                 };
-                let mut req = self.http_client(timeout_secs).get(&health_url);
+                let client = match self.http_client(timeout_secs) {
+                    Ok(client) => client,
+                    Err(error) => return json!({"ok":false,"error":error}),
+                };
+                let mut req = client.get(&health_url);
                 if let Some(ref key) = api_key {
                     req = req.bearer_auth(key).header("X-NMEM-API-KEY", key);
                 }
@@ -1867,7 +1871,11 @@ impl PluginSupervisor {
                     })
                     .unwrap_or_default();
                 let export_url = format!("{api_base}/api/threads");
-                let mut req = self.http_client(30).post(&export_url).json(&json!({
+                let client = match self.http_client(30) {
+                    Ok(client) => client,
+                    Err(error) => return json!({"ok":false,"error":error}),
+                };
+                let mut req = client.post(&export_url).json(&json!({
                     "sessionId": session_id,
                     "source": "deepchat",
                     "messages": messages,
@@ -1899,7 +1907,7 @@ impl PluginSupervisor {
         allow_not_found: bool,
     ) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
-        let client = self.http_client(timeout_secs);
+        let client = self.http_client(timeout_secs)?;
 
         let build_post = |session_id: Option<&str>, body: &Value| {
             let mut req = client

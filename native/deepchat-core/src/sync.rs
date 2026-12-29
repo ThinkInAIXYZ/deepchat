@@ -231,11 +231,11 @@ impl SyncService {
             .or_else(|| self.ctx.get().and_then(|c| c.master_key.as_ref()))
     }
 
-    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+    fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
         self.ctx
             .get()
             .map(|c| c.http_client(timeout_secs))
-            .unwrap_or_else(|| self.http.clone())
+            .unwrap_or_else(|| Ok(self.http.clone()))
     }
 
     fn emit(&self, name: &str, payload: Value) {
@@ -1377,7 +1377,7 @@ impl SyncService {
             "deviceName": device_name,
             "bidirectional": bidi,
         });
-        let client = self.http_client(30);
+        let client = self.http_client(30)?;
         let mut resp = client
             .post(format!("{host_url}/sync/v1/pair"))
             .json(&payload)
@@ -1454,7 +1454,7 @@ impl SyncService {
 
     async fn peer_pull(&self, mode: &str) -> Result<Value, String> {
         let (host_url, token) = self.load_peer_credentials()?;
-        let client = self.http_client(60);
+        let client = self.http_client(60)?;
         let mut resp = client
             .get(format!("{host_url}/sync/v1/snapshot"))
             .bearer_auth(&token)
@@ -1503,7 +1503,7 @@ impl SyncService {
     async fn peer_push(&self) -> Result<Value, String> {
         let (host_url, token) = self.load_peer_credentials()?;
         let bundle = self.build_replica_bundle()?;
-        let client = self.http_client(60);
+        let client = self.http_client(60)?;
         let mut resp = client
             .post(format!("{host_url}/sync/v1/push"))
             .bearer_auth(&token)

@@ -650,11 +650,18 @@ impl McpService {
         }
     }
 
-    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+    fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
         if let Some(ctx) = self.ctx.get() {
             ctx.http_client(timeout_secs)
         } else {
-            self.http.clone()
+            Ok(self.http.clone())
+        }
+    }
+
+    fn http_client_builder(&self, timeout_secs: u64) -> Result<reqwest::ClientBuilder, String> {
+        match self.ctx.get() {
+            Some(ctx) => ctx.http_client_builder(timeout_secs),
+            None => Ok(reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs))),
         }
     }
 
@@ -2061,7 +2068,7 @@ impl McpService {
             }
         });
 
-        let client = self.http_client(30);
+        let client = self.http_client(30)?;
         let mut init_result = Value::Null;
         let (era, session_id, sse_endpoint) = if !force_legacy {
             let mut req = client
@@ -2218,7 +2225,7 @@ impl McpService {
         auth_key: &str,
         lease: Option<&str>,
     ) -> Result<String, String> {
-        let client = self.http_client(15);
+        let client = self.http_client(15)?;
         let mut req = client.get(base_url).header("Accept", "text/event-stream");
         for (k, v) in headers {
             req = req.header(k, v);
@@ -2324,7 +2331,7 @@ impl McpService {
         let mut headers = headers.clone();
         let lease = self.authorize_remote(key, base, &mut headers).await?;
         let id = self.next_rpc_id.fetch_add(1, Ordering::SeqCst);
-        let client = self.http_client(60);
+        let client = self.http_client(60)?;
         let mut req = client
             .post(endpoint)
             .header("Accept", "application/json, text/event-stream")
@@ -2465,7 +2472,7 @@ impl McpService {
         let clamped_count = count.clamp(1, 20);
         let endpoint = format!("{}/v1/web-search", api_base.trim_end_matches('/'));
         let resp = self
-            .http_client(20)
+            .http_client(20)?
             .post(&endpoint)
             .bearer_auth(api_key)
             .json(&json!({ "query": query, "count": clamped_count, "summary": true }))
@@ -2509,7 +2516,7 @@ impl McpService {
         )
         .map_err(|e| format!("Brave search URL error: {e}"))?;
         let resp = self
-            .http_client(20)
+            .http_client(20)?
             .get(search_url)
             .header("Accept", "application/json")
             .header("X-Subscription-Token", api_key)
@@ -2573,7 +2580,7 @@ impl McpService {
         )
         .map_err(|e| format!("Brave local search URL error: {e}"))?;
         let web_resp = self
-            .http_client(20)
+            .http_client(20)?
             .get(search_url)
             .header("Accept", "application/json")
             .header("X-Subscription-Token", api_key)
@@ -2608,7 +2615,7 @@ impl McpService {
             }
         }
         let pois_resp = self
-            .http_client(20)
+            .http_client(20)?
             .get(pois_url)
             .header("Accept", "application/json")
             .header("X-Subscription-Token", api_key)
@@ -2643,7 +2650,7 @@ impl McpService {
             }
         }
         let desc_resp = self
-            .http_client(20)
+            .http_client(20)?
             .get(desc_url)
             .header("Accept", "application/json")
             .header("X-Subscription-Token", api_key)
@@ -3000,11 +3007,9 @@ impl McpService {
         if !is_allowed_oauth_url(url) {
             return None;
         }
-        let builder = self.ctx.get().map_or_else(
-            || reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs)),
-            |ctx| ctx.http_client_builder(timeout_secs),
-        );
-        let resp = builder
+        let resp = self
+            .http_client_builder(timeout_secs)
+            .ok()?
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .ok()?
@@ -3105,7 +3110,7 @@ impl McpService {
             // Fallback: inspect WWW-Authenticate resource_metadata header from a lightweight probe
             if prm_json.is_none() {
                 if let Ok(resp) = self
-                    .http_client(5)
+                    .http_client(5)?
                     .get(base_url)
                     .header("Accept", "application/json")
                     .send()
@@ -3295,7 +3300,7 @@ impl McpService {
         // RFC 7591 Dynamic Client Registration
         if let Some(ref reg_ep) = meta.registration_endpoint {
             let resp = self
-                .http_client(15)
+                .http_client(15)?
                 .post(reg_ep)
                 .header("Accept", "application/json")
                 .header("Content-Type", "application/json")
@@ -3644,7 +3649,7 @@ impl McpService {
         };
 
         let resp = match self
-            .http_client(20)
+            .http_client(20)?
             .post(&flow.token_endpoint)
             .header("Accept", "application/json")
             .header("Content-Type", "application/x-www-form-urlencoded")
@@ -4128,11 +4133,11 @@ impl McpService {
         let lease = self
             .authorize_remote(&identity.server_id, base_url, &mut headers)
             .await?;
-        let client = reqwest::Client::builder()
+        let client = self
+            .http_client_builder(5)?
             .connect_timeout(Duration::from_secs(4))
-            .timeout(Duration::from_secs(5))
             .build()
-            .map_err(|e| format!("Failed building probe HTTP client: {e}"))?;
+            .map_err(|_| "Failed building probe HTTP client")?;
 
         let init_body = json!({
             "jsonrpc": "2.0",
@@ -4720,7 +4725,7 @@ impl McpService {
             _ => return Err("Unknown knowledge server".into()),
         };
         let response = self
-            .http_client(20)
+            .http_client(20)?
             .post(url)
             .bearer_auth(api_key)
             .json(&payload)
@@ -4898,7 +4903,7 @@ impl McpService {
                 );
                 let endpoint = format!("{}/v1/search", api_base.trim_end_matches('/'));
                 let resp = self
-                    .http_client(20)
+                    .http_client(20)?
                     .post(&endpoint)
                     .bearer_auth(&api_key)
                     .json(&json!({ "query": q }))
@@ -5485,12 +5490,7 @@ impl McpService {
             form.finish()
         };
         let client = self
-            .ctx
-            .get()
-            .map_or_else(
-                || reqwest::Client::builder().timeout(Duration::from_secs(20)),
-                |ctx| ctx.http_client_builder(20),
-            )
+            .http_client_builder(20)?
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "OAuth client unavailable")?;
@@ -7722,7 +7722,10 @@ impl McpService {
                 let chosen = if let Some(c) = custom {
                     c
                 } else {
-                    let client = self.http_client(4);
+                    let client = match self.http_client(4) {
+                        Ok(client) => client,
+                        Err(error) => return Some(Err(error)),
+                    };
                     let mut fastest: Option<(u128, String)> = None;
                     for reg in CANDIDATE_NPM_REGISTRIES {
                         let started = std::time::Instant::now();
@@ -7781,8 +7784,11 @@ impl McpService {
                     .and_then(Value::as_u64)
                     .unwrap_or(20)
                     .min(100);
-                let resp = self
-                    .http_client(15)
+                let client = match self.http_client(15) {
+                    Ok(client) => client,
+                    Err(error) => return Some(Err(error)),
+                };
+                let resp = client
                     .post(MCP_ROUTER_LIST_ENDPOINT)
                     .header("Content-Type", "application/json")
                     .header("HTTP-Referer", "deepchatai.cn")
@@ -7816,8 +7822,11 @@ impl McpService {
                 if api_key.is_empty() {
                     return Some(Err("McpRouter API key missing".into()));
                 }
-                let resp = self
-                    .http_client(15)
+                let client = match self.http_client(15) {
+                    Ok(client) => client,
+                    Err(error) => return Some(Err(error)),
+                };
+                let resp = client
                     .post(MCP_ROUTER_GET_ENDPOINT)
                     .header("Content-Type", "application/json")
                     .header("HTTP-Referer", "deepchatai.cn")

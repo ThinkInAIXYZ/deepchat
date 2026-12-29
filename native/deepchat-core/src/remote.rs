@@ -221,14 +221,14 @@ impl RemoteControlService {
         }
     }
 
-    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+    fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
         if let Some(ctx) = self.ctx.get() {
             ctx.http_client(timeout_secs)
         } else {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(timeout_secs))
                 .build()
-                .unwrap_or_default()
+                .map_err(|_| "Cannot initialize HTTP client".into())
         }
     }
 
@@ -880,7 +880,7 @@ impl RemoteControlService {
         } else {
             FEISHU_OPEN_BASE_URL
         };
-        let client = self.http_client(15);
+        let client = self.http_client(15)?;
         let tok_res = client
             .post(format!("{open_base}/open-apis/authen/v2/oauth/token"))
             .json(&json!({
@@ -974,7 +974,7 @@ impl RemoteControlService {
             .append_pair("request_user_info", "open_id tenant_brand")
             .finish();
 
-        let client = self.http_client(15);
+        let client = self.http_client(15)?;
         let resp = client
             .post(format!("{FEISHU_ACCOUNTS_BASE_URL}/oauth/v1/app/registration"))
             .header("content-type", "application/x-www-form-urlencoded")
@@ -1079,7 +1079,7 @@ impl RemoteControlService {
             .unwrap_or(5 * 60 * 1000)
             .min(5 * 60 * 1000);
         let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
-        let client = self.http_client(15);
+        let client = self.http_client(15)?;
         let mut poll_brand = entry.brand.clone();
 
         while std::time::Instant::now() < deadline && now_ms() < entry.expires_at {
@@ -1214,7 +1214,7 @@ impl RemoteControlService {
             }
         }
 
-        let client = self.http_client(15);
+        let client = self.http_client(15)?;
         let resp = client
             .get(format!("{WEIXIN_ILINK_BASE_URL}/ilink/bot/get_bot_qrcode?bot_type=3"))
             .send()
@@ -1301,7 +1301,7 @@ impl RemoteControlService {
             .unwrap_or(5 * 60 * 1000)
             .min(8 * 60 * 1000);
         let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
-        let client = self.http_client(35);
+        let client = self.http_client(35)?;
 
         while std::time::Instant::now() < deadline {
             let qs = url::form_urlencoded::Serializer::new(String::new())
@@ -2730,7 +2730,7 @@ mod tests {
             "telegram",
             base,
             json!({}),
-            remote.http_client(35),
+            remote.http_client(35).unwrap(),
         ));
         tokio::time::timeout(Duration::from_secs(12), async {
             assert_eq!(rx.recv().await, Some((json!(8), json!("other"))));
