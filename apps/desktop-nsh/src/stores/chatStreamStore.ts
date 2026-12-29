@@ -2141,6 +2141,9 @@ export async function sendChatMessage(
   const normalizedInlineItems = inlineItemsForTrimmedText(text, inlineItems)
 
   const existingSessionMeta = sessionId ? sessions().find((s) => s.id === sessionId) : undefined
+  const skillProjectDir = normalizedInlineItems.some((item) => item.type === 'skill')
+    ? (existingSessionMeta?.projectDir ?? null)
+    : undefined
   const activeAgentId = existingSessionMeta?.agentId ?? (selectedAgentId() || 'deepchat')
   const effectiveAgent = agents().find((a) => a.id === activeAgentId) ?? {
     id: activeAgentId,
@@ -2484,9 +2487,7 @@ export async function sendChatMessage(
       const payload = {
         text: trimmed,
         files: preparedFiles.length > 0 ? preparedFiles : undefined,
-        skillProjectDir: normalizedInlineItems.some((item) => item.type === 'skill')
-          ? (existingSessionMeta?.projectDir ?? null)
-          : undefined,
+        skillProjectDir,
         inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined
       }
       try {
@@ -2530,6 +2531,7 @@ export async function sendChatMessage(
           })
           setSessionGeneratingState(sessionId!, false, 'error')
         } else {
+          const currentProject = sessions().find((s) => s.id === sessionId)?.projectDir ?? null
           updateComposerDraft(
             sessionId,
             (prev) =>
@@ -2537,7 +2539,10 @@ export async function sendChatMessage(
                 {
                   text: trimmed,
                   attachments,
-                  inlineItems: normalizedInlineItems
+                  inlineItems:
+                    skillProjectDir !== undefined && skillProjectDir !== currentProject
+                      ? normalizedInlineItems.filter((item) => item.type !== 'skill')
+                      : normalizedInlineItems
                 },
                 prev
               ),

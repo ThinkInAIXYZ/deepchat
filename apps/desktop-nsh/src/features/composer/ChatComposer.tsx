@@ -679,7 +679,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           const active: string[] = await skillClient.getActiveSkills(sid).catch((): string[] => [])
           if (activeSessionId() !== sid || currentProjectDir() !== projectDir) return
           if (!active.includes(skillName)) {
-            await skillClient.setActiveSkills(sid, [...active, skillName])
+            await skillClient.setActiveSkills(sid, [...active, skillName], projectDir)
           }
         } catch (error) {
           pushToast({
@@ -1299,7 +1299,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
               )
               if (removed?.type === 'skill' && sid && coreStatus().state === 'ready') {
                 void createSkillClient()
-                  .removeActiveSkill(sid, removed.skillName)
+                  .removeActiveSkill(sid, removed.skillName, currentProjectDir())
                   .catch(() => {})
               }
             }}

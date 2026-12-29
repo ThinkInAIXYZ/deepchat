@@ -249,17 +249,27 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     return result.skills
   }
 
-  async function setActiveSkills(conversationId: string, skills: string[]) {
+  async function setActiveSkills(
+    conversationId: string,
+    skills: string[],
+    skillProjectDir: string | null
+  ) {
     const result = await bridge.invoke(routes.skillsSetActiveRoute.name, {
       conversationId,
+      skillProjectDir,
       skills
     })
     return result.skills
   }
 
-  async function removeActiveSkill(conversationId: string, skill: string) {
+  async function removeActiveSkill(
+    conversationId: string,
+    skill: string,
+    skillProjectDir: string | null
+  ) {
     const result = await bridge.invoke(routes.skillsRemoveActiveRoute.name, {
       conversationId,
+      skillProjectDir,
       skill
     })
     return result.skills

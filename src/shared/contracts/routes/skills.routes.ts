@@ -497,6 +497,7 @@ export const skillsSetActiveRoute = defineRouteContract({
   name: 'skills.setActive',
   input: z.object({
     conversationId: EntityIdSchema,
+    skillProjectDir: z.string().nullable().optional(),
     skills: z.array(z.string())
   }),
   output: z.object({
@@ -508,6 +509,7 @@ export const skillsRemoveActiveRoute = defineRouteContract({
   name: 'skills.removeActive',
   input: z.object({
     conversationId: EntityIdSchema,
+    skillProjectDir: z.string().nullable().optional(),
     skill: z.string().trim().min(1)
   }),
   output: z.object({

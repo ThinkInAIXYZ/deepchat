@@ -9,7 +9,7 @@ import {
   createSkillClient,
   offlinePreviewMode
 } from '../../api'
-import { activeSessionId } from '../../stores/sessionStore'
+import { activeSession, activeSessionId } from '../../stores/sessionStore'
 import { commandPaletteOpen, pluginsHubOpen } from '../../stores/uiLayoutStore'
 import {
   Badge,
@@ -347,12 +347,18 @@ export function PluginsHubView() {
   })
 
   let lastSyncedSessionId: string | null = null
+  let lastSyncedProject: string | null = null
   effect(() => {
     const sid = activeSessionId()
+    const project = activeSession()?.projectDir ?? null
     const ready = coreStatus().state === 'ready'
-    if (!ready || sid === lastSyncedSessionId) return
+    if (!ready || (sid === lastSyncedSessionId && project === lastSyncedProject)) return
     lastSyncedSessionId = sid
-    queueMicrotask(() => void refreshActiveSkillsForSession(sid))
+    lastSyncedProject = project
+    queueMicrotask(() => {
+      sessionSkillsLoaded.set(false)
+      void refreshActiveSkillsForSession(sid)
+    })
   })
 
   const togglePluginEnabled = async (row: PluginRow, nextEnabled: boolean) => {
@@ -461,6 +467,9 @@ export function PluginsHubView() {
   const toggleSkillInSession = async (row: SkillRow, nextActive: boolean) => {
     const sid = activeSessionId()
     if (!sid) return
+    const project = activeSession()?.projectDir ?? null
+    const isCurrent = () =>
+      activeSessionId() === sid && (activeSession()?.projectDir ?? null) === project
     if (coreStatus().state !== 'ready') {
       if (offlinePreviewMode()) {
         const nextSet = new Set(sessionActiveSkills())
@@ -474,6 +483,7 @@ export function PluginsHubView() {
     try {
       const client = createSkillClient()
       const baseline = sessionSkillsLoaded() ? prevActiveList : await client.getActiveSkills(sid)
+      if (!isCurrent()) return
       const nextSet = new Set(baseline)
       if (nextActive) nextSet.add(row.name)
       else nextSet.delete(row.name)
@@ -481,8 +491,9 @@ export function PluginsHubView() {
       applyActiveSkillList(desired)
 
       const committed = nextActive
-        ? await client.setActiveSkills(sid, desired)
-        : await client.removeActiveSkill(sid, row.name)
+        ? await client.setActiveSkills(sid, desired, project)
+        : await client.removeActiveSkill(sid, row.name, project)
+      if (!isCurrent()) return
       applyActiveSkillList(committed)
       sessionSkillsLoaded.set(true)
       if (selectedSkill()?.name === row.name) {
@@ -491,6 +502,7 @@ export function PluginsHubView() {
         )
       }
     } catch (err) {
+      if (!isCurrent()) return
       applyActiveSkillList(prevActiveList)
       pushToast({
         title: tr('common.error.operationFailed'),

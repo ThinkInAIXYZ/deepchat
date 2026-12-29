@@ -1087,26 +1087,36 @@ impl SkillService {
         .flatten()
     }
 
-    fn save_session_active_skills_to_db(
+    fn update_session_active_skills(
         &self,
         conversation_id: &str,
-        skills: &mut Vec<String>,
-    ) -> Result<(), String> {
+        project_dir: Option<&Value>,
+        update: impl FnOnce(&mut Vec<String>),
+    ) -> Result<(Vec<String>, bool), String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let (agent, workspace): (String, Option<String>) = conn
+            let (agent, raw, workspace): (String, String, Option<String>) = conn
                 .query_row(
-                    "SELECT agent_id, project_dir FROM new_sessions WHERE id = ?1",
+                    "SELECT agent_id, active_skills, project_dir FROM new_sessions WHERE id = ?1",
                     [conversation_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .map_err(|e| e.to_string())?;
-            retain_assigned(conn, &agent, workspace.as_deref(), skills);
-            conn.execute(
-                "UPDATE new_sessions SET active_skills = ?1, updated_at = ?2 WHERE id = ?3",
-                params![json!(skills).to_string(), now_ms(), conversation_id],
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(())
+            let mut names: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+            // A picker can finish after a move. Ignore that edit without
+            // clearing a more recent selection in the destination.
+            let current = project_dir.is_none_or(|dir| dir.as_str() == workspace.as_deref());
+            if current {
+                update(&mut names);
+            }
+            retain_assigned(conn, &agent, workspace.as_deref(), &mut names);
+            if current {
+                conn.execute(
+                    "UPDATE new_sessions SET active_skills = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![json!(names).to_string(), now_ms(), conversation_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok((names, current))
         })
     }
 
@@ -2621,25 +2631,37 @@ impl SkillService {
                     .unwrap_or_default();
                 Some(Ok(json!({ "skills": active })))
             }
-            "skills.setActive" => {
+            "skills.setActive" | "skills.removeActive" => {
                 let cid = input
                     .get("conversationId")
                     .or_else(|| input.get("sessionId"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let mut names: Vec<String> = input
-                    .get("skills")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .map(String::from)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if let Err(e) = self.save_session_active_skills_to_db(cid, &mut names) {
-                    return Some(Err(e));
-                }
+                let remove = route == "skills.removeActive";
+                let result =
+                    self.update_session_active_skills(cid, input.get("skillProjectDir"), |names| {
+                        if remove {
+                            let name = input
+                                .get("skill")
+                                .or_else(|| input.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            names.retain(|s| s != name);
+                        } else {
+                            *names = input["skills"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .map(String::from)
+                                .collect();
+                        }
+                    });
+                let names = match result {
+                    Ok((names, true)) => names,
+                    Ok((names, false)) => return Some(Ok(json!({ "skills": names }))),
+                    Err(e) => return Some(Err(e)),
+                };
                 if let Ok(mut g) = self.session_snapshots.lock() {
                     g.insert(cid.to_string(), names.clone());
                 }
@@ -2648,49 +2670,11 @@ impl SkillService {
                     json!({
                         "conversationId": cid,
                         "skills": names,
-                        "change": "activated",
+                        "change": if remove { "deactivated" } else { "activated" },
                         "version": self.next_version(),
                     }),
                 );
                 Some(Ok(json!({ "skills": names })))
-            }
-            "skills.removeActive" => {
-                let cid = input
-                    .get("conversationId")
-                    .or_else(|| input.get("sessionId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let name = input
-                    .get("skill")
-                    .or_else(|| input.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let mut current = self
-                    .load_session_active_skills_from_db(cid)
-                    .or_else(|| {
-                        self.session_snapshots
-                            .lock()
-                            .ok()
-                            .and_then(|g| g.get(cid).cloned())
-                    })
-                    .unwrap_or_default();
-                current.retain(|s| s != name);
-                if let Err(e) = self.save_session_active_skills_to_db(cid, &mut current) {
-                    return Some(Err(e));
-                }
-                if let Ok(mut g) = self.session_snapshots.lock() {
-                    g.insert(cid.to_string(), current.clone());
-                }
-                self.emit(
-                    "skills.session.changed",
-                    json!({
-                        "conversationId": cid,
-                        "skills": current,
-                        "change": "deactivated",
-                        "version": self.next_version(),
-                    }),
-                );
-                Some(Ok(json!({ "skills": current })))
             }
 
             // === External Agent Skill Import (3 routes) ===
@@ -3566,6 +3550,19 @@ mod tests {
         )
         .await
         .unwrap();
+        for (route, input) in [
+            (
+                "skills.setActive",
+                json!({"conversationId":sid,"skills":names,"skillProjectDir":a}),
+            ),
+            (
+                "skills.removeActive",
+                json!({"conversationId":sid,"skill":"shared","skillProjectDir":a}),
+            ),
+        ] {
+            let stale = core.handle_route(route, &input, 1).await.unwrap();
+            assert_eq!(stale["skills"], json!(["shared"]));
+        }
         // A late steer from A must not reselect B's notes.
         core.sessions
             .activate_skills(sid, a.to_str(), &["notes".into()])

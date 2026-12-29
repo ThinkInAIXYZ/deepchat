@@ -293,18 +293,22 @@ export async function hydrateComposerDrafts(): Promise<void> {
   }
 }
 
+function draftProjectDir(sessionId: string | null): string | null {
+  return sessionId
+    ? (sessions().find((session) => session.id === sessionId)?.projectDir ?? null)
+    : selectedProjectPath()
+}
+
 export function getComposerDraft(
   sessionId: string | null,
   agentId?: string | null
 ): ComposerDraftState {
   const key = getComposerDraftKey(sessionId, agentId)
   const draft = composerDraftsByKey()[key] ?? EMPTY_DRAFT
-  // A new thread shares its draft across workspaces. A skill name is only
-  // meaningful in the workspace where the user picked it.
+  // A session can also move in a different window.
   if (
-    !sessionId &&
     draft.inlineItems.some((item) => item.type === 'skill') &&
-    draft.skillProjectDir !== selectedProjectPath()
+    draft.skillProjectDir !== draftProjectDir(sessionId)
   ) {
     return { ...draft, inlineItems: draft.inlineItems.filter((item) => item.type !== 'skill') }
   }
@@ -318,10 +322,9 @@ export function updateComposerDraft(
 ): void {
   const key = getComposerDraftKey(sessionId, agentId)
   const next = updater(getComposerDraft(sessionId, agentId))
-  const updated =
-    !sessionId && next.inlineItems.some((item) => item.type === 'skill')
-      ? { ...next, skillProjectDir: selectedProjectPath() }
-      : next
+  const updated = next.inlineItems.some((item) => item.type === 'skill')
+    ? { ...next, skillProjectDir: draftProjectDir(sessionId) }
+    : next
   composerDraftsByKey.update((map) => ({ ...map, [key]: updated }))
   draftBySession.update((map) => ({ ...map, [key]: updated.text }))
   if (key.startsWith('__new__::')) {
@@ -1178,19 +1181,27 @@ export async function renameSession(sessionId: string, title: string): Promise<b
 }
 
 // Unsent chips can otherwise select a different package on the next send.
-async function retainDraftSkills(sessionId: string, active?: string[]): Promise<void> {
-  if (!getComposerDraft(sessionId).inlineItems.some((item) => item.type === 'skill')) return
+async function retainDraftSkills(
+  sessionId: string,
+  projectDir: string | null,
+  active?: string[]
+): Promise<void> {
+  const before = composerDraftsByKey()[sessionId]
+  if (!before?.inlineItems.some((item) => item.type === 'skill')) return
   const kept =
     active ??
     (await createSkillClient()
       .getActiveSkills(sessionId)
       .catch(() => []))
-  updateComposerDraft(sessionId, (draft) => ({
-    ...draft,
-    inlineItems: draft.inlineItems.filter(
+  // Only the move result can rebind a shared global package to the new directory.
+  composerDraftsByKey.update((drafts) => {
+    const draft = drafts[sessionId]
+    if (!draft || draft.skillProjectDir !== before.skillProjectDir) return drafts
+    const inlineItems = draft.inlineItems.filter(
       (item) => item.type !== 'skill' || kept.includes(item.skillName)
     )
-  }))
+    return { ...drafts, [sessionId]: { ...draft, inlineItems, skillProjectDir: projectDir } }
+  })
 }
 
 export async function clearRemovedProject(path: string, sessionIds: string[]): Promise<void> {
@@ -1199,7 +1210,7 @@ export async function clearRemovedProject(path: string, sessionIds: string[]): P
   sessions.update((list) =>
     list.map((s) => (cleared.has(s.id) && s.projectDir === path ? { ...s, projectDir: null } : s))
   )
-  await Promise.all(sessionIds.map((id) => retainDraftSkills(id)))
+  await Promise.all(sessionIds.map((id) => retainDraftSkills(id, null)))
 }
 
 export async function moveSessionToProject(
@@ -1209,7 +1220,7 @@ export async function moveSessionToProject(
   if (coreStatus().state === 'ready') {
     try {
       const moved = await createSessionClient().setSessionProjectDir(sessionId, projectDir)
-      await retainDraftSkills(sessionId, moved.activeSkills)
+      await retainDraftSkills(sessionId, projectDir, moved.activeSkills)
     } catch (error) {
       pushToast({
         title: tr('common.error.operationFailed'),

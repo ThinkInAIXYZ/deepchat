@@ -865,7 +865,7 @@ describe('R05: Failed queue restore shifts new draft inlineItems offsets accurat
     expect(emptyPrevWithInline.inlineItems.map((i) => i.offset)).toEqual([3])
   })
 
-  it('restores failed queued input ahead of active draft with shifted offsets via sendChatMessage', async () => {
+  it('restores failed queue text and references across a move without reselecting old skills', async () => {
     const sid = 'sess-r05'
     sessions.set([
       {
@@ -887,17 +887,25 @@ describe('R05: Failed queue restore shifts new draft inlineItems offsets accurat
     const queueGate = deferred<never>()
     mockState.sessionClient.queuePendingInput.mockReturnValue(queueGate.promise)
 
-    const sendPromise = sendChatMessage('Old', [], [makeSessionRef(2, 's-old')])
+    const sendPromise = sendChatMessage(
+      'Old',
+      [],
+      [{ type: 'skill', skillName: 'notes', offset: 0 }, makeSessionRef(2, 's-old')]
+    )
     await Promise.resolve()
     expect(mockState.sessionClient.queuePendingInput).toHaveBeenCalledTimes(1)
 
-    // User types new draft with an inline reference while queuePendingInput is in flight
+    expect(mockState.sessionClient.queuePendingInput).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ skillProjectDir: '/work' })
+    )
+    sessions.update((list) => list.map((s) => ({ ...s, projectDir: '/other' })))
     updateComposerDraft(
       sid,
       () => ({
         text: 'New',
         attachments: [],
-        inlineItems: [makeSessionRef(1, 's-new')]
+        inlineItems: [{ type: 'skill', skillName: 'fresh', offset: 0 }, makeSessionRef(1, 's-new')]
       }),
       'deepchat'
     )
@@ -907,7 +915,10 @@ describe('R05: Failed queue restore shifts new draft inlineItems offsets accurat
 
     const restored = getComposerDraft(sid, 'deepchat')
     expect(restored.text).toBe('Old\nNew')
-    expect(restored.inlineItems.map((i) => i.offset)).toEqual([2, 5])
+    expect(restored.inlineItems.map((i) => i.offset)).toEqual([2, 4, 5])
+    expect(restored.inlineItems[1]).toMatchObject({ type: 'skill', skillName: 'fresh' })
+    sessions.update((list) => list.map((s) => ({ ...s, projectDir: '/third' })))
+    expect(getComposerDraft(sid).inlineItems.map((i) => i.offset)).toEqual([2, 5])
     clearComposerDraft(sid, 'deepchat')
   })
 })
