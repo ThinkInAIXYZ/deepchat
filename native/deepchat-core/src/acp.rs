@@ -8484,16 +8484,19 @@ impl AcpPermissionDecision {
         &self,
         options: &'a [AcpPermissionOption],
     ) -> Option<&'a AcpPermissionOption> {
-        let option = options.iter().find(|o| match self {
+        let mut matching = options.iter().filter(|o| match self {
             Self::Selected { option_id } => o.option_id == *option_id,
             Self::AllowOnce => o.kind == "allow_once",
             Self::AllowAlways => o.kind == "allow_always",
             Self::RejectOnce => o.kind == "reject_once",
             Self::RejectAlways => o.kind == "reject_always",
             Self::Cancelled | Self::Error { .. } => false,
-        })?;
-        // An ambiguous ID cannot bind the user's choice to a single permission scope.
-        if option.option_id.trim().is_empty()
+        });
+        let option = matching.next()?;
+        // A kind is only a hint. A generic choice must identify exactly one option,
+        // and an explicit choice must still identify exactly one permission scope.
+        if matching.next().is_some()
+            || option.option_id.trim().is_empty()
             || options
                 .iter()
                 .filter(|o| o.option_id == option.option_id)
@@ -10160,6 +10163,13 @@ rl.on('line', (line) => {
         assert_eq!(resolve(&options, explicit.clone())["optionId"], "yes");
         options.push(option("yes", "allow_once"));
         assert_eq!(resolve(&options, explicit)["outcome"], "cancelled");
+        let mut edits = [option("edit-A", "allow_once"), option("edit-B", "allow_once")];
+        for _ in 0..2 {
+            assert_eq!(resolve(&edits, AcpPermissionDecision::AllowOnce)["outcome"], "cancelled");
+            let choice = AcpPermissionDecision::Selected { option_id: "edit-B".into() };
+            assert_eq!(resolve(&edits, choice)["optionId"], "edit-B");
+            edits.reverse();
+        }
     }
 
     #[tokio::test]
