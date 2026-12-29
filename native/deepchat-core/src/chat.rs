@@ -3552,12 +3552,34 @@ fn is_read_only_tool_call(name: &str, raw_args: &str) -> bool {
     false
 }
 
+// Structured MCP answers can repeat an embedded resource or media block.
+fn strip_mcp_binary_fields(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(strip_mcp_binary_fields),
+        Value::Object(fields) => {
+            if matches!(
+                fields.get("type").and_then(Value::as_str),
+                Some("image" | "audio")
+            ) {
+                fields.remove("data");
+            }
+            for key in ["blob", "dataBase64", "imageBase64"] {
+                if fields.get(key).is_some_and(Value::is_string) {
+                    fields.remove(key);
+                }
+            }
+            fields.values_mut().for_each(strip_mcp_binary_fields);
+        }
+        _ => {}
+    }
+}
+
 /// Unpacks tool-returned screenshots (Browser Use `yo_browser_screenshot` and MCP `CallToolResult`
 /// image content such as Freefall/CUA `get_window_state`) so:
 /// 1. Raw base64 blobs are stripped from UI/SQLite `tool_call.response` text, and
 /// 2. Extracted `(mimeType, base64)` frames can be forwarded natively to vision-capable LLMs.
 fn extract_tool_result_images(tool_name: &str, raw_output: &str) -> (String, Vec<(String, String)>) {
-    let Ok(val) = serde_json::from_str::<Value>(raw_output) else {
+    let Ok(mut val) = serde_json::from_str::<Value>(raw_output) else {
         return (raw_output.to_string(), Vec::new());
     };
 
@@ -3586,11 +3608,13 @@ fn extract_tool_result_images(tool_name: &str, raw_output: &str) -> (String, Vec
     if let Some(arr) = val.get("content").and_then(Value::as_array) {
         let mut texts: Vec<String> = Vec::new();
         let mut images: Vec<(String, String)> = Vec::new();
+        let mut has_body = false;
         for item in arr {
             match item.get("type").and_then(Value::as_str).unwrap_or("") {
                 "text" => {
                     if let Some(t) = item.get("text").and_then(Value::as_str) {
                         if !t.trim().is_empty() {
+                            has_body = true;
                             texts.push(t.to_string());
                         }
                     }
@@ -3599,7 +3623,8 @@ fn extract_tool_result_images(tool_name: &str, raw_output: &str) -> (String, Vec
                     // Brave returns the result count as text and each hit as a resource.
                     let resource = &item["resource"];
                     let uri = resource["uri"].as_str().unwrap_or_default();
-                    if let Some(text) = resource["text"].as_str().filter(|t| !t.is_empty()) {
+                    if let Some(text) = resource["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                        has_body = true;
                         texts.push(format!("[Resource: {uri}]\n{text}"));
                     } else if resource["blob"].is_string() {
                         texts.push(format!("[Binary Resource: {uri}]"));
@@ -3629,11 +3654,17 @@ fn extract_tool_result_images(tool_name: &str, raw_output: &str) -> (String, Vec
                 _ => {}
             }
         }
+        // Link labels describe where to look. A structured answer may be the
+        // only actual result. Search tools already supply each hit as text.
+        if !has_body
+            && let Some(answer) = val.get_mut("structuredContent").filter(|v| !v.is_null())
+        {
+            strip_mcp_binary_fields(answer);
+            texts.push(answer.to_string());
+        }
         if !images.is_empty() || !texts.is_empty() {
             let text_body = if !texts.is_empty() {
                 texts.join("\n")
-            } else if let Some(sc) = val.get("structuredContent") {
-                serde_json::to_string(sc).unwrap_or_else(|_| format!("{tool_name} completed."))
             } else {
                 format!("{tool_name} captured {} screenshot(s).", images.len())
             };
@@ -3750,6 +3781,18 @@ fn sha256_hex(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_resource_link_preserves_the_structured_answer() {
+        let result = json!({
+            "content":[{"type":"resource_link","uri":"docs://order","name":"Order"}],
+            "structuredContent":{"total":42, "receipt":{"uri":"docs://receipt","blob":"AAEC"}}
+        });
+        let (text, images) = extract_tool_result_images("order", &result.to_string());
+        assert!(text.contains("docs://order") && text.contains("Order"));
+        assert!(text.contains(r#""total":42"#));
+        assert!(!text.contains("AAEC") && images.is_empty());
+    }
 
     #[test]
     fn mcp_summary_keeps_search_hits_and_links_without_embedding_binary_payloads() {
