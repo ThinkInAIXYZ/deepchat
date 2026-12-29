@@ -360,7 +360,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   infer: { src: inferIcon, mono: true },
   scenepond: { src: scenepondIcon, mono: true },
   oaklm: { src: oaklmIcon, mono: true },
-  haryai: { src: haryaiIcon },
+  haryai: { src: haryaiIcon, mono: true },
   spicyapi: { src: spicyapiIcon, mono: true },
   sidehop: { src: sidehopIcon },
   voight: { src: voightIcon, mono: true },
@@ -377,6 +377,7 @@ const STRICT_PREFIX_ICON_KEYS = new Set([
   'droprouter',
   'voight',
   'spicyapi',
+  'haryai',
   'oaklm'
 ])
 

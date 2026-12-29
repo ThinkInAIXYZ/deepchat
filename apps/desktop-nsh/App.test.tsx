@@ -12,6 +12,16 @@ afterAll(async () => {
   }
 })
 
+test('uses monochrome provider marks and prefers the routed model family', async () => {
+  const { resolveProviderIcon: icon } = await import('./src/ui/ProviderIcon')
+  for (const id of ['haryai', 'spicyapi']) {
+    expect(icon(id).mono).toBe(true)
+    expect(icon(id, `${id}/deepseek-v4.1-flash`).src).toBe(icon('deepseek').src)
+    expect(icon(`example-${id}-model`).src === icon(id).src).toBe(false)
+  }
+  expect(icon('spicyapi/custom-model').src).toBe(icon('spicyapi').src)
+})
+
 test('creates a chat session, preserves per-session drafts, and sends a message with IME guard', async () => {
   await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
