@@ -51,6 +51,11 @@ fn validate(files: &Files) -> Result<String, String> {
         .name
         .filter(|name| is_valid_skill_name(name))
         .ok_or("Use a lowercase skill name with letters, digits, dots, underscores or hyphens")?;
+    // Discovery, agent assignments and deletion must all identify the same directory.
+    let canonical = normalize_skill_name(&name);
+    if canonical != name {
+        return Err(format!("Use the canonical skill name '{canonical}'"));
+    }
     if meta.description.trim().is_empty() {
         return Err("Missing skill description".into());
     }

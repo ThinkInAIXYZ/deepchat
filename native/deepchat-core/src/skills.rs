@@ -722,6 +722,15 @@ impl SkillService {
         // Layer 3: User skills (<userData>/skills) — overrides bundled if same name
         let user_root = self.skills_root();
         for mut sk in scan_skills_directory(&user_root, "folder-install", "user", None, None, true) {
+            // A previously installed draft may have a literal name such as "release--notes".
+            // Keep its recorded identity for assignment lookup and deletion.
+            if let Some(raw) = sk.skill_root.file_name().and_then(|n| n.to_str())
+                && raw != sk.name
+                && is_valid_skill_name(raw)
+                && source_types.get(raw).is_some_and(|s| s == "created")
+            {
+                sk.name = raw.to_owned();
+            }
             if let Some(st) = source_types.get(&sk.name) {
                 sk.source_type = st.clone();
             }
@@ -3467,6 +3476,24 @@ mod tests {
         let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
         let handle = open_main_db_handle(&storage, None, None).unwrap();
         SkillService::new(storage, handle)
+    }
+
+    #[test]
+    fn deleting_a_registered_draft_package_preserves_a_distinct_assignment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_skill_service(tmp.path());
+        let dir = svc.skills_root().join("release--notes");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "Group changes").unwrap();
+        svc.save_source_type("release--notes", "created");
+        svc.assign_skill_to_agent("deepchat", "release-notes");
+
+        let skill = svc.find_skill("release--notes", None).unwrap();
+        assert_eq!(skill.source_type, "created");
+        assert!(svc.find_skill("release-notes", None).is_none());
+        svc.remove_user_skill_files_and_bindings(&skill.name);
+        assert!(!dir.exists());
+        assert_eq!(svc.load_agent_bindings()["deepchat"], ["release-notes"]);
     }
 
     #[tokio::test]

@@ -336,7 +336,8 @@ async fn skill_drafts_require_desktop_review_of_the_current_revision() {
     let (core, _) = make_test_core(tmp.path());
     let sid = session(&core, "Reusable workflow");
     let doc = "---\nname: release-notes\ndescription: Prepare release notes\n---\nGroup changes.";
-    let action = Arc::new(Mutex::new(Some(json!({"action":"create","content":doc}))));
+    let alias = doc.replace("release-notes", "release--notes");
+    let action = Arc::new(Mutex::new(Some(json!({"action":"create","content":alias}))));
     let next = action.clone();
     let suggestions = Arc::new(Mutex::new(Vec::new()));
     let observed = suggestions.clone();
@@ -364,6 +365,21 @@ async fn skill_drafts_require_desktop_review_of_the_current_revision() {
     )
     .await
     .unwrap();
+    // A missing library package can still have an assignment under its catalog name.
+    core.handle_route(
+        "skills.setAssignments",
+        &json!({"agentId":"deepchat","skillNames":["release-notes"]}),
+        1,
+    )
+    .await
+    .unwrap();
+    let rejected = send(&core, &sid, "Draft release--notes").await;
+    assert!(
+        message_blocks(&core, rejected["id"].as_str().unwrap())
+            .iter()
+            .any(|b| b["tool_call"]["name"] == "skill_manage" && b["status"] == "error")
+    );
+    *action.lock().unwrap() = Some(json!({"action":"create","content":doc}));
     let answer = send(&core, &sid, "Draft a release notes skill").await;
     let blocks = message_blocks(&core, answer["id"].as_str().unwrap());
     let call = blocks
@@ -405,7 +421,7 @@ async fn skill_drafts_require_desktop_review_of_the_current_revision() {
     .unwrap();
     let edited = send(&core, &sid, "Add a checklist").await;
     assert_eq!(edited["status"], "sent");
-    assert_eq!(*suggestions.lock().unwrap(), [false, true]);
+    assert_eq!(*suggestions.lock().unwrap(), [false, false, true]);
     assert!(!edited["content"].as_str().unwrap().contains("skill-drafts"));
     assert!(
         message_blocks(&core, edited["id"].as_str().unwrap())
@@ -429,6 +445,18 @@ async fn skill_drafts_require_desktop_review_of_the_current_revision() {
         json!({"SKILL.md":doc,"references/list.txt":"New items"})
     );
     install["revision"] = latest["revision"].clone();
+    assert_eq!(
+        core.handle_route(route, &install, 1).await.unwrap()["status"],
+        "conflict"
+    );
+    assert!(!root.exists());
+    core.handle_route(
+        "skills.setAssignments",
+        &json!({"agentId":"deepchat","skillNames":[]}),
+        1,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         core.handle_route(route, &install, 1).await.unwrap()["status"],
         "installed"
