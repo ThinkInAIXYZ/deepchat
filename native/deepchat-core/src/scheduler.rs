@@ -15,6 +15,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 const DEFAULT_DUE_GRACE_MS: i64 = 60_000;
 const TICK_INTERVAL_SECS: u64 = 15;
@@ -1170,6 +1171,7 @@ impl CronSchedulerService {
                         let mut output = String::new();
                         let mut terminal_id = None;
                         let mut error_msg: Option<String> = Some("Cron run timed out".into());
+                        let mut announced = HashMap::new();
 
                         while std::time::Instant::now() < deadline {
                             // Stop watching if cancelled externally
@@ -1193,7 +1195,41 @@ impl CronSchedulerService {
                             }
 
                             match sessions.delivery_answer(&sid_bg, &assistant_msg_id) {
-                                Ok((_, DeliveryAnswer::Pending(_))) => {}
+                                Ok((message, DeliveryAnswer::Pending { actions, .. })) => {
+                                    let mut pending = HashMap::new();
+                                    for action in actions {
+                                        // Tool IDs may repeat on a later message or step.
+                                        let key =
+                                            json!([message, action["id"], action["timestamp"]]);
+                                        if let Some(guard) = announced.remove(&key) {
+                                            pending.insert(key, guard);
+                                            continue;
+                                        }
+                                        let Some(request) = waiting_request(&action) else {
+                                            continue;
+                                        };
+                                        let cancel = CancellationToken::new();
+                                        pending.insert(key.clone(), cancel.clone().drop_guard());
+                                        dispatch_deliveries(
+                                            &storage,
+                                            &db_handle,
+                                            remote.clone(),
+                                            &jid_bg,
+                                            &rid_bg,
+                                            &job_name,
+                                            &sid_bg,
+                                            scheduled_at,
+                                            &delivery,
+                                            CronNotice::Waiting {
+                                                key,
+                                                request,
+                                                cancel,
+                                            },
+                                        );
+                                    }
+                                    // Stop queued or rate-limited deliveries when the action settles.
+                                    announced = pending;
+                                }
                                 Ok((id, answer)) => {
                                     terminal_id = Some(id);
                                     match answer {
@@ -1224,6 +1260,7 @@ impl CronSchedulerService {
                             tokio::time::sleep(Duration::from_millis(300)).await;
                         }
 
+                        drop(announced);
                         let done_at = now_ms();
                         let updated = with_main_db(&storage, &db_handle, |conn| {
                             conn.execute(
@@ -1254,8 +1291,11 @@ impl CronSchedulerService {
                                 &sid_bg,
                                 scheduled_at,
                                 &delivery,
-                                final_status == "completed",
-                                &output,
+                                if final_status == "completed" {
+                                    CronNotice::Completed(&output)
+                                } else {
+                                    CronNotice::Failed
+                                },
                             );
                         }
                     });
@@ -1281,8 +1321,7 @@ impl CronSchedulerService {
                             &sid,
                             scheduled_at,
                             &delivery,
-                            false,
-                            "",
+                            CronNotice::Failed,
                         );
                     }
                     return self
@@ -1323,8 +1362,7 @@ impl CronSchedulerService {
             &sid,
             scheduled_at,
             &delivery,
-            true,
-            "",
+            CronNotice::Completed(""),
         );
         self.load_run(&run_id)?
             .ok_or_else(|| "recorded cron run missing".to_string())
@@ -1908,6 +1946,37 @@ fn row_to_scheduled_trigger_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Valu
     }))
 }
 
+pub(crate) enum CronNotice<'a> {
+    Completed(&'a str),
+    Failed,
+    Waiting {
+        key: Value,
+        request: String,
+        cancel: CancellationToken,
+    },
+}
+
+fn waiting_request(action: &Value) -> Option<String> {
+    let request = match action["action_type"].as_str()? {
+        "question_request" => action["content"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("The agent has a question.")
+            .to_owned(),
+        "tool_call_permission" => {
+            // Never forward the command, arguments or local paths.
+            let name = action["tool_call"]["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("a tool");
+            format!("The agent needs your approval to use {name}.")
+        }
+        _ => return None,
+    };
+    Some(request)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dispatch_deliveries(
     storage: &Arc<StorageRuntime>,
@@ -1919,9 +1988,9 @@ pub(crate) fn dispatch_deliveries(
     session: &str,
     scheduled_at: i64,
     delivery: &Value,
-    succeeded: bool,
-    output: &str,
+    notice: CronNotice<'_>,
 ) {
+    let succeeded = matches!(notice, CronNotice::Completed(_));
     let suppress_success = delivery
         .get("suppressSuccessNotification")
         .and_then(Value::as_bool)
@@ -1945,7 +2014,13 @@ pub(crate) fn dispatch_deliveries(
         // Reserve once before I/O. An interrupted attempt has an unknown outcome
         // and must not be sent a second time after a restart.
         use sha2::{Digest, Sha256};
-        let key = json!([run_id, channel, endpoint]).to_string();
+        // Waiting is nonterminal. Its receipt never takes the slot for
+        // the final answer, whose stable identity must survive upgrades.
+        let key = match &notice {
+            CronNotice::Waiting { key, .. } => json!([run_id, channel, endpoint, "waiting", key]),
+            _ => json!([run_id, channel, endpoint]),
+        }
+        .to_string();
         let id = format!("cdel-{:x}", Sha256::digest(key.as_bytes()));
         let (status, initial) = if remote.is_some() && tokio::runtime::Handle::try_current().is_ok()
         {
@@ -1972,13 +2047,27 @@ pub(crate) fn dispatch_deliveries(
             continue;
         };
         let full = target["mode"] == "full";
-        let status = if succeeded { "completed" } else { "failed" };
-        let mut message = format!("Scheduled task \"{name}\" {status}.");
-        if !succeeded {
-            message.push_str("\n\nCheck the run history in DeepChat for details.");
-        } else if !output.trim().is_empty() {
-            message.push_str("\n\n");
-            message.push_str(output.trim());
+        let mut message = format!("Scheduled task \"{name}\" ");
+        let mut stop = None;
+        match &notice {
+            CronNotice::Waiting {
+                request, cancel, ..
+            } => {
+                stop = Some(cancel.clone());
+                message.push_str("is waiting for you.\n\n");
+                message.push_str(request);
+                message.push_str("\n\nOpen its session in DeepChat to respond.");
+            }
+            CronNotice::Failed => {
+                message.push_str("failed.\n\nCheck the run history in DeepChat for details.");
+            }
+            CronNotice::Completed(output) => {
+                message.push_str("completed.");
+                if !output.trim().is_empty() {
+                    message.push_str("\n\n");
+                    message.push_str(output.trim());
+                }
+            }
         }
         if full {
             let at = DateTime::from_timestamp_millis(scheduled_at)
@@ -1991,10 +2080,23 @@ pub(crate) fn dispatch_deliveries(
         let storage = storage.clone();
         let db = db.to_owned();
         handle.spawn(async move {
-            let result = tokio::time::timeout(
-                Duration::from_secs(90),
-                remote.deliver_cron(&channel, &endpoint, &message),
-            )
+            let send = remote.deliver_cron(&channel, &endpoint, &message);
+            // Allow three platform-directed waits of at most a minute each.
+            let budget = if matches!(channel.as_str(), "discord" | "telegram") {
+                270
+            } else {
+                90
+            };
+            let result = tokio::time::timeout(Duration::from_secs(budget), async {
+                match stop {
+                    Some(token) => tokio::select! {
+                        biased;
+                        _ = token.cancelled() => Err("Interaction no longer pending".into()),
+                        result = send => result,
+                    },
+                    None => send.await,
+                }
+            })
             .await
             .unwrap_or_else(|_| Err("Remote delivery timeout".into()));
             let (status, message_id, error) = match result {
@@ -2420,6 +2522,16 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_approval_omits_command_and_arguments() {
+        let request = waiting_request(&json!({
+            "action_type":"tool_call_permission", "content":"private description",
+            "tool_call":{"name":"write_file","params":"private parameters"}
+        }))
+        .unwrap();
+        assert_eq!(request, "The agent needs your approval to use write_file.");
+    }
+
+    #[test]
     fn completed_run_does_not_imply_remote_delivery() {
         let dir = tempfile::tempdir().unwrap();
         let (_, _, storage, handle) = make_temp_scheduler(dir.path());
@@ -2434,8 +2546,7 @@ mod tests {
             "session",
             now_ms(),
             &delivery,
-            true,
-            "",
+            CronNotice::Completed(""),
         );
         with_main_db(&storage, &handle, |conn| {
             let status: String = conn.query_row(

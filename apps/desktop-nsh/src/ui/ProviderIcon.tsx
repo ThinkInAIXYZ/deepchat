@@ -25,6 +25,7 @@ import atlascloudIcon from '../../assets/llm-icons/atlascloud.svg'
 import atmorouterIcon from '../../assets/llm-icons/atmorouter.svg'
 import awsBedrockIcon from '../../assets/llm-icons/aws-bedrock.svg'
 import azureOpenaiColorIcon from '../../assets/llm-icons/azure-color.svg'
+import bullmodelIcon from '../../assets/llm-icons/bullmodel.svg'
 import beatapiIcon from '../../assets/llm-icons/beatapi.svg'
 import bf16Icon from '../../assets/llm-icons/bf16.svg'
 import brocodingIcon from '../../assets/llm-icons/brocoding.svg'
@@ -43,6 +44,7 @@ import dimcodeColorIcon from '../../assets/llm-icons/dimcode.svg'
 import dory2MetalIcon from '../../assets/llm-icons/dory2-metal.svg'
 import doubaoColorIcon from '../../assets/llm-icons/doubao-color.svg'
 import voightIcon from '../../assets/llm-icons/voight.svg'
+import oaklmIcon from '../../assets/llm-icons/oaklm.svg'
 import haryaiIcon from '../../assets/llm-icons/haryai.svg'
 import sidehopIcon from '../../assets/llm-icons/sidehop.svg'
 import droprouterIcon from '../../assets/llm-icons/droprouter.svg'
@@ -309,6 +311,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   kunavo: { src: kunavoIcon },
   hopbase: { src: hopbaseIcon },
   scrokroad: { src: scrokroadIcon },
+  bullmodel: { src: bullmodelIcon },
   beatapi: { src: beatapiIcon, mono: true },
   gutsverse: { src: gutsverseIcon, mono: true },
   ainestra: { src: ainestraIcon, mono: true },
@@ -355,6 +358,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   magpie: { src: magpieIcon },
   infer: { src: inferIcon, mono: true },
   scenepond: { src: scenepondIcon, mono: true },
+  oaklm: { src: oaklmIcon, mono: true },
   haryai: { src: haryaiIcon },
   sidehop: { src: sidehopIcon },
   voight: { src: voightIcon, mono: true },
@@ -369,7 +373,8 @@ const STRICT_PREFIX_ICON_KEYS = new Set([
   'ainestra',
   'scenepond',
   'droprouter',
-  'voight'
+  'voight',
+  'oaklm'
 ])
 
 function resolveIconForSource(source?: string | null): ProviderIconEntry | undefined {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::scheduler::dispatch_deliveries;
+use crate::scheduler::{CronNotice, dispatch_deliveries};
 use axum::{
     Json, Router,
     extract::WebSocketUpgrade,
@@ -191,6 +191,91 @@ async fn ilink_polls_only_the_owner_and_keeps_credentials_out_of_settings() {
 }
 
 #[tokio::test]
+async fn rate_limits_preserve_chat_order_and_stop_with_the_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = crate::tests::make_test_core(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    use axum::response::{IntoResponse, Response};
+    let (tx, mut rx) = mpsc::unbounded_channel::<(String, oneshot::Sender<Response>)>();
+    let router = Router::new().fallback(post(move |Json(v): Json<Value>| async move {
+        let text = v["text"].as_str().unwrap_or_else(|| field(&v, "content"));
+        let (reply, answer) = oneshot::channel();
+        tx.send((text.to_string(), reply)).unwrap();
+        answer.await.unwrap()
+    }));
+    let server = serve(router, listener).await;
+    let chat = |id: &str| Inbound {
+        chat: id.into(),
+        ..Default::default()
+    };
+    let seven = chat("7");
+    let eight = chat("8");
+    let success = || {
+        (
+            StatusCode::OK,
+            [("retry-after", "0")],
+            Json(json!({"ok":true,"id":"accepted","result":{"message_id":27}})),
+        )
+            .into_response()
+    };
+    let limit = |seconds: &str| {
+        (StatusCode::TOO_MANY_REQUESTS, [("retry-after",seconds.to_owned())],Json(json!({"ok":false,"error_code":429,"parameters":{"retry_after":seconds.parse::<f64>().unwrap()}}))).into_response()
+    };
+    timeout(Duration::from_secs(6), async {
+        for channel in ["telegram", "discord"] {
+            let t = Transport::new(channel, base.clone(), json!({}), core.remote.http_client(2));
+            let send = |m, text| t.send(&core.remote, m, None, text);
+            let (ready, start) = oneshot::channel();
+            let requests = async {
+                let (text, reply) = rx.recv().await.unwrap();
+                assert_eq!(text, "one");
+                reply.send(limit("0.1")).unwrap();
+                ready.send(()).unwrap();
+                let (text, reply) = rx.recv().await.unwrap();
+                assert_eq!(text, "other");
+                reply.send(success()).unwrap();
+                for expected in ["one", "two"] {
+                    let (text, reply) = rx.recv().await.unwrap();
+                    assert_eq!(text, expected);
+                    reply.send(success()).unwrap();
+                }
+            };
+            let later = async {
+                start.await.unwrap();
+                tokio::try_join!(send(&seven, "two"), send(&eight, "other"))
+            };
+            let (first, rest, _) = tokio::join!(send(&seven, "one"), later, requests);
+            first.unwrap();
+            rest.unwrap();
+            for (seconds, attempts) in [("61", 1), ("0.001", 4)] {
+                let (result, _) = tokio::join!(send(&seven, "limited"), async {
+                    for _ in 0..attempts {
+                        let (text, reply) = rx.recv().await.unwrap();
+                        assert_eq!(text, "limited");
+                        reply.send(limit(seconds)).unwrap();
+                    }
+                });
+                assert!(result.unwrap_err().contains("429"));
+            }
+            let (result, _) = tokio::join!(send(&seven, "stopped"), async {
+                let (text, reply) = rx.recv().await.unwrap();
+                assert_eq!(text, "stopped");
+                reply.send(limit("60")).unwrap();
+                sleep(Duration::from_millis(20)).await;
+                t.cancel.cancel();
+            });
+            assert!(result.is_err());
+            assert!(rx.try_recv().is_err());
+        }
+    })
+    .await
+    .unwrap();
+    core.shutdown();
+    server.abort();
+}
+
+#[tokio::test]
 async fn scheduled_delivery_records_acknowledgements_once_and_reports_rejections() {
     let dir = tempfile::tempdir().unwrap();
     let (core, _) = crate::tests::make_test_core(dir.path());
@@ -256,6 +341,7 @@ async fn scheduled_delivery_records_acknowledgements_once_and_reports_rejections
         }
     }
     let delivery = json!({"targets":targets});
+    let report = "文".repeat(700);
     let notify = |id: &str, d: &Value, ok| {
         dispatch_deliveries(
             &svc.storage,
@@ -267,8 +353,11 @@ async fn scheduled_delivery_records_acknowledgements_once_and_reports_rejections
             "sid",
             123,
             d,
-            ok,
-            &"文".repeat(700),
+            if ok {
+                CronNotice::Completed(&report)
+            } else {
+                CronNotice::Failed
+            },
         )
     };
     for _ in 0..2 {
@@ -329,8 +418,7 @@ async fn scheduled_delivery_records_acknowledgements_once_and_reports_rejections
         "sid",
         123,
         &json!({"targets":[targets[1]]}),
-        true,
-        &long,
+        CronNotice::Completed(&long),
     );
     let mut joined = String::new();
     timeout(Duration::from_secs(5), async {
@@ -453,7 +541,7 @@ async fn delivery_excludes_reasoning_errors_and_other_requests() {
         .unwrap();
     let id = field(&first, "id");
     assert!(
-        matches!(sessions.delivery_answer(sid,id).unwrap().1,DeliveryAnswer::Pending(text) if text=="FINAL")
+        matches!(sessions.delivery_answer(sid,id).unwrap().1,DeliveryAnswer::Pending { text, .. } if text=="FINAL")
     );
     sessions
         .update_message_content(
@@ -505,12 +593,17 @@ async fn cron_waits_for_the_steered_answer_and_never_publishes_cancelled_turns()
         .route(
             "/v1/chat/completions",
             post(move || async move {
-                let (tx, rx) = oneshot::channel::<String>();
+                let (tx, rx) = oneshot::channel::<Value>();
                 requests.send(tx).unwrap();
-                let text = rx.await.unwrap_or_default();
+                let delta = rx.await.unwrap_or_default();
+                let reason = if delta["tool_calls"].is_array() {
+                    "tool_calls"
+                } else {
+                    "stop"
+                };
                 let thought =
                     json!({"choices":[{"delta":{"reasoning_content":"secret".repeat(100)}}]});
-                let answer = json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}]});
+                let answer = json!({"choices":[{"delta":delta,"finish_reason":reason}]});
                 format!("data: {thought}\n\ndata: {answer}\n\ndata: [DONE]\n\n")
             }),
         );
@@ -556,7 +649,7 @@ async fn cron_waits_for_the_steered_answer_and_never_publishes_cancelled_turns()
             core.chat
                 .steer_active_turn(sid, &json!({"text":"Follow up"}), None)
                 .unwrap();
-            first.send("PARTIAL".into()).unwrap();
+            first.send(json!({"content":"PARTIAL"})).unwrap();
             let second = calls.recv().await.unwrap();
             sleep(Duration::from_millis(400)).await;
             let waiting = core
@@ -572,7 +665,7 @@ async fn cron_waits_for_the_steered_answer_and_never_publishes_cancelled_turns()
                     .unwrap();
                 assert_eq!(res["stopped"], true);
             }
-            let _ = second.send("FINAL".into());
+            let _ = second.send(json!({"content":"FINAL"}));
             let run = loop {
                 let res = core
                     .handle_route("cronJobs.getRun", &query, 1)
@@ -600,6 +693,68 @@ async fn cron_waits_for_the_steered_answer_and_never_publishes_cancelled_turns()
                 );
             }
             assert!(rx.try_recv().is_err());
+        }
+
+        let started = core
+            .handle_route("cronJobs.runNow", &json!({"id":job["job"]["id"]}), 1)
+            .await
+            .unwrap();
+        let sid = field(&started["run"], "sessionId");
+        let query = json!({"runId":started["run"]["id"]});
+        let args = json!({"questions":[{"question":"Which fruit?", "options":["Apple","Plum"]}]});
+        calls
+            .recv()
+            .await
+            .unwrap()
+            .send(json!({"tool_calls":[{"index":0,"id":"fruit",
+            "type":"function","function":{"name":"ask_user","arguments":args.to_string()}}]}))
+            .unwrap();
+        let waiting = rx.recv().await.unwrap();
+        let body = field(&waiting, "content");
+        assert!(
+            body.contains("waiting") && body.contains("Which fruit?"),
+            "{body}"
+        );
+        sleep(Duration::from_millis(650)).await;
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            core.handle_route("cronJobs.getRun", &query, 1)
+                .await
+                .unwrap()["run"]["status"],
+            "running"
+        );
+        let rows = core.sessions.list_messages(sid, -1).unwrap();
+        let response = core
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId":sid,"messageId":rows.last().unwrap()["id"],"toolCallId":"fruit",
+                    "response":{"kind":"question_option","optionLabel":"Plum"}
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response["resumed"], true);
+        calls
+            .recv()
+            .await
+            .unwrap()
+            .send(json!({"content":"Finished"}))
+            .unwrap();
+        assert!(field(&rx.recv().await.unwrap(), "content").contains("completed.\n\nFinished"));
+        loop {
+            let receipts = core
+                .handle_route("cronJobs.listDeliveries", &query, 1)
+                .await
+                .unwrap();
+            let entries = receipts["deliveries"].as_array().unwrap();
+            if entries.len() >= 2 {
+                assert_eq!(entries.len(), 2);
+                assert!(entries.iter().all(|r| r["status"] == "success"));
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
         }
     })
     .await

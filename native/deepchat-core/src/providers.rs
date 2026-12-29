@@ -99,6 +99,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "kunavo",
     "hopbase",
     "scrokroad",
+    "bullmodel",
     "beatapi",
     "gutsverse",
     "ainestra",
@@ -106,6 +107,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "scenepond",
     "droprouter",
     "voight",
+    "oaklm",
     "haryai",
     "sidehop",
     "cysuo",
@@ -176,6 +178,7 @@ const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
     "kunavo",
     "hopbase",
     "scrokroad",
+    "bullmodel",
     "beatapi",
     "gutsverse",
     "ainestra",
@@ -183,6 +186,7 @@ const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
     "scenepond",
     "droprouter",
     "voight",
+    "oaklm",
     "haryai",
     "sidehop",
     "cysuo",
@@ -212,6 +216,7 @@ const DEFAULT_BASE_URL_FALLBACKS: &[(&str, &str)] = &[
     ("kunavo", "https://api.kunavo.com/v1"),
     ("hopbase", "https://api.hop-base.com/v1"),
     ("scrokroad", "https://api.scrokroad.com/v1"),
+    ("bullmodel", "https://api.bullmodel.com/v1"),
     ("beatapi", "https://api.beatapi.io/v1"),
     ("gutsverse", "https://api.gutsverse.com/v1"),
     ("ainestra", "https://api.ainestracloud.com/v1"),
@@ -219,6 +224,7 @@ const DEFAULT_BASE_URL_FALLBACKS: &[(&str, &str)] = &[
     ("scenepond", "https://open.scenepond.ai/v1"),
     ("droprouter", "https://droprouter.com/v1"),
     ("voight", "https://gateway.voight.xyz/v1"),
+    ("oaklm", "https://api.oaklm.com/v1"),
     ("haryai", "https://api.haryai.com/v1"),
     ("sidehop", "https://api.sidehop.com/v1"),
     ("assetfeed", "https://api.assetfeed.com/api/v1/models"),
@@ -497,6 +503,7 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
     preset("kunavo", "Kunavo", "openai-completions", "https://api.kunavo.com/v1", "https://kunavo.com", "https://kunavo.com/app/keys", "https://kunavo.com/docs/chat", "https://kunavo.com/models", "https://api.kunavo.com/v1"),
     preset("hopbase", "HopBase", "openai-completions", "https://api.hop-base.com/v1", "https://hop-base.com", "https://api.hop-base.com/login", "https://hop-base.com/en/docs", "https://hop-base.com/models", "https://api.hop-base.com/v1"),
     preset("scrokroad", "Scrokroad", "openai-completions", "https://api.scrokroad.com/v1", "https://scrokroad.com/?utm_source=deepchat", "https://scrokroad.com/dashboard/keys?utm_source=deepchat", "https://scrokroad.com/docs?utm_source=deepchat", "https://scrokroad.com/models?utm_source=deepchat", "https://api.scrokroad.com/v1"),
+    preset("bullmodel", "BullModel", "openai-completions", "https://api.bullmodel.com/v1", "https://www.bullmodel.com", "https://www.bullmodel.com/console/", "https://www.bullmodel.com/docs", "https://www.bullmodel.com/models", "https://api.bullmodel.com/v1"),
     preset("beatapi", "BeatAPI", "openai-completions", "https://api.beatapi.io/v1", "https://beatapi.io", "https://beatapi.io/dashboard/apikeys", "https://docs.beatapi.io", "https://beatapi.io/model", "https://api.beatapi.io/v1"),
     preset("gutsverse", "Guts Verse", "openai-completions", "https://api.gutsverse.com/v1", "https://gutsverse.com", "https://gutsverse.com/console", "https://gutsverse.com/docs", "https://gutsverse.com/models", "https://api.gutsverse.com/v1"),
     preset("ainestra", "Ainestra Cloud", "openai-completions", "https://api.ainestracloud.com/v1", "https://ainestracloud.com", "https://api.ainestracloud.com/home", "https://docs.ainestracloud.com", "https://ainestracloud.com/models/", "https://api.ainestracloud.com/v1"),
@@ -504,6 +511,7 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
     preset("scenepond", "Scenepond", "openai-completions", "https://open.scenepond.ai/v1", "https://open.scenepond.ai", "https://open.scenepond.ai/keys", "https://open.scenepond.ai/docs", "https://open.scenepond.ai/models", "https://open.scenepond.ai/v1"),
     preset("droprouter", "DropRouter", "openai-completions", "https://droprouter.com/v1", "https://droprouter.com", "https://droprouter.com/#api-keys", "https://droprouter.com/docs", "https://droprouter.com/models", "https://droprouter.com/v1"),
     preset("voight", "Voight", "openai-completions", "https://gateway.voight.xyz/v1", "https://voight.xyz", "https://dashboard.voight.xyz/keys", "https://docs.voight.xyz/gateway/quickstart", "https://voight.xyz/models", "https://gateway.voight.xyz/v1"),
+    preset("oaklm", "OakLM", "openai-completions", "https://api.oaklm.com/v1", "https://oaklm.com", "https://oaklm.com/#keys", "https://oaklm.com/docs", "https://oaklm.com/models", "https://api.oaklm.com/v1"),
     preset("haryai", "HaryAI", "openai-completions", "https://api.haryai.com/v1", "https://haryai.com/en", "https://haryai.com/en/dashboard", "https://haryai.com/en/docs/api", "https://haryai.com/en/pricing", "https://api.haryai.com/v1"),
     preset("sidehop", "Sidehop", "openai-completions", "https://api.sidehop.com/v1", "https://sidehop.com", "https://sidehop.com/dashboard/keys/", "https://sidehop.com/docs/", "https://sidehop.com/models/", "https://api.sidehop.com/v1"),
     preset("cysuo", "Cysuo", "openai-completions", "https://api.cysuo.com/v1", "https://cysuo.com", "https://cysuo.com/docs/userguide/apikey", "https://cysuo.com/docs/api-reference/guide", "https://cysuo.com/model-market", "https://api.cysuo.com/v1"),
@@ -4328,6 +4336,9 @@ impl ProviderCatalogService {
             return Ok(out);
         }
 
+        if pid_lower == "oaklm" {
+            return Ok(self.discover_openai_derived_models(provider_id, "openrouter", &records));
+        }
         if matches!(pid_lower.as_str(), "openrouter" | "ppio" | "groq" | "tokenflux" | "302ai") {
             return Ok(self.discover_openai_derived_models(provider_id, &pid_lower, &records));
         }
@@ -11045,13 +11056,13 @@ mod tests {
     }
 
     #[test]
-    fn synced_builtin_presets_have_140_active_and_exclude_defunct() {
+    fn synced_builtin_presets_exclude_defunct_providers() {
         let tmp = tempfile::tempdir().unwrap();
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 140);
-        assert_eq!(providers.len(), 140);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 142);
+        assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
         for p in &providers {
@@ -11067,6 +11078,8 @@ mod tests {
             "vercel-ai-gateway",
             "litellm",
             "scrokroad",
+            "bullmodel",
+            "oaklm",
             "droprouter",
             "rapid-mlx",
             "openllm",
@@ -11133,11 +11146,11 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 86);
-        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 66);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 88);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 68);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
-        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 23);
+        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 25);
     }
 
     #[test]
@@ -11305,7 +11318,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn haryai_checks_authenticated_catalog_and_imports_text_models() {
+    async fn authenticated_catalog_presets_preserve_provider_specific_fields() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = Router::new().route(
@@ -11329,28 +11342,44 @@ mod tests {
         let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let tmp = tempfile::tempdir().unwrap();
         let svc = make_test_provider_service(tmp.path());
-        let mut provider = svc
-            .list_providers_raw()
-            .unwrap()
-            .into_iter()
-            .find(|p| p.id == "haryai")
-            .unwrap();
-        assert!(!provider.enable);
-        assert_eq!(provider.base_url, "https://api.haryai.com/v1");
-        provider.base_url = format!("http://{addr}/v1/");
-        provider.api_key = "test-key".into();
-        assert_eq!(
-            svc.test_connection_for_provider(&provider).await.unwrap()["isOk"],
-            true
-        );
-        provider.api_key = "invalid".into();
-        assert_eq!(
-            svc.test_connection_for_provider(&provider).await.unwrap()["isOk"],
-            false
-        );
+        let providers = svc.list_providers_raw().unwrap();
+        let preset = |id: &str| providers.iter().find(|p| p.id == id).unwrap();
+        for id in ["haryai", "oaklm", "bullmodel"] {
+            let mut provider = preset(id).clone();
+            assert!(!provider.enable);
+            assert_eq!(provider.api_type, "openai-completions");
+            assert_eq!(provider.base_url, format!("https://api.{id}.com/v1"));
+            provider.base_url = format!("http://{addr}/v1/");
+            for (key, ok) in [("test-key", true), ("invalid", false)] {
+                provider.api_key = key.into();
+                let check = svc.test_connection_for_provider(&provider).await.unwrap();
+                assert_eq!(check["isOk"], ok, "{id}");
+            }
+        }
         srv.abort();
 
-        let models = svc.discover_models_from_payload(&provider, &json!({"data":[
+        let models = svc
+            .discover_models_from_payload(
+                preset("oaklm"),
+                &json!({"data":[{
+                    "id":"flash", "name":"Flash", "context_length":1000000,
+                    "architecture":{"input_modalities":["text"]},
+                    "top_provider":{"max_completion_tokens":16384},
+                    "supported_parameters":["tools","reasoning"]
+                }]}),
+            )
+            .unwrap();
+        let model = &models[0];
+        assert_eq!(model["providerId"], "oaklm");
+        assert_eq!(model["name"], "Flash");
+        assert_eq!(model["contextLength"], 1000000);
+        assert_eq!(model["maxTokens"], 16384);
+        assert_eq!(model["functionCall"], true);
+        assert_eq!(model["reasoning"], true);
+        assert_eq!(model["vision"], false);
+
+        let provider = preset("haryai");
+        let models = svc.discover_models_from_payload(provider, &json!({"data":[
             {"id":"a","model_type":"image"}, {"id":"untyped"},
             {"id":"a","model_type":"text","display_name":" Flash ","contextTokens":1048576,"readsImages":true},
             {"id":"b","model_type":"text","readsImages":false}

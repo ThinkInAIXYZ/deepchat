@@ -84,7 +84,7 @@ pub struct SessionService {
 /// Only an explicit final outcome authorizes a request-backed message for delivery.
 /// A steer can settle an earlier row while the same request is still running.
 pub(crate) enum DeliveryAnswer {
-    Pending(String),
+    Pending { text: String, actions: Vec<Value> },
     Completed(String),
     Cancelled,
     Failed,
@@ -94,6 +94,10 @@ fn answer_text(raw: &str) -> String {
     let Ok(content) = serde_json::from_str::<Value>(raw) else {
         return String::new();
     };
+    visible_answer(&content)
+}
+
+fn visible_answer(content: &Value) -> String {
     let answer = |block: &Value| {
         if !matches!(block["type"].as_str(), Some("content" | "text")) || block["status"] == "error"
         {
@@ -105,7 +109,7 @@ fn answer_text(raw: &str) -> String {
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
     };
-    match &content {
+    match content {
         Value::Array(blocks) => blocks
             .iter()
             .filter_map(answer)
@@ -115,7 +119,7 @@ fn answer_text(raw: &str) -> String {
         Value::Object(_) if content.get("type").is_none() => {
             content["text"].as_str().unwrap_or_default().into()
         }
-        _ => answer(&content).unwrap_or_default(),
+        _ => answer(content).unwrap_or_default(),
     }
 }
 
@@ -899,10 +903,22 @@ impl SessionService {
             let state = match (status.as_str(), meta["runOutcome"].as_str()) {
                 (_, Some("cancelled")) => DeliveryAnswer::Cancelled,
                 ("sent", Some("completed")) => DeliveryAnswer::Completed(answer_text(&content)),
-                ("pending", None) => DeliveryAnswer::Pending(answer_text(&content)),
-                ("sent", None) if meta["requestId"].is_string() => {
-                    DeliveryAnswer::Pending(String::new())
+                ("pending", None) => {
+                    let blocks = serde_json::from_str::<Value>(&content).unwrap_or_default();
+                    let text = visible_answer(&blocks);
+                    let actions = match blocks {
+                        Value::Array(items) => items
+                            .into_iter()
+                            .filter(|item| item["type"] == "action" && item["status"] == "pending")
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    DeliveryAnswer::Pending { text, actions }
                 }
+                ("sent", None) if meta["requestId"].is_string() => DeliveryAnswer::Pending {
+                    text: String::new(),
+                    actions: Vec::new(),
+                },
                 _ => DeliveryAnswer::Failed,
             };
             Ok((id, state))
@@ -6430,21 +6446,15 @@ impl SessionService {
                         continue;
                     }
 
-                    let mut meta_val: Value =
-                        serde_json::from_str(&raw_meta).unwrap_or_else(|_| json!({}));
+                    let mut meta_val = message_metadata(&raw_meta);
                     let msg_run_id = meta_val
                         .get("requestId")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
 
-                    let mut blocks: Vec<Value> = serde_json::from_str::<Value>(&raw_content)
-                        .ok()
-                        .and_then(|v| v.as_array().cloned())
-                        .unwrap_or_default();
-                    if blocks.is_empty() {
-                        blocks = load_assistant_blocks(conn, &msg_id);
-                    }
+                    let (mut blocks, _) =
+                        stored_assistant_blocks(conn, &msg_id, &raw_content, &meta_val);
 
                     let recovery = crate::chat::recovery::reconcile(
                         conn, &sid, &msg_id, &mut meta_val, &mut blocks,
@@ -8071,16 +8081,118 @@ fn read_raw_message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessageRow
     })
 }
 
+fn message_metadata(raw: &str) -> Value {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+fn valid_assistant_block(block: &Value) -> bool {
+    // Includes older desktop reasoning, interaction and terminal states.
+    if !matches!(
+        block["type"].as_str(),
+        Some(
+            "content"
+                | "text"
+                | "search"
+                | "reasoning_content"
+                | "reasoning"
+                | "artifact-thinking"
+                | "plan"
+                | "error"
+                | "tool_call"
+                | "action"
+                | "image"
+                | "question"
+                | "approval"
+                | "audio"
+                | "video"
+        )
+    ) || !matches!(
+        block["status"].as_str(),
+        Some(
+            "pending"
+                | "success"
+                | "error"
+                | "loading"
+                | "granted"
+                | "denied"
+                | "rejected"
+                | "cancel"
+                | "cancelled"
+                | "canceled"
+                | "interrupted"
+                | "unconfirmed"
+                | "running"
+                | "streaming"
+                | "warning"
+        )
+    ) {
+        return false;
+    }
+    let strings = |object: &Value, keys: &[&str]| {
+        keys.iter()
+            .all(|k| object[*k].is_null() || object[*k].is_string())
+    };
+    let tc = &block["tool_call"];
+    let image = &block["image_data"];
+    strings(block, &["id", "content", "action_type"])
+        && block.get("timestamp").is_none_or(Value::is_number)
+        && (block["extra"].is_null() || block["extra"].is_object())
+        && (tc.is_null()
+            || (tc.is_object()
+                && strings(tc, &["id", "name", "response"])
+                && (tc["params"].is_object() || strings(tc, &["params"]))))
+        && (image.is_null() || (image.is_object() && strings(image, &["data", "mimeType"])))
+}
+
+// The flag indicates that the caller needs a repaired JSON representation.
+// Never replace a valid empty Dim projection with stale normalized rows.
+// Older Electron messages used [] as a placeholder for normalized-only data.
+fn stored_assistant_blocks(
+    conn: &Connection,
+    id: &str,
+    raw: &str,
+    meta: &Value,
+) -> (Vec<Value>, bool) {
+    let parsed = serde_json::from_str::<Vec<Value>>(raw);
+    let dim = meta["dimRunId"].is_string() || meta.get("dimTimeline").is_some_and(|v| !v.is_null());
+    if let Ok(blocks) = &parsed
+        && (dim || !blocks.is_empty())
+        && blocks.iter().all(valid_assistant_block)
+    {
+        return (parsed.unwrap(), false);
+    }
+    let normalized = load_assistant_blocks(conn, id);
+    if !normalized.is_empty() {
+        return (normalized, true);
+    }
+    match parsed {
+        Ok(mut blocks) => {
+            blocks.retain(valid_assistant_block);
+            (blocks, true)
+        }
+        // Keep plain-text transcripts, but never send corrupt JSON as model output.
+        Err(_) => (
+            Vec::new(),
+            dim || raw.trim_start().starts_with(['[', '{'])
+                || serde_json::from_str::<Value>(raw).is_ok(),
+        ),
+    }
+}
+
 fn finalize_message_record(conn: &Connection, mut row: RawMessageRow) -> Value {
     let norm_role = if row.role == "user" { "user" } else { "assistant" };
     let norm_status = normalize_message_status(&row.status);
-    // Reconstruct normalized `deepchat_assistant_blocks` for Electron 1.2.x DBs when `content` is empty/`[]`
-    if norm_role == "assistant" && (row.content.trim().is_empty() || row.content.trim() == "[]") {
-        let blocks = load_assistant_blocks(conn, &row.id);
-        if !blocks.is_empty() {
-            if let Ok(serialized) = serde_json::to_string(&blocks) {
-                row.content = serialized;
-            }
+    let meta = message_metadata(&row.metadata);
+    if meta.as_object().is_some_and(Map::is_empty) {
+        row.metadata = "{}".into();
+    }
+    if norm_role == "assistant" {
+        let (blocks, repaired) = stored_assistant_blocks(conn, &row.id, &row.content, &meta);
+        if repaired {
+            row.content = Value::Array(blocks).to_string();
         }
     }
     let trace_count: i64 = conn
@@ -8184,17 +8296,38 @@ fn load_assistant_blocks(conn: &Connection, message_id: &str) -> Vec<Value> {
         if let Some(at) = action_type {
             blk["action_type"] = json!(at);
         }
-        if let Some(mime) = img_mime {
-            if let Some(data) = blk.get("content").and_then(Value::as_str) {
-                blk["image_data"] = json!({ "data": data, "mimeType": mime });
-            }
+        let ex = extra_json
+            .as_deref()
+            .map(message_metadata)
+            .unwrap_or_default();
+        // Electron wraps block and tool extensions. Native rows can also store
+        // the block extra directly. Typed columns take precedence over extras.
+        if ex["id"].is_string() {
+            blk["id"] = ex["id"].clone();
         }
-        if let Some(ex) = extra_json.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
-            if ex.is_object() {
-                blk["extra"] = ex;
-            }
+        if ex["timestamp"].is_number() {
+            blk["timestamp"] = ex["timestamp"].clone();
         }
-        out.push(blk);
+        if let Some(extra) = ex["toolCallExtra"].as_object() {
+            let mut tool = extra.clone();
+            if let Some(fields) = blk["tool_call"].as_object() {
+                tool.extend(fields.clone());
+            }
+            blk["tool_call"] = Value::Object(tool);
+        }
+        if let Some(mime) = img_mime
+            && let Some(data) = ex["imageData"].as_str().or_else(|| blk["content"].as_str())
+        {
+            blk["image_data"] = json!({ "data": data, "mimeType": mime });
+        }
+        if ex["extra"].is_object() {
+            blk["extra"] = ex["extra"].clone();
+        } else if ex.is_object() && !ex["timestamp"].is_number() && ex.get("extra").is_none() {
+            blk["extra"] = ex;
+        }
+        if valid_assistant_block(&blk) {
+            out.push(blk);
+        }
     }
     out
 }
@@ -8206,9 +8339,14 @@ fn sync_assistant_blocks(conn: &Connection, message_id: &str, content_json: &str
     conn.execute(
         "DELETE FROM deepchat_assistant_blocks WHERE message_id = ?1",
         params![message_id],
-    ).map_err(|e| e.to_string())?;
-    for (idx, blk) in blocks.iter().enumerate() {
-        let btype = blk.get("type").and_then(Value::as_str).unwrap_or("content");
+    )
+    .map_err(|e| e.to_string())?;
+    for (idx, blk) in blocks
+        .iter()
+        .filter(|b| valid_assistant_block(b))
+        .enumerate()
+    {
+        let btype = blk["type"].as_str().unwrap();
         let status = normalize_block_status(blk.get("status").and_then(Value::as_str).unwrap_or("success"));
         let text = blk.get("content").and_then(Value::as_str);
         let tc = blk.get("tool_call");
@@ -9738,7 +9876,9 @@ fn normalize_block_status(status: &str) -> &'static str {
         "error" => "error",
         "granted" => "granted",
         "denied" => "denied",
-        "cancelled" | "canceled" => "cancelled",
+        "cancelled" | "canceled" | "cancel" => "cancelled",
+        "rejected" => "rejected",
+        "interrupted" => "interrupted",
         "unconfirmed" => "unconfirmed",
         "warning" => "warning",
         _ => "success",
@@ -9926,6 +10066,91 @@ fn build_usage_dashboard_calendar(
 mod tests {
     use super::*;
     use crate::schema::open_main_db_handle;
+
+    #[test]
+    fn stored_blocks_preserve_legacy_rows_and_empty_dim_projections() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(dir.path());
+        let svc = &core.sessions;
+        let session = svc
+            .create_session("deepchat", "Imported", None, "openai", "gpt-4o", false)
+            .unwrap();
+        let sid = session["id"].as_str().unwrap();
+        let valid = json!({"type":"content","status":"success","content":"ok"});
+        let row = svc
+            .append_message(
+                sid,
+                "assistant",
+                &json!([valid]).to_string(),
+                "sent",
+                &json!({}),
+            )
+            .unwrap();
+        let id = row["id"].as_str().unwrap();
+        let read = |raw: &str, meta: &str| {
+            svc.database(|db| {
+                db.execute(
+                    "UPDATE deepchat_messages SET content=?1, metadata=?2 WHERE id=?3",
+                    params![raw, meta, id],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+            let row = svc.get_message(id).unwrap().unwrap();
+            let blocks: Value = serde_json::from_str(row["content"].as_str().unwrap()).unwrap();
+            (blocks, row["metadata"].clone())
+        };
+        svc.database(|db| {
+            db.execute(
+                "UPDATE deepchat_assistant_blocks SET extra_json='null' WHERE message_id=?1",
+                [id],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let broken = json!([null,{"type":"image","status":"success","image_data":{"data":2}},
+            {"type":"tool_call","status":"success","tool_call":{"name":["bad"]}},valid])
+        .to_string();
+        for raw in ["[]", "{", "null", &broken] {
+            let (blocks, meta) = read(raw, "[]");
+            assert_eq!(meta, "{}");
+            assert_eq!(blocks[0]["content"], "ok");
+            assert_eq!(blocks.as_array().unwrap().len(), 1);
+            assert!(blocks[0]["timestamp"].is_number());
+        }
+        for meta in [r#"{"dimRunId":"live"}"#, r#"{"dimTimeline":{}}"#] {
+            assert_eq!(read("[]", meta).0, json!([]));
+        }
+        svc.database(|db| {
+            db.execute(
+                "DELETE FROM deepchat_assistant_blocks WHERE message_id=?1",
+                [id],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(read(&broken, "null").0, json!([valid]));
+        let _ = read("null", "invalid");
+        svc.database(|db| {
+            db.execute(
+                "UPDATE deepchat_messages SET metadata='[]',status='pending' WHERE id=?1",
+                [id],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            svc.reconcile_interrupted_pending_messages(Some(sid))
+                .unwrap(),
+            1
+        );
+        assert_eq!(svc.get_message(id).unwrap().unwrap()["status"], "error");
+        core.shutdown();
+    }
 
     #[test]
     fn usage_calendar_is_dense_365_days_monotonic_with_quartile_levels() {

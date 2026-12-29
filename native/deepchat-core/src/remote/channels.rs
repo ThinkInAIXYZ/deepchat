@@ -1,6 +1,7 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
+use std::sync::Weak;
 #[cfg(test)]
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout};
@@ -22,6 +23,7 @@ pub(super) struct Transport {
     pub(super) cancel: CancellationToken,
     access: tokio::sync::Mutex<Option<(Instant, String)>>,
     queues: Mutex<HashMap<String, VecDeque<QueuedTurn>>>,
+    outbound: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 struct QueuedTurn {
@@ -88,14 +90,16 @@ pub(super) async fn response_json(response: reqwest::Response) -> Result<Value, 
         .await
         .map_err(|_| "Invalid remote response".into())
 }
+fn request_error(e: reqwest::Error) -> &'static str {
+    if e.is_timeout() {
+        "Remote request timed out"
+    } else {
+        "Remote request failed"
+    }
+}
+
 async fn request(req: reqwest::RequestBuilder) -> Result<Value, String> {
-    let res = req.send().await.map_err(|e| {
-        if e.is_timeout() {
-            "Remote request timed out"
-        } else {
-            "Remote request failed"
-        }
-    })?;
+    let res = req.send().await.map_err(request_error)?;
     let value = response_json(res).await?;
     if !value.is_object()
         || ["code", "errcode", "ret"]
@@ -364,6 +368,7 @@ impl Transport {
             cancel: CancellationToken::new(),
             access: Default::default(),
             queues: Default::default(),
+            outbound: Default::default(),
         }
     }
 
@@ -995,7 +1000,7 @@ impl Transport {
                 (head.msg.clone(), head.stopped)
             };
             let m = &msg;
-            let active = matches!(answer, DeliveryAnswer::Pending(_));
+            let active = matches!(answer, DeliveryAnswer::Pending { .. });
             if self.channel == "qqbot" && now_ms().saturating_sub(m.timestamp) >= 55 * 60_000 {
                 if active && let Some(chat) = svc.chat.get() {
                     chat.stop_remote_turn(sid, id);
@@ -1010,12 +1015,12 @@ impl Transport {
                 return Err("QQ reply deadline reached".into());
             }
             let text = match answer {
-                DeliveryAnswer::Pending(text) => {
+                DeliveryAnswer::Pending { text, .. } => {
                     if !svc.sessions.has_active_run(sid) {
                         // Finalization may have raced our read. Recheck the saved terminal row.
                         if matches!(
                             svc.sessions.delivery_answer(sid, id)?.1,
-                            DeliveryAnswer::Pending(_)
+                            DeliveryAnswer::Pending { .. }
                         ) {
                             return Err("Interrupted assistant reply".into());
                         }
@@ -1134,7 +1139,136 @@ impl Transport {
         Ok(token.into())
     }
 
+    // Commands, scheduled notifications and ordinary replies can share the
+    // same chat. Keep its chunks ordered without blocking other destinations.
+    fn send_lock(&self, endpoint: String) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.outbound.lock().unwrap();
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        let slot = locks.entry(endpoint).or_default();
+        if let Some(existing) = slot.upgrade() {
+            return existing;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        *slot = Arc::downgrade(&lock);
+        lock
+    }
+
+    async fn send_chat_chunk(
+        &self,
+        svc: &RemoteControlService,
+        m: &Inbound,
+        sid: Option<&str>,
+        text: &str,
+    ) -> Result<Option<String>, String> {
+        let telegram = self.channel == "telegram";
+        let (url, mut body) = if telegram {
+            let chat = m.chat.parse::<i64>().map_err(|_| "Invalid Telegram ID")?;
+            let mut body = json!({
+                "chat_id":chat, "text":render_telegram_html(text), "parse_mode":"HTML"
+            });
+            if let Some(thread) = m
+                .thread
+                .as_deref()
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|n| *n > 0)
+            {
+                body["message_thread_id"] = json!(thread);
+            }
+            (format!("{}/sendMessage", self.base), body)
+        } else {
+            (
+                format!("{}/channels/{}/messages", self.base, m.chat),
+                json!({"content":text,"allowed_mentions":{"parse":[]}}),
+            )
+        };
+        let mut retries = 0;
+        loop {
+            if self.cancel.is_cancelled() || sid.is_some_and(|id| !self.bound(svc, m, id)) {
+                return Err("Remote binding revoked".into());
+            }
+            let mut req = self.client.post(&url).json(&body);
+            if !telegram {
+                req = req.header(
+                    "Authorization",
+                    format!("Bot {}", field(&self.config, "botToken")),
+                );
+            }
+            // Only an explicit refusal can be retried. Timeouts, lost
+            // responses and server errors may already have delivered the chunk.
+            let response = req.send().await.map_err(request_error)?;
+            let status = response.status();
+            let header = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<f64>().ok());
+            let data = response.json::<Value>().await.unwrap_or(Value::Null);
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || (telegram && data["ok"] == false && data["error_code"] == 429)
+            {
+                let delay = if telegram {
+                    data.pointer("/parameters/retry_after")
+                        .and_then(Value::as_f64)
+                        .filter(|v| *v > 0.0)
+                } else if data["retry_after"].is_null() {
+                    header
+                } else {
+                    data["retry_after"]
+                        .as_f64()
+                        .or_else(|| data["retry_after"].as_str()?.parse().ok())
+                };
+                let Some(sec) = delay.filter(|v| (0.0..=60.0).contains(v) && retries < 3) else {
+                    return Err("Remote HTTP 429".into());
+                };
+                retries += 1;
+                sleep(Duration::from_millis((sec * 1000.0).ceil() as u64)).await;
+                continue;
+            }
+            if telegram
+                && status == reqwest::StatusCode::BAD_REQUEST
+                && body["parse_mode"].is_string()
+            {
+                body.as_object_mut().unwrap().remove("parse_mode");
+                body["text"] = json!(text);
+                continue;
+            }
+            if !status.is_success() {
+                return Err(format!("Remote HTTP {}", status.as_u16()));
+            }
+            if telegram {
+                if data["ok"] != true {
+                    return Err("Telegram rejected message".into());
+                }
+                return Ok(data
+                    .pointer("/result/message_id")
+                    .and_then(Value::as_i64)
+                    .map(|id| id.to_string()));
+            }
+            if !data.is_object() || data.get("code").is_some_and(|v| v != 0 && v != "0") {
+                return Err("Discord rejected message".into());
+            }
+            return Ok(Some(identifier(&data["id"])));
+        }
+    }
+
     async fn send(
+        &self,
+        svc: &RemoteControlService,
+        m: &Inbound,
+        sid: Option<&str>,
+        text: &str,
+    ) -> Result<Option<String>, String> {
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err("Channel stopped".into()),
+            result = async {
+                let _guard = self.send_lock(self.endpoint(m)).lock_owned().await;
+                self.send_chunks(svc,m,sid,text).await
+            } => result,
+        }
+    }
+
+    async fn send_chunks(
         &self,
         svc: &RemoteControlService,
         m: &Inbound,
@@ -1177,30 +1311,8 @@ impl Transport {
             }
             seq += 1;
             let id = match self.channel {
-                "telegram" => {
-                    telegram_send_message(
-                        &self.client,
-                        &self.base,
-                        m.chat.parse().map_err(|_| "Invalid Telegram ID")?,
-                        m.thread.as_deref().and_then(|v| v.parse().ok()),
-                        chunk,
-                    )
-                    .await?
-                }
+                "telegram" | "discord" => self.send_chat_chunk(svc, m, sid, chunk).await?,
                 "feishu" => Some(self.feishu_message(m, chunk, false).await?),
-                "discord" => {
-                    let v = request(
-                        self.client
-                            .post(format!("{}/channels/{}/messages", self.base, m.chat))
-                            .header(
-                                "Authorization",
-                                format!("Bot {}", field(&self.config, "botToken")),
-                            )
-                            .json(&json!({"content":chunk,"allowed_mentions":{"parse":[]}})),
-                    )
-                    .await?;
-                    Some(identifier(&v["id"]))
-                }
                 "qqbot" => {
                     let kind = if m.group { "groups" } else { "users" };
                     if now_ms().saturating_sub(m.timestamp) >= 3_600_000 || seq > qq_limit {

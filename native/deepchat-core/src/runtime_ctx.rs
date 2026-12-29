@@ -192,13 +192,58 @@ impl CoreRuntimeContext {
             .unwrap_or_default()
     }
 
+    // A proxy is an HTTP(S) authority. Validate the raw input before URL
+    // normalization can erase an empty port, a path, or extra slashes.
+    pub fn valid_proxy_url(value: &str) -> bool {
+        let Some(raw) = value
+            .strip_prefix("http://")
+            .or_else(|| value.strip_prefix("https://"))
+        else {
+            return false;
+        };
+        let authority = raw.strip_suffix('/').unwrap_or(raw);
+        if authority.starts_with('@')
+            || authority.contains(['/', '?', '#', '\\'])
+            || authority.contains(|c: char| c.is_whitespace() || c.is_control())
+        {
+            return false;
+        }
+        let host_port = authority.rsplit('@').next().unwrap_or_default();
+        if host_port.ends_with(':') {
+            return false;
+        }
+        let Ok(parsed) = url::Url::parse(value) else {
+            return false;
+        };
+        if !parsed.has_host() || parsed.port() == Some(0) {
+            return false;
+        }
+        if host_port.starts_with('[') {
+            return matches!(parsed.host(), Some(url::Host::Ipv6(_)));
+        }
+        let host = host_port.split(':').next().unwrap_or_default();
+        host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    }
+
     pub fn set_proxy(&self, mode: Option<&str>, custom_proxy_url: Option<&str>) {
         if let Ok(mut g) = self.proxy.write() {
             if let Some(m) = mode {
                 g.mode = m.to_string();
             }
             if let Some(u) = custom_proxy_url {
-                g.custom_proxy_url = u.to_string();
+                // An invalid legacy value remains editable in settings.
+                g.custom_proxy_url = if Self::valid_proxy_url(u) {
+                    u.into()
+                } else {
+                    String::new()
+                };
             }
         }
     }

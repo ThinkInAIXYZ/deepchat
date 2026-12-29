@@ -110,6 +110,13 @@ fn batch_answers_respect_labels_numbers_and_custom_policy() {
             .unwrap_err()
             .contains("more than one option")
     );
+    let custom = json!({"id":"1","options":[{"label":"Today"}],"allowCustom":true});
+    for text in ["1 week after the release", "1.5", "+1"] {
+        assert_eq!(
+            parse(std::slice::from_ref(&custom), text).unwrap()[0]["custom"],
+            text
+        );
+    }
     assert!(parse(&batch, "other\nOK").is_err());
     assert!(parse(&batch, "1").is_err());
     assert_eq!(

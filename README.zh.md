@@ -620,6 +620,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <a href="https://scrokroad.com">Scrokroad</a>
     </td>
     <td>
+      <img src="./apps/desktop-nsh/assets/llm-icons/bullmodel.svg" width="50" height="50" alt="BullModel Icon"><br/>
+      <a href="https://www.bullmodel.com">BullModel</a>
+    </td>
+    <td>
       <img src="./apps/desktop-nsh/assets/llm-icons/beatapi.svg" width="50" height="50" alt="BeatAPI Icon"><br/>
       <a href="https://beatapi.io">BeatAPI</a>
     </td>
@@ -654,6 +658,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
     <td>
       <img src="./apps/desktop-nsh/assets/llm-icons/sidehop.svg" width="50" height="50" alt="Sidehop Icon"><br/>
       <a href="https://sidehop.com">Sidehop</a>
+    </td>
+    <td>
+      <img src="./apps/desktop-nsh/assets/llm-icons/oaklm.svg" width="50" height="50" alt="OakLM Icon"><br/>
+      <a href="https://oaklm.com">OakLM</a>
     </td>
   </tr>
 

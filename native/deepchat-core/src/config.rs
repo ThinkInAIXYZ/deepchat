@@ -467,6 +467,10 @@ impl ConfigWorkspaceService {
             })),
             "config.setCustomProxyUrl" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 let url = input.get("url").and_then(Value::as_str).unwrap_or("");
+                let url = if url.trim().is_empty() { "" } else { url };
+                if !url.is_empty() && !CoreRuntimeContext::valid_proxy_url(url) {
+                    return Err("Invalid proxy URL".into());
+                }
                 set_app_setting(conn, "customProxyUrl", &json!(url), false)?;
                 let mode = get_app_setting(conn, "proxyMode")
                     .and_then(|v| v.as_str().map(String::from))
@@ -3016,6 +3020,38 @@ mod tests {
 
     fn make_test_config_service(tmp: &Path) -> ConfigWorkspaceService {
         make_test_config_service_with_version(tmp, "0.0.0-test")
+    }
+
+    #[tokio::test]
+    async fn custom_proxy_accepts_local_authorities_and_rejects_invalid_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_config_service(tmp.path());
+        let set = |url: &str| json!({"url":url});
+        let route = "config.setCustomProxyUrl";
+        let local = "https://user:pass@[::1]:8443/";
+        for url in ["http://localhost", "http://proxy:7890", local] {
+            svc.handle_route(route, &set(url)).await.unwrap().unwrap();
+            assert_eq!(svc.ctx.proxy_settings().custom_proxy_url, url);
+        }
+        for bad in [
+            "http:localhost",
+            "http://[::1]:",
+            "http://-bad:80",
+            "http://proxy:0",
+            "http://user:pass@localhost:99999",
+            "http://[::1]/path",
+        ] {
+            assert!(svc.handle_route(route, &set(bad)).await.unwrap().is_err());
+        }
+        let saved = svc
+            .handle_route("config.getProxySettings", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["customProxyUrl"], local);
+        assert_eq!(svc.ctx.proxy_settings().custom_proxy_url, local);
+        svc.handle_route(route, &set("")).await.unwrap().unwrap();
+        assert!(svc.ctx.proxy_settings().custom_proxy_url.is_empty());
     }
 
     #[test]

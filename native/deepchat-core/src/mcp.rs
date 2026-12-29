@@ -59,6 +59,9 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "hypepaper",
     "mcpemails",
     "martllm",
+    "healthVietnam",
+    "supabird",
+    "mint-free-3d-models",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
 const DEFAULT_MCP_OAUTH_REDIRECT_PORT: u16 = 1456;
@@ -1101,6 +1104,48 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://api.martllm.com/mcp/connect",
+                }),
+            ),
+            (
+                "healthVietnam",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Do not send patient data. Tool inputs go to the Health Vietnam server. Search multilingual medical guides, explore the knowledge graph, and use clinical calculators and health quizzes. For reference only. Docs: https://github.com/healthvietnam/healthvietnam.com",
+                    "icons": "🩺",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://healthvietnam.com/mcp",
+                }),
+            ),
+            (
+                "supabird",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Can publish to your accounts. SupaBird preselects full access at sign-in. Choose drafts only or require approval before publishing if you want to limit access. Draft and schedule posts for X, LinkedIn, Threads, Bluesky and more. Sign in with your SupaBird account in the browser (OAuth). No API key required. SupaBird is a paid service with a free trial. Some actions use credits. Docs: https://github.com/Farid18baku/supabird-mcp",
+                    "icons": "🐦",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://api.supabird.io/mcp",
+                }),
+            ),
+            (
+                "mint-free-3d-models",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Mint Free 3D Models MCP: search more than 700 free CC0 3D models (Poly Haven, Kenney, Quaternius and more) and fetch direct GLB links. Read-only, no account or API key required. For Mint's full 3D, image, video and audio generation MCP server (OAuth, paid Credits), see https://docs.mint.gg/integrations/mcp.",
+                    "icons": "🧊",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://mcp.mint.gg/mcp/library",
                 }),
             ),
         ];

@@ -1679,56 +1679,6 @@ fn consume_pair_code(channel: &str, codes: &mut HashMap<String, PairCode>, input
     matched
 }
 
-async fn telegram_send_message(
-    client: &reqwest::Client,
-    api_base: &str,
-    chat_id: i64,
-    thread_id: Option<i64>,
-    text: &str,
-) -> Result<Option<String>, String> {
-    let html_text = render_telegram_html(text);
-    let mut body = json!({
-        "chat_id": chat_id,
-        "text": html_text,
-        "parse_mode": "HTML",
-    });
-    if let Some(tid) = thread_id.filter(|&t| t > 0) {
-        body["message_thread_id"] = json!(tid);
-    }
-    let resp = client
-        .post(format!("{api_base}/sendMessage"))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| "Telegram send failed")?;
-    let response = if resp.status() == reqwest::StatusCode::BAD_REQUEST {
-        // Fallback to plain text if Telegram rejects HTML entities/formatting.
-        let mut plain_body = json!({
-            "chat_id": chat_id,
-            "text": text,
-        });
-        if let Some(tid) = thread_id.filter(|&t| t > 0) {
-            plain_body["message_thread_id"] = json!(tid);
-        }
-        client
-            .post(format!("{api_base}/sendMessage"))
-            .json(&plain_body)
-            .send()
-            .await
-            .map_err(|_| "Telegram send failed")?
-    } else {
-        resp
-    };
-    let body = channels::response_json(response).await?;
-    if body["ok"] != true {
-        return Err("Telegram rejected message".into());
-    }
-    Ok(body
-        .pointer("/result/message_id")
-        .and_then(Value::as_i64)
-        .map(|id| id.to_string()))
-}
-
 /// Validates Weixin iLink API JSON responses and fails on non-zero `ret` / `errcode` (#2760).
 pub fn check_weixin_ilink_response(body: &Value, fallback: &str) -> Result<(), String> {
     let ret = body.get("ret").and_then(Value::as_i64);

@@ -3,6 +3,7 @@ import { Application } from 'nsh/desktop'
 import { availableLocales } from 'nsh/i18n'
 import type { AgentCommandShellConfig, AgentCommandShellPreference } from '@shared/commandShell'
 import type { SettingsChange } from '@shared/contracts/routes'
+import { isValidProxyUrl } from '@shared/proxyUrl'
 import baseTheme from '../../../../theme.json'
 import {
   coreStatus,
@@ -616,6 +617,11 @@ export function GeneralSettingsPage() {
   }
 
   const saveGeneral = async () => {
+    const proxy = customProxyUrl().trim() ? customProxyUrl() : ''
+    if (proxyMode() === 'custom' && proxy && !isValidProxyUrl(proxy)) {
+      pushToast({ title: tr('settings.common.invalidProxyUrl'), tone: 'error' })
+      return
+    }
     if (coreStatus().state !== 'ready' && !offlinePreviewMode()) {
       pushToast({
         title: tr('common.error.operationFailed'),
@@ -628,10 +634,10 @@ export function GeneralSettingsPage() {
     try {
       if (coreStatus().state === 'ready') {
         const cfg = createConfigClient()
-        await cfg.setProxyMode(proxyMode())
         if (proxyMode() === 'custom') {
-          await cfg.setCustomProxyUrl(customProxyUrl())
+          await cfg.setCustomProxyUrl(proxy)
         }
+        await cfg.setProxyMode(proxyMode())
         await cfg.setDefaultProjectPath(defaultProjectPath().trim() || null)
         await createSettingsClient().update([
           { key: 'fontSizeLevel', value: fontSizeLevel() },

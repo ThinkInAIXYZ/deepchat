@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="e2-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141926"/>
+      <stop offset="100%" stop-color="#090C14"/>
+    </linearGradient>
+    <linearGradient id="e2-spark" x1="26" y1="16" x2="38" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#e2-bg)" stroke="#273147" stroke-width="1.5"/>
+  <path d="M16.5 14C14.2 21.8 18.8 27.6 26.8 27.8L29.6 24.4C23.5 23.8 19.6 20.2 18.5 14H16.5Z" fill="#F8FAFC"/>
+  <path d="M47.5 14C45.4 20.2 41.5 23.8 35.4 24.4L38.2 27.8C46.2 27.6 50.8 21.8 48.5 14H47.5Z" fill="#F8FAFC"/>
+  <path d="M21 29.8H37.8C41.8 29.8 44.2 32.1 44.2 35.4C44.2 37.8 42.6 39.5 40.4 40.3C43.2 41.2 45 43.3 45 46.3C45 50.2 41.9 52.8 37.2 52.8H21V29.8ZM26.8 34.4V38.6H35.4C37.2 38.6 38.4 37.7 38.4 36.5C38.4 35.3 37.2 34.4 35.4 34.4H26.8ZM26.8 42.9V48.2H36.2C38.1 48.2 39.2 47.2 39.2 45.6C39.2 44 38.1 42.9 36.2 42.9H26.8Z" fill="#F8FAFC"/>
+  <path d="M32 16.8C32.7 19.8 33.7 20.8 36.7 21.5C33.7 22.2 32.7 23.2 32 26.2C31.3 23.2 30.3 22.2 27.3 21.5C30.3 20.8 31.3 19.8 32 16.8Z" fill="url(#e2-spark)"/>
+</svg>
