@@ -159,17 +159,17 @@ pub fn is_plugin_owned_mcp_config(_name: &str, cfg: &Value) -> bool {
 
 fn has_deepchat_plugin_runtime_fingerprint(cfg: &Value) -> bool {
     let mut tokens: Vec<&str> = Vec::new();
-    if let Some(cmd) = cfg.get("command").and_then(Value::as_str) {
-        if !cmd.trim().is_empty() {
-            tokens.push(cmd);
-        }
+    if let Some(cmd) = cfg.get("command").and_then(Value::as_str)
+        && !cmd.trim().is_empty()
+    {
+        tokens.push(cmd);
     }
     if let Some(args) = cfg.get("args").and_then(Value::as_array) {
         for arg in args {
-            if let Some(s) = arg.as_str() {
-                if !s.trim().is_empty() {
-                    tokens.push(s);
-                }
+            if let Some(s) = arg.as_str()
+                && !s.trim().is_empty()
+            {
+                tokens.push(s);
             }
         }
     }
@@ -749,6 +749,8 @@ struct McpToolCatalogSnapshot {
 }
 
 /// Unified Rust MCP Client & App Host (Phase 4 Wave 5 + Electron 1.2.x Full Parity).
+type OAuthRefreshMap = Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Result<(), String>>>>>;
+
 pub struct McpService {
     storage: Arc<StorageRuntime>,
     main_db_handle: String,
@@ -774,7 +776,7 @@ pub struct McpService {
     pending_decisions: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     memory_tokens: Mutex<HashMap<String, String>>,
     // Only rejected or expired grants enter the map. Concurrent callers share one refresh.
-    oauth_refreshes: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Result<(), String>>>>>,
+    oauth_refreshes: OAuthRefreshMap,
     memory_credentials: Mutex<HashMap<String, String>>,
     auth_states: Mutex<HashMap<String, String>>,
     auth_errors: Mutex<HashMap<String, String>>,
@@ -1557,12 +1559,11 @@ impl McpService {
         {
             return true;
         }
-        if let Ok(configs) = self.list_server_configs() {
-            if let Some(cfg) = configs.get(name) {
-                if is_plugin_owned_mcp_config(name, cfg) {
-                    return true;
-                }
-            }
+        if let Ok(configs) = self.list_server_configs()
+            && let Some(cfg) = configs.get(name)
+            && is_plugin_owned_mcp_config(name, cfg)
+        {
+            return true;
         }
         false
     }
@@ -1575,10 +1576,10 @@ impl McpService {
         if self.is_plugin_owned_server(name) {
             return Err(PLUGIN_MCP_GUARD_ERR.to_string());
         }
-        if let Some(cfg) = incoming_cfg {
-            if is_plugin_owned_mcp_config(name, cfg) {
-                return Err(PLUGIN_MCP_GUARD_ERR.to_string());
-            }
+        if let Some(cfg) = incoming_cfg
+            && is_plugin_owned_mcp_config(name, cfg)
+        {
+            return Err(PLUGIN_MCP_GUARD_ERR.to_string());
         }
         Ok(())
     }
@@ -1597,10 +1598,8 @@ impl McpService {
         let prev = self.list_server_configs()?.remove(name);
         normalize_server_config_in_place(&mut cfg);
         let invalidated = attach_identity_metadata(&mut cfg, prev.as_ref());
-        if invalidated {
-            if let Some(sid) = cfg.get("serverId").and_then(Value::as_str) {
-                self.invalidate_bindings_for_server(sid);
-            }
+        if invalidated && let Some(sid) = cfg.get("serverId").and_then(Value::as_str) {
+            self.invalidate_bindings_for_server(sid);
         }
         let now = now_ms();
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -2592,6 +2591,7 @@ impl McpService {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_remote_rpc(
         &self,
         key: &str,
@@ -2733,10 +2733,10 @@ impl McpService {
         default_base: &str,
         env_var: &str,
     ) -> String {
-        if let Ok(guard) = self.search_base_overrides.lock() {
-            if let Some(override_url) = guard.get(server_name) {
-                return override_url.clone();
-            }
+        if let Ok(guard) = self.search_base_overrides.lock()
+            && let Some(override_url) = guard.get(server_name)
+        {
+            return override_url.clone();
         }
         if let Ok(raw) = std::env::var(env_var) {
             let trimmed = raw.trim();
@@ -3213,10 +3213,10 @@ impl McpService {
 
         if spec.catalog_tools.is_empty() {
             let cached = self.load_cached_plugin_tools(&spec.plugin_id, &server_id, &binding_hash);
-            if !cached.is_empty() {
-                if let Ok(mut g) = self.discovered_plugin_tools.lock() {
-                    g.insert(server_id.clone(), cached);
-                }
+            if !cached.is_empty()
+                && let Ok(mut g) = self.discovered_plugin_tools.lock()
+            {
+                g.insert(server_id.clone(), cached);
             }
         }
 
@@ -3256,11 +3256,11 @@ impl McpService {
 
     pub fn unregister_plugin_mcp_server_by_id(&self, plugin_id: &str, server_id: &str) -> bool {
         let mut removed = false;
-        if let Ok(mut g) = self.managed_plugin_servers.lock() {
-            if g.get(server_id).is_some_and(|s| s.plugin_id == plugin_id) {
-                g.remove(server_id);
-                removed = true;
-            }
+        if let Ok(mut g) = self.managed_plugin_servers.lock()
+            && g.get(server_id).is_some_and(|s| s.plugin_id == plugin_id)
+        {
+            g.remove(server_id);
+            removed = true;
         }
         if removed {
             if let Ok(mut g) = self.discovered_plugin_tools.lock() {
@@ -3389,44 +3389,40 @@ impl McpService {
 
             let mut prm_json: Option<Value> = None;
             for cand in &prm_candidates {
-                if let Some(doc) = self.fetch_json_if_ok(cand, 8).await {
-                    if doc
+                if let Some(doc) = self.fetch_json_if_ok(cand, 8).await
+                    && doc
                         .get("authorization_servers")
                         .and_then(Value::as_array)
                         .is_some_and(|a| !a.is_empty())
-                    {
-                        prm_json = Some(doc);
-                        break;
-                    }
+                {
+                    prm_json = Some(doc);
+                    break;
                 }
             }
 
             // Fallback: inspect WWW-Authenticate resource_metadata header from a lightweight probe
-            if prm_json.is_none() {
-                if let Ok(resp) = self
+            if prm_json.is_none()
+                && let Ok(resp) = self
                     .http_client(5)?
                     .get(base_url)
                     .header("Accept", "application/json")
                     .send()
                     .await
-                {
-                    let www_auth = resp
-                        .headers()
-                        .get("www-authenticate")
-                        .and_then(|v| v.to_str().ok())
-                        .map(String::from);
-                    drop(resp);
-                    if let Some(hdr) = www_auth {
-                        if let Some(scope_hdr) = parse_www_authenticate_param(&hdr, "scope") {
-                            prm_scopes = scope_hdr.split_whitespace().map(String::from).collect();
-                        }
-                        if let Some(rm_url) =
-                            parse_www_authenticate_param(&hdr, "resource_metadata")
-                        {
-                            if let Some(doc) = self.fetch_json_if_ok(&rm_url, 8).await {
-                                prm_json = Some(doc);
-                            }
-                        }
+            {
+                let www_auth = resp
+                    .headers()
+                    .get("www-authenticate")
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                drop(resp);
+                if let Some(hdr) = www_auth {
+                    if let Some(scope_hdr) = parse_www_authenticate_param(&hdr, "scope") {
+                        prm_scopes = scope_hdr.split_whitespace().map(String::from).collect();
+                    }
+                    if let Some(rm_url) = parse_www_authenticate_param(&hdr, "resource_metadata")
+                        && let Some(doc) = self.fetch_json_if_ok(&rm_url, 8).await
+                    {
+                        prm_json = Some(doc);
                     }
                 }
             }
@@ -3449,14 +3445,14 @@ impl McpService {
                         .filter(|s| !s.is_empty())
                         .map(String::from);
                 }
-                if prm_scopes.is_empty() {
-                    if let Some(arr) = doc.get("scopes_supported").and_then(Value::as_array) {
-                        prm_scopes = arr
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(String::from)
-                            .collect();
-                    }
+                if prm_scopes.is_empty()
+                    && let Some(arr) = doc.get("scopes_supported").and_then(Value::as_array)
+                {
+                    prm_scopes = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect();
                 }
             }
         }
@@ -3575,19 +3571,19 @@ impl McpService {
                 == meta.registration_endpoint.as_deref();
             let same_redir =
                 cached.get("redirectUri").and_then(Value::as_str) == Some(redirect_uri);
-            if same_reg && same_redir {
-                if let Some(cid) = cached
+            if same_reg
+                && same_redir
+                && let Some(cid) = cached
                     .get("clientId")
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
-                {
-                    let sec = cached
-                        .get("encryptedClientSecret")
-                        .and_then(Value::as_str)
-                        .map(|enc| decrypt_secret(self.master_key.as_ref(), enc))
-                        .filter(|s| !s.is_empty());
-                    return Ok((cid.to_string(), sec));
-                }
+            {
+                let sec = cached
+                    .get("encryptedClientSecret")
+                    .and_then(Value::as_str)
+                    .map(|enc| decrypt_secret(self.master_key.as_ref(), enc))
+                    .filter(|s| !s.is_empty());
+                return Ok((cid.to_string(), sec));
             }
         }
 
@@ -3648,11 +3644,11 @@ impl McpService {
                 "redirectUri": redirect_uri,
                 "updatedAt": now_ms(),
             });
-            if let Some(ref sec) = client_secret {
-                if self.master_key.is_some() {
-                    cache_val["encryptedClientSecret"] =
-                        json!(encrypt_secret(self.master_key.as_ref(), sec));
-                }
+            if let Some(ref sec) = client_secret
+                && self.master_key.is_some()
+            {
+                cache_val["encryptedClientSecret"] =
+                    json!(encrypt_secret(self.master_key.as_ref(), sec));
             }
             let _ = self.set_mcp_setting(&cache_key, &cache_val);
             return Ok((client_id, client_secret));
@@ -3675,12 +3671,11 @@ impl McpService {
 
     fn load_machine_credential(&self, server_id: &str, kind: &str) -> Option<String> {
         let key = Self::credential_key(server_id, kind);
-        if let Ok(g) = self.memory_credentials.lock() {
-            if let Some(v) = g.get(&key) {
-                if !v.is_empty() {
-                    return Some(v.clone());
-                }
-            }
+        if let Ok(g) = self.memory_credentials.lock()
+            && let Some(v) = g.get(&key)
+            && !v.is_empty()
+        {
+            return Some(v.clone());
         }
         let enc = self
             .get_mcp_setting(&key)
@@ -3794,15 +3789,15 @@ impl McpService {
         }
         let auth_url = auth_url_parsed.to_string();
 
-        if let Some(ctx) = self.ctx.get() {
-            if let Err(e) = ctx.host.open_external(&auth_url) {
-                let msg = format!("Failed to open browser for OAuth sign-in: {e}");
-                if let Ok(mut g) = self.pending_oauth_flows.lock() {
-                    g.remove(auth_key);
-                }
-                self.set_auth_error_state(auth_key, &msg);
-                return Err(msg);
+        if let Some(ctx) = self.ctx.get()
+            && let Err(e) = ctx.host.open_external(&auth_url)
+        {
+            let msg = format!("Failed to open browser for OAuth sign-in: {e}");
+            if let Ok(mut g) = self.pending_oauth_flows.lock() {
+                g.remove(auth_key);
             }
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
         }
 
         let flow = PendingMcpOAuthFlow {
@@ -5571,29 +5566,29 @@ impl McpService {
                 .to_string();
             return Ok((origin, url));
         }
-        if let Some(ctx) = self.ctx.get() {
-            if let Ok(reg_val) = ctx.host.register_sandbox_view(view_id, "html", html, csp) {
-                let origin = reg_val
-                    .get("origin")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let url = reg_val
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                return Ok((origin, url));
-            }
+        if let Some(ctx) = self.ctx.get()
+            && let Ok(reg_val) = ctx.host.register_sandbox_view(view_id, "html", html, csp)
+        {
+            let origin = reg_val
+                .get("origin")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let url = reg_val
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            return Ok((origin, url));
         }
         Err("SandboxHttpServer registrar unavailable".to_string())
     }
 
     fn resolve_valid_sandbox_url(&self, view_id: &str, html: &str, csp: Option<&str>) -> String {
-        if let Ok((_, url)) = self.register_sandbox_html(view_id, html, csp) {
-            if is_valid_mcp_sandbox_url(&url) {
-                return url;
-            }
+        if let Ok((_, url)) = self.register_sandbox_html(view_id, html, csp)
+            && is_valid_mcp_sandbox_url(&url)
+        {
+            return url;
         }
         format!("mcp-app://{view_id}/index.html")
     }
@@ -5637,15 +5632,15 @@ impl McpService {
     }
 
     pub fn suspend_app_view_polling(&self, view_id: &str) {
-        if let Ok(mut g) = self.app_bindings.lock() {
-            if let Some(b) = g.get_mut(view_id) {
-                b.polling_suspended = true;
-            }
+        if let Ok(mut g) = self.app_bindings.lock()
+            && let Some(b) = g.get_mut(view_id)
+        {
+            b.polling_suspended = true;
         }
-        if let Ok(mut g) = self.app_views.lock() {
-            if let Some(v) = g.get_mut(view_id) {
-                v.binding.polling_suspended = true;
-            }
+        if let Ok(mut g) = self.app_views.lock()
+            && let Some(v) = g.get_mut(view_id)
+        {
+            v.binding.polling_suspended = true;
         }
     }
 
@@ -5943,13 +5938,13 @@ impl McpService {
         if server_type == "stdio" || server_type == "inmemory" {
             return "unsupported";
         }
-        if let Ok(g) = self.auth_states.lock() {
-            if let Some(s) = g.get(server_id) {
-                match s.as_str() {
-                    "authenticating" => return "authenticating",
-                    "error" => return "error",
-                    _ => {}
-                }
+        if let Ok(g) = self.auth_states.lock()
+            && let Some(s) = g.get(server_id)
+        {
+            match s.as_str() {
+                "authenticating" => return "authenticating",
+                "error" => return "error",
+                _ => {}
             }
         }
         if self.load_server_token(server_id).is_some() {
@@ -6274,8 +6269,8 @@ impl McpService {
             // Check deepchat_assistant_blocks first
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT tool_params, tool_response, extra_json, text_content FROM deepchat_assistant_blocks WHERE message_id = ?1 ORDER BY block_index ASC",
-            ) {
-                if let Ok(rows) = stmt.query_map(params![message_id], |r| {
+            )
+                && let Ok(rows) = stmt.query_map(params![message_id], |r| {
                     Ok((
                         r.get::<_, Option<String>>(0)?,
                         r.get::<_, Option<String>>(1)?,
@@ -6291,11 +6286,9 @@ impl McpService {
                                     .or_else(|| v.pointer("/htmlRender/html"))
                                     .or_else(|| v.pointer("/result/html"))
                                     .and_then(Value::as_str)
-                                {
-                                    if found_html.is_empty() {
+                                    && found_html.is_empty() {
                                         found_html = h.to_string();
                                     }
-                                }
                                 if let Some(arr) = v.get("sections").and_then(Value::as_array) {
                                     for (idx, sec) in arr.iter().enumerate() {
                                         if let Some(h) = sec.get("html").and_then(Value::as_str) {
@@ -6312,7 +6305,6 @@ impl McpService {
                         }
                     }
                 }
-            }
             // Fallback: inspect deepchat_messages.content JSON blocks
             if found_html.is_empty() {
                 let raw: Option<String> = conn
@@ -6324,53 +6316,50 @@ impl McpService {
                     .optional()
                     .ok()
                     .flatten();
-                if let Some(content_str) = raw {
-                    if let Ok(Value::Array(blocks)) = serde_json::from_str::<Value>(&content_str) {
-                        for blk in blocks {
-                            let matches_id = blk
-                                .get("id")
-                                .or_else(|| blk.pointer("/tool_call/id"))
-                                .and_then(Value::as_str)
-                                == Some(block_id);
-                            let tc = blk.get("tool_call").unwrap_or(&blk);
-                            if matches_id || found_html.is_empty() {
-                                for field in ["params", "response", "html"] {
-                                    if let Some(s) = tc.get(field).and_then(Value::as_str) {
-                                        if field == "html" {
-                                            found_html = s.to_string();
-                                        } else if let Ok(parsed) = serde_json::from_str::<Value>(s)
+                if let Some(content_str) = raw
+                    && let Ok(Value::Array(blocks)) = serde_json::from_str::<Value>(&content_str)
+                {
+                    for blk in blocks {
+                        let matches_id = blk
+                            .get("id")
+                            .or_else(|| blk.pointer("/tool_call/id"))
+                            .and_then(Value::as_str)
+                            == Some(block_id);
+                        let tc = blk.get("tool_call").unwrap_or(&blk);
+                        if matches_id || found_html.is_empty() {
+                            for field in ["params", "response", "html"] {
+                                if let Some(s) = tc.get(field).and_then(Value::as_str) {
+                                    if field == "html" {
+                                        found_html = s.to_string();
+                                    } else if let Ok(parsed) = serde_json::from_str::<Value>(s) {
+                                        if let Some(h) = parsed.get("html").and_then(Value::as_str)
                                         {
-                                            if let Some(h) =
-                                                parsed.get("html").and_then(Value::as_str)
-                                            {
-                                                found_html = h.to_string();
-                                            }
-                                            if let Some(arr) =
-                                                parsed.get("sections").and_then(Value::as_array)
-                                            {
-                                                sections.clear();
-                                                for (idx, sec) in arr.iter().enumerate() {
-                                                    if let Some(sh) =
-                                                        sec.get("html").and_then(Value::as_str)
-                                                    {
-                                                        let sid = sec
-                                                            .get("id")
-                                                            .and_then(Value::as_str)
-                                                            .map(String::from)
-                                                            .unwrap_or_else(|| {
-                                                                format!("section-{idx}")
-                                                            });
-                                                        sections
-                                                            .push(json!({ "id": sid, "html": sh }));
-                                                    }
+                                            found_html = h.to_string();
+                                        }
+                                        if let Some(arr) =
+                                            parsed.get("sections").and_then(Value::as_array)
+                                        {
+                                            sections.clear();
+                                            for (idx, sec) in arr.iter().enumerate() {
+                                                if let Some(sh) =
+                                                    sec.get("html").and_then(Value::as_str)
+                                                {
+                                                    let sid = sec
+                                                        .get("id")
+                                                        .and_then(Value::as_str)
+                                                        .map(String::from)
+                                                        .unwrap_or_else(|| {
+                                                            format!("section-{idx}")
+                                                        });
+                                                    sections.push(json!({ "id": sid, "html": sh }));
                                                 }
                                             }
                                         }
                                     }
                                 }
-                                if matches_id && !found_html.is_empty() {
-                                    break;
-                                }
+                            }
+                            if matches_id && !found_html.is_empty() {
+                                break;
                             }
                         }
                     }
@@ -6472,19 +6461,16 @@ impl McpService {
                         .optional()
                         .map_err(|e| e.to_string())?
                         .flatten();
-                    if let Some(cfg_str) = raw {
-                        if let Ok(cfg) = serde_json::from_str::<Value>(&cfg_str) {
-                            if let Some(arr) =
-                                cfg.get("enabledMcpServerIds").and_then(Value::as_array)
-                            {
-                                let selections: Vec<String> = arr
-                                    .iter()
-                                    .filter_map(Value::as_str)
-                                    .map(String::from)
-                                    .collect();
-                                return Ok(json!({ "selections": selections }));
-                            }
-                        }
+                    if let Some(cfg_str) = raw
+                        && let Ok(cfg) = serde_json::from_str::<Value>(&cfg_str)
+                        && let Some(arr) = cfg.get("enabledMcpServerIds").and_then(Value::as_array)
+                    {
+                        let selections: Vec<String> = arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect();
+                        return Ok(json!({ "selections": selections }));
                     }
                     // Fallback: return currently enabled non-plugin server names
                     let mut stmt = conn
@@ -6700,11 +6686,11 @@ impl McpService {
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                if let Ok(mut configs) = self.list_server_configs() {
-                    if let Some(mut cfg) = configs.remove(name) {
-                        cfg["enabled"] = json!(enabled);
-                        let _ = self.save_server_config(name, cfg);
-                    }
+                if let Ok(mut configs) = self.list_server_configs()
+                    && let Some(mut cfg) = configs.remove(name)
+                {
+                    cfg["enabled"] = json!(enabled);
+                    let _ = self.save_server_config(name, cfg);
                 }
                 if enabled {
                     let _ = self.start_server(name).await;
@@ -6991,10 +6977,11 @@ impl McpService {
                     }
                     for t in state.callable_tools() {
                         let tname = t.get("name").and_then(Value::as_str).unwrap_or("");
-                        if let Some(ref allowed) = filter_tools {
-                            if !allowed.contains(tname) && !allowed.contains(sname) {
-                                continue;
-                            }
+                        if let Some(ref allowed) = filter_tools
+                            && !allowed.contains(tname)
+                            && !allowed.contains(sname)
+                        {
+                            continue;
                         }
                         defs.push(self.build_tool_definition(state, t));
                     }
@@ -7422,12 +7409,10 @@ impl McpService {
                     .list_enterprise_profiles_sync()
                     .into_iter()
                     .find(|p| p.get("id").and_then(Value::as_str) == Some(pid))
+                    && let Some(issuer) = prof.get("issuer").and_then(Value::as_str)
+                    && let Some(ctx) = self.ctx.get()
                 {
-                    if let Some(issuer) = prof.get("issuer").and_then(Value::as_str) {
-                        if let Some(ctx) = self.ctx.get() {
-                            let _ = ctx.host.open_external(issuer);
-                        }
-                    }
+                    let _ = ctx.host.open_external(issuer);
                 }
                 let status = self.get_enterprise_status_sync(pid);
                 self.emit(
@@ -7601,24 +7586,21 @@ impl McpService {
                 let mut html = String::from(
                     "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>",
                 );
-                if !resource_uri.is_empty() {
-                    if let Ok(res) = self
+                if !resource_uri.is_empty()
+                    && let Ok(res) = self
                         .server_rpc(
                             server_name,
                             "resources/read",
                             json!({ "uri": resource_uri }),
                         )
                         .await
-                    {
-                        if let Some(text) = res
-                            .get("contents")
-                            .and_then(Value::as_array)
-                            .and_then(|a| a.first())
-                            .and_then(|c| c.get("text").and_then(Value::as_str))
-                        {
-                            html = text.to_string();
-                        }
-                    }
+                    && let Some(text) = res
+                        .get("contents")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(|c| c.get("text").and_then(Value::as_str))
+                {
+                    html = text.to_string();
                 }
 
                 // Resolve tool metadata from running server or synthesize valid Tool object
@@ -8054,15 +8036,15 @@ impl McpService {
                     .get("instanceId")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                if let Ok(mut g) = self.app_bindings.lock() {
-                    if let Some(b) = g.get_mut(instance_id) {
-                        b.polling_suspended = false;
-                    }
+                if let Ok(mut g) = self.app_bindings.lock()
+                    && let Some(b) = g.get_mut(instance_id)
+                {
+                    b.polling_suspended = false;
                 }
-                if let Ok(mut g) = self.app_views.lock() {
-                    if let Some(v) = g.get_mut(instance_id) {
-                        v.binding.polling_suspended = false;
-                    }
+                if let Ok(mut g) = self.app_views.lock()
+                    && let Some(v) = g.get_mut(instance_id)
+                {
+                    v.binding.polling_suspended = false;
                 }
                 Some(Ok(json!({ "retried": true })))
             }
@@ -8102,12 +8084,12 @@ impl McpService {
                     let mut fastest: Option<(u128, String)> = None;
                     for reg in CANDIDATE_NPM_REGISTRIES {
                         let started = std::time::Instant::now();
-                        if let Ok(resp) = client.head(*reg).send().await {
-                            if resp.status().is_success() || resp.status().as_u16() == 405 {
-                                let elapsed = started.elapsed().as_millis();
-                                if fastest.as_ref().is_none_or(|(best, _)| elapsed < *best) {
-                                    fastest = Some((elapsed, (*reg).to_string()));
-                                }
+                        if let Ok(resp) = client.head(*reg).send().await
+                            && (resp.status().is_success() || resp.status().as_u16() == 405)
+                        {
+                            let elapsed = started.elapsed().as_millis();
+                            if fastest.as_ref().is_none_or(|(best, _)| elapsed < *best) {
+                                fastest = Some((elapsed, (*reg).to_string()));
                             }
                         }
                     }
@@ -8395,10 +8377,10 @@ fn resolve_sse_endpoint(base_url: &str, target: &str) -> String {
     if target.starts_with("http://") || target.starts_with("https://") {
         return target.to_string();
     }
-    if let Ok(base) = url::Url::parse(base_url) {
-        if let Ok(joined) = base.join(target) {
-            return joined.to_string();
-        }
+    if let Ok(base) = url::Url::parse(base_url)
+        && let Ok(joined) = base.join(target)
+    {
+        return joined.to_string();
     }
     base_url.to_string()
 }
@@ -8407,10 +8389,10 @@ fn extract_validated_tools(tools_res: &Value) -> Vec<Value> {
     let mut validated = Vec::new();
     if let Some(arr) = tools_res.get("tools").and_then(Value::as_array) {
         for t in arr {
-            if let Some(schema) = t.get("inputSchema") {
-                if McpService::validate_json_schema(schema).is_err() {
-                    continue;
-                }
+            if let Some(schema) = t.get("inputSchema")
+                && McpService::validate_json_schema(schema).is_err()
+            {
+                continue;
             }
             validated.push(t.clone());
         }
@@ -8633,12 +8615,10 @@ fn is_valid_mcp_sandbox_url(raw: &str) -> bool {
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> (String, bool) {
-    let mut count = 0usize;
-    for (idx, _) in s.char_indices() {
+    for (count, (idx, _)) in s.char_indices().enumerate() {
         if count == max_chars {
             return (s[..idx].to_string(), true);
         }
-        count += 1;
     }
     (s.to_string(), false)
 }
@@ -8740,10 +8720,11 @@ fn is_placeholder_api_key(raw: &str) -> bool {
     if lower.len() >= 3 && lower.bytes().all(|b| b == b'x') {
         return true;
     }
-    if let Some((_, suffix)) = lower.rsplit_once(['-', '_']) {
-        if suffix.len() >= 3 && suffix.bytes().all(|b| b == b'x') {
-            return true;
-        }
+    if let Some((_, suffix)) = lower.rsplit_once(['-', '_'])
+        && suffix.len() >= 3
+        && suffix.bytes().all(|b| b == b'x')
+    {
+        return true;
     }
     matches!(
         lower.as_str(),
@@ -8864,23 +8845,22 @@ fn apply_builtin_server_update(name: &str, cur: &mut Value, patch: &Value) -> Re
         "pluginId",
         "managedByPlugin",
     ] {
-        if let Some(next_val) = pm.get(immutable_key) {
-            if cm.get(immutable_key) != Some(next_val) {
-                return Err(format!(
-                    "Cannot modify immutable field `{immutable_key}` on built-in MCP server `{name}`"
-                ));
-            }
+        if let Some(next_val) = pm.get(immutable_key)
+            && cm.get(immutable_key) != Some(next_val)
+        {
+            return Err(format!(
+                "Cannot modify immutable field `{immutable_key}` on built-in MCP server `{name}`"
+            ));
         }
     }
 
-    if name != "buildInFileSystem" {
-        if let Some(next_args) = pm.get("args") {
-            if cm.get("args") != Some(next_args) {
-                return Err(format!(
-                    "Cannot modify immutable field `args` on built-in MCP server `{name}`"
-                ));
-            }
-        }
+    if name != "buildInFileSystem"
+        && let Some(next_args) = pm.get("args")
+        && cm.get("args") != Some(next_args)
+    {
+        return Err(format!(
+            "Cannot modify immutable field `args` on built-in MCP server `{name}`"
+        ));
     }
 
     for transport_key in [
@@ -8950,10 +8930,10 @@ fn apply_builtin_server_update(name: &str, cur: &mut Value, patch: &Value) -> Re
             cm.insert(allowed_key.into(), v.clone());
         }
     }
-    if name == "buildInFileSystem" {
-        if let Some(v) = pm.get("args") {
-            cm.insert("args".into(), v.clone());
-        }
+    if name == "buildInFileSystem"
+        && let Some(v) = pm.get("args")
+    {
+        cm.insert("args".into(), v.clone());
     }
 
     Ok(())
@@ -9823,14 +9803,14 @@ mod tests {
         (storage, handle, mcp)
     }
 
-    fn build_test_mcp_with_events(
-        dir: &std::path::Path,
-    ) -> (
+    type TestMcpHarness = (
         Arc<StorageRuntime>,
         String,
         McpService,
         Arc<Mutex<Vec<(String, Value)>>>,
-    ) {
+    );
+
+    fn build_test_mcp_with_events(dir: &std::path::Path) -> TestMcpHarness {
         let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
         let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
         let captured = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
@@ -12160,12 +12140,11 @@ done
             .await
             .expect("valid brave_web_search must succeed against mock HTTP");
         assert_eq!(brave_res["isError"], false);
-        assert_eq!(
+        assert!(
             brave_res["structuredContent"]["results"][0]["resource"]["text"]
                 .as_str()
                 .unwrap()
-                .contains("Brave mock result for t12-verify"),
-            true
+                .contains("Brave mock result for t12-verify")
         );
 
         let bocha_res = mcp

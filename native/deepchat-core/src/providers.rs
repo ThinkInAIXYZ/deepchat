@@ -2048,7 +2048,7 @@ pub fn resolve_model_token_limits(context: Option<u64>, output: Option<u64>) -> 
         .unwrap_or(DEFAULT_MODEL_CONTEXT_LENGTH);
     let max_tokens = match output.filter(|&v| v >= 1) {
         Some(explicit) => explicit,
-        None => (context_length / 2).min(DEFAULT_MODEL_MAX_TOKENS).max(1),
+        None => (context_length / 2).clamp(1, DEFAULT_MODEL_MAX_TOKENS),
     };
     (context_length, max_tokens)
 }
@@ -2471,21 +2471,21 @@ pub fn format_provider_http_error_text(
         let tag_re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
         let ws_re = WS_RE.get_or_init(|| Regex::new(r"\s+").unwrap());
 
-        if let Some(caps) = title_re.captures(error_text) {
-            if let Some(m) = caps.get(1) {
-                let stripped = tag_re.replace_all(m.as_str(), " ");
-                let collapsed = ws_re.replace_all(&stripped, " ");
-                let raw_title = collapsed.trim();
-                if !raw_title.is_empty() {
-                    let status_prefix = Regex::new(&format!(r"^{status}\s*[:\-–|]?\s*")).ok();
-                    let cleaned = status_prefix
-                        .as_ref()
-                        .map(|re| re.replace(raw_title, "").trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| raw_title.to_string());
-                    let truncated: String = cleaned.chars().take(120).collect();
-                    return format!("HTTP {status}: {truncated}");
-                }
+        if let Some(caps) = title_re.captures(error_text)
+            && let Some(m) = caps.get(1)
+        {
+            let stripped = tag_re.replace_all(m.as_str(), " ");
+            let collapsed = ws_re.replace_all(&stripped, " ");
+            let raw_title = collapsed.trim();
+            if !raw_title.is_empty() {
+                let status_prefix = Regex::new(&format!(r"^{status}\s*[:\-–|]?\s*")).ok();
+                let cleaned = status_prefix
+                    .as_ref()
+                    .map(|re| re.replace(raw_title, "").trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| raw_title.to_string());
+                let truncated: String = cleaned.chars().take(120).collect();
+                return format!("HTTP {status}: {truncated}");
             }
         }
         if let Some(reason) = status_reason.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2504,29 +2504,30 @@ pub fn format_provider_http_error_text(
 
 pub fn extract_gateway_error_from_payload(payload: &Value) -> Option<String> {
     let obj = payload.as_object()?;
-    if let Some(err_val) = obj.get("error") {
-        if !err_val.is_null() && err_val != &Value::Bool(false) {
-            if let Some(s) = err_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                return Some(s.to_string());
-            }
-            if let Some(err_obj) = err_val.as_object() {
-                let msg = err_obj
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        err_obj
-                            .get("code")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                    })
-                    .unwrap_or("Provider returned an error response");
-                return Some(msg.to_string());
-            }
-            return Some("Provider returned an error response".to_string());
+    if let Some(err_val) = obj.get("error")
+        && !err_val.is_null()
+        && err_val != &Value::Bool(false)
+    {
+        if let Some(s) = err_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
         }
+        if let Some(err_obj) = err_val.as_object() {
+            let msg = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    err_obj
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or("Provider returned an error response");
+            return Some(msg.to_string());
+        }
+        return Some("Provider returned an error response".to_string());
     }
 
     if obj.get("success") == Some(&Value::Bool(false)) {
@@ -2655,10 +2656,11 @@ fn positive_u64(val: Option<&Value>) -> Option<u64> {
     if let Some(n) = v.as_u64() {
         return (n >= 1).then_some(n);
     }
-    if let Some(f) = v.as_f64() {
-        if f.is_finite() && f >= 1.0 {
-            return Some(f.round() as u64);
-        }
+    if let Some(f) = v.as_f64()
+        && f.is_finite()
+        && f >= 1.0
+    {
+        return Some(f.round() as u64);
     }
     None
 }
@@ -2801,10 +2803,10 @@ impl ProviderCatalogService {
     }
 
     fn load_provider_db(&self) -> Arc<ProviderDbCache> {
-        if let Ok(guard) = self.provider_db.read() {
-            if let Some(cache) = guard.as_ref() {
-                return Arc::clone(cache);
-            }
+        if let Ok(guard) = self.provider_db.read()
+            && let Some(cache) = guard.as_ref()
+        {
+            return Arc::clone(cache);
         }
         let user_cache = self.provider_db_dir().join("providers.json");
         let bundled_path = self.ctx.resolve_resource("model-db/providers.json");
@@ -2830,13 +2832,13 @@ impl ProviderCatalogService {
         let mut updated_at = None;
         let mut using_cached_file = false;
         for (candidate, is_cached) in order {
-            if let Some(val) = candidate {
-                if let Some((map, ts)) = extract_catalog_providers(val) {
-                    providers_map = map;
-                    updated_at = ts;
-                    using_cached_file = is_cached;
-                    break;
-                }
+            if let Some(val) = candidate
+                && let Some((map, ts)) = extract_catalog_providers(val)
+            {
+                providers_map = map;
+                updated_at = ts;
+                using_cached_file = is_cached;
+                break;
             }
         }
 
@@ -2874,14 +2876,13 @@ impl ProviderCatalogService {
                 .as_ref()
                 .and_then(|m| m.get("schemaVersion").and_then(Value::as_u64))
                 == Some(PROVIDER_DB_SCHEMA_VERSION);
-            if schema_ok {
-                if let Some(etag) = prev_meta
+            if schema_ok
+                && let Some(etag) = prev_meta
                     .as_ref()
                     .and_then(|m| m.get("etag").and_then(Value::as_str))
                     .filter(|s| !s.is_empty())
-                {
-                    req = req.header("If-None-Match", etag);
-                }
+            {
+                req = req.header("If-None-Match", etag);
             }
         }
 
@@ -3050,7 +3051,7 @@ impl ProviderCatalogService {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
                     .unwrap_or_default();
-                let vision = !text_only && modalities.iter().any(|x| *x == "image");
+                let vision = !text_only && modalities.contains(&"image");
                 let function_call = m.get("tool_call").and_then(Value::as_bool).unwrap_or(true);
                 let reasoning = m
                     .pointer("/reasoning/supported")
@@ -3102,14 +3103,13 @@ impl ProviderCatalogService {
                 Some(summary)
             })
             .collect();
-        if provider_id.eq_ignore_ascii_case("kimi-for-coding") {
-            if let Some(stable) = out
+        if provider_id.eq_ignore_ascii_case("kimi-for-coding")
+            && let Some(stable) = out
                 .iter()
                 .find(|m| m.get("id").and_then(Value::as_str) == Some("kimi-for-coding"))
                 .cloned()
-            {
-                return vec![stable];
-            }
+        {
+            return vec![stable];
         }
         if out.is_empty() {
             out = bundled;
@@ -3126,13 +3126,11 @@ impl ProviderCatalogService {
                 .get(pid)
                 .and_then(|e| e.get("models"))
                 .and_then(Value::as_array)
-            {
-                if let Some(found) = models
+                && let Some(found) = models
                     .iter()
                     .find(|m| m.get("id").and_then(Value::as_str) == Some(model_id))
-                {
-                    return Some((pid.to_string(), found.clone()));
-                }
+            {
+                return Some((pid.to_string(), found.clone()));
             }
         }
         // Aggregator 2-stage lookup (e.g. openrouter `anthropic/claude-sonnet-4`)
@@ -3143,13 +3141,11 @@ impl ProviderCatalogService {
                 .get(up_id)
                 .and_then(|e| e.get("models"))
                 .and_then(Value::as_array)
-            {
-                if let Some(found) = models
+                && let Some(found) = models
                     .iter()
                     .find(|m| m.get("id").and_then(Value::as_str) == Some(sub_model))
-                {
-                    return Some((up_id.to_string(), found.clone()));
-                }
+            {
+                return Some((up_id.to_string(), found.clone()));
             }
         }
         None
@@ -3282,8 +3278,7 @@ impl ProviderCatalogService {
             let derived_max_tokens = raw_output.is_none();
             let (context_length, max_tokens) = resolve_model_token_limits(raw_context, raw_output);
             return ModelCapabilities {
-                vision: !is_text_only_input_provider(provider_id)
-                    && modalities.iter().any(|x| *x == "image"),
+                vision: !is_text_only_input_provider(provider_id) && modalities.contains(&"image"),
                 function_call: raw
                     .get("tool_call")
                     .and_then(Value::as_bool)
@@ -3800,15 +3795,14 @@ impl ProviderCatalogService {
             let mut status_map: HashMap<String, bool> = HashMap::new();
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT model_id, enabled FROM model_status WHERE provider_id = ?1 ORDER BY updated_at ASC",
-            ) {
-                if let Ok(rows) = stmt.query_map(params![provider_id], |r| {
+            )
+                && let Ok(rows) = stmt.query_map(params![provider_id], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
                 }) {
                     for (mid, en) in rows.flatten() {
                         status_map.insert(mid, en);
                     }
                 }
-            }
             Ok(status_map)
         })
     }
@@ -4089,7 +4083,7 @@ impl ProviderCatalogService {
         if include_models {
             let (pm, cm) = self.list_models_for_provider(&p.id)?;
             let mut models = Vec::with_capacity(pm.len() + cm.len());
-            for m in pm.into_iter().chain(cm.into_iter()) {
+            for m in pm.into_iter().chain(cm) {
                 let (ctx_len, max_tok) = resolve_model_token_limits(
                     m.get("contextLength").and_then(Value::as_u64),
                     m.get("maxTokens").and_then(Value::as_u64),
@@ -4277,6 +4271,7 @@ impl ProviderCatalogService {
         headers
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_provider_request_with_safe_redirects(
         &self,
         p: &ProviderRecord,
@@ -4351,7 +4346,7 @@ impl ProviderCatalogService {
                         && !custom_header_names.contains(&lower)
                 });
             }
-            if matches!(status, 301 | 302 | 303) && current_method == reqwest::Method::POST {
+            if matches!(status, 301..=303) && current_method == reqwest::Method::POST {
                 current_method = reqwest::Method::GET;
                 current_body = None;
             }
@@ -4360,6 +4355,7 @@ impl ProviderCatalogService {
         Err("Provider request redirect limit exceeded".to_string())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_provider_json_checked_with_status(
         &self,
         p: &ProviderRecord,
@@ -5093,17 +5089,17 @@ impl ProviderCatalogService {
         if KEY_STATUS_CHECK_PROVIDERS.contains(&pid_lower.as_str()) {
             return match self.get_key_status_for_provider(p).await {
                 Ok(Some(st)) => {
-                    if let Some(rem) = st.get("remainNum").and_then(Value::as_f64) {
-                        if rem <= 0.0 {
-                            let lim = st
-                                .get("limit_remaining")
-                                .and_then(Value::as_str)
-                                .unwrap_or("0");
-                            return Ok(json!({
-                                "isOk": false,
-                                "errorMsg": format!("API key quota exhausted. Remaining: {lim}"),
-                            }));
-                        }
+                    if let Some(rem) = st.get("remainNum").and_then(Value::as_f64)
+                        && rem <= 0.0
+                    {
+                        let lim = st
+                            .get("limit_remaining")
+                            .and_then(Value::as_str)
+                            .unwrap_or("0");
+                        return Ok(json!({
+                            "isOk": false,
+                            "errorMsg": format!("API key quota exhausted. Remaining: {lim}"),
+                        }));
                     }
                     Ok(json!({ "isOk": true, "errorMsg": Value::Null }))
                 }
@@ -5145,10 +5141,10 @@ impl ProviderCatalogService {
             .await
         {
             Ok(payload) => {
-                if !matches!(p.api_type.as_str(), "ollama" | "gemini") {
-                    if let Err(e) = extract_model_record_array(&payload) {
-                        return Ok(json!({ "isOk": false, "errorMsg": e }));
-                    }
+                if !matches!(p.api_type.as_str(), "ollama" | "gemini")
+                    && let Err(e) = extract_model_record_array(&payload)
+                {
+                    return Ok(json!({ "isOk": false, "errorMsg": e }));
                 }
                 Ok(json!({ "isOk": true, "errorMsg": Value::Null }))
             }
@@ -5378,7 +5374,7 @@ impl ProviderCatalogService {
                     .map(|a| a.iter().filter_map(Value::as_str).collect())
                     .unwrap_or_default();
                 if model_id.is_empty()
-                    || !capabilities.iter().any(|c| *c == "chat")
+                    || !capabilities.contains(&"chat")
                     || !seen.insert(model_id.to_string())
                 {
                     continue;
@@ -5397,9 +5393,9 @@ impl ProviderCatalogService {
                     "name": display_name,
                     "group": "default",
                     "providerId": provider_id,
-                    "vision": capabilities.iter().any(|c| *c == "vision"),
-                    "functionCall": capabilities.iter().any(|c| *c == "tools"),
-                    "reasoning": capabilities.iter().any(|c| *c == "reasoning"),
+                    "vision": capabilities.contains(&"vision"),
+                    "functionCall": capabilities.contains(&"tools"),
+                    "reasoning": capabilities.contains(&"reasoning"),
                     "enableSearch": false,
                     "type": "chat",
                 });
@@ -5437,7 +5433,7 @@ impl ProviderCatalogService {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).collect())
                     .unwrap_or_default();
-                if raw_caps.is_some() && !capabilities.iter().any(|c| *c == "text") {
+                if raw_caps.is_some() && !capabilities.contains(&"text") {
                     continue;
                 }
                 let mut entry = json!({
@@ -5446,8 +5442,8 @@ impl ProviderCatalogService {
                     "group": "default",
                     "providerId": provider_id,
                     "type": "chat",
-                    "vision": capabilities.iter().any(|c| *c == "vision"),
-                    "functionCall": capabilities.iter().any(|c| *c == "tools"),
+                    "vision": capabilities.contains(&"vision"),
+                    "functionCall": capabilities.contains(&"tools"),
                 });
                 if let Some(ctx) = positive_u64(item.get("max_model_len"))
                     .or_else(|| positive_u64(item.get("context_window")))
@@ -5467,12 +5463,10 @@ impl ProviderCatalogService {
             return Ok(out);
         }
 
-        if pid_lower == "litellm" {
-            if records.iter().any(|r| r.get("model_name").is_some()) {
-                return Ok(Self::discover_litellm_info_records(provider_id, &records));
-            }
-            // Fall through to standard OpenAI filter, stripping wildcard `*` entries below.
+        if pid_lower == "litellm" && records.iter().any(|r| r.get("model_name").is_some()) {
+            return Ok(Self::discover_litellm_info_records(provider_id, &records));
         }
+        // Fall through to standard OpenAI filter, stripping wildcard `*` entries below.
 
         if pid_lower == "runcrate" {
             for item in records {
@@ -5492,8 +5486,8 @@ impl ProviderCatalogService {
                     .map(|a| a.iter().filter_map(Value::as_str).collect())
                     .unwrap_or_default();
                 if model_id.is_empty()
-                    || !output_mods.iter().any(|m| *m == "text")
-                    || !input_mods.iter().any(|m| *m == "text")
+                    || !output_mods.contains(&"text")
+                    || !input_mods.contains(&"text")
                     || !seen.insert(model_id.to_string())
                 {
                     continue;
@@ -5504,12 +5498,12 @@ impl ProviderCatalogService {
                     "group": "default",
                     "providerId": provider_id,
                     "type": "chat",
-                    "vision": input_mods.iter().any(|m| *m == "image"),
+                    "vision": input_mods.contains(&"image"),
                 });
                 if let Some(features) = item.get("supported_features").and_then(Value::as_array) {
                     let f: Vec<&str> = features.iter().filter_map(Value::as_str).collect();
-                    entry["functionCall"] = json!(f.iter().any(|x| *x == "tools"));
-                    entry["reasoning"] = json!(f.iter().any(|x| *x == "reasoning"));
+                    entry["functionCall"] = json!(f.contains(&"tools"));
+                    entry["reasoning"] = json!(f.contains(&"reasoning"));
                 }
                 if let Some(ctx) = positive_u64(item.get("context_length")) {
                     entry["contextLength"] = json!(ctx);
@@ -5550,17 +5544,17 @@ impl ProviderCatalogService {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).collect());
                 let resolved_type = if model_type_str == "chat" {
-                    if let Some(protos) = &protocols {
-                        if !protos.iter().any(|x| *x == "openai_chat") {
-                            continue;
-                        }
+                    if let Some(protos) = &protocols
+                        && !protos.contains(&"openai_chat")
+                    {
+                        continue;
                     }
                     "chat"
                 } else if model_type_str == "embedding" {
-                    if let Some(protos) = &protocols {
-                        if !protos.iter().any(|x| *x == "openai_embeddings") {
-                            continue;
-                        }
+                    if let Some(protos) = &protocols
+                        && !protos.contains(&"openai_embeddings")
+                    {
+                        continue;
                     }
                     "embedding"
                 } else {
@@ -5585,17 +5579,17 @@ impl ProviderCatalogService {
                 if let Some(mt) = positive_u64(item.get("max_output")) {
                     entry["maxTokens"] = json!(mt);
                 }
-                if resolved_type == "chat" {
-                    if let Some(caps_obj) = item.get("capabilities").and_then(Value::as_object) {
-                        if let Some(v) = caps_obj.get("vision").and_then(Value::as_bool) {
-                            entry["vision"] = json!(v);
-                        }
-                        if let Some(v) = caps_obj.get("tools").and_then(Value::as_bool) {
-                            entry["functionCall"] = json!(v);
-                        }
-                        if let Some(v) = caps_obj.get("reasoning").and_then(Value::as_bool) {
-                            entry["reasoning"] = json!(v);
-                        }
+                if resolved_type == "chat"
+                    && let Some(caps_obj) = item.get("capabilities").and_then(Value::as_object)
+                {
+                    if let Some(v) = caps_obj.get("vision").and_then(Value::as_bool) {
+                        entry["vision"] = json!(v);
+                    }
+                    if let Some(v) = caps_obj.get("tools").and_then(Value::as_bool) {
+                        entry["functionCall"] = json!(v);
+                    }
+                    if let Some(v) = caps_obj.get("reasoning").and_then(Value::as_bool) {
+                        entry["reasoning"] = json!(v);
                     }
                 }
                 if let Some(owned) = item
@@ -5621,10 +5615,10 @@ impl ProviderCatalogService {
                 if model_id.is_empty() || !seen.insert(model_id.to_string()) {
                     continue;
                 }
-                if let Some(cat) = item.get("category").and_then(Value::as_str) {
-                    if cat != "text" {
-                        continue;
-                    }
+                if let Some(cat) = item.get("category").and_then(Value::as_str)
+                    && cat != "text"
+                {
+                    continue;
                 }
                 let name = item
                     .get("name")
@@ -5686,12 +5680,12 @@ impl ProviderCatalogService {
                     continue;
                 }
                 let ep_strs: Vec<&str> = endpoints.iter().filter_map(Value::as_str).collect();
-                let is_embedding = ep_strs.iter().any(|e| *e == "embeddings");
+                let is_embedding = ep_strs.contains(&"embeddings");
                 let has_text_out = item
                     .pointer("/modality/output")
                     .and_then(Value::as_array)
                     .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("text")));
-                if !is_embedding && !(ep_strs.iter().any(|e| *e == "openai") && has_text_out) {
+                if !is_embedding && !(ep_strs.contains(&"openai") && has_text_out) {
                     continue;
                 }
                 let mut entry = json!({
@@ -5976,12 +5970,11 @@ impl ProviderCatalogService {
                 continue;
             }
 
-            if pid_lower == "heabsy" {
-                if let Some(t) = item.get("type").and_then(Value::as_str) {
-                    if t != "chat" {
-                        continue;
-                    }
-                }
+            if pid_lower == "heabsy"
+                && let Some(t) = item.get("type").and_then(Value::as_str)
+                && t != "chat"
+            {
+                continue;
             }
 
             if pid_lower == "ruapi" && ruapi_exclude.is_match(model_id) {
@@ -6111,28 +6104,28 @@ impl ProviderCatalogService {
                     entry["maxTokens"] = json!(mt);
                 }
             }
-            if pid_lower == "obscurify" {
-                if let Some(tools) = item.get("tools").and_then(Value::as_bool) {
-                    entry["functionCall"] = json!(tools);
+            if pid_lower == "obscurify"
+                && let Some(tools) = item.get("tools").and_then(Value::as_bool)
+            {
+                entry["functionCall"] = json!(tools);
+            }
+            if pid_lower == "wiro"
+                && let Some(caps_obj) = item.get("capabilities").and_then(Value::as_object)
+            {
+                if let Some(mods) = caps_obj.get("input_modalities").and_then(Value::as_array) {
+                    entry["vision"] = json!(mods.iter().any(|m| m.as_str() == Some("image")));
+                }
+                if let Some(ft) = caps_obj.get("function_tools").and_then(Value::as_bool) {
+                    entry["functionCall"] = json!(ft);
                 }
             }
-            if pid_lower == "wiro" {
-                if let Some(caps_obj) = item.get("capabilities").and_then(Value::as_object) {
-                    if let Some(mods) = caps_obj.get("input_modalities").and_then(Value::as_array) {
-                        entry["vision"] = json!(mods.iter().any(|m| m.as_str() == Some("image")));
-                    }
-                    if let Some(ft) = caps_obj.get("function_tools").and_then(Value::as_bool) {
-                        entry["functionCall"] = json!(ft);
-                    }
-                }
-            }
-            if matches!(pid_lower.as_str(), "impact-relay" | "uncensoredlabs") {
-                if let Some(cap_arr) = item.get("capabilities").and_then(Value::as_array) {
-                    let cs: Vec<&str> = cap_arr.iter().filter_map(Value::as_str).collect();
-                    entry["vision"] = json!(cs.iter().any(|c| *c == "images" || *c == "vision"));
-                    entry["functionCall"] = json!(cs.iter().any(|c| *c == "tools"));
-                    entry["reasoning"] = json!(cs.iter().any(|c| *c == "reasoning"));
-                }
+            if matches!(pid_lower.as_str(), "impact-relay" | "uncensoredlabs")
+                && let Some(cap_arr) = item.get("capabilities").and_then(Value::as_array)
+            {
+                let cs: Vec<&str> = cap_arr.iter().filter_map(Value::as_str).collect();
+                entry["vision"] = json!(cs.iter().any(|c| *c == "images" || *c == "vision"));
+                entry["functionCall"] = json!(cs.contains(&"tools"));
+                entry["reasoning"] = json!(cs.contains(&"reasoning"));
             }
             if let Some(owned) = item
                 .get("owned_by")
@@ -6159,10 +6152,10 @@ impl ProviderCatalogService {
         if root.get("success") == Some(&Value::Bool(false)) {
             return Err("Invalid APIMart model catalog response".to_string());
         }
-        if let Some(obj) = root.get("object").and_then(Value::as_str) {
-            if obj != "list" {
-                return Err("Invalid APIMart model catalog response".to_string());
-            }
+        if let Some(obj) = root.get("object").and_then(Value::as_str)
+            && obj != "list"
+        {
+            return Err("Invalid APIMart model catalog response".to_string());
         }
         let Some(arr) = root.get("data").and_then(Value::as_array) else {
             return Err("Invalid APIMart model catalog response".to_string());
@@ -6477,29 +6470,19 @@ impl ProviderCatalogService {
                 _ => positive_u64(model.get("max_completion_tokens")),
             };
             let fn_call = match strategy {
-                "openrouter" => supported_params
-                    .as_ref()
-                    .map(|p| p.iter().any(|x| *x == "tools")),
-                "ppio" | "groq" => features
-                    .as_ref()
-                    .map(|f| f.iter().any(|x| *x == "function-calling")),
+                "openrouter" => supported_params.as_ref().map(|p| p.contains(&"tools")),
+                "ppio" | "groq" => features.as_ref().map(|f| f.contains(&"function-calling")),
                 "tokenflux" => None,
                 _ => model.get("supported_tools").and_then(Value::as_bool),
             };
             let vision = match strategy {
-                "openrouter" => input_modalities
-                    .as_ref()
-                    .map(|m| m.iter().any(|x| *x == "image")),
-                "ppio" | "groq" => features.as_ref().map(|f| f.iter().any(|x| *x == "vision")),
+                "openrouter" => input_modalities.as_ref().map(|m| m.contains(&"image")),
+                "ppio" | "groq" => features.as_ref().map(|f| f.contains(&"vision")),
                 "tokenflux" => model.get("supports_vision").and_then(Value::as_bool),
                 _ => model
                     .get("supports_vision")
                     .and_then(Value::as_bool)
-                    .or_else(|| {
-                        input_modalities
-                            .as_ref()
-                            .map(|m| m.iter().any(|x| *x == "image"))
-                    }),
+                    .or_else(|| input_modalities.as_ref().map(|m| m.contains(&"image"))),
             };
             let reasoning = if strategy == "openrouter" {
                 supported_params.as_ref().map(|p| {
@@ -6761,23 +6744,22 @@ impl ProviderCatalogService {
             if let Ok(managed_body) = self
                 .fetch_provider_json_checked(&p, &secret, &managed_url, 20)
                 .await
+                && let Ok(managed_models) = self.discover_models_from_payload(&p, &managed_body)
             {
-                if let Ok(managed_models) = self.discover_models_from_payload(&p, &managed_body) {
-                    for mut m in managed_models {
-                        if let Some(id) = m.get("id").and_then(Value::as_str).map(String::from) {
-                            if seen.insert(id) {
-                                m["group"] = json!("Managed");
-                                combined.push(m);
-                            }
-                        }
+                for mut m in managed_models {
+                    if let Some(id) = m.get("id").and_then(Value::as_str).map(String::from)
+                        && seen.insert(id)
+                    {
+                        m["group"] = json!("Managed");
+                        combined.push(m);
                     }
                 }
             }
             for m in catalog_models {
-                if let Some(id) = m.get("id").and_then(Value::as_str).map(String::from) {
-                    if seen.insert(id) {
-                        combined.push(m);
-                    }
+                if let Some(id) = m.get("id").and_then(Value::as_str).map(String::from)
+                    && seen.insert(id)
+                {
+                    combined.push(m);
                 }
             }
             self.persist_discovered_models(provider_id, &combined, "remote")?;
@@ -6813,58 +6795,56 @@ impl ProviderCatalogService {
             if let Ok(pricing) = self
                 .fetch_provider_json_checked(&p, &secret, &pricing_url, 20)
                 .await
+                && let Some(entries) = pricing.get("topx_models").and_then(Value::as_array)
             {
-                if let Some(entries) = pricing.get("topx_models").and_then(Value::as_array) {
-                    let by_id: HashMap<String, Value> = discovered
-                        .iter()
-                        .filter_map(|m| {
-                            m.get("id")
-                                .and_then(Value::as_str)
-                                .map(|id| (id.to_string(), m.clone()))
-                        })
-                        .collect();
-                    let mut filtered = Vec::new();
-                    for entry in entries {
-                        let is_text = entry.get("kind").and_then(Value::as_str) == Some("text");
-                        let has_openai = entry
-                            .get("supported_endpoint_types")
-                            .and_then(Value::as_array)
-                            .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("openai")));
-                        let Some(model_name) = entry.get("model_name").and_then(Value::as_str)
-                        else {
-                            continue;
-                        };
-                        if !is_text || !has_openai {
-                            continue;
-                        }
-                        if let Some(mut m) = by_id.get(model_name).cloned() {
-                            m["type"] = json!("chat");
-                            if let Some(dn) = entry
-                                .get("display_name")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                            {
-                                m["name"] = json!(dn);
-                            }
-                            if let Some(ctx) = positive_u64(entry.get("context_window")) {
-                                m["contextLength"] = json!(ctx);
-                            }
-                            if let Some(mt) = positive_u64(entry.get("max_output")) {
-                                m["maxTokens"] = json!(mt);
-                            }
-                            if let Some(vis) = entry
-                                .pointer("/capabilities/vision")
-                                .and_then(Value::as_bool)
-                            {
-                                m["vision"] = json!(vis);
-                            }
-                            filtered.push(m);
-                        }
+                let by_id: HashMap<String, Value> = discovered
+                    .iter()
+                    .filter_map(|m| {
+                        m.get("id")
+                            .and_then(Value::as_str)
+                            .map(|id| (id.to_string(), m.clone()))
+                    })
+                    .collect();
+                let mut filtered = Vec::new();
+                for entry in entries {
+                    let is_text = entry.get("kind").and_then(Value::as_str) == Some("text");
+                    let has_openai = entry
+                        .get("supported_endpoint_types")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("openai")));
+                    let Some(model_name) = entry.get("model_name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if !is_text || !has_openai {
+                        continue;
                     }
-                    if !filtered.is_empty() {
-                        discovered = filtered;
+                    if let Some(mut m) = by_id.get(model_name).cloned() {
+                        m["type"] = json!("chat");
+                        if let Some(dn) = entry
+                            .get("display_name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            m["name"] = json!(dn);
+                        }
+                        if let Some(ctx) = positive_u64(entry.get("context_window")) {
+                            m["contextLength"] = json!(ctx);
+                        }
+                        if let Some(mt) = positive_u64(entry.get("max_output")) {
+                            m["maxTokens"] = json!(mt);
+                        }
+                        if let Some(vis) = entry
+                            .pointer("/capabilities/vision")
+                            .and_then(Value::as_bool)
+                        {
+                            m["vision"] = json!(vis);
+                        }
+                        filtered.push(m);
                     }
+                }
+                if !filtered.is_empty() {
+                    discovered = filtered;
                 }
             }
         }
@@ -6884,7 +6864,8 @@ impl ProviderCatalogService {
             &self.storage,
             &self.main_db_handle,
             |conn| {
-                let row: Option<(i64, Option<i64>, Option<String>, Option<String>)> = conn
+                type CatalogStateRow = (i64, Option<i64>, Option<String>, Option<String>);
+                let row: Option<CatalogStateRow> = conn
                     .query_row(
                         "SELECT revision, fetched_at, source, last_error_code FROM provider_catalog_state WHERE provider_id = ?1",
                         params![provider_id],
@@ -6978,12 +6959,11 @@ impl ProviderCatalogService {
             if let Some(ctx) = positive_u64(facts.get("contextLength")) {
                 base_context = Some(ctx);
             }
-            if !(user_derived_max_tokens && *is_custom) {
-                if let Some(mt) =
+            if !(user_derived_max_tokens && *is_custom)
+                && let Some(mt) =
                     resolve_derived_model_max_tokens(positive_u64(facts.get("maxTokens")))
-                {
-                    base_output = Some(mt);
-                }
+            {
+                base_output = Some(mt);
             }
             if let Some(v) = facts.get("vision").and_then(Value::as_bool) {
                 base.insert("vision".into(), json!(v));
@@ -7241,11 +7221,10 @@ impl ProviderCatalogService {
             })()),
             "providers.setById" | "providers.add" => {
                 let mut prov = input.get("provider").unwrap_or(input).clone();
-                if let Some(pid) = input.get("providerId").and_then(Value::as_str) {
-                    if let Some(m) = prov.as_object_mut() {
+                if let Some(pid) = input.get("providerId").and_then(Value::as_str)
+                    && let Some(m) = prov.as_object_mut() {
                         m.insert("id".into(), json!(pid));
                     }
-                }
                 Some(self.upsert_provider(&prov, None).map(|p| json!({ "provider": p })))
             }
             "providers.update" => Some((|| {
@@ -7640,14 +7619,13 @@ impl ProviderCatalogService {
                 let now = now_ms();
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-                    if let Some(orig) = input.get("originalModelId").and_then(Value::as_str) {
-                        if orig != mid {
+                    if let Some(orig) = input.get("originalModelId").and_then(Value::as_str)
+                        && orig != mid {
                             tx.execute(
                                 "DELETE FROM provider_models WHERE provider_id = ?1 AND model_id = ?2 AND source = 'custom'",
                                 params![pid, orig],
                             ).map_err(|e| e.to_string())?;
                         }
-                    }
                     let mut saved = model.clone();
                     if let Some(m) = saved.as_object_mut() {
                         m.insert("providerId".into(), json!(pid));
@@ -7764,13 +7742,12 @@ impl ProviderCatalogService {
                         json!({ "changeType": "updated", "version": now, "providerId": pid, "modelId": mid, "config": cfg }),
                     );
                     let mut out_cfg = cfg;
-                    if is_public {
-                        if let Some(m) = out_cfg.as_object_mut() {
+                    if is_public
+                        && let Some(m) = out_cfg.as_object_mut() {
                             m.remove("conversationId");
                             m.remove("ownedBy");
                             m.remove("derivedMaxTokens");
                         }
-                    }
                     Ok(json!({ "config": out_cfg }))
                 }))
             }
@@ -8450,10 +8427,10 @@ fn normalize_import_source_api_type(value: &str) -> String {
 }
 
 fn resolve_custom_import_api_type(explicit: Option<&str>, source_type: &str) -> String {
-    if let Some(v) = explicit {
-        if PROVIDER_IMPORT_CUSTOM_API_TYPES.contains(&v) {
-            return v.to_string();
-        }
+    if let Some(v) = explicit
+        && PROVIDER_IMPORT_CUSTOM_API_TYPES.contains(&v)
+    {
+        return v.to_string();
     }
     if PROVIDER_IMPORT_CUSTOM_API_TYPES.contains(&source_type) {
         return source_type.to_string();
@@ -8608,30 +8585,29 @@ fn relative_contained_path(base: &Path, target: &Path) -> Option<String> {
 
 fn build_detected_source_display_path(env: &ProviderImportEnv, source_path: &Path) -> String {
     if env.platform == "win32" {
-        if let Some(app_data) = &env.app_data_dir {
-            if let Some(rel) = relative_contained_path(app_data, source_path) {
-                return build_windows_display_path("%APPDATA%", &rel);
-            }
+        if let Some(app_data) = &env.app_data_dir
+            && let Some(rel) = relative_contained_path(app_data, source_path)
+        {
+            return build_windows_display_path("%APPDATA%", &rel);
         }
-        if let Some(home) = &env.home_dir {
-            if let Some(rel) = relative_contained_path(home, source_path) {
-                return build_windows_display_path("%USERPROFILE%", &rel);
-            }
+        if let Some(home) = &env.home_dir
+            && let Some(rel) = relative_contained_path(home, source_path)
+        {
+            return build_windows_display_path("%USERPROFILE%", &rel);
         }
         return source_path.display().to_string();
     }
 
-    if let Some(home) = &env.home_dir {
-        if let Some(rel) = relative_contained_path(home, source_path) {
-            return build_unix_display_path(&rel);
-        }
+    if let Some(home) = &env.home_dir
+        && let Some(rel) = relative_contained_path(home, source_path)
+    {
+        return build_unix_display_path(&rel);
     }
-    if env.platform == "linux" {
-        if let Some(xdg) = &env.xdg_config_home {
-            if let Some(rel) = relative_contained_path(xdg, source_path) {
-                return format!("$XDG_CONFIG_HOME/{rel}");
-            }
-        }
+    if env.platform == "linux"
+        && let Some(xdg) = &env.xdg_config_home
+        && let Some(rel) = relative_contained_path(xdg, source_path)
+    {
+        return format!("$XDG_CONFIG_HOME/{rel}");
     }
     source_path.display().to_string()
 }
@@ -8711,10 +8687,10 @@ fn resolve_cherry_studio_custom_path(env: &ProviderImportEnv) -> Option<Resolved
     let mut candidates: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut push_candidate = |raw: &str| {
-        if let Some(p) = resolve_detected_path(home, raw) {
-            if seen.insert(p.clone()) {
-                candidates.push(p);
-            }
+        if let Some(p) = resolve_detected_path(home, raw)
+            && seen.insert(p.clone())
+        {
+            candidates.push(p);
         }
     };
 
@@ -8734,7 +8710,7 @@ fn resolve_cherry_studio_custom_path(env: &ProviderImportEnv) -> Option<Resolved
                 Some((exe_exists, data_path))
             })
             .collect();
-        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        entries.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (_, dp) in entries {
             push_candidate(&dp);
         }
@@ -8757,15 +8733,15 @@ fn resolve_import_source_path(
     env: &ProviderImportEnv,
     def: &ProviderImportSourceDef,
 ) -> ResolvedImportPath {
-    if def.id == "cc-switch" {
-        if let Some(override_path) = resolve_cc_switch_override_path(env) {
-            return override_path;
-        }
+    if def.id == "cc-switch"
+        && let Some(override_path) = resolve_cc_switch_override_path(env)
+    {
+        return override_path;
     }
-    if def.id == "cherry-studio" {
-        if let Some(custom_path) = resolve_cherry_studio_custom_path(env) {
-            return custom_path;
-        }
+    if def.id == "cherry-studio"
+        && let Some(custom_path) = resolve_cherry_studio_custom_path(env)
+    {
+        return custom_path;
     }
 
     if env.platform == "win32" {
@@ -8781,18 +8757,19 @@ fn resolve_import_source_path(
         };
         if let Some(base) = base_opt {
             let source_path = base.join(def.windows_relative_path);
-            if def.id == "cc-switch" && !source_path.exists() {
-                if let Some(legacy_home) = &env.legacy_unix_home {
-                    let legacy_path = legacy_home.join(def.windows_relative_path);
-                    if legacy_path.exists() {
-                        return ResolvedImportPath {
-                            source_path: Some(legacy_path),
-                            display_path: build_windows_display_path(
-                                "%HOME%",
-                                def.windows_relative_path,
-                            ),
-                        };
-                    }
+            if def.id == "cc-switch"
+                && !source_path.exists()
+                && let Some(legacy_home) = &env.legacy_unix_home
+            {
+                let legacy_path = legacy_home.join(def.windows_relative_path);
+                if legacy_path.exists() {
+                    return ResolvedImportPath {
+                        source_path: Some(legacy_path),
+                        display_path: build_windows_display_path(
+                            "%HOME%",
+                            def.windows_relative_path,
+                        ),
+                    };
                 }
             }
             return ResolvedImportPath {
@@ -8806,21 +8783,21 @@ fn resolve_import_source_path(
         };
     }
 
-    if env.platform == "linux" {
-        if let Some(xdg_rel) = def.linux_xdg_relative_path {
-            let xdg_base = env
-                .xdg_config_home
-                .clone()
-                .or_else(|| env.home_dir.as_ref().map(|h| h.join(".config")));
-            if let Some(base) = xdg_base {
-                let candidate = base.join(xdg_rel);
-                if candidate.exists() {
-                    let display_path = build_detected_source_display_path(env, &candidate);
-                    return ResolvedImportPath {
-                        source_path: Some(candidate),
-                        display_path,
-                    };
-                }
+    if env.platform == "linux"
+        && let Some(xdg_rel) = def.linux_xdg_relative_path
+    {
+        let xdg_base = env
+            .xdg_config_home
+            .clone()
+            .or_else(|| env.home_dir.as_ref().map(|h| h.join(".config")));
+        if let Some(base) = xdg_base {
+            let candidate = base.join(xdg_rel);
+            if candidate.exists() {
+                let display_path = build_detected_source_display_path(env, &candidate);
+                return ResolvedImportPath {
+                    source_path: Some(candidate),
+                    display_path,
+                };
             }
         }
     }
@@ -9295,7 +9272,9 @@ fn snappy_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn read_leveldb_block_entries(block: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+type LevelDbEntry = (Vec<u8>, Vec<u8>);
+
+fn read_leveldb_block_entries(block: &[u8]) -> Result<Vec<LevelDbEntry>, String> {
     if block.len() < 4 {
         return Err("truncated leveldb block".to_string());
     }
@@ -9526,22 +9505,23 @@ fn parse_cherry_persisted_value(raw: &[u8]) -> Option<Value> {
             .filter(Value::is_object)
     };
 
-    if raw.first() == Some(&0x01) {
-        if let Ok(text) = std::str::from_utf8(&raw[1..]) {
-            if let Some(v) = try_parse_text(text) {
-                return Some(v);
-            }
-        }
+    if raw.first() == Some(&0x01)
+        && let Ok(text) = std::str::from_utf8(&raw[1..])
+        && let Some(v) = try_parse_text(text)
+    {
+        return Some(v);
     }
-    if raw.first() == Some(&0x00) && raw.len() > 1 && (raw.len() - 1) % 2 == 0 {
+    if raw.first() == Some(&0x00) && raw.len() > 1 && (raw.len() - 1).is_multiple_of(2) {
         let units: Vec<u16> = raw[1..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-        if let Ok(text) = String::from_utf16(&units) {
-            if let Some(v) = try_parse_text(&text) {
-                return Some(v);
-            }
+        if let Ok(text) = String::from_utf16(&units)
+            && let Some(v) = try_parse_text(&text)
+        {
+            return Some(v);
         }
     }
     let clean_bytes: Vec<u8> = raw.iter().copied().filter(|&b| b != 0).collect();
@@ -9925,10 +9905,10 @@ fn parse_yaml_scalar_or_flow(raw: &str) -> Result<Value, String> {
     if let Ok(n) = s.parse::<i64>() {
         return Ok(json!(n));
     }
-    if let Ok(f) = s.parse::<f64>() {
-        if f.is_finite() {
-            return Ok(json!(f));
-        }
+    if let Ok(f) = s.parse::<f64>()
+        && f.is_finite()
+    {
+        return Ok(json!(f));
     }
     Ok(Value::String(s.to_string()))
 }
@@ -10420,30 +10400,29 @@ impl ProviderCatalogService {
             })
             .or_else(|| resolve_provider_id_alias(&source_name_tok).map(String::from));
 
-        if let Some(pid) = matched_id {
-            if let Some(target) = by_id.get(&pid) {
-                return ProviderImportMapping {
-                    target_kind: ProviderImportTargetKind::Builtin,
-                    target_provider_id: target.id.clone(),
-                    target_provider_name: target.name.clone(),
-                    target_api_type: target.api_type.clone(),
-                    import_mode: resolve_builtin_import_mode(raw, target, &source_type),
-                };
-            }
+        if let Some(pid) = matched_id
+            && let Some(target) = by_id.get(&pid)
+        {
+            return ProviderImportMapping {
+                target_kind: ProviderImportTargetKind::Builtin,
+                target_provider_id: target.id.clone(),
+                target_provider_name: target.name.clone(),
+                target_api_type: target.api_type.clone(),
+                import_mode: resolve_builtin_import_mode(raw, target, &source_type),
+            };
         }
 
         if (source_type == "openai-completions" || source_type == "openai-responses")
             && (is_openai_name(&raw.source_provider_id) || is_openai_name(&raw.name))
+            && let Some(target) = by_id.get("openai")
         {
-            if let Some(target) = by_id.get("openai") {
-                return ProviderImportMapping {
-                    target_kind: ProviderImportTargetKind::Builtin,
-                    target_provider_id: target.id.clone(),
-                    target_provider_name: target.name.clone(),
-                    target_api_type: target.api_type.clone(),
-                    import_mode: resolve_builtin_import_mode(raw, target, &source_type),
-                };
-            }
+            return ProviderImportMapping {
+                target_kind: ProviderImportTargetKind::Builtin,
+                target_provider_id: target.id.clone(),
+                target_provider_name: target.name.clone(),
+                target_api_type: target.api_type.clone(),
+                import_mode: resolve_builtin_import_mode(raw, target, &source_type),
+            };
         }
 
         if PROVIDER_IMPORT_OPENAI_COMPATIBLE_TYPES.contains(&source_type.as_str()) {
@@ -11403,10 +11382,10 @@ impl ProviderCatalogService {
                     .map_err(|e| e.to_string())?
                     .flatten()
                 {
-                    if let Ok(val) = serde_json::from_str::<Value>(&row.1) {
-                        if !is_plugin_owned_mcp_entry(&val) {
-                            map.insert(row.0, val);
-                        }
+                    if let Ok(val) = serde_json::from_str::<Value>(&row.1)
+                        && !is_plugin_owned_mcp_entry(&val)
+                    {
+                        map.insert(row.0, val);
                     }
                 }
                 let mcp_enabled = conn
@@ -11585,9 +11564,8 @@ impl ProviderCatalogService {
                 .or_else(|| data_obj.get("hasMore"))
                 .and_then(Value::as_bool)
                 == Some(false)
+                || list.len() < page_size
             {
-                break;
-            } else if list.len() < page_size {
                 break;
             }
         }
@@ -11631,15 +11609,13 @@ impl ProviderCatalogService {
                             .get("source")
                             .and_then(Value::as_str)
                             .is_some_and(|s| s == "modelscope")
-                        {
-                            if let Some(sid) = cfg
+                            && let Some(sid) = cfg
                                 .get("sourceId")
                                 .and_then(Value::as_str)
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
-                            {
-                                by_modelscope_source_id.insert(sid.to_string(), name.clone());
-                            }
+                        {
+                            by_modelscope_source_id.insert(sid.to_string(), name.clone());
                         }
                         by_name.insert(name, cfg);
                     }
@@ -12490,8 +12466,8 @@ mod tests {
 
     #[tokio::test]
     async fn cross_origin_bounce_back_redirect_strips_credentials_permanently() {
-        let captured: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type CapturedRedirectHeaders = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        let captured: CapturedRedirectHeaders = Arc::new(Mutex::new(Vec::new()));
 
         let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr_a = listener_a.local_addr().unwrap();
@@ -13197,12 +13173,12 @@ mod tests {
         srv.abort();
     }
 
-    fn make_test_provider_service_with_events(
-        dir: &Path,
-    ) -> (
+    type TestProviderHarness = (
         Arc<ProviderCatalogService>,
         Arc<Mutex<Vec<(String, Value)>>>,
-    ) {
+    );
+
+    fn make_test_provider_service_with_events(dir: &Path) -> TestProviderHarness {
         let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
         let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
         let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));

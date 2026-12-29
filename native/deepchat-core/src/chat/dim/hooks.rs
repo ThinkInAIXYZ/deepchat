@@ -146,7 +146,12 @@ impl Bridge {
             HookEvent::SessionStart
         };
         let mut sources = Vec::new();
-        for (id, root, items) in installed {
+        for crate::plugins::EnabledPluginHookSource {
+            plugin_id: id,
+            root_dir: root,
+            hooks: items,
+        } in installed
+        {
             let mut doc = HooksDocument::default();
             for mut item in items {
                 if item["event"] != event {

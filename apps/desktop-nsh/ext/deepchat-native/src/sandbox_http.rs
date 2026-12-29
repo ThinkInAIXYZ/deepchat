@@ -1,6 +1,6 @@
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use rand::RngCore;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -35,14 +35,8 @@ pub struct SandboxHttpServer {
 
 const DEFAULT_CSP: &str = "default-src 'self' 'unsafe-inline' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
-const SENSITIVE_WORKSPACE_PATTERNS: &[&str] = &[
-    ".env",
-    ".pem",
-    ".key",
-    "credentials",
-    "secret",
-    "password",
-];
+const SENSITIVE_WORKSPACE_PATTERNS: &[&str] =
+    &[".env", ".pem", ".key", "credentials", "secret", "password"];
 
 fn is_sensitive_workspace_path(rel_path: &str) -> bool {
     let normalized = rel_path.replace('\\', "/").to_ascii_lowercase();
@@ -53,10 +47,12 @@ fn is_sensitive_workspace_path(rel_path: &str) -> bool {
     if trimmed == ".env.example" {
         return false;
     }
-    if let Some(parent) = trimmed.strip_suffix("/.env.example") {
-        if !SENSITIVE_WORKSPACE_PATTERNS.iter().any(|p| parent.contains(p)) {
-            return false;
-        }
+    if let Some(parent) = trimmed.strip_suffix("/.env.example")
+        && !SENSITIVE_WORKSPACE_PATTERNS
+            .iter()
+            .any(|p| parent.contains(p))
+    {
+        return false;
     }
     SENSITIVE_WORKSPACE_PATTERNS
         .iter()
@@ -76,13 +72,11 @@ impl SandboxHttpServer {
         thread::Builder::new()
             .name("deepchat-sandbox-http".into())
             .spawn(move || {
-                for incoming in listener.incoming() {
-                    if let Ok(stream) = incoming {
-                        let views_ref = Arc::clone(&thread_views);
-                        thread::spawn(move || {
-                            let _ = handle_connection(stream, &views_ref);
-                        });
-                    }
+                for stream in listener.incoming().flatten() {
+                    let views_ref = Arc::clone(&thread_views);
+                    thread::spawn(move || {
+                        let _ = handle_connection(stream, &views_ref);
+                    });
                 }
             })
             .map_err(|e| format!("failed to spawn sandbox HTTP thread: {e}"))?;
@@ -135,7 +129,10 @@ impl SandboxHttpServer {
             .map_err(|_| "sandbox lock poisoned".to_string())?
             .insert(view_id.clone(), entry);
 
-        let url = format!("{}/view/{}/{}/{}", self.origin, view_id, token, entry_filename);
+        let url = format!(
+            "{}/view/{}/{}/{}",
+            self.origin, view_id, token, entry_filename
+        );
         Ok(json!({
             "origin": self.origin,
             "url": url,
@@ -271,10 +268,10 @@ fn handle_connection(
         if trimmed.is_empty() {
             break;
         }
-        if let Some((name, val)) = trimmed.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("range") {
-                range_header = Some(val.trim().to_string());
-            }
+        if let Some((name, val)) = trimmed.split_once(':')
+            && name.trim().eq_ignore_ascii_case("range")
+        {
+            range_header = Some(val.trim().to_string());
         }
     }
     let parts: Vec<&str> = request_line.split_whitespace().collect();
@@ -324,7 +321,7 @@ fn handle_connection(
                     "text/plain",
                     DEFAULT_CSP,
                     b"Internal Error",
-                )
+                );
             }
         };
         guard.get(view_id).cloned()
@@ -389,23 +386,23 @@ fn handle_connection(
                 );
             }
             let total = bytes.len();
-            if let Some(ref rh) = range_header {
-                if let Some((start, end)) = parse_single_byte_range(rh, total) {
-                    let slice = &bytes[start..=end];
-                    let extra = format!(
-                        "Accept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Disposition: inline\r\n"
-                    );
-                    let body = if is_head { &[][..] } else { slice };
-                    return write_http_response_with_headers(
-                        &mut stream,
-                        "206 Partial Content",
-                        &content_type,
-                        &entry.csp,
-                        &extra,
-                        slice.len(),
-                        body,
-                    );
-                }
+            if let Some(ref rh) = range_header
+                && let Some((start, end)) = parse_single_byte_range(rh, total)
+            {
+                let slice = &bytes[start..=end];
+                let extra = format!(
+                    "Accept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Disposition: inline\r\n"
+                );
+                let body = if is_head { &[][..] } else { slice };
+                return write_http_response_with_headers(
+                    &mut stream,
+                    "206 Partial Content",
+                    &content_type,
+                    &entry.csp,
+                    &extra,
+                    slice.len(),
+                    body,
+                );
             }
             let extra = "Accept-Ranges: bytes\r\nContent-Disposition: inline\r\n";
             let body = if is_head { &[][..] } else { &bytes[..] };
@@ -591,21 +588,33 @@ mod tests {
             .unwrap();
         let token = reg["token"].as_str().unwrap();
 
-        let ok_html = http_get(&format!("{}/view/dir-1/{token}/index.html", server.origin()));
+        let ok_html = http_get(&format!(
+            "{}/view/dir-1/{token}/index.html",
+            server.origin()
+        ));
         assert!(ok_html.starts_with("HTTP/1.1 200 OK"));
 
-        let ok_example = http_get(&format!("{}/view/dir-1/{token}/.env.example", server.origin()));
+        let ok_example = http_get(&format!(
+            "{}/view/dir-1/{token}/.env.example",
+            server.origin()
+        ));
         assert!(ok_example.starts_with("HTTP/1.1 200 OK"));
 
         let blocked_env = http_get(&format!("{}/view/dir-1/{token}/.env", server.origin()));
         assert!(blocked_env.starts_with("HTTP/1.1 403 Forbidden"));
 
-        let blocked_pem = http_get(&format!("{}/view/dir-1/{token}/tls/server.pem", server.origin()));
+        let blocked_pem = http_get(&format!(
+            "{}/view/dir-1/{token}/tls/server.pem",
+            server.origin()
+        ));
         assert!(blocked_pem.starts_with("HTTP/1.1 403 Forbidden"));
 
         #[cfg(unix)]
         {
-            let blocked_sym = http_get(&format!("{}/view/dir-1/{token}/public.txt", server.origin()));
+            let blocked_sym = http_get(&format!(
+                "{}/view/dir-1/{token}/public.txt",
+                server.origin()
+            ));
             assert!(blocked_sym.starts_with("HTTP/1.1 403 Forbidden"));
         }
 

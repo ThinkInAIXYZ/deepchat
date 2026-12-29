@@ -377,6 +377,7 @@ impl ModalityFacade {
     /// Executes a `dim-modality-aimux` job (image/video/speech/transcription) when the
     /// provider has a supported Aimux vendor binding. Returns `Ok(None)` when the provider
     /// is not served by a native `dim-modality-aimux` route (allowing custom fallback).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn try_run_aimux_job(
         &self,
         provider_id: &str,
@@ -466,65 +467,6 @@ impl ModalityFacade {
             .map_err(|e| e.to_string())?;
 
         Ok(Some(output))
-    }
-
-    /// Runs `dim-ocr` directly in-process via `spawn_blocking` (macOS Apple Vision + PDFKit)
-    /// without creating a nested Tokio runtime.
-    pub(crate) async fn recognize_ocr_path(
-        path: &Path,
-        cancel: CancellationToken,
-    ) -> Result<String, String> {
-        if !dim_ocr::apple_vision_available() {
-            return Ok(String::new());
-        }
-        let target = path.to_path_buf();
-        let handle = tokio::task::spawn_blocking(move || {
-            struct TempDirGuard(PathBuf);
-            impl Drop for TempDirGuard {
-                fn drop(&mut self) {
-                    let _ = std::fs::remove_dir_all(&self.0);
-                }
-            }
-            let tmp_dir = std::env::temp_dir().join(format!(
-                "deepchat-dim-ocr-{}",
-                uuid::Uuid::new_v4().simple()
-            ));
-            std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
-            let _guard = TempDirGuard(tmp_dir.clone());
-            let args = vec![
-                std::ffi::OsString::from("--input"),
-                target.into_os_string(),
-                std::ffi::OsString::from("--artifacts"),
-                tmp_dir.as_os_str().to_os_string(),
-            ];
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let code = dim_ocr::helper_main(args, &mut stdout, &mut stderr);
-            if code != 0 {
-                let err = String::from_utf8_lossy(&stderr).trim().to_string();
-                return Err(if err.is_empty() {
-                    format!("dim-ocr exited with code {code}")
-                } else {
-                    err
-                });
-            }
-            let result_path = tmp_dir.join(dim_ocr::RESULT_FILE);
-            let raw = std::fs::read_to_string(&result_path).map_err(|e| e.to_string())?;
-            let doc: dim_ocr::Document = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            Ok::<String, String>(
-                doc.pages
-                    .into_iter()
-                    .map(|p| p.text)
-                    .filter(|t| !t.trim().is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            )
-        });
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err("OCR cancelled".into()),
-            res = handle => res.map_err(|e| e.to_string())?,
-        }
     }
 }
 

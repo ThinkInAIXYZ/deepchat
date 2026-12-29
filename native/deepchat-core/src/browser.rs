@@ -137,11 +137,13 @@ struct BrowserRuntime {
     owned_child: bool,
 }
 
+type PendingCdpReplies = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+
 #[derive(Debug, Clone)]
 struct CdpConnection {
     shutdown: tokio_util::sync::CancellationToken,
     tx: mpsc::UnboundedSender<String>,
-    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
+    pending: PendingCdpReplies,
     next_id: Arc<AtomicU64>,
     alive: Arc<AtomicBool>,
 }
@@ -217,7 +219,9 @@ impl CdpConnection {
                 if let Ok(mut map) = self.pending.lock() {
                     map.remove(&id);
                 }
-                Err(format!("CDP command `{method}` timed out after {timeout_ms}ms"))
+                Err(format!(
+                    "CDP command `{method}` timed out after {timeout_ms}ms"
+                ))
             }
         }
     }
@@ -485,8 +489,6 @@ fn classify_type_outcome(
 
     let expected_full_raw = if let Some((_, _, ref prefix, ref suffix)) = sel_parts {
         format!("{prefix}{expected_text}{suffix}")
-    } else if before.value.is_empty() {
-        expected_text.clone()
     } else {
         expected_text.clone()
     };
@@ -567,7 +569,16 @@ fn classify_type_outcome(
 
     if requested_len == 0 {
         let actual_ref = after.map(|a| a.value.as_str()).unwrap_or(&before.value);
-        return make_res(true, "written", 0, Some(actual_ref), false, false, false, None);
+        return make_res(
+            true,
+            "written",
+            0,
+            Some(actual_ref),
+            false,
+            false,
+            false,
+            None,
+        );
     }
 
     let Some(after) = after else {
@@ -716,8 +727,9 @@ fn classify_type_outcome(
         let suffix_chars_len = suffix.chars().count();
         let affixes_match = if after_chars.len() >= prefix_chars_len + suffix_chars_len {
             let after_prefix: String = after_chars[..prefix_chars_len].iter().collect();
-            let after_suffix: String =
-                after_chars[after_chars.len() - suffix_chars_len..].iter().collect();
+            let after_suffix: String = after_chars[after_chars.len() - suffix_chars_len..]
+                .iter()
+                .collect();
             let p_ok = after_prefix == prefix
                 || (is_ce && matches_with_optional_nbsp(&prefix, &after_prefix));
             let s_ok = after_suffix == suffix
@@ -1145,9 +1157,16 @@ enum TargetCreatedAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TargetDestroyedAction {
     Ignore,
-    BackgroundTargetRemoved { session_id: String },
-    FallbackToParent { session_id: String, target_id: String },
-    SessionLostAllTargets { session_id: String },
+    BackgroundTargetRemoved {
+        session_id: String,
+    },
+    FallbackToParent {
+        session_id: String,
+        target_id: String,
+    },
+    SessionLostAllTargets {
+        session_id: String,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -1159,8 +1178,7 @@ struct TargetOwnershipGraph {
 impl TargetOwnershipGraph {
     fn prune_destroyed(&mut self) {
         let ttl = Duration::from_secs(DESTROYED_TARGET_TTL_SECS);
-        self.destroyed_targets
-            .retain(|_, ts| ts.elapsed() < ttl);
+        self.destroyed_targets.retain(|_, ts| ts.elapsed() < ttl);
     }
 
     fn is_destroyed_target(&mut self, target_id: &str) -> bool {
@@ -1218,17 +1236,19 @@ impl TargetOwnershipGraph {
     }
 
     fn record_action_target(&mut self, session_id: &str, target_id: &str, target_generation: u64) {
-        if let Some(st) = self.by_session.get_mut(session_id) {
-            if !st.destroying && !target_id.is_empty() {
-                st.last_action_target_id = Some(target_id.to_string());
-                st.last_action_target_generation = Some(target_generation.max(1));
-            }
+        if let Some(st) = self.by_session.get_mut(session_id)
+            && !st.destroying
+            && !target_id.is_empty()
+        {
+            st.last_action_target_id = Some(target_id.to_string());
+            st.last_action_target_generation = Some(target_generation.max(1));
         }
     }
 
     fn is_known_owned_target(&self, target_id: &str) -> bool {
         self.by_session.values().any(|st| {
-            !st.destroying && (st.active_target_id == target_id || st.owned_targets.contains(target_id))
+            !st.destroying
+                && (st.active_target_id == target_id || st.owned_targets.contains(target_id))
         })
     }
 
@@ -1291,10 +1311,9 @@ impl TargetOwnershipGraph {
         }
 
         if let Some(oid) = opener_id {
-            let opener_is_destroying = self
-                .by_session
-                .values()
-                .any(|st| st.destroying && (st.active_target_id == oid || st.owned_targets.contains(oid)));
+            let opener_is_destroying = self.by_session.values().any(|st| {
+                st.destroying && (st.active_target_id == oid || st.owned_targets.contains(oid))
+            });
             if self.destroyed_targets.contains_key(oid) || opener_is_destroying {
                 self.destroyed_targets
                     .insert(target_id.to_string(), Instant::now());
@@ -1326,20 +1345,23 @@ impl TargetOwnershipGraph {
             return TargetCreatedAction::CloseOrphan(target_id.to_string());
         }
 
-        let prev_tid = if !entry.active_target_id.is_empty() && entry.active_target_id != target_id {
+        let prev_tid = if !entry.active_target_id.is_empty() && entry.active_target_id != target_id
+        {
             Some(entry.active_target_id.clone())
         } else {
             None
         };
-        if let Some(ref prev) = prev_tid {
-            if entry.owned_targets.contains(prev) {
-                entry.target_stack.retain(|id| id != prev);
-                entry.target_stack.push(prev.clone());
-            }
+        if let Some(ref prev) = prev_tid
+            && entry.owned_targets.contains(prev)
+        {
+            entry.target_stack.retain(|id| id != prev);
+            entry.target_stack.push(prev.clone());
         }
         entry.owned_targets.insert(target_id.to_string());
         if let Some(oid) = opener_id {
-            entry.opener_of.insert(target_id.to_string(), oid.to_string());
+            entry
+                .opener_of
+                .insert(target_id.to_string(), oid.to_string());
         }
         entry.active_target_id = target_id.to_string();
         entry.popup_seq = entry.popup_seq.saturating_add(1);
@@ -1599,10 +1621,10 @@ impl SessionSnapshot {
         if self.target_id != target_id {
             return NavEventEffect::Ignored;
         }
-        if let (Some(main), Some(fid)) = (self.main_frame_id.as_deref(), frame_id) {
-            if main != fid {
-                return NavEventEffect::Ignored;
-            }
+        if let (Some(main), Some(fid)) = (self.main_frame_id.as_deref(), frame_id)
+            && main != fid
+        {
+            return NavEventEffect::Ignored;
         }
         self.loading = true;
         self.frame_loading = true;
@@ -1697,10 +1719,10 @@ impl SessionSnapshot {
         if self.target_id != target_id {
             return NavEventEffect::Ignored;
         }
-        if let (Some(main), Some(fid)) = (self.main_frame_id.as_deref(), frame_id) {
-            if main != fid {
-                return NavEventEffect::Ignored;
-            }
+        if let (Some(main), Some(fid)) = (self.main_frame_id.as_deref(), frame_id)
+            && main != fid
+        {
+            return NavEventEffect::Ignored;
         }
         if !url.is_empty() {
             self.url = url.to_string();
@@ -1753,19 +1775,21 @@ impl SessionSnapshot {
         if self.target_id != target_id {
             return NavEventEffect::Ignored;
         }
-        if is_frame_stopped {
-            if let (Some(main), Some(fid)) = (self.main_frame_id.as_deref(), frame_id) {
-                if main != fid {
-                    return NavEventEffect::Ignored;
-                }
-            }
+        if is_frame_stopped
+            && let (Some(main), Some(fid)) = (self.main_frame_id.as_deref(), frame_id)
+            && main != fid
+        {
+            return NavEventEffect::Ignored;
         }
         // Ignore stale stop/load from previous document before new navigation commits.
         if self.require_commit && !self.saw_commit {
             return NavEventEffect::Ignored;
         }
         // Deduplicate back-to-back loadEventFired + frameStoppedLoading for same generation.
-        if !self.loading && self.completed_generation == self.nav_generation && self.nav_generation > 0 {
+        if !self.loading
+            && self.completed_generation == self.nav_generation
+            && self.nav_generation > 0
+        {
             return NavEventEffect::Ignored;
         }
 
@@ -1819,20 +1843,21 @@ impl SessionSnapshot {
         if let Some(fwd) = meta.can_go_forward {
             self.can_go_forward = fwd;
         }
-        if let Some(url) = meta.url {
-            if !url.is_empty() && (!url.starts_with("chrome-error://") || self.page_status == "error")
-            {
-                self.url = url;
-            }
+        if let Some(url) = meta.url
+            && !url.is_empty()
+            && (!url.starts_with("chrome-error://") || self.page_status == "error")
+        {
+            self.url = url;
         }
         if let Some(title) = meta.title {
             self.title = if title.is_empty() { None } else { Some(title) };
         }
-        if let Some((w, h)) = meta.viewport {
-            if w > 0 && h > 0 {
-                self.viewport_width = w.clamp(1, 1920);
-                self.viewport_height = h.clamp(1, 1200);
-            }
+        if let Some((w, h)) = meta.viewport
+            && w > 0
+            && h > 0
+        {
+            self.viewport_width = w.clamp(1, 1920);
+            self.viewport_height = h.clamp(1, 1200);
         }
         if meta.mark_ready_if_complete && meta.ready_state.as_deref() == Some("complete") {
             self.loading = false;
@@ -1854,15 +1879,15 @@ impl SessionSnapshot {
             let mut obj = serde_json::Map::new();
             obj.insert("id".into(), json!(self.page_id));
             obj.insert("url".into(), json!(self.url));
-            if let Some(ref title) = self.title {
-                if !title.is_empty() {
-                    obj.insert("title".into(), json!(title));
-                }
+            if let Some(ref title) = self.title
+                && !title.is_empty()
+            {
+                obj.insert("title".into(), json!(title));
             }
-            if let Some(ref fav) = self.favicon {
-                if !fav.is_empty() {
-                    obj.insert("favicon".into(), json!(fav));
-                }
+            if let Some(ref fav) = self.favicon
+                && !fav.is_empty()
+            {
+                obj.insert("favicon".into(), json!(fav));
             }
             obj.insert("status".into(), json!(self.page_status));
             obj.insert("createdAt".into(), json!(self.created_at));
@@ -1879,15 +1904,15 @@ impl SessionSnapshot {
         status.insert("canGoForward".into(), json!(self.can_go_forward));
         status.insert("visible".into(), json!(self.visible));
         status.insert("loading".into(), json!(self.loading));
-        if let Some(ref owner) = self.owner {
-            if owner == "agent" || owner == "user" {
-                status.insert("owner".into(), json!(owner));
-            }
+        if let Some(ref owner) = self.owner
+            && (owner == "agent" || owner == "user")
+        {
+            status.insert("owner".into(), json!(owner));
         }
-        if let Some(ref run_id) = self.agent_run_id {
-            if !run_id.is_empty() {
-                status.insert("agentRunId".into(), json!(run_id));
-            }
+        if let Some(ref run_id) = self.agent_run_id
+            && !run_id.is_empty()
+        {
+            status.insert("agentRunId".into(), json!(run_id));
         }
         Value::Object(status)
     }
@@ -1939,10 +1964,10 @@ impl BrowserSession {
     fn set_nav_waiter(&self, generation: u64, target_id: String) -> oneshot::Receiver<NavOutcome> {
         let (tx, rx) = oneshot::channel();
         if let Ok(mut guard) = self.nav_waiter.lock() {
-            if let Some(mut prev) = guard.take() {
-                if let Some(prev_tx) = prev.tx.take() {
-                    let _ = prev_tx.send(NavOutcome::Superseded);
-                }
+            if let Some(mut prev) = guard.take()
+                && let Some(prev_tx) = prev.tx.take()
+            {
+                let _ = prev_tx.send(NavOutcome::Superseded);
             }
             *guard = Some(NavWaiterEntry {
                 generation,
@@ -1953,7 +1978,12 @@ impl BrowserSession {
         rx
     }
 
-    fn settle_nav_waiter(&self, expected_target_id: Option<&str>, expected_gen: Option<u64>, outcome: NavOutcome) {
+    fn settle_nav_waiter(
+        &self,
+        expected_target_id: Option<&str>,
+        expected_gen: Option<u64>,
+        outcome: NavOutcome,
+    ) {
         if let Ok(mut guard) = self.nav_waiter.lock() {
             let matches = match guard.as_ref() {
                 Some(entry) => {
@@ -1962,12 +1992,11 @@ impl BrowserSession {
                 }
                 None => false,
             };
-            if matches {
-                if let Some(mut entry) = guard.take() {
-                    if let Some(tx) = entry.tx.take() {
-                        let _ = tx.send(outcome);
-                    }
-                }
+            if matches
+                && let Some(mut entry) = guard.take()
+                && let Some(tx) = entry.tx.take()
+            {
+                let _ = tx.send(outcome);
             }
         }
     }
@@ -2037,11 +2066,7 @@ impl BrowserRegistry {
             .any(|e| e.session_id == session_id)
     }
 
-    fn has_matching_window_open_for_session(
-        &mut self,
-        session_id: &str,
-        target_url: &str,
-    ) -> bool {
+    fn has_matching_window_open_for_session(&mut self, session_id: &str, target_url: &str) -> bool {
         self.prune_recent_window_opens();
         self.recent_window_opens.iter().any(|entry| {
             if entry.session_id != session_id {
@@ -2068,10 +2093,10 @@ impl BrowserRegistry {
     ) -> Option<RecentWindowOpen> {
         self.prune_recent_window_opens();
         let idx = self.recent_window_opens.iter().position(|entry| {
-            if let Some(sid) = restrict_session {
-                if entry.session_id != sid {
-                    return false;
-                }
+            if let Some(sid) = restrict_session
+                && entry.session_id != sid
+            {
+                return false;
             }
             if target_url.is_empty()
                 || target_url == "about:blank"
@@ -2156,11 +2181,11 @@ impl BrowserShared {
         if let Some(pid) = page_id.filter(|s| !s.is_empty()) {
             payload["pageId"] = json!(pid);
         }
-        if let Some(Value::Object(map)) = extra {
-            if let Some(obj) = payload.as_object_mut() {
-                for (k, v) in map {
-                    obj.insert(k, v);
-                }
+        if let Some(Value::Object(map)) = extra
+            && let Some(obj) = payload.as_object_mut()
+        {
+            for (k, v) in map {
+                obj.insert(k, v);
             }
         }
         self.ctx.emit("browser.activity.changed", payload);
@@ -2186,35 +2211,37 @@ impl BrowserShared {
                 .map(|(_, c)| c.clone())
         };
         let mut closed_via_cdp = false;
-        if let Some(conn) = browser_conn {
-            if conn
-                .send_command("Target.closeTarget", json!({ "targetId": target_id }), 2_000)
+        if let Some(conn) = browser_conn
+            && conn
+                .send_command(
+                    "Target.closeTarget",
+                    json!({ "targetId": target_id }),
+                    2_000,
+                )
                 .await
                 .is_ok_and(|result| result["success"] != false)
-            {
-                closed_via_cdp = true;
-            }
+        {
+            closed_via_cdp = true;
         }
-        if !closed_via_cdp {
-            if let Some(port) = self.debug_port() {
-                let client = reqwest::Client::builder()
-                    .no_proxy()
-                    .timeout(Duration::from_secs(2))
-                    .build()
-                    .unwrap_or_default();
-                let url = format!("http://127.0.0.1:{port}/json/close/{target_id}");
-                let _ = client.get(&url).send().await;
-            }
+        if !closed_via_cdp && let Some(port) = self.debug_port() {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap_or_default();
+            let url = format!("http://127.0.0.1:{port}/json/close/{target_id}");
+            let _ = client.get(&url).send().await;
         }
     }
 
     async fn ensure_browser_cdp(self: &Arc<Self>, port: u16) -> Option<CdpConnection> {
         {
             let guard = self.browser_cdp.lock().await;
-            if let Some((p, ref conn)) = *guard {
-                if p == port && conn.alive.load(Ordering::SeqCst) {
-                    return Some(conn.clone());
-                }
+            if let Some((p, ref conn)) = *guard
+                && p == port
+                && conn.alive.load(Ordering::SeqCst)
+            {
+                return Some(conn.clone());
             }
         }
 
@@ -2224,7 +2251,14 @@ impl BrowserShared {
             .build()
             .unwrap_or_default();
         let version_url = format!("http://127.0.0.1:{port}/json/version");
-        let version: Value = client.get(&version_url).send().await.ok()?.json().await.ok()?;
+        let version: Value = client
+            .get(&version_url)
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
         let ws_url = version
             .get("webSocketDebuggerUrl")
             .and_then(Value::as_str)?
@@ -2236,8 +2270,7 @@ impl BrowserShared {
         let (ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.ok()?;
         let (mut write, mut read) = ws_stream.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingCdpReplies = Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
 
         let alive_writer = Arc::clone(&alive);
@@ -2279,7 +2312,8 @@ impl BrowserShared {
                                 .to_string();
                             let _ = resp_tx.send(Err(msg));
                         } else {
-                            let _ = resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
+                            let _ =
+                                resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
                         }
                     }
                     continue;
@@ -2306,7 +2340,11 @@ impl BrowserShared {
             alive,
         };
         let _ = conn
-            .send_command("Target.setDiscoverTargets", json!({ "discover": true }), 3_000)
+            .send_command(
+                "Target.setDiscoverTargets",
+                json!({ "discover": true }),
+                3_000,
+            )
             .await;
 
         {
@@ -2348,21 +2386,19 @@ impl BrowserShared {
                     let mut fallback_sid: Option<String> = None;
 
                     if let Some(oid) = opener_id {
-                        if let Some(owner_sid) = reg.ownership.find_session_by_owned_target(oid) {
-                            if let Some(matched) =
+                        if let Some(owner_sid) = reg.ownership.find_session_by_owned_target(oid)
+                            && let Some(matched) =
                                 reg.consume_matching_window_open(raw_url, Some(&owner_sid))
-                            {
-                                if exp_url.is_empty() || exp_url == "about:blank" {
-                                    exp_url = matched.url;
-                                }
-                            }
+                            && (exp_url.is_empty() || exp_url == "about:blank")
+                        {
+                            exp_url = matched.url;
                         }
-                    } else if reg.creating_isolated_target_count == 0 {
-                        if let Some(matched) = reg.consume_matching_window_open(raw_url, None) {
-                            fallback_sid = Some(matched.session_id);
-                            if exp_url.is_empty() || exp_url == "about:blank" {
-                                exp_url = matched.url;
-                            }
+                    } else if reg.creating_isolated_target_count == 0
+                        && let Some(matched) = reg.consume_matching_window_open(raw_url, None)
+                    {
+                        fallback_sid = Some(matched.session_id);
+                        if exp_url.is_empty() || exp_url == "about:blank" {
+                            exp_url = matched.url;
                         }
                     }
 
@@ -2500,8 +2536,12 @@ impl BrowserShared {
         };
 
         match action {
-            TargetDestroyedAction::Ignore | TargetDestroyedAction::BackgroundTargetRemoved { .. } => {}
-            TargetDestroyedAction::FallbackToParent { target_id: fallback_id, .. } => {
+            TargetDestroyedAction::Ignore
+            | TargetDestroyedAction::BackgroundTargetRemoved { .. } => {}
+            TargetDestroyedAction::FallbackToParent {
+                target_id: fallback_id,
+                ..
+            } => {
                 if let Some(sess) = sess_opt {
                     let shared = Arc::clone(self);
                     tokio::spawn(async move {
@@ -2516,10 +2556,10 @@ impl BrowserShared {
             }
             TargetDestroyedAction::SessionLostAllTargets { session_id } => {
                 if let Some(sess) = sess_opt {
-                    if let Ok(mut cdp_slot) = sess.cdp.lock() {
-                        if let Some(old) = cdp_slot.take() {
-                            old.close();
-                        }
+                    if let Ok(mut cdp_slot) = sess.cdp.lock()
+                        && let Some(old) = cdp_slot.take()
+                    {
+                        old.close();
                     }
                     sess.settle_nav_waiter(None, None, NavOutcome::Aborted);
                     if let Ok(mut snap) = sess.state.lock() {
@@ -2548,18 +2588,17 @@ impl BrowserShared {
         let list_url = format!("http://127.0.0.1:{port}/json/list");
         let deadline = Instant::now() + Duration::from_millis(800);
         while Instant::now() < deadline {
-            if let Ok(resp) = client.get(&list_url).send().await {
-                if let Ok(items) = resp.json::<Vec<Value>>().await {
-                    for item in items {
-                        if item.get("id").and_then(Value::as_str) == Some(target_id) {
-                            if let Some(ws) = item
-                                .get("webSocketDebuggerUrl")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                            {
-                                return ws.to_string();
-                            }
-                        }
+            if let Ok(resp) = client.get(&list_url).send().await
+                && let Ok(items) = resp.json::<Vec<Value>>().await
+            {
+                for item in items {
+                    if item.get("id").and_then(Value::as_str) == Some(target_id)
+                        && let Some(ws) = item
+                            .get("webSocketDebuggerUrl")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    {
+                        return ws.to_string();
                     }
                 }
             }
@@ -2580,8 +2619,7 @@ impl BrowserShared {
         let (mut write, mut read) = ws_stream.split();
 
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingCdpReplies = Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
 
         let alive_writer = Arc::clone(&alive);
@@ -2640,7 +2678,8 @@ impl BrowserShared {
                                 .to_string();
                             let _ = resp_tx.send(Err(msg));
                         } else {
-                            let _ = resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
+                            let _ =
+                                resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
                         }
                     }
                     continue;
@@ -2706,7 +2745,11 @@ impl BrowserShared {
         params: &Value,
     ) {
         if method == "Page.windowOpen" {
-            let url = params.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+            let url = params
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if let Ok(mut reg) = self.registry.lock() {
                 reg.record_window_open(sess.session_id.clone(), url);
             }
@@ -2783,7 +2826,11 @@ impl BrowserShared {
                 complete_reload_activity,
             } => {
                 if settle_waiter {
-                    sess.settle_nav_waiter(Some(target_id), Some(generation), NavOutcome::Completed);
+                    sess.settle_nav_waiter(
+                        Some(target_id),
+                        Some(generation),
+                        NavOutcome::Completed,
+                    );
                 }
                 let shared = Arc::clone(self);
                 let sess_c = Arc::clone(sess);
@@ -2886,7 +2933,8 @@ impl BrowserShared {
                 .as_deref()
                 .is_some_and(|u| !u.is_empty() && u != "about:blank");
             let start = Instant::now();
-            let mut deadline = start + Duration::from_millis(if expect_real_url { 4_000 } else { 300 });
+            let mut deadline =
+                start + Duration::from_millis(if expect_real_url { 4_000 } else { 300 });
             while Instant::now() < deadline {
                 if !self.is_session_current(&sess) || !new_cdp.alive.load(Ordering::SeqCst) {
                     return;
@@ -2901,9 +2949,8 @@ impl BrowserShared {
                         1_000,
                     )
                     .await
-                {
-                    if let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str) {
-                        if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                    && let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str)
+                        && let Ok(parsed) = serde_json::from_str::<Value>(raw) {
                             let href = parsed.get("href").and_then(Value::as_str).unwrap_or("");
                             let rs = parsed.get("readyState").and_then(Value::as_str).unwrap_or("");
                             if !href.is_empty() && href != "about:blank" && !expect_real_url {
@@ -2911,14 +2958,11 @@ impl BrowserShared {
                                 deadline = start + Duration::from_millis(4_000);
                             }
                             let href_ready = !expect_real_url || (!href.is_empty() && href != "about:blank");
-                            if href_ready && rs == "complete" {
-                                if expect_real_url || start.elapsed() >= Duration::from_millis(120) {
+                            if href_ready && rs == "complete"
+                                && (expect_real_url || start.elapsed() >= Duration::from_millis(120)) {
                                     break;
                                 }
-                            }
                         }
-                    }
-                }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }
@@ -2936,7 +2980,10 @@ impl BrowserShared {
             .send_command("Page.getNavigationHistory", json!({}), 3_000)
             .await
         {
-            let current_idx = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
+            let current_idx = hist
+                .get("currentIndex")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             let entries = hist
                 .get("entries")
                 .and_then(Value::as_array)
@@ -2980,9 +3027,8 @@ impl BrowserShared {
                 3_000,
             )
             .await
-        {
-            if let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str) {
-                if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+            && let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str)
+                && let Ok(parsed) = serde_json::from_str::<Value>(raw) {
                     let dom_href = parsed
                         .get("href")
                         .and_then(Value::as_str)
@@ -3012,8 +3058,6 @@ impl BrowserShared {
                     }
                     return meta;
                 }
-            }
-        }
 
         meta.url = history_url;
         meta.title = history_title;
@@ -3036,7 +3080,10 @@ impl BrowserShared {
         else {
             return;
         };
-        let current_idx = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
+        let current_idx = hist
+            .get("currentIndex")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         let entries = hist
             .get("entries")
             .and_then(Value::as_array)
@@ -3200,32 +3247,35 @@ impl BrowserService {
 
     #[cfg(test)]
     fn owned_child_pid(&self) -> Option<u32> {
-        self.child.lock().ok().and_then(|g| g.as_ref().map(Child::id))
+        self.child
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(Child::id))
     }
 
     /// Cleanly terminates any spawned external browser process and preview capture loops.
     pub fn shutdown(&self) {
         if let Ok(mut reg) = self.shared.registry.lock() {
             for (_, sess) in reg.sessions.drain() {
-                if let Ok(mut stop) = sess.preview_stop.lock() {
-                    if let Some(tx) = stop.take() {
-                        let _ = tx.send(());
-                    }
+                if let Ok(mut stop) = sess.preview_stop.lock()
+                    && let Some(tx) = stop.take()
+                {
+                    let _ = tx.send(());
                 }
                 sess.settle_nav_waiter(None, None, NavOutcome::Aborted);
-                if let Ok(mut cdp_slot) = sess.cdp.lock() {
-                    if let Some(cdp) = cdp_slot.take() {
-                        cdp.close();
-                    }
+                if let Ok(mut cdp_slot) = sess.cdp.lock()
+                    && let Some(cdp) = cdp_slot.take()
+                {
+                    cdp.close();
                 }
             }
             reg.ownership = TargetOwnershipGraph::default();
             reg.recent_window_opens.clear();
         }
-        if let Ok(mut bcdp) = self.shared.browser_cdp.try_lock() {
-            if let Some((_, conn)) = bcdp.take() {
-                conn.close();
-            }
+        if let Ok(mut bcdp) = self.shared.browser_cdp.try_lock()
+            && let Some((_, conn)) = bcdp.take()
+        {
+            conn.close();
         }
         self.kill_child_process();
     }
@@ -3245,12 +3295,11 @@ impl BrowserService {
             .ok()
             .and_then(|r| r.as_ref().map(|x| x.owned_child))
             .unwrap_or(false);
-        if had_owned_child || runtime_owned {
-            if let Ok(mut bcdp) = self.shared.browser_cdp.try_lock() {
-                if let Some((_, conn)) = bcdp.take() {
-                    conn.close();
-                }
-            }
+        if (had_owned_child || runtime_owned)
+            && let Ok(mut bcdp) = self.shared.browser_cdp.try_lock()
+            && let Some((_, conn)) = bcdp.take()
+        {
+            conn.close();
         }
         if let Ok(mut rt) = self.shared.runtime.lock() {
             *rt = None;
@@ -3320,21 +3369,19 @@ impl BrowserService {
         // Optional external CDP endpoint override (e.g. http://127.0.0.1:9222)
         if let Ok(endpoint) = std::env::var("DEEPCHAT_EXTERNAL_CDP_ENDPOINT") {
             let trimmed = endpoint.trim();
-            if !trimmed.is_empty() {
-                if let Ok(parsed) = url::Url::parse(trimmed) {
-                    if let Some(port) = parsed.port() {
-                        if self.probe_cdp_port(port).await {
-                            if let Ok(mut rt) = self.shared.runtime.lock() {
-                                *rt = Some(BrowserRuntime {
-                                    debug_port: port,
-                                    owned_child: false,
-                                });
-                            }
-                            let _ = self.shared.ensure_browser_cdp(port).await;
-                            return Ok(port);
-                        }
-                    }
+            if !trimmed.is_empty()
+                && let Ok(parsed) = url::Url::parse(trimmed)
+                && let Some(port) = parsed.port()
+                && self.probe_cdp_port(port).await
+            {
+                if let Ok(mut rt) = self.shared.runtime.lock() {
+                    *rt = Some(BrowserRuntime {
+                        debug_port: port,
+                        owned_child: false,
+                    });
                 }
+                let _ = self.shared.ensure_browser_cdp(port).await;
+                return Ok(port);
             }
         }
 
@@ -3392,10 +3439,10 @@ impl BrowserService {
         if let Ok(mut pids) = owned_chrome_pids().lock() {
             pids.insert(child_pid);
         }
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(prev) = guard.replace(child) {
-                terminate_and_reap_child(prev);
-            }
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(prev) = guard.replace(child)
+        {
+            terminate_and_reap_child(prev);
         }
 
         // Cold Chrome launches on shared Linux runners can outlast the desktop budget.
@@ -3409,15 +3456,14 @@ impl BrowserService {
         let deadline = Instant::now() + Duration::from_secs(startup_secs);
         let mut discovered_port: Option<u16> = None;
         while Instant::now() < deadline {
-            if let Ok(raw) = std::fs::read_to_string(&port_file) {
-                if let Some(first_line) = raw.lines().next() {
-                    if let Ok(port) = first_line.trim().parse::<u16>() {
-                        if port > 0 && self.probe_cdp_port(port).await {
-                            discovered_port = Some(port);
-                            break;
-                        }
-                    }
-                }
+            if let Ok(raw) = std::fs::read_to_string(&port_file)
+                && let Some(first_line) = raw.lines().next()
+                && let Ok(port) = first_line.trim().parse::<u16>()
+                && port > 0
+                && self.probe_cdp_port(port).await
+            {
+                discovered_port = Some(port);
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -3469,20 +3515,21 @@ impl BrowserService {
                 .filter(|(p, c)| *p == port && c.alive.load(Ordering::SeqCst))
                 .map(|(_, c)| c.clone())
         };
-        if let Some(conn) = browser_conn {
-            if let Ok(res) = conn
-                .send_command("Target.createTarget", json!({ "url": "about:blank" }), 5_000)
+        if let Some(conn) = browser_conn
+            && let Ok(res) = conn
+                .send_command(
+                    "Target.createTarget",
+                    json!({ "url": "about:blank" }),
+                    5_000,
+                )
                 .await
-            {
-                if let Some(tid) = res
-                    .get("targetId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    let ws_url = self.shared.resolve_target_ws_url(port, tid).await;
-                    return Ok((tid.to_string(), ws_url));
-                }
-            }
+            && let Some(tid) = res
+                .get("targetId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            let ws_url = self.shared.resolve_target_ws_url(port, tid).await;
+            return Ok((tid.to_string(), ws_url));
         }
 
         let client = reqwest::Client::builder()
@@ -3501,17 +3548,21 @@ impl BrowserService {
             },
         };
 
-        if let Some(r) = resp {
-            if let Ok(v) = r.json::<Value>().await {
-                let target_id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                let ws_url = v
-                    .get("webSocketDebuggerUrl")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if !target_id.is_empty() && !ws_url.is_empty() {
-                    return Ok((target_id, ws_url));
-                }
+        if let Some(r) = resp
+            && let Ok(v) = r.json::<Value>().await
+        {
+            let target_id = v
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let ws_url = v
+                .get("webSocketDebuggerUrl")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !target_id.is_empty() && !ws_url.is_empty() {
+                return Ok((target_id, ws_url));
             }
         }
 
@@ -3550,7 +3601,11 @@ impl BrowserService {
                 .unwrap_or_default();
             for item in list {
                 if item.get("type").and_then(Value::as_str) == Some("page") {
-                    let target_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let target_id = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     let ws_url = item
                         .get("webSocketDebuggerUrl")
                         .and_then(Value::as_str)
@@ -3636,10 +3691,10 @@ impl BrowserService {
             .connect_page_cdp_ws(Arc::clone(&sess), target_id.clone(), &ws_url)
             .await?;
 
-        if let Ok(mut slot) = sess.cdp.lock() {
-            if let Some(old) = slot.replace(cdp.clone()) {
-                old.retire();
-            }
+        if let Ok(mut slot) = sess.cdp.lock()
+            && let Some(old) = slot.replace(cdp.clone())
+        {
+            old.retire();
         }
 
         let status = sess
@@ -3731,17 +3786,18 @@ impl BrowserService {
         }
 
         if let NavOutcome::Failed(err_msg) = outcome {
-            if let Ok(mut snap) = sess.state.lock() {
-                if snap.target_id == target_id && snap.nav_generation == nav_gen {
-                    snap.loading = false;
-                    snap.frame_loading = false;
-                    snap.document_loading = false;
-                    snap.cross_doc_committed = false;
-                    snap.require_commit = false;
-                    snap.page_status = "error".into();
-                    snap.pending_reload_gen = None;
-                    snap.updated_at = now_ms();
-                }
+            if let Ok(mut snap) = sess.state.lock()
+                && snap.target_id == target_id
+                && snap.nav_generation == nav_gen
+            {
+                snap.loading = false;
+                snap.frame_loading = false;
+                snap.document_loading = false;
+                snap.cross_doc_committed = false;
+                snap.require_commit = false;
+                snap.page_status = "error".into();
+                snap.pending_reload_gen = None;
+                snap.updated_at = now_ms();
             }
             if let Some(act) = activity_action {
                 self.shared.emit_activity(
@@ -3788,19 +3844,18 @@ impl BrowserService {
                 }
             };
             if applied {
-                if is_complete {
-                    if let Some(act) = activity_action {
-                        if act != "reload" || should_complete_reload {
-                            self.shared.emit_activity(
-                                &sess.session_id,
-                                page_id.as_deref(),
-                                "navigation",
-                                act,
-                                "completed",
-                                None,
-                            );
-                        }
-                    }
+                if is_complete
+                    && let Some(act) = activity_action
+                    && (act != "reload" || should_complete_reload)
+                {
+                    self.shared.emit_activity(
+                        &sess.session_id,
+                        page_id.as_deref(),
+                        "navigation",
+                        act,
+                        "completed",
+                        None,
+                    );
                 }
                 if let Some(st) = status_opt {
                     self.shared
@@ -3841,17 +3896,17 @@ impl BrowserService {
         };
 
         if applied {
-            if let Some(act) = activity_action {
-                if act != "reload" || should_complete_reload {
-                    self.shared.emit_activity(
-                        &sess.session_id,
-                        page_id.as_deref(),
-                        "navigation",
-                        act,
-                        "completed",
-                        None,
-                    );
-                }
+            if let Some(act) = activity_action
+                && (act != "reload" || should_complete_reload)
+            {
+                self.shared.emit_activity(
+                    &sess.session_id,
+                    page_id.as_deref(),
+                    "navigation",
+                    act,
+                    "completed",
+                    None,
+                );
             }
             if let Some(st) = status_opt {
                 self.shared
@@ -3885,8 +3940,14 @@ impl BrowserService {
         let (sess, cdp) = match self.ensure_session_cdp(session_id, owner).await {
             Ok(pair) => pair,
             Err(err) => {
-                self.shared
-                    .emit_activity(session_id, None, "navigation", "navigate", "failed", None);
+                self.shared.emit_activity(
+                    session_id,
+                    None,
+                    "navigation",
+                    "navigate",
+                    "failed",
+                    None,
+                );
                 return Err(err);
             }
         };
@@ -3968,14 +4029,15 @@ impl BrowserService {
                     Some(nav_gen),
                     NavOutcome::Failed(err.clone()),
                 );
-                if let Ok(mut snap) = sess.state.lock() {
-                    if snap.target_id == target_id && snap.nav_generation == nav_gen {
-                        snap.loading = false;
-                        snap.frame_loading = false;
-                        snap.document_loading = false;
-                        snap.page_status = "error".into();
-                        snap.updated_at = now_ms();
-                    }
+                if let Ok(mut snap) = sess.state.lock()
+                    && snap.target_id == target_id
+                    && snap.nav_generation == nav_gen
+                {
+                    snap.loading = false;
+                    snap.frame_loading = false;
+                    snap.document_loading = false;
+                    snap.page_status = "error".into();
+                    snap.updated_at = now_ms();
                 }
                 self.shared.emit_activity(
                     session_id,
@@ -4017,7 +4079,10 @@ impl BrowserService {
         let hist = cdp
             .send_command("Page.getNavigationHistory", json!({}), 5_000)
             .await?;
-        let current_idx = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0) as isize;
+        let current_idx = hist
+            .get("currentIndex")
+            .and_then(Value::as_i64)
+            .unwrap_or(0) as isize;
         let entries = hist
             .get("entries")
             .and_then(Value::as_array)
@@ -4051,7 +4116,10 @@ impl BrowserService {
                 .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json()));
         }
 
-        let Some(entry_id) = entries[target_idx as usize].get("id").and_then(Value::as_i64) else {
+        let Some(entry_id) = entries[target_idx as usize]
+            .get("id")
+            .and_then(Value::as_i64)
+        else {
             return Ok(sess
                 .state
                 .lock()
@@ -4135,24 +4203,22 @@ impl BrowserService {
         self.shared
             .emit_status_changed(session_id, "updated", Some(accepted_status));
 
-        if let Err(err) = cdp
-            .send_command("Page.reload", json!({}), timeout_ms)
-            .await
-        {
+        if let Err(err) = cdp.send_command("Page.reload", json!({}), timeout_ms).await {
             sess.settle_nav_waiter(
                 Some(&target_id),
                 Some(nav_gen),
                 NavOutcome::Failed(err.clone()),
             );
-            if let Ok(mut snap) = sess.state.lock() {
-                if snap.target_id == target_id && snap.nav_generation == nav_gen {
-                    snap.loading = false;
-                    snap.frame_loading = false;
-                    snap.document_loading = false;
-                    snap.pending_reload_gen = None;
-                    snap.page_status = "error".into();
-                    snap.updated_at = now_ms();
-                }
+            if let Ok(mut snap) = sess.state.lock()
+                && snap.target_id == target_id
+                && snap.nav_generation == nav_gen
+            {
+                snap.loading = false;
+                snap.frame_loading = false;
+                snap.document_loading = false;
+                snap.pending_reload_gen = None;
+                snap.page_status = "error".into();
+                snap.updated_at = now_ms();
             }
             self.shared.emit_activity(
                 session_id,
@@ -4172,15 +4238,8 @@ impl BrowserService {
             Err(_) => NavOutcome::TimedOut,
         };
 
-        self.finalize_navigation_outcome(
-            &sess,
-            &cdp,
-            &target_id,
-            nav_gen,
-            outcome,
-            Some("reload"),
-        )
-        .await
+        self.finalize_navigation_outcome(&sess, &cdp, &target_id, nav_gen, outcome, Some("reload"))
+            .await
     }
 
     async fn stop_loading(&self, session_id: &str) -> Result<Value, String> {
@@ -4257,7 +4316,11 @@ impl BrowserService {
                     .and_then(Value::as_str)
                     .ok_or_else(|| "CDP captureScreenshot returned no data".to_string())?
                     .to_string();
-                let mime = if format == "jpeg" { "image/jpeg" } else { "image/png" };
+                let mime = if format == "jpeg" {
+                    "image/jpeg"
+                } else {
+                    "image/png"
+                };
                 self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
@@ -4306,10 +4369,10 @@ impl BrowserService {
 
         if mode == "stopped" {
             let emit_run = if let Some(sess) = sess_opt {
-                if let Ok(mut stop) = sess.preview_stop.lock() {
-                    if let Some(tx) = stop.take() {
-                        let _ = tx.send(());
-                    }
+                if let Ok(mut stop) = sess.preview_stop.lock()
+                    && let Some(tx) = stop.take()
+                {
+                    let _ = tx.send(());
                 }
                 sess.preview_run_id
                     .lock()
@@ -4330,10 +4393,10 @@ impl BrowserService {
         if sess.current_cdp().is_none() {
             return Ok(json!({ "updated": false, "surface": "none" }));
         }
-        if let Ok(mut stop) = sess.preview_stop.lock() {
-            if let Some(tx) = stop.take() {
-                let _ = tx.send(());
-            }
+        if let Ok(mut stop) = sess.preview_stop.lock()
+            && let Some(tx) = stop.take()
+        {
+            let _ = tx.send(());
         }
         if let Ok(mut rid) = sess.preview_run_id.lock() {
             *rid = Some(run_id.clone());
@@ -4429,12 +4492,12 @@ impl BrowserService {
             let mut targets = reg.ownership.begin_destroy(session_id);
             reg.recent_window_opens
                 .retain(|entry| entry.session_id != session_id);
-            if let Some(ref s) = sess {
-                if let Ok(snap) = s.state.lock() {
-                    if !snap.target_id.is_empty() && !targets.contains(&snap.target_id) {
-                        targets.push(snap.target_id.clone());
-                    }
-                }
+            if let Some(ref s) = sess
+                && let Ok(snap) = s.state.lock()
+                && !snap.target_id.is_empty()
+                && !targets.contains(&snap.target_id)
+            {
+                targets.push(snap.target_id.clone());
             }
             (sess, targets)
         };
@@ -4444,10 +4507,10 @@ impl BrowserService {
             return true;
         };
 
-        if let Ok(mut stop) = sess.preview_stop.lock() {
-            if let Some(tx) = stop.take() {
-                let _ = tx.send(());
-            }
+        if let Ok(mut stop) = sess.preview_stop.lock()
+            && let Some(tx) = stop.take()
+        {
+            let _ = tx.send(());
         }
         sess.settle_nav_waiter(None, None, NavOutcome::Aborted);
 
@@ -4463,30 +4526,30 @@ impl BrowserService {
                     .as_ref()
                     .filter(|(_, c)| c.alive.load(Ordering::SeqCst))
                     .map(|(_, c)| c.clone())
-            } {
-                if bcdp
-                    .send_command("Target.closeTarget", json!({ "targetId": target_id }), 2_000)
+            } && bcdp
+                .send_command(
+                    "Target.closeTarget",
+                    json!({ "targetId": target_id }),
+                    2_000,
+                )
+                .await
+                .is_ok_and(|result| result["success"] != false)
+            {
+                closed = true;
+            }
+            if !closed
+                && let Some(ref cdp) = old_cdp
+                && cdp.alive.load(Ordering::SeqCst)
+                && cdp
+                    .send_command(
+                        "Target.closeTarget",
+                        json!({ "targetId": target_id }),
+                        2_000,
+                    )
                     .await
                     .is_ok_and(|result| result["success"] != false)
-                {
-                    closed = true;
-                }
-            }
-            if !closed {
-                if let Some(ref cdp) = old_cdp {
-                    if cdp.alive.load(Ordering::SeqCst)
-                        && cdp
-                            .send_command(
-                                "Target.closeTarget",
-                                json!({ "targetId": target_id }),
-                                2_000,
-                            )
-                            .await
-                            .is_ok_and(|result| result["success"] != false)
-                    {
-                        closed = true;
-                    }
-                }
+            {
+                closed = true;
             }
             if !closed {
                 self.shared.close_target_best_effort(target_id).await;
@@ -4558,7 +4621,10 @@ impl BrowserService {
 
         // Up to 4 passes to also catch chained/nested popups (parent -> child -> grandchild).
         for _ in 0..4 {
-            let Ok(res) = bconn.send_command("Target.getTargets", json!({}), 1_500).await else {
+            let Ok(res) = bconn
+                .send_command("Target.getTargets", json!({}), 1_500)
+                .await
+            else {
                 break;
             };
             let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
@@ -4592,7 +4658,8 @@ impl BrowserService {
                         Some(opener) => owned.contains(opener),
                         None => {
                             !creating_isolated
-                                && reg.has_matching_window_open_for_session(&sess.session_id, raw_url)
+                                && reg
+                                    .has_matching_window_open_for_session(&sess.session_id, raw_url)
                         }
                     };
                     if belongs_to_session {
@@ -4768,8 +4835,7 @@ impl BrowserService {
         let start = Instant::now();
         let base_ms = requested_wait_ms.unwrap_or(150);
         let base_window = Duration::from_millis(base_ms);
-        let extended_window =
-            Duration::from_millis(base_ms.saturating_add(500).max(650).min(2_500));
+        let extended_window = Duration::from_millis(base_ms.saturating_add(500).clamp(650, 2_500));
 
         loop {
             let popup_seq = self
@@ -4811,7 +4877,8 @@ impl BrowserService {
             .ok()
             .map(|reg| reg.ownership.popup_seq_of(&sess.session_id))
             .unwrap_or(before_popup_seq);
-        if popup_seq_now == before_popup_seq && sess.switching_inflight.load(Ordering::SeqCst) == 0 {
+        if popup_seq_now == before_popup_seq && sess.switching_inflight.load(Ordering::SeqCst) == 0
+        {
             let browser_conn = {
                 let guard = self.shared.browser_cdp.lock().await;
                 guard
@@ -4819,26 +4886,27 @@ impl BrowserService {
                     .filter(|(_, c)| c.alive.load(Ordering::SeqCst))
                     .map(|(_, c)| c.clone())
             };
-            if let Some(bconn) = browser_conn {
-                if let Ok(res) = bconn.send_command("Target.getTargets", json!({}), 1_500).await {
-                    if let Some(infos) = res.get("targetInfos").and_then(Value::as_array) {
-                        for info in infos {
-                            if info.get("type").and_then(Value::as_str) != Some("page") {
-                                continue;
-                            }
-                            let tid = info.get("targetId").and_then(Value::as_str).unwrap_or("");
-                            let oid = info.get("openerId").and_then(Value::as_str);
-                            if !tid.is_empty()
-                                && !existing_targets.contains(tid)
-                                && oid == Some(before_target_id)
-                            {
-                                self.shared.handle_browser_cdp_event(
-                                    "Target.targetCreated",
-                                    &json!({ "targetInfo": info }),
-                                );
-                                break;
-                            }
-                        }
+            if let Some(bconn) = browser_conn
+                && let Ok(res) = bconn
+                    .send_command("Target.getTargets", json!({}), 1_500)
+                    .await
+                && let Some(infos) = res.get("targetInfos").and_then(Value::as_array)
+            {
+                for info in infos {
+                    if info.get("type").and_then(Value::as_str) != Some("page") {
+                        continue;
+                    }
+                    let tid = info.get("targetId").and_then(Value::as_str).unwrap_or("");
+                    let oid = info.get("openerId").and_then(Value::as_str);
+                    if !tid.is_empty()
+                        && !existing_targets.contains(tid)
+                        && oid == Some(before_target_id)
+                    {
+                        self.shared.handle_browser_cdp_event(
+                            "Target.targetCreated",
+                            &json!({ "targetInfo": info }),
+                        );
+                        break;
                     }
                 }
             }
@@ -4866,7 +4934,9 @@ impl BrowserService {
                     .get("timeoutMs")
                     .and_then(Value::as_u64)
                     .unwrap_or(DEFAULT_NAV_TIMEOUT_MS);
-                let status = self.load_url(session_id, url, timeout, Some("agent")).await?;
+                let status = self
+                    .load_url(session_id, url, timeout, Some("agent"))
+                    .await?;
                 let title = status
                     .pointer("/page/title")
                     .and_then(Value::as_str)
@@ -4966,7 +5036,10 @@ impl BrowserService {
                 };
                 let sess = prep.sess;
                 let cdp = prep.cdp;
-                let full_page = args.get("fullPage").and_then(Value::as_bool).unwrap_or(false);
+                let full_page = args
+                    .get("fullPage")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let format = args.get("format").and_then(Value::as_str).unwrap_or("png");
                 let quality = args.get("quality").and_then(Value::as_u64).map(|q| q as u8);
                 let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
@@ -4995,7 +5068,11 @@ impl BrowserService {
                             .and_then(Value::as_str)
                             .ok_or_else(|| "CDP captureScreenshot returned no data".to_string())?
                             .to_string();
-                        let mime = if format == "jpeg" { "image/jpeg" } else { "image/png" };
+                        let mime = if format == "jpeg" {
+                            "image/jpeg"
+                        } else {
+                            "image/png"
+                        };
                         let (w, h) = BASE64
                             .decode(&data)
                             .ok()
@@ -5209,9 +5286,8 @@ impl BrowserService {
                         3_000,
                     )
                     .await
-                {
-                    if let Some(raw) = vp_eval.pointer("/result/value").and_then(Value::as_str) {
-                        if let Ok(vp) = serde_json::from_str::<Value>(raw) {
+                    && let Some(raw) = vp_eval.pointer("/result/value").and_then(Value::as_str)
+                        && let Ok(vp) = serde_json::from_str::<Value>(raw) {
                             let vw = vp.get("w").and_then(Value::as_f64).unwrap_or(1280.0);
                             let vh = vp.get("h").and_then(Value::as_f64).unwrap_or(800.0);
                             if vw > 0.0 && vh > 0.0 && (x < 0.0 || y < 0.0 || x >= vw || y >= vh) {
@@ -5220,8 +5296,6 @@ impl BrowserService {
                                 ));
                             }
                         }
-                    }
-                }
 
                 // B02 / B09: Record (session_id, current_target_id, target_gen, popup_seq, existing_targets) BEFORE click
                 let before_target_id = before_meta.target_id.clone();
@@ -5254,7 +5328,9 @@ impl BrowserService {
                     .map(|r| r.sessions.len() > 1)
                     .unwrap_or(false)
                 {
-                    let _ = cdp.send_command("Page.bringToFront", json!({}), 2_000).await;
+                    let _ = cdp
+                        .send_command("Page.bringToFront", json!({}), 2_000)
+                        .await;
                 }
 
                 // Dispatch click ONCE (never replay mouse events if popup switches mid-click!).
@@ -5584,8 +5660,14 @@ impl BrowserService {
                 Ok(out)
             }
             "scroll" | "yo_browser_scroll" => {
-                let raw_dx = args.get("deltaX").and_then(Value::as_f64).filter(|v| v.is_finite());
-                let raw_dy = args.get("deltaY").and_then(Value::as_f64).filter(|v| v.is_finite());
+                let raw_dx = args
+                    .get("deltaX")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite());
+                let raw_dy = args
+                    .get("deltaY")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite());
                 let (dx, dy) = match (raw_dx, raw_dy) {
                     (Some(x), Some(y)) => (x, y),
                     (Some(x), None) => (x, 0.0),
@@ -5775,7 +5857,9 @@ impl BrowserService {
                     .map(|r| r.sessions.len() > 1)
                     .unwrap_or(false)
                 {
-                    let _ = cdp.send_command("Page.bringToFront", json!({}), 2_000).await;
+                    let _ = cdp
+                        .send_command("Page.bringToFront", json!({}), 2_000)
+                        .await;
                 }
 
                 let wheel_res = cdp
@@ -5843,13 +5927,8 @@ impl BrowserService {
                     &prep.meta.target_id,
                     prep.meta.target_generation,
                 );
-                let mut out = classify_scroll_outcome(
-                    dx,
-                    dy,
-                    target_x,
-                    target_y,
-                    after_probe.as_ref(),
-                );
+                let mut out =
+                    classify_scroll_outcome(dx, dy, target_x, target_y, after_probe.as_ref());
                 attach_target_metadata(&mut out, &prep.meta, Some(&prep.url), prep.settled, false);
                 Ok(out)
             }
@@ -5940,20 +6019,20 @@ impl BrowserService {
                             &prep.meta.target_id,
                             prep.meta.target_generation,
                         );
-                        if let Some(raw) = v.pointer("/result/value").and_then(Value::as_str) {
-                            if let Ok(mut parsed) = serde_json::from_str::<Value>(raw) {
-                                if let Some(obj) = parsed.as_object_mut() {
-                                    obj.entry("ok").or_insert_with(|| json!(true));
-                                }
-                                attach_target_metadata(
-                                    &mut parsed,
-                                    &prep.meta,
-                                    Some(&prep.url),
-                                    prep.settled,
-                                    false,
-                                );
-                                return Ok(parsed);
+                        if let Some(raw) = v.pointer("/result/value").and_then(Value::as_str)
+                            && let Ok(mut parsed) = serde_json::from_str::<Value>(raw)
+                        {
+                            if let Some(obj) = parsed.as_object_mut() {
+                                obj.entry("ok").or_insert_with(|| json!(true));
                             }
+                            attach_target_metadata(
+                                &mut parsed,
+                                &prep.meta,
+                                Some(&prep.url),
+                                prep.settled,
+                                false,
+                            );
+                            return Ok(parsed);
                         }
                         let mut out = json!({
                             "ok": true,
@@ -5995,7 +6074,11 @@ impl BrowserService {
         #[cfg(target_os = "macos")]
         {
             #[cfg(test)]
-            let home_override = self.import_home_override.lock().ok().and_then(|g| g.clone());
+            let home_override = self
+                .import_home_override
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
             #[cfg(not(test))]
             let home_override: Option<PathBuf> = None;
 
@@ -6030,9 +6113,9 @@ impl BrowserService {
                         continue;
                     };
                     let is_profile_dir = dir_name == "Default"
-                        || dir_name
-                            .strip_prefix("Profile ")
-                            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()));
+                        || dir_name.strip_prefix("Profile ").is_some_and(|rest| {
+                            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+                        });
                     if !is_profile_dir {
                         continue;
                     }
@@ -6072,7 +6155,10 @@ impl BrowserService {
             });
         }
         let discovered = self.discover_local_profiles();
-        let profiles: Vec<Value> = discovered.iter().map(DiscoveredProfile::to_public_json).collect();
+        let profiles: Vec<Value> = discovered
+            .iter()
+            .map(DiscoveredProfile::to_public_json)
+            .collect();
         if profiles.is_empty() {
             json!({
                 "platformSupported": true,
@@ -6144,8 +6230,7 @@ impl BrowserService {
             .map_err(|e| format!("failed connecting raw CDP WebSocket {ws_url}: {e}"))?;
         let (mut write, mut read) = ws_stream.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingCdpReplies = Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
 
         let alive_writer = Arc::clone(&alive);
@@ -6186,7 +6271,8 @@ impl BrowserService {
                                 .to_string();
                             let _ = resp_tx.send(Err(msg));
                         } else {
-                            let _ = resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
+                            let _ =
+                                resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
                         }
                     }
                 }
@@ -6211,11 +6297,12 @@ impl BrowserService {
     async fn open_import_cdp_lease(&self, port: u16) -> Result<ImportCdpLease, String> {
         // Reuse ONE live session CDP connection when available so cookies are written ONCE
         // into the shared isolated browser cookie store (never double-counted across sessions).
-        let existing_cdp = self.shared.registry.lock().ok().and_then(|reg| {
-            reg.sessions
-                .values()
-                .find_map(|s| s.current_cdp())
-        });
+        let existing_cdp = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.sessions.values().find_map(|s| s.current_cdp()));
         if let Some(cdp) = existing_cdp {
             return Ok(ImportCdpLease {
                 cdp,
@@ -6243,21 +6330,22 @@ impl BrowserService {
                 .filter(|(p, c)| *p == port && c.alive.load(Ordering::SeqCst))
                 .map(|(_, c)| c.clone())
         };
-        if let Some(conn) = browser_conn {
-            if let Ok(res) = conn
-                .send_command("Target.createTarget", json!({ "url": "about:blank" }), 5_000)
+        if let Some(conn) = browser_conn
+            && let Ok(res) = conn
+                .send_command(
+                    "Target.createTarget",
+                    json!({ "url": "about:blank" }),
+                    5_000,
+                )
                 .await
-            {
-                if let Some(tid) = res
-                    .get("targetId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    let ws_url = self.shared.resolve_target_ws_url(port, tid).await;
-                    target_pair = Some((tid.to_string(), ws_url));
-                    created_new = true;
-                }
-            }
+            && let Some(tid) = res
+                .get("targetId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            let ws_url = self.shared.resolve_target_ws_url(port, tid).await;
+            target_pair = Some((tid.to_string(), ws_url));
+            created_new = true;
         }
 
         if target_pair.is_none() {
@@ -6274,18 +6362,22 @@ impl BrowserService {
                     _ => None,
                 },
             };
-            if let Some(r) = resp {
-                if let Ok(v) = r.json::<Value>().await {
-                    let tid = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                    let ws_url = v
-                        .get("webSocketDebuggerUrl")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if !tid.is_empty() && !ws_url.is_empty() {
-                        target_pair = Some((tid, ws_url));
-                        created_new = true;
-                    }
+            if let Some(r) = resp
+                && let Ok(v) = r.json::<Value>().await
+            {
+                let tid = v
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let ws_url = v
+                    .get("webSocketDebuggerUrl")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !tid.is_empty() && !ws_url.is_empty() {
+                    target_pair = Some((tid, ws_url));
+                    created_new = true;
                 }
             }
         }
@@ -6308,25 +6400,24 @@ impl BrowserService {
                     .get(format!("http://127.0.0.1:{port}/json/list"))
                     .send()
                     .await
+                    && let Ok(list) = resp.json::<Vec<Value>>().await
                 {
-                    if let Ok(list) = resp.json::<Vec<Value>>().await {
-                        for item in list {
-                            if item.get("type").and_then(Value::as_str) == Some("page") {
-                                let tid = item
-                                    .get("id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let ws_url = item
-                                    .get("webSocketDebuggerUrl")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                if !tid.is_empty() && !ws_url.is_empty() {
-                                    target_pair = Some((tid, ws_url));
-                                    created_new = false;
-                                    break;
-                                }
+                    for item in list {
+                        if item.get("type").and_then(Value::as_str) == Some("page") {
+                            let tid = item
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let ws_url = item
+                                .get("webSocketDebuggerUrl")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if !tid.is_empty() && !ws_url.is_empty() {
+                                target_pair = Some((tid, ws_url));
+                                created_new = false;
+                                break;
                             }
                         }
                     }
@@ -6383,11 +6474,11 @@ impl BrowserService {
                 skipped_empty += 1;
                 continue;
             }
-            if let Some(exp) = cookie.get("expires").and_then(Value::as_f64) {
-                if exp <= now_secs as f64 {
-                    skipped_expired += 1;
-                    continue;
-                }
+            if let Some(exp) = cookie.get("expires").and_then(Value::as_f64)
+                && exp <= now_secs as f64
+            {
+                skipped_expired += 1;
+                continue;
             }
             let key = (
                 domain.to_ascii_lowercase(),
@@ -6577,10 +6668,19 @@ impl BrowserService {
                 if session_id.is_empty() {
                     return Some(Err("browser.screenshot requires sessionId".into()));
                 }
-                let full_page = input.get("fullPage").and_then(Value::as_bool).unwrap_or(false);
+                let full_page = input
+                    .get("fullPage")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let format = input.get("format").and_then(Value::as_str).unwrap_or("png");
-                let quality = input.get("quality").and_then(Value::as_u64).map(|q| q as u8);
-                Some(self.capture_screenshot(session_id, full_page, format, quality).await)
+                let quality = input
+                    .get("quality")
+                    .and_then(Value::as_u64)
+                    .map(|q| q as u8);
+                Some(
+                    self.capture_screenshot(session_id, full_page, format, quality)
+                        .await,
+                )
             }
             "browser.attachCurrentWindow" => {
                 if session_id.is_empty() {
@@ -6614,9 +6714,14 @@ impl BrowserService {
             }
             "browser.updateCurrentWindowBounds" => {
                 if session_id.is_empty() {
-                    return Some(Err("browser.updateCurrentWindowBounds requires sessionId".into()));
+                    return Some(Err(
+                        "browser.updateCurrentWindowBounds requires sessionId".into()
+                    ));
                 }
-                let visible = input.get("visible").and_then(Value::as_bool).unwrap_or(false);
+                let visible = input
+                    .get("visible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let width = input
                     .pointer("/bounds/width")
                     .and_then(Value::as_f64)
@@ -6682,10 +6787,10 @@ impl BrowserService {
                         Err(_) => return Some(Err("browser registry lock poisoned".into())),
                     };
                     if let Some(sess) = reg.sessions.get(session_id) {
-                        if let Ok(mut stop) = sess.preview_stop.lock() {
-                            if let Some(tx) = stop.take() {
-                                let _ = tx.send(());
-                            }
+                        if let Ok(mut stop) = sess.preview_stop.lock()
+                            && let Some(tx) = stop.take()
+                        {
+                            let _ = tx.send(());
                         }
                         if let Ok(mut snap) = sess.state.lock() {
                             snap.visible = false;
@@ -6723,13 +6828,19 @@ impl BrowserService {
                     match reg.sessions.get(session_id) {
                         Some(s) => (
                             s.current_cdp(),
-                            s.state.lock().ok().filter(|st| st.initialized).map(|st| st.to_status_json()),
+                            s.state
+                                .lock()
+                                .ok()
+                                .filter(|st| st.initialized)
+                                .map(|st| st.to_status_json()),
                         ),
                         None => (None, None),
                     }
                 };
                 if let Some(cdp) = cdp_opt {
-                    let _ = cdp.send_command("Page.bringToFront", json!({}), 3_000).await;
+                    let _ = cdp
+                        .send_command("Page.bringToFront", json!({}), 3_000)
+                        .await;
                 }
                 let focused = status_opt.is_some();
                 if let Some(st) = status_opt {
@@ -6742,7 +6853,10 @@ impl BrowserService {
                 if session_id.is_empty() {
                     return Some(Err("browser.setPreviewMode requires sessionId".into()));
                 }
-                let mode = input.get("mode").and_then(Value::as_str).unwrap_or("stopped");
+                let mode = input
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stopped");
                 let run_id = input.get("runId").and_then(Value::as_str);
                 Some(self.set_preview_mode(session_id, mode, run_id).await)
             }
@@ -6754,7 +6868,9 @@ impl BrowserService {
                     .get("runId")
                     .and_then(Value::as_str)
                     .unwrap_or("preview");
-                let _ = self.set_preview_mode(session_id, "stopped", Some(run_id)).await;
+                let _ = self
+                    .set_preview_mode(session_id, "stopped", Some(run_id))
+                    .await;
                 Some(Ok(json!({ "dismissed": true })))
             }
             "browser.clearSandboxData" => {
@@ -6776,10 +6892,7 @@ impl BrowserService {
             }
             "browser.import.scan" => Some(Ok(self.scan_import_sources())),
             "browser.import.preview" => {
-                let profile_id = input
-                    .get("profileId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let profile_id = input.get("profileId").and_then(Value::as_str).unwrap_or("");
                 Some(self.preview_import(profile_id))
             }
             "browser.import.apply" => {
@@ -7189,7 +7302,10 @@ fn parse_type_before_snapshot(eval_res: &Value) -> Result<TypeBeforeSnapshot, St
     let val: Value =
         serde_json::from_str(raw).map_err(|e| format!("invalid type pre-probe JSON: {e}"))?;
     Ok(TypeBeforeSnapshot {
-        editable: val.get("editable").and_then(Value::as_bool).unwrap_or(false),
+        editable: val
+            .get("editable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         tag: val
             .get("tag")
             .and_then(Value::as_str)
@@ -7205,8 +7321,14 @@ fn parse_type_before_snapshot(eval_res: &Value) -> Result<TypeBeforeSnapshot, St
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        disabled: val.get("disabled").and_then(Value::as_bool).unwrap_or(false),
-        read_only: val.get("readOnly").and_then(Value::as_bool).unwrap_or(false),
+        disabled: val
+            .get("disabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        read_only: val
+            .get("readOnly")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         is_sensitive: val
             .get("isSensitive")
             .and_then(Value::as_bool)
@@ -7220,10 +7342,19 @@ fn parse_type_before_snapshot(eval_res: &Value) -> Result<TypeBeforeSnapshot, St
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        sel_start: val.get("selStart").and_then(Value::as_u64).map(|n| n as usize),
-        sel_end: val.get("selEnd").and_then(Value::as_u64).map(|n| n as usize),
+        sel_start: val
+            .get("selStart")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        sel_end: val
+            .get("selEnd")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
         max_length: val.get("maxLength").and_then(Value::as_i64),
-        bad_input: val.get("badInput").and_then(Value::as_bool).unwrap_or(false),
+        bad_input: val
+            .get("badInput")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -7241,10 +7372,7 @@ fn parse_type_after_snapshot(eval_res: &Value) -> Option<TypeAfterSnapshot> {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string(),
-                    data: item
-                        .get("data")
-                        .and_then(Value::as_str)
-                        .map(String::from),
+                    data: item.get("data").and_then(Value::as_str).map(String::from),
                 })
                 .collect()
         })
@@ -7255,7 +7383,10 @@ fn parse_type_after_snapshot(eval_res: &Value) -> Option<TypeAfterSnapshot> {
             .get("tokenMatched")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        connected: val.get("connected").and_then(Value::as_bool).unwrap_or(false),
+        connected: val
+            .get("connected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         still_focused: val
             .get("stillFocused")
             .and_then(Value::as_bool)
@@ -7265,9 +7396,18 @@ fn parse_type_after_snapshot(eval_res: &Value) -> Option<TypeAfterSnapshot> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        sel_start: val.get("selStart").and_then(Value::as_u64).map(|n| n as usize),
-        sel_end: val.get("selEnd").and_then(Value::as_u64).map(|n| n as usize),
-        bad_input: val.get("badInput").and_then(Value::as_bool).unwrap_or(false),
+        sel_start: val
+            .get("selStart")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        sel_end: val
+            .get("selEnd")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        bad_input: val
+            .get("badInput")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         input_fired: val
             .get("inputFired")
             .and_then(Value::as_bool)
@@ -7297,11 +7437,13 @@ fn normalize_nav_url(raw: &str) -> Result<String, String> {
     } else if !trimmed.contains("://") {
         format!("https://{trimmed}")
     } else {
-        return Err(format!("Unsupported URL scheme for external browser: {trimmed}"));
+        return Err(format!(
+            "Unsupported URL scheme for external browser: {trimmed}"
+        ));
     };
     if with_scheme != "about:blank" {
-        let parsed = url::Url::parse(&with_scheme)
-            .map_err(|e| format!("Invalid URL `{trimmed}`: {e}"))?;
+        let parsed =
+            url::Url::parse(&with_scheme).map_err(|e| format!("Invalid URL `{trimmed}`: {e}"))?;
         if parsed.scheme() != "http" && parsed.scheme() != "https" {
             return Err(format!("Disallowed URL scheme: {}", parsed.scheme()));
         }
@@ -7318,12 +7460,15 @@ fn read_chromium_profile_names(user_data_dir: &Path) -> HashMap<String, String> 
     let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
         return out;
     };
-    if let Some(map) = parsed.pointer("/profile/info_cache").and_then(Value::as_object) {
+    if let Some(map) = parsed
+        .pointer("/profile/info_cache")
+        .and_then(Value::as_object)
+    {
         for (dir_name, val) in map {
-            if let Some(name) = val.get("name").and_then(Value::as_str).map(str::trim) {
-                if !name.is_empty() {
-                    out.insert(dir_name.clone(), name.to_string());
-                }
+            if let Some(name) = val.get("name").and_then(Value::as_str).map(str::trim)
+                && !name.is_empty()
+            {
+                out.insert(dir_name.clone(), name.to_string());
             }
         }
     }
@@ -7745,7 +7890,10 @@ fn parse_scroll_container_metrics(v: &Value) -> Option<ScrollContainerMetrics> {
         client_height: v.get("clientHeight").and_then(Value::as_f64).unwrap_or(0.0),
         scroll_width: v.get("scrollWidth").and_then(Value::as_f64).unwrap_or(0.0),
         scroll_height: v.get("scrollHeight").and_then(Value::as_f64).unwrap_or(0.0),
-        max_scroll_left: v.get("maxScrollLeft").and_then(Value::as_f64).unwrap_or(0.0),
+        max_scroll_left: v
+            .get("maxScrollLeft")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
         max_scroll_top: v.get("maxScrollTop").and_then(Value::as_f64).unwrap_or(0.0),
         at_top: v.get("atTop").and_then(Value::as_bool).unwrap_or(false),
         at_bottom: v.get("atBottom").and_then(Value::as_bool).unwrap_or(false),
@@ -7879,7 +8027,13 @@ fn classify_scroll_outcome(
         let innermost_json = probe
             .containers
             .iter()
-            .find_map(|c| if c.connected { c.after.as_ref().map(ScrollContainerMetrics::to_json) } else { None })
+            .find_map(|c| {
+                if c.connected {
+                    c.after.as_ref().map(ScrollContainerMetrics::to_json)
+                } else {
+                    None
+                }
+            })
             .unwrap_or(Value::Null);
         (
             "window",
@@ -8082,12 +8236,12 @@ fn inspect_cookie_snapshot(db_path: &Path) -> Result<CookieSnapshotScan, String>
         .map_err(|e| format!("failed opening cookie snapshot: {e}"))?;
 
     let mut has_top_frame = false;
-    if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(cookies)") {
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
-            for col in rows.flatten() {
-                if col == "top_frame_site_key" {
-                    has_top_frame = true;
-                }
+    if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(cookies)")
+        && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1))
+    {
+        for col in rows.flatten() {
+            if col == "top_frame_site_key" {
+                has_top_frame = true;
             }
         }
     }
@@ -8158,11 +8312,7 @@ fn inspect_cookie_snapshot(db_path: &Path) -> Result<CookieSnapshotScan, String>
         if let Some(exp) = unix_expires {
             cookie["expires"] = json!(exp as f64);
         }
-        let key = (
-            host_key.to_ascii_lowercase(),
-            norm_path,
-            name,
-        );
+        let key = (host_key.to_ascii_lowercase(), norm_path, name);
         if let Some(&idx) = seen_idx.get(&key) {
             cookies[idx] = cookie;
         } else {
@@ -8471,8 +8621,14 @@ mod tests {
                 popup_seq: 1,
             }
         );
-        assert_eq!(graph.active_target_of("sess-A").as_deref(), Some("t-A-child1"));
-        assert_eq!(graph.active_target_of("sess-B").as_deref(), Some("t-B-root"));
+        assert_eq!(
+            graph.active_target_of("sess-A").as_deref(),
+            Some("t-A-child1")
+        );
+        assert_eq!(
+            graph.active_target_of("sess-B").as_deref(),
+            Some("t-B-root")
+        );
 
         // Nested popup opened by child1 (grandchild) inherits sess-A ownership
         assert_eq!(
@@ -8500,7 +8656,10 @@ mod tests {
                 target_id: "t-A-child1".into(),
             }
         );
-        assert_eq!(graph.active_target_of("sess-A").as_deref(), Some("t-A-child1"));
+        assert_eq!(
+            graph.active_target_of("sess-A").as_deref(),
+            Some("t-A-child1")
+        );
 
         // Open another nested popup, then manually close root (background parent) -> child2 stays active!
         assert_eq!(
@@ -8517,13 +8676,22 @@ mod tests {
                 session_id: "sess-A".into(),
             }
         );
-        assert_eq!(graph.active_target_of("sess-A").as_deref(), Some("t-A-child2"));
+        assert_eq!(
+            graph.active_target_of("sess-A").as_deref(),
+            Some("t-A-child2")
+        );
 
         // Destroy sess-A returns ALL remaining owned targets (child2 + child1) and preserves sess-B!
         let closed = graph.begin_destroy("sess-A");
-        assert_eq!(closed, vec!["t-A-child2".to_string(), "t-A-child1".to_string()]);
+        assert_eq!(
+            closed,
+            vec!["t-A-child2".to_string(), "t-A-child1".to_string()]
+        );
         assert!(graph.active_target_of("sess-A").is_none());
-        assert_eq!(graph.active_target_of("sess-B").as_deref(), Some("t-B-root"));
+        assert_eq!(
+            graph.active_target_of("sess-B").as_deref(),
+            Some("t-B-root")
+        );
 
         // Repeated destroy is idempotent
         assert!(graph.begin_destroy("sess-A").is_empty());
@@ -8592,7 +8760,14 @@ mod tests {
 
         // Main frame commits -> still loading=true while slow script runs
         assert_eq!(
-            snap.on_frame_navigated("t-1", Some("f-main"), false, "http://127.0.0.1/slow", None, None),
+            snap.on_frame_navigated(
+                "t-1",
+                Some("f-main"),
+                false,
+                "http://127.0.0.1/slow",
+                None,
+                None
+            ),
             NavEventEffect::StateUpdated {
                 should_refresh_history_flags: true,
             }
@@ -8607,7 +8782,10 @@ mod tests {
         assert!(snap.loading);
 
         // DOMContentLoaded keeps loading=true (slow image/resources may still be loading)
-        assert_eq!(snap.on_dom_content_event_fired("t-1"), NavEventEffect::Ignored);
+        assert_eq!(
+            snap.on_dom_content_event_fired("t-1"),
+            NavEventEffect::Ignored
+        );
         assert!(snap.loading);
 
         // Actual loadEventFired finishes generation 1 and triggers reload completed + final metadata refresh
@@ -8653,7 +8831,14 @@ mod tests {
 
         let gen4 = snap.begin_navigation(NavCommandKind::Navigate, Some("http://127.0.0.1/fast"));
         assert_eq!(gen4, 4);
-        snap.on_frame_navigated("t-1", Some("f-main"), false, "http://127.0.0.1/fast", None, None);
+        snap.on_frame_navigated(
+            "t-1",
+            Some("f-main"),
+            false,
+            "http://127.0.0.1/fast",
+            None,
+            None,
+        );
         assert_eq!(
             snap.on_load_or_stop("t-1", None, false),
             NavEventEffect::LoadCompleted {
@@ -8688,7 +8873,8 @@ mod tests {
         assert_eq!(snap.title.as_deref(), Some("FAST"));
 
         // 3. Same-document SPA pushState updates immediately
-        let spa_eff = snap.on_navigated_within_document("t-1", Some("f-main"), "http://127.0.0.1/fast#step2");
+        let spa_eff =
+            snap.on_navigated_within_document("t-1", Some("f-main"), "http://127.0.0.1/fast#step2");
         assert!(matches!(
             spa_eff,
             NavEventEffect::LoadCompleted {
@@ -8718,8 +8904,10 @@ mod tests {
 
     // === Live Real-Chrome Integration Tests (B01, B02, B03, B04) ===
 
-    fn make_test_browser(tmp: &Path) -> (BrowserService, Arc<Mutex<Vec<(String, Value)>>>) {
-        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    type CapturedBrowserEvents = Arc<Mutex<Vec<(String, Value)>>>;
+
+    fn make_test_browser(tmp: &Path) -> (BrowserService, CapturedBrowserEvents) {
+        let events: CapturedBrowserEvents = Arc::new(Mutex::new(Vec::new()));
         let events_c = Arc::clone(&events);
         let sink: CoreEventSink = Arc::new(move |name, payload| {
             if let Ok(mut g) = events_c.lock() {
@@ -8767,9 +8955,16 @@ mod tests {
 
         let app = axum::Router::new().route(
             "/",
-            get(move || async move { ([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], html) }),
+            get(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    html,
+                )
+            }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -8780,7 +8975,10 @@ mod tests {
         let (browser, _) = make_test_browser(tmp.path());
         let sid = "b01-live";
         browser
-            .evaluate_or_action("yo_browser_navigate", &json!({ "sessionId": sid, "url": url }))
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": sid, "url": url }),
+            )
             .await
             .unwrap();
 
@@ -8956,7 +9154,9 @@ mod tests {
                 }),
             );
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -9112,7 +9312,9 @@ mod tests {
                 }),
             );
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -9235,7 +9437,12 @@ mod tests {
         assert_eq!(ok_json["status"], "written");
         assert_eq!(ok_json["expectedLength"], 5);
         assert_eq!(ok_json["actualLength"], 5);
-        assert!(ok_json["summary"].as_str().unwrap_or("").contains("wrote 5/5"));
+        assert!(
+            ok_json["summary"]
+                .as_str()
+                .unwrap_or("")
+                .contains("wrote 5/5")
+        );
         assert!(ok_json.get("error").is_none());
 
         // 2. Partial truncation (maxlength=2): ok=false, isError=true, lengths + reason + error + summary
@@ -9251,8 +9458,18 @@ mod tests {
         assert_eq!(partial_json["requestedLength"], 5);
         assert_eq!(partial_json["expectedLength"], 5);
         assert_eq!(partial_json["actualLength"], 2);
-        assert!(partial_json["summary"].as_str().unwrap_or("").contains("partial"));
-        assert!(partial_json["error"].as_str().unwrap_or("").contains("maxlength_or_truncated"));
+        assert!(
+            partial_json["summary"]
+                .as_str()
+                .unwrap_or("")
+                .contains("partial")
+        );
+        assert!(
+            partial_json["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("maxlength_or_truncated")
+        );
 
         // 3. Readonly / disabled / beforeinput_prevented / rewritten / unverifiable all report ok=false & isError=true
         let mut before_ro = make_text_before("keep", Some((0, 0)));
@@ -9430,7 +9647,9 @@ mod tests {
                 }),
             );
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -9650,7 +9869,12 @@ mod tests {
         assert_eq!(nested_down["scrollY"], 0);
         assert!(nested_down["deltaAppliedY"].as_f64().unwrap_or(0.0) > 0.0);
         assert_eq!(nested_down["container"]["id"], "inner-box");
-        assert!(nested_down["container"]["scrollTop"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(
+            nested_down["container"]["scrollTop"]
+                .as_f64()
+                .unwrap_or(0.0)
+                > 0.0
+        );
 
         let nested_to_bottom = browser
             .evaluate_or_action(
@@ -9681,10 +9905,9 @@ mod tests {
 
     // === B07 Unit & Live Chrome Tests ===
 
-    fn write_synthetic_chrome_cookies_db(
-        db_path: &Path,
-        rows: &[(&str, &str, &str, &str, &str, i64, i64, i64)],
-    ) {
+    type SyntheticCookieRow<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, i64, i64, i64);
+
+    fn write_synthetic_chrome_cookies_db(db_path: &Path, rows: &[SyntheticCookieRow<'_>]) {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
@@ -9728,7 +9951,16 @@ mod tests {
                 ("127.0.0.1", "", "dc_norm", "updated", "/", future_utc, 0, 0),
                 ("127.0.0.1", "", "dc_empty", "", "/", future_utc, 0, 0),
                 ("127.0.0.1", "", "dc_expired", "old", "/", past_utc, 0, 0),
-                ("127.0.0.1", "https://site.test", "dc_part", "pval", "/", future_utc, 0, 0),
+                (
+                    "127.0.0.1",
+                    "https://site.test",
+                    "dc_part",
+                    "pval",
+                    "/",
+                    future_utc,
+                    0,
+                    0,
+                ),
             ],
         );
 
@@ -9854,7 +10086,9 @@ mod tests {
                 )
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -9873,10 +10107,28 @@ mod tests {
         write_synthetic_chrome_cookies_db(
             &cookies_db,
             &[
-                ("127.0.0.1", "", "dc_cold", "alpha123", "/", future_utc, 0, 0),
+                (
+                    "127.0.0.1",
+                    "",
+                    "dc_cold",
+                    "alpha123",
+                    "/",
+                    future_utc,
+                    0,
+                    0,
+                ),
                 ("127.0.0.1", "", "dc_empty", "", "/", future_utc, 0, 0),
                 ("127.0.0.1", "", "dc_expired", "stale", "/", past_utc, 0, 0),
-                ("127.0.0.1", "https://example.test", "dc_part", "partval", "/", future_utc, 0, 0),
+                (
+                    "127.0.0.1",
+                    "https://example.test",
+                    "dc_part",
+                    "partval",
+                    "/",
+                    future_utc,
+                    0,
+                    0,
+                ),
             ],
         );
 
@@ -9982,10 +10234,28 @@ mod tests {
         write_synthetic_chrome_cookies_db(
             &cookies_db,
             &[
-                ("127.0.0.1", "", "dc_cold", "alpha123", "/", future_utc, 0, 0),
+                (
+                    "127.0.0.1",
+                    "",
+                    "dc_cold",
+                    "alpha123",
+                    "/",
+                    future_utc,
+                    0,
+                    0,
+                ),
                 ("127.0.0.1", "", "dc_warm", "beta456", "/", future_utc, 0, 0),
                 // Invalid __Host- cookie (secure=0 and non-root path) rejected by Chromium Network.setCookie
-                ("127.0.0.1", "", "__Host-invalid", "secret_fail_val", "/sub", future_utc, 0, 0),
+                (
+                    "127.0.0.1",
+                    "",
+                    "__Host-invalid",
+                    "secret_fail_val",
+                    "/sub",
+                    future_utc,
+                    0,
+                    0,
+                ),
                 ("127.0.0.1", "", "dc_empty2", "", "/", future_utc, 0, 0),
             ],
         );
@@ -10074,7 +10344,9 @@ mod tests {
                 )
             }),
         );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -10092,10 +10364,15 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let pid = browser1.owned_child_pid().expect("expected owned Chrome pid");
+            let pid = browser1
+                .owned_child_pid()
+                .expect("expected owned Chrome pid");
             assert!(owned_chrome_pids().lock().unwrap().contains(&pid));
             #[cfg(unix)]
-            assert!(is_pid_alive(pid), "Chrome pid {pid} should be alive before Drop");
+            assert!(
+                is_pid_alive(pid),
+                "Chrome pid {pid} should be alive before Drop"
+            );
             pid
         };
         assert!(
@@ -10124,7 +10401,9 @@ mod tests {
             )
             .await
             .unwrap();
-        let pid2 = browser2.owned_child_pid().expect("expected owned Chrome pid");
+        let pid2 = browser2
+            .owned_child_pid()
+            .expect("expected owned Chrome pid");
         assert!(owned_chrome_pids().lock().unwrap().contains(&pid2));
         browser2.shutdown();
         assert!(browser2.owned_child_pid().is_none());
@@ -10170,10 +10449,18 @@ mod tests {
         assert_eq!(m2.target_id, "t2");
         assert_eq!(m2.target_generation, 2);
         assert_eq!(m2.previous_target_id.as_deref(), Some("t1"));
-        assert_eq!(m2.last_target_change_reason.as_deref(), Some("popup_opened"));
+        assert_eq!(
+            m2.last_target_change_reason.as_deref(),
+            Some("popup_opened")
+        );
         assert!(m2.target_changed_since_last_action);
         graph.record_action_target("s1", "t2", 2);
-        assert!(!graph.target_metadata_of("s1").unwrap().target_changed_since_last_action);
+        assert!(
+            !graph
+                .target_metadata_of("s1")
+                .unwrap()
+                .target_changed_since_last_action
+        );
 
         // Nested popup: generation 2 -> 3
         let act2 = graph.on_target_created("t3", Some("t2"), None);
@@ -10305,7 +10592,9 @@ mod tests {
                 }),
             );
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -10557,7 +10846,12 @@ mod tests {
         assert_eq!(content_child["ok"], true);
         assert_eq!(content_child["targetGeneration"], 2);
         assert_eq!(content_child["targetChanged"], false);
-        assert!(content_child["url"].as_str().unwrap_or("").ends_with("/child"));
+        assert!(
+            content_child["url"]
+                .as_str()
+                .unwrap_or("")
+                .ends_with("/child")
+        );
 
         // (e) Non-popup click stays fast (not blindly slowed to 1000ms)
         {
@@ -10609,7 +10903,12 @@ mod tests {
         assert_eq!(click_gc["openedNewPage"], true);
         assert_eq!(click_gc["targetGeneration"], 3);
         assert_eq!(click_gc["previousTargetId"], child_tid);
-        assert!(click_gc["url"].as_str().unwrap_or("").ends_with("/grandchild"));
+        assert!(
+            click_gc["url"]
+                .as_str()
+                .unwrap_or("")
+                .ends_with("/grandchild")
+        );
 
         // Close /grandchild -> must fall back to /child and bump generation 3 -> 4
         let close_gc = browser
@@ -10718,7 +11017,9 @@ mod tests {
             }),
         );
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -10731,7 +11032,10 @@ mod tests {
         let sid_other = "b10-other";
 
         browser
-            .evaluate_or_action("yo_browser_navigate", &json!({ "sessionId": sid, "url": url }))
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": sid, "url": url }),
+            )
             .await
             .unwrap();
         browser

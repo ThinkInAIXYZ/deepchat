@@ -1,15 +1,15 @@
 use aes::Aes128;
 use aes_gcm::{
-    aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit},
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use cbc::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
 use hmac::Hmac;
 use pbkdf2::pbkdf2;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha1::Sha1;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,21 +101,35 @@ pub fn decrypt_dcn1(key: &[u8; 32], blob: &[u8]) -> Result<String, String> {
 
 /// Decrypts Chromium / Electron `safeStorage` `v10` (macOS: 1003 iterations) or `v11` (Linux: 1 iteration)
 /// OSCrypt AES-128-CBC ciphertext given the OS keyring password.
-pub fn decrypt_electron_oscrypt(blob: &[u8], passphrase: &str, iterations: u32) -> Result<String, String> {
+pub fn decrypt_electron_oscrypt(
+    blob: &[u8],
+    passphrase: &str,
+    iterations: u32,
+) -> Result<String, String> {
     if blob.len() < 3 + 16 {
         return Err("electron safeStorage ciphertext is too short".into());
     }
     let prefix = &blob[0..3];
     if prefix != b"v10" && prefix != b"v11" {
-        return Err(format!("unsupported Electron safeStorage prefix: {:?}", prefix));
+        return Err(format!(
+            "unsupported Electron safeStorage prefix: {:?}",
+            prefix
+        ));
     }
     let mut derived = [0u8; 16];
-    pbkdf2::<Hmac<Sha1>>(passphrase.as_bytes(), OSCRYPT_SALT, iterations, &mut derived)
-        .map_err(|e| format!("pbkdf2 error: {e}"))?;
+    pbkdf2::<Hmac<Sha1>>(
+        passphrase.as_bytes(),
+        OSCRYPT_SALT,
+        iterations,
+        &mut derived,
+    )
+    .map_err(|e| format!("pbkdf2 error: {e}"))?;
     let mut buf = blob[3..].to_vec();
     let pt = Aes128CbcDec::new(&derived.into(), &OSCRYPT_IV.into())
         .decrypt_padded_mut::<Pkcs7>(&mut buf)
-        .map_err(|_| "Electron safeStorage decryption failed (wrong key or corrupt payload)".to_string())?;
+        .map_err(|_| {
+            "Electron safeStorage decryption failed (wrong key or corrupt payload)".to_string()
+        })?;
     String::from_utf8(pt.to_vec()).map_err(|e| format!("decrypted payload is not utf-8: {e}"))
 }
 
@@ -305,17 +319,16 @@ enum MasterKeyStoreError {
 trait MasterKeyStore {
     fn backend_name(&self) -> &'static str;
     fn read(&self, user_data: &Path) -> Result<Option<[u8; 32]>, MasterKeyStoreError>;
-    fn write_if_absent(
-        &self,
-        user_data: &Path,
-        key: &[u8; 32],
-    ) -> Result<(), MasterKeyStoreError>;
+    fn write_if_absent(&self, user_data: &Path, key: &[u8; 32]) -> Result<(), MasterKeyStoreError>;
 }
 
 struct OsMasterKeyStore;
 
 fn os_keychain_disabled() -> bool {
-    std::env::var("DEEPCHAT_DISABLE_OS_KEYCHAIN").ok().as_deref() == Some("1")
+    std::env::var("DEEPCHAT_DISABLE_OS_KEYCHAIN")
+        .ok()
+        .as_deref()
+        == Some("1")
 }
 
 impl MasterKeyStore for OsMasterKeyStore {
@@ -378,11 +391,7 @@ impl MasterKeyStore for OsMasterKeyStore {
         }
     }
 
-    fn write_if_absent(
-        &self,
-        user_data: &Path,
-        key: &[u8; 32],
-    ) -> Result<(), MasterKeyStoreError> {
+    fn write_if_absent(&self, user_data: &Path, key: &[u8; 32]) -> Result<(), MasterKeyStoreError> {
         if os_keychain_disabled() {
             return Err(MasterKeyStoreError::Unavailable(
                 "OS keychain disabled via DEEPCHAT_DISABLE_OS_KEYCHAIN".into(),
@@ -467,7 +476,10 @@ fn write_fallback_master_key_if_absent(
     }
     match opts.open(key_file) {
         Ok(mut file) => {
-            if let Err(e) = file.write_all(encoded.as_bytes()).and_then(|_| file.sync_all()) {
+            if let Err(e) = file
+                .write_all(encoded.as_bytes())
+                .and_then(|_| file.sync_all())
+            {
                 let _ = fs::remove_file(key_file);
                 return Err(format!("failed writing fallback master key file: {e}"));
             }
@@ -854,9 +866,19 @@ fn read_electron_legacy_keychain_password() -> Option<String> {
     for args in [
         ["lookup", "application", "DeepChat"].as_slice(),
         ["lookup", "application", "deepchat"].as_slice(),
-        ["lookup", "xdg:schema", "chrome_libsecret_os_crypt_password_v2", "application", "DeepChat"].as_slice(),
+        [
+            "lookup",
+            "xdg:schema",
+            "chrome_libsecret_os_crypt_password_v2",
+            "application",
+            "DeepChat",
+        ]
+        .as_slice(),
     ] {
-        if let Ok(output) = std::process::Command::new("secret-tool").args(args).output() {
+        if let Ok(output) = std::process::Command::new("secret-tool")
+            .args(args)
+            .output()
+        {
             if output.status.success() {
                 if let Ok(pass) = String::from_utf8(output.stdout) {
                     let trimmed = pass.trim().to_string();
@@ -948,7 +970,11 @@ pub fn has_unmigrated_legacy_db_security_blob(user_data: &Path) -> bool {
         return false;
     };
     let meta = val.get("metadata").unwrap_or(&val);
-    if !meta.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+    if !meta
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         return false;
     }
     let Some(wrapped) = meta
@@ -1004,10 +1030,10 @@ pub fn inspect_migration_status(user_data: &Path) -> Result<MigrationStatus, Str
     let mut legacy_count = 0usize;
     let mut migrated_count = 0usize;
     for file in candidate_secret_files(user_data) {
-        if let Ok(raw) = fs::read_to_string(&file) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                scan_value_blobs(&val, &mut legacy_count, &mut migrated_count);
-            }
+        if let Ok(raw) = fs::read_to_string(&file)
+            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        {
+            scan_value_blobs(&val, &mut legacy_count, &mut migrated_count);
         }
     }
 
@@ -1074,10 +1100,10 @@ pub fn unwrap_database_security_password(
     }
     // 2. Try base64 binary dcn1 directly
     if let Ok(bytes) = BASE64.decode(w) {
-        if is_dcn1_blob(&bytes) {
-            if let Ok(pt) = decrypt_dcn1(master_key, &bytes) {
-                return (true, Some(pt));
-            }
+        if is_dcn1_blob(&bytes)
+            && let Ok(pt) = decrypt_dcn1(master_key, &bytes)
+        {
+            return (true, Some(pt));
         }
         // 3. Fallback: direct Electron legacy decrypt (Windows DPAPI or macOS/Linux OSCrypt)
         if is_windows_dpapi_blob(&bytes) {
@@ -1115,7 +1141,11 @@ fn migrate_json_value(
                     *s = BASE64.encode(re_encrypted);
                     *migrated_count += 1;
                 } else if is_legacy_electron_blob(&bytes) {
-                    let iters = if &bytes[0..3] == b"v11" { 1 } else { iterations };
+                    let iters = if &bytes[0..3] == b"v11" {
+                        1
+                    } else {
+                        iterations
+                    };
                     let plaintext = decrypt_electron_oscrypt(&bytes, legacy_passphrase, iters)?;
                     let re_encrypted = encrypt_dcn1(new_key, &plaintext)?;
                     // Verify round-trip before replacing!
@@ -1146,10 +1176,7 @@ fn migrate_json_value(
 }
 
 fn backup_path_for(file: &Path) -> PathBuf {
-    let name = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     file.with_file_name(format!("{name}.pre-nsh-backup"))
 }
 
@@ -1176,14 +1203,12 @@ pub fn run_atomic_migration(
         .collect();
 
     // Recover any interrupted previous migration before starting.
-    if journal_path.exists() {
-        if let Ok(raw) = fs::read_to_string(&journal_path) {
-            if let Ok(prev) = serde_json::from_str::<MigrationJournal>(&raw) {
-                if prev.state == "in_progress" {
-                    rollback_backups(&candidate_files);
-                }
-            }
-        }
+    if journal_path.exists()
+        && let Ok(raw) = fs::read_to_string(&journal_path)
+        && let Ok(prev) = serde_json::from_str::<MigrationJournal>(&raw)
+        && prev.state == "in_progress"
+    {
+        rollback_backups(&candidate_files);
     }
 
     let status = inspect_migration_status(user_data)?;
@@ -1266,8 +1291,7 @@ pub fn run_atomic_migration(
             )?;
             if file_migrated > 0 {
                 let tmp = file.with_extension("json.nsh-tmp");
-                let serialized =
-                    serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+                let serialized = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
                 fs::write(&tmp, serialized.as_bytes()).map_err(|e| e.to_string())?;
                 fs::rename(&tmp, file).map_err(|e| e.to_string())?;
                 migrated_total += file_migrated;
@@ -1318,7 +1342,13 @@ pub(crate) fn make_test_electron_v10_blob(
     type Aes128CbcEnc = cbc::Encryptor<Aes128>;
 
     let mut derived = [0u8; 16];
-    pbkdf2::<Hmac<Sha1>>(passphrase.as_bytes(), OSCRYPT_SALT, iterations, &mut derived).unwrap();
+    pbkdf2::<Hmac<Sha1>>(
+        passphrase.as_bytes(),
+        OSCRYPT_SALT,
+        iterations,
+        &mut derived,
+    )
+    .unwrap();
     let pt = plaintext.as_bytes();
     let mut buf = vec![0u8; pt.len() + 16];
     buf[..pt.len()].copy_from_slice(pt);
@@ -1468,7 +1498,10 @@ mod tests {
         let (reloaded, backend) = load_or_create_master_key_with_store(dir.path(), &store).unwrap();
         assert_eq!(reloaded, fallback_key);
         assert_eq!(backend, "nsh-keyring");
-        assert_eq!(store.state.lock().unwrap().stored_key, Some(other_profile_key));
+        assert_eq!(
+            store.state.lock().unwrap().stored_key,
+            Some(other_profile_key)
+        );
         assert_eq!(store.state.lock().unwrap().write_attempts, 0);
         assert!(dir.path().join(MASTER_KEY_FALLBACK_FILE).exists());
         assert_eq!(
@@ -1485,10 +1518,16 @@ mod tests {
 
         let available_store = MockMasterKeyStore::new(true, None);
         let err = load_or_create_master_key_with_store(dir.path(), &available_store).unwrap_err();
-        assert!(err.contains("corrupt master key file"), "unexpected err: {err}");
+        assert!(
+            err.contains("corrupt master key file"),
+            "unexpected err: {err}"
+        );
         assert_eq!(available_store.state.lock().unwrap().stored_key, None);
         assert_eq!(available_store.state.lock().unwrap().write_attempts, 0);
-        assert_eq!(fs::read_to_string(&fallback_path).unwrap(), "not-valid-base64!!!");
+        assert_eq!(
+            fs::read_to_string(&fallback_path).unwrap(),
+            "not-valid-base64!!!"
+        );
 
         // Valid base64 but wrong length must also fail instead of rotating.
         fs::write(&fallback_path, BASE64.encode(b"too-short")).unwrap();
@@ -1526,7 +1565,11 @@ mod tests {
                 "wrappedPassword": legacy_blob
             }
         });
-        fs::write(&db_sec_path, serde_json::to_string_pretty(&initial_doc).unwrap()).unwrap();
+        fs::write(
+            &db_sec_path,
+            serde_json::to_string_pretty(&initial_doc).unwrap(),
+        )
+        .unwrap();
 
         let status_before = inspect_migration_status(dir.path()).unwrap();
         assert!(status_before.has_legacy_blobs);
@@ -1550,7 +1593,10 @@ mod tests {
         assert!(is_dcn1_blob(&new_bytes));
 
         let (master_key, _) = load_or_create_master_key(dir.path()).unwrap();
-        assert_eq!(decrypt_dcn1(&master_key, &new_bytes).unwrap(), "my-db-pass-123");
+        assert_eq!(
+            decrypt_dcn1(&master_key, &new_bytes).unwrap(),
+            "my-db-pass-123"
+        );
     }
 
     #[test]
@@ -1582,7 +1628,7 @@ mod tests {
 
         impl LegacyKeychainProbe for MockProbe {
             fn exists(&self, _service: &str, account: Option<&str>) -> bool {
-                self.existing.iter().any(|&a| a == account)
+                self.existing.contains(&account)
             }
 
             fn read_password(

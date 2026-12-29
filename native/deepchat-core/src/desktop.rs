@@ -225,8 +225,7 @@ impl DesktopShellService {
         };
 
         let current_version = self.effective_version().to_string();
-        let allow_prerelease = check_type == Some("beta")
-            || is_prerelease(&current_version);
+        let allow_prerelease = check_type == Some("beta") || is_prerelease(&current_version);
 
         let resp = client
             .get(GITHUB_RELEASES_API)
@@ -236,90 +235,95 @@ impl DesktopShellService {
             .await;
 
         match resp {
-            Ok(r) if r.status().is_success() => {
-                match r.json::<Value>().await {
-                    Ok(Value::Array(releases)) => {
-                        let candidate = releases.into_iter().find(|rel| {
-                            let draft = rel.get("draft").and_then(Value::as_bool).unwrap_or(false);
-                            let pre = rel.get("prerelease").and_then(Value::as_bool).unwrap_or(false);
-                            !draft && (allow_prerelease || !pre)
-                        });
+            Ok(r) if r.status().is_success() => match r.json::<Value>().await {
+                Ok(Value::Array(releases)) => {
+                    let candidate = releases.into_iter().find(|rel| {
+                        let draft = rel.get("draft").and_then(Value::as_bool).unwrap_or(false);
+                        let pre = rel
+                            .get("prerelease")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        !draft && (allow_prerelease || !pre)
+                    });
 
-                        if let Some(rel) = candidate {
-                            let tag = rel
-                                .get("tag_name")
+                    if let Some(rel) = candidate {
+                        let tag = rel
+                            .get("tag_name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let latest_ver = tag.strip_prefix('v').unwrap_or(tag).to_string();
+                        if !latest_ver.is_empty()
+                            && compare_semver(&latest_ver, &current_version).is_gt()
+                        {
+                            let release_date = rel
+                                .get("published_at")
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
-                                .trim();
-                            let latest_ver = tag.strip_prefix('v').unwrap_or(tag).to_string();
-                            if !latest_ver.is_empty()
-                                && compare_semver(&latest_ver, &current_version).is_gt()
-                            {
-                                let release_date = rel
-                                    .get("published_at")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let release_notes = rel
-                                    .get("body")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let github_url = rel
-                                    .get("html_url")
-                                    .and_then(Value::as_str)
-                                    .map(String::from)
-                                    .unwrap_or_else(|| {
-                                        format!("{GITHUB_RELEASES_WEB}/tag/{tag}")
-                                    });
-                                let info = json!({
-                                    "version": latest_ver,
-                                    "releaseDate": release_date,
-                                    "releaseNotes": release_notes,
-                                    "githubUrl": github_url,
-                                    "downloadUrl": OFFICIAL_DOWNLOAD_URL,
-                                });
-                                if let Ok(mut u) = self.upgrade.lock() {
-                                    u.status = Some("available".into());
-                                    u.error = None;
-                                    u.update_info = Some(info.clone());
-                                }
-                                let mut ev = json!({
-                                    "status": "available",
-                                    "info": info,
-                                    "version": now_ms(),
-                                });
-                                if let Some(t) = check_type {
-                                    ev["type"] = json!(t);
-                                }
-                                self.emit("upgrade.status.changed", ev);
-                                return;
+                                .to_string();
+                            let release_notes = rel
+                                .get("body")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let github_url = rel
+                                .get("html_url")
+                                .and_then(Value::as_str)
+                                .map(String::from)
+                                .unwrap_or_else(|| format!("{GITHUB_RELEASES_WEB}/tag/{tag}"));
+                            let info = json!({
+                                "version": latest_ver,
+                                "releaseDate": release_date,
+                                "releaseNotes": release_notes,
+                                "githubUrl": github_url,
+                                "downloadUrl": OFFICIAL_DOWNLOAD_URL,
+                            });
+                            if let Ok(mut u) = self.upgrade.lock() {
+                                u.status = Some("available".into());
+                                u.error = None;
+                                u.update_info = Some(info.clone());
                             }
+                            let mut ev = json!({
+                                "status": "available",
+                                "info": info,
+                                "version": now_ms(),
+                            });
+                            if let Some(t) = check_type {
+                                ev["type"] = json!(t);
+                            }
+                            self.emit("upgrade.status.changed", ev);
+                            return;
                         }
+                    }
 
-                        if let Ok(mut u) = self.upgrade.lock() {
-                            u.status = Some("not-available".into());
-                            u.error = None;
-                            u.update_info = None;
-                        }
-                        let mut ev = json!({
-                            "status": "not-available",
-                            "info": Value::Null,
-                            "version": now_ms(),
-                        });
-                        if let Some(t) = check_type {
-                            ev["type"] = json!(t);
-                        }
-                        self.emit("upgrade.status.changed", ev);
+                    if let Ok(mut u) = self.upgrade.lock() {
+                        u.status = Some("not-available".into());
+                        u.error = None;
+                        u.update_info = None;
                     }
-                    Ok(_) | Err(_) => {
-                        self.record_upgrade_error("Invalid release feed response from GitHub", check_type);
+                    let mut ev = json!({
+                        "status": "not-available",
+                        "info": Value::Null,
+                        "version": now_ms(),
+                    });
+                    if let Some(t) = check_type {
+                        ev["type"] = json!(t);
                     }
+                    self.emit("upgrade.status.changed", ev);
                 }
-            }
+                Ok(_) | Err(_) => {
+                    self.record_upgrade_error(
+                        "Invalid release feed response from GitHub",
+                        check_type,
+                    );
+                }
+            },
             Ok(r) => {
                 let code = r.status().as_u16();
-                self.record_upgrade_error(&format!("GitHub releases check failed (HTTP {code})"), check_type);
+                self.record_upgrade_error(
+                    &format!("GitHub releases check failed (HTTP {code})"),
+                    check_type,
+                );
             }
             Err(e) => {
                 self.record_upgrade_error(&format!("Failed checking for updates: {e}"), check_type);
@@ -382,11 +386,26 @@ impl DesktopShellService {
                     .map(String::from)
                     .or(Some(default_version)),
                 texts: WatermarkTexts {
-                    brand: texts.and_then(|t| t.get("brand")).and_then(Value::as_str).map(String::from),
-                    time: texts.and_then(|t| t.get("time")).and_then(Value::as_str).map(String::from),
-                    tip: texts.and_then(|t| t.get("tip")).and_then(Value::as_str).map(String::from),
-                    model: texts.and_then(|t| t.get("model")).and_then(Value::as_str).map(String::from),
-                    provider: texts.and_then(|t| t.get("provider")).and_then(Value::as_str).map(String::from),
+                    brand: texts
+                        .and_then(|t| t.get("brand"))
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    time: texts
+                        .and_then(|t| t.get("time"))
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    tip: texts
+                        .and_then(|t| t.get("tip"))
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    model: texts
+                        .and_then(|t| t.get("model"))
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    provider: texts
+                        .and_then(|t| t.get("provider"))
+                        .and_then(Value::as_str)
+                        .map(String::from),
                 },
             }
         });
@@ -398,7 +417,10 @@ impl DesktopShellService {
             } else {
                 stitched
             };
-            Ok(format!("data:image/png;base64,{}", BASE64.encode(&final_png)))
+            Ok(format!(
+                "data:image/png;base64,{}",
+                BASE64.encode(&final_png)
+            ))
         })
         .await
         .map_err(|e| format!("image stitch task panicked: {e}"))??;
@@ -445,8 +467,18 @@ impl DesktopShellService {
             }));
         };
         let now = now_ms();
-        let title = format!("Debug long chat {}", chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"));
-        let sess = sessions.create_session("deepchat", &title, None, "debug-provider", "debug-model", false)?;
+        let title = format!(
+            "Debug long chat {}",
+            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")
+        );
+        let sess = sessions.create_session(
+            "deepchat",
+            &title,
+            None,
+            "debug-provider",
+            "debug-model",
+            false,
+        )?;
         let sid = sess["id"].as_str().unwrap_or("").to_string();
         if sid.is_empty() {
             return Ok(json!({
@@ -508,10 +540,10 @@ impl DesktopShellService {
         match route {
             // === window.* (all 14 contract routes in window.routes.ts + standard aliases) ===
             "window.getCurrentState" | "window.getState" => {
-                if let Some(host_val) = self.request_host_ui_opt("window.getCurrentState", input) {
-                    if let Some(st) = host_val.get("state") {
-                        return Some(Ok(json!({ "state": st })));
-                    }
+                if let Some(host_val) = self.request_host_ui_opt("window.getCurrentState", input)
+                    && let Some(st) = host_val.get("state")
+                {
+                    return Some(Ok(json!({ "state": st })));
                 }
                 let st = self
                     .window_state
@@ -521,16 +553,12 @@ impl DesktopShellService {
                 Some(Ok(json!({ "state": st })))
             }
             "window.getRuntimeIdentity" => {
-                if let Some(host_val) = self.request_host_ui_opt("window.getRuntimeIdentity", input) {
-                    if host_val.get("webContentsId").is_some() {
-                        return Some(Ok(host_val));
-                    }
+                if let Some(host_val) = self.request_host_ui_opt("window.getRuntimeIdentity", input)
+                    && host_val.get("webContentsId").is_some()
+                {
+                    return Some(Ok(host_val));
                 }
-                let wid = self
-                    .window_state
-                    .lock()
-                    .map(|g| g.window_id)
-                    .unwrap_or(1);
+                let wid = self.window_state.lock().map(|g| g.window_id).unwrap_or(1);
                 Some(Ok(json!({
                     "windowId": wid,
                     "webContentsId": wid,
@@ -544,7 +572,10 @@ impl DesktopShellService {
                     g.clone()
                 };
                 self.emit_window_state(&st);
-                self.emit("appRuntime.windowBlurred", json!({ "windowId": st.window_id }));
+                self.emit(
+                    "appRuntime.windowBlurred",
+                    json!({ "windowId": st.window_id }),
+                );
                 Some(Ok(json!({ "state": st.to_schema_json() })))
             }
             "window.toggleMaximizeCurrent" | "window.toggleMaximize" => {
@@ -586,7 +617,11 @@ impl DesktopShellService {
                 Some(Ok(json!({ "closed": false })))
             }
             "window.previewFile" => {
-                let path = input.get("filePath").and_then(Value::as_str).unwrap_or("").trim();
+                let path = input
+                    .get("filePath")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
                 if path.is_empty() {
                     return Some(Ok(json!({ "previewed": false })));
                 }
@@ -612,7 +647,10 @@ impl DesktopShellService {
                     g.clone()
                 };
                 self.emit_window_state(&st);
-                self.emit("appRuntime.windowFocused", json!({ "windowId": st.window_id }));
+                self.emit(
+                    "appRuntime.windowFocused",
+                    json!({ "windowId": st.window_id }),
+                );
                 Some(Ok(json!({ "focused": true })))
             }
             "window.hide" => {
@@ -638,7 +676,11 @@ impl DesktopShellService {
                 Some(Ok(json!({ "alwaysOnTop": flag })))
             }
             "window.isAlwaysOnTop" => {
-                let flag = self.window_state.lock().map(|g| g.always_on_top).unwrap_or(false);
+                let flag = self
+                    .window_state
+                    .lock()
+                    .map(|g| g.always_on_top)
+                    .unwrap_or(false);
                 Some(Ok(json!({ "alwaysOnTop": flag })))
             }
             "window.setFullScreen" => {
@@ -726,10 +768,10 @@ impl DesktopShellService {
                 Some(Ok(json!({ "registered": true })))
             }
             "shortcut.unregister" => {
-                if let Some(id) = input.get("id").and_then(Value::as_str) {
-                    if let Ok(mut g) = self.shortcuts.lock() {
-                        g.remove(id);
-                    }
+                if let Some(id) = input.get("id").and_then(Value::as_str)
+                    && let Ok(mut g) = self.shortcuts.lock()
+                {
+                    g.remove(id);
                 }
                 let _ = self.request_host_ui_opt("shortcut.unregister", input);
                 Some(Ok(json!({ "unregistered": true })))
@@ -762,10 +804,8 @@ impl DesktopShellService {
                     .unwrap_or("")
                     .trim();
                 let accepted = !episode_id.is_empty();
-                if accepted {
-                    if let Ok(mut g) = self.acknowledged_episodes.lock() {
-                        g.insert(episode_id.to_string());
-                    }
+                if accepted && let Ok(mut g) = self.acknowledged_episodes.lock() {
+                    g.insert(episode_id.to_string());
                 }
                 Some(Ok(json!({ "accepted": accepted })))
             }
@@ -773,20 +813,24 @@ impl DesktopShellService {
             // === dialog.* (dialog.routes.ts) ===
             "dialog.respond" => {
                 let id = input.get("id").and_then(Value::as_str).unwrap_or("");
-                let button = input.get("button").and_then(Value::as_str).unwrap_or("").to_string();
-                if let Ok(mut g) = self.pending_dialogs.lock() {
-                    if let Some(tx) = g.remove(id) {
-                        let _ = tx.send(Ok(button));
-                    }
+                let button = input
+                    .get("button")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if let Ok(mut g) = self.pending_dialogs.lock()
+                    && let Some(tx) = g.remove(id)
+                {
+                    let _ = tx.send(Ok(button));
                 }
                 Some(Ok(json!({ "handled": true })))
             }
             "dialog.error" => {
                 let id = input.get("id").and_then(Value::as_str).unwrap_or("");
-                if let Ok(mut g) = self.pending_dialogs.lock() {
-                    if let Some(tx) = g.remove(id) {
-                        let _ = tx.send(Err("dialog error".into()));
-                    }
+                if let Ok(mut g) = self.pending_dialogs.lock()
+                    && let Some(tx) = g.remove(id)
+                {
+                    let _ = tx.send(Err("dialog error".into()));
                 }
                 Some(Ok(json!({ "handled": true })))
             }
@@ -818,7 +862,10 @@ impl DesktopShellService {
                 Some(Ok(json!({ "checked": true })))
             }
             "upgrade.openDownload" => {
-                let kind = input.get("type").and_then(Value::as_str).unwrap_or("github");
+                let kind = input
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("github");
                 let url = if kind == "official" {
                     OFFICIAL_DOWNLOAD_URL.to_string()
                 } else {
@@ -971,9 +1018,18 @@ fn parse_semver_tuple(ver: &str) -> ((u64, u64, u64), Option<String>) {
         None => (trimmed, None),
     };
     let mut parts = core.split('.');
-    let major = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let patch = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let major = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let minor = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
     ((major, minor, patch), pre)
 }
 

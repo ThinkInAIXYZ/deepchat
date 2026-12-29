@@ -357,12 +357,12 @@ test('boots live Rust DeepChatCore with full contract parity, core workflows, an
 
     // CLI-surface tool.{search,describe,call} direct native checks
     const searchRaw = JSON.parse(
-      await CoreBridge.invoke('tool.search', JSON.stringify({ query: 'read_file' }), 1)
+      await CoreBridge.invoke('tool.search', JSON.stringify({ query: 'read' }), 1)
     ) as { tools?: unknown[]; truncated?: boolean }
     expect(Array.isArray(searchRaw.tools)).toBe(true)
     expect(typeof searchRaw.truncated).toBe('boolean')
     const descRaw = JSON.parse(
-      await CoreBridge.invoke('tool.describe', JSON.stringify({ target: 'read_file' }), 1)
+      await CoreBridge.invoke('tool.describe', JSON.stringify({ target: 'read' }), 1)
     ) as { tool?: { name?: string; inputSchema?: unknown } }
     expect(typeof descRaw.tool?.name).toBe('string')
     expect(
@@ -397,11 +397,11 @@ test('boots live Rust DeepChatCore with full contract parity, core workflows, an
     await expectRejected(() => bridge.invoke('artifacts.read', { id: '/etc/passwd' }))
     await expectRejected(() => bridge.invoke('workspace.readDirectory', { path: '/etc' }))
 
-    // S04: built-in read_file rejects files outside registered workspaces
+    // S04: built-in read rejects files outside registered workspaces
     const callRaw = JSON.parse(
       await CoreBridge.invoke(
         'tool.call',
-        JSON.stringify({ target: 'read_file', arguments: { path: '/etc/passwd' } }),
+        JSON.stringify({ target: 'read', arguments: { path: '/etc/passwd' } }),
         1
       )
     ) as { step?: { status?: string } }

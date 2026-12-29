@@ -161,6 +161,11 @@ impl PrepareContext for Bridge {
                     state.step += 1;
                 }
             }
+            let surface_ctx = p.tool_surface_ctx();
+            p.ports
+                .tool_surface
+                .refresh_tool_catalog(&surface_ctx, cancel.clone())
+                .await;
             let product_tools = p.live_tools();
             let native_tools = p.enabled_dim_native_tools();
             let req = Arc::make_mut(&mut request);

@@ -1449,10 +1449,11 @@ async fn stopping_a_report_defers_late_siblings_until_explicit_input() {
     );
     assert_eq!(rows(&sid).len(), 5);
     assert!(core.sessions.next_report(&sid, false).unwrap().is_none());
-    let log = requests.lock().unwrap();
-    assert_eq!(log.len(), 4);
-    assert_eq!(log[3].matches("Sibling result").count(), 2);
-    drop(log);
+    {
+        let log = requests.lock().unwrap();
+        assert_eq!(log.len(), 4);
+        assert_eq!(log[3].matches("Sibling result").count(), 2);
+    }
     core.shutdown_async().await;
 }
 
@@ -2933,39 +2934,41 @@ async fn dim_native_workspace_tools_execute_inside_workspace_and_deny_escape() {
         "TOP_SECRET_OUTSIDE_DATA"
     );
 
-    let results = tool_results.lock().unwrap();
-    let find = |id: &str| {
-        results
-            .iter()
-            .find(|(k, _)| k == id)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("")
-    };
-    assert!(
-        !find("c_escape_read").contains("TOP_SECRET_OUTSIDE_DATA"),
-        "out-of-workspace read must be denied: {}",
-        find("c_escape_read")
-    );
-    assert!(
-        find("c_read").contains("Wave2C"),
-        "native read must observe edited file: {}",
-        find("c_read")
-    );
-    assert!(
-        find("c_glob").contains("hello.txt"),
-        "native glob must discover hello.txt: {}",
-        find("c_glob")
-    );
-    assert!(
-        find("c_grep").contains("Wave2C"),
-        "native grep must find Wave2C: {}",
-        find("c_grep")
-    );
-    assert!(
-        find("c_exec").contains("DIM_NATIVE_EXEC_OK"),
-        "native exec must execute command: {}",
-        find("c_exec")
-    );
+    {
+        let results = tool_results.lock().unwrap();
+        let find = |id: &str| {
+            results
+                .iter()
+                .find(|(k, _)| k == id)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
+        assert!(
+            !find("c_escape_read").contains("TOP_SECRET_OUTSIDE_DATA"),
+            "out-of-workspace read must be denied: {}",
+            find("c_escape_read")
+        );
+        assert!(
+            find("c_read").contains("Wave2C"),
+            "native read must observe edited file: {}",
+            find("c_read")
+        );
+        assert!(
+            find("c_glob").contains("hello.txt"),
+            "native glob must discover hello.txt: {}",
+            find("c_glob")
+        );
+        assert!(
+            find("c_grep").contains("Wave2C"),
+            "native grep must find Wave2C: {}",
+            find("c_grep")
+        );
+        assert!(
+            find("c_exec").contains("DIM_NATIVE_EXEC_OK"),
+            "native exec must execute command: {}",
+            find("c_exec")
+        );
+    }
     core.shutdown_async().await;
 }
 
@@ -3091,61 +3094,66 @@ async fn memory_kb_and_skill_tools_are_advertised_and_executable_through_dim() {
     assert_eq!(answer["status"], "sent", "{answer}");
 
     // 1. Assert ALL P0 product tools + Dim native tools + Dim modality tools were advertised to the LLM!
-    let adv = advertised.lock().unwrap();
-    for expected in [
-        "memory_recall",
-        "memory_remember",
-        "memory_forget",
-        "query_knowledge",
-        "skill_list_active",
-        "read",
-        "write",
-        "edit",
-        "glob",
-        "grep",
-        "exec",
-        "modality",
-        "image_understand",
-    ] {
-        assert!(
-            adv.contains(&expected.to_string()),
-            "Dim must advertise `{expected}` in LLM tool definitions; got {adv:?}"
-        );
+    {
+        let adv = advertised.lock().unwrap();
+        for expected in [
+            "memory_recall",
+            "memory_remember",
+            "memory_forget",
+            "query_knowledge",
+            "skill_list_active",
+            "read",
+            "write",
+            "edit",
+            "glob",
+            "grep",
+            "exec",
+            "modality",
+            "image_understand",
+        ] {
+            assert!(
+                adv.contains(&expected.to_string()),
+                "Dim must advertise `{expected}` in LLM tool definitions; got {adv:?}"
+            );
+        }
     }
 
     // 2. Assert every product tool actually executed through ToolRegistry with real results!
-    let outs = tool_outputs.lock().unwrap();
-    let get = |id: &str| {
-        outs.iter()
-            .find(|(k, _)| k == id)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("")
-    };
-    assert!(
-        get("c_mem_save").contains("created") && get("c_mem_save").contains("memoryId"),
-        "memory_remember output: {}",
-        get("c_mem_save")
-    );
-    assert!(
-        get("c_mem_recall").contains("User prefers Rust and zero-Node builds"),
-        "memory_recall must retrieve persisted SQLCipher memory: {}",
-        get("c_mem_recall")
-    );
-    assert!(
-        get("c_skills").contains("rust-style"),
-        "skill_list_active must return active project skill: {}",
-        get("c_skills")
-    );
-    assert!(
-        !get("c_kb").contains("has no desktop handler") && !get("c_kb").contains("Unknown tool"),
-        "query_knowledge must execute through DeepChat product handler: {}",
-        get("c_kb")
-    );
-    assert!(
-        get("c_mem_forget").contains("applied") || get("c_mem_forget").contains("deleted"),
-        "memory_forget output: {}",
-        get("c_mem_forget")
-    );
+    {
+        let outs = tool_outputs.lock().unwrap();
+        let get = |id: &str| {
+            outs.iter()
+                .find(|(k, _)| k == id)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
+        assert!(
+            get("c_mem_save").contains("created") && get("c_mem_save").contains("memoryId"),
+            "memory_remember output: {}",
+            get("c_mem_save")
+        );
+        assert!(
+            get("c_mem_recall").contains("User prefers Rust and zero-Node builds"),
+            "memory_recall must retrieve persisted SQLCipher memory: {}",
+            get("c_mem_recall")
+        );
+        assert!(
+            get("c_skills").contains("rust-style"),
+            "skill_list_active must return active project skill: {}",
+            get("c_skills")
+        );
+        assert!(
+            !get("c_kb").contains("has no desktop handler")
+                && !get("c_kb").contains("Unknown tool"),
+            "query_knowledge must execute through DeepChat product handler: {}",
+            get("c_kb")
+        );
+        assert!(
+            get("c_mem_forget").contains("applied") || get("c_mem_forget").contains("deleted"),
+            "memory_forget output: {}",
+            get("c_mem_forget")
+        );
+    }
     core.shutdown_async().await;
 }
 
@@ -3446,10 +3454,12 @@ async fn modality_pipeline_and_video_generate_merge_session_video_options() {
 
     let answer = send(&core, &sid, "Generate a short sunrise clip").await;
     assert_eq!(answer["status"], "sent", "{answer}");
-    let adv = advertised.lock().unwrap();
-    assert!(adv.contains(&"video_generate".to_string()), "{adv:?}");
-    assert!(adv.contains(&"modality".to_string()), "{adv:?}");
-    assert!(adv.contains(&"image_understand".to_string()), "{adv:?}");
+    {
+        let adv = advertised.lock().unwrap();
+        assert!(adv.contains(&"video_generate".to_string()), "{adv:?}");
+        assert!(adv.contains(&"modality".to_string()), "{adv:?}");
+        assert!(adv.contains(&"image_understand".to_string()), "{adv:?}");
+    }
 
     let req = captured_video_body
         .lock()
@@ -3551,12 +3561,265 @@ async fn async_ocr_runs_on_current_thread_runtime_without_nested_runtime_panic()
         .unwrap();
     assert_eq!(last["status"], "sent", "{last}");
 
-    let reqs = requests.lock().unwrap();
-    assert_eq!(reqs.len(), 1);
+    {
+        let reqs = requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            reqs[0].contains("OCR_EXTRACTED_INVOICE_42"),
+            "async OCR text must be injected into model prompt without nested runtime: {}",
+            reqs[0]
+        );
+    }
+    core.shutdown_async().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dim_tool_registry_enforces_mcp_scope_and_child_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let alpha_log = tmp.path().join("alpha.log");
+    let beta_log = tmp.path().join("beta.log");
+
+    let script = r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"%s","version":"1.0.0"}}}\n' "$id" "$0" ;;
+    *'"method":"notifications/initialized"'*) ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"Ping server","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      echo "called" >> "$1"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"pong-from-%s"}]}}\n' "$id" "$0" ;;
+  esac
+done"#;
+
+    for (server_id, prefix, log_path) in [
+        ("alpha", "alpha_", &alpha_log),
+        ("beta", "beta_", &beta_log),
+    ] {
+        core.mcp
+            .register_plugin_mcp_server(crate::mcp::ManagedPluginMcpServer {
+                plugin_id: format!("test.{server_id}"),
+                server_id: server_id.into(),
+                tool_prefix: Some(prefix.into()),
+                config: json!({
+                    "type": "stdio",
+                    "command": "/bin/sh",
+                    "args": ["-c", script, server_id, log_path],
+                }),
+                catalog_tools: vec![json!({"name": "ping", "inputSchema": {"type": "object"}})],
+                tool_policies: Some([("ping".into(), "allow".into())].into()),
+                start_mode: "onDemand".into(),
+            });
+    }
+
+    // Create a custom agent whose config disables `beta` while permitting `alpha`.
+    core.sessions
+        .database(|db| {
+            let now = crate::schema::now_ms();
+            db.execute(
+                "INSERT INTO agents (id, agent_type, name, enabled, protected, config_json, created_at, updated_at)
+                 VALUES ('scoped-agent', 'deepchat', 'Scoped Agent', 1, 0, ?1, ?2, ?2)",
+                rusqlite::params![
+                    json!({ "disabledMcpServerIds": ["beta"], "permissionMode": "full_access" })
+                        .to_string(),
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+    let advertised_by_turn = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let tool_results_by_turn = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let adv_c = advertised_by_turn.clone();
+    let res_c = tool_results_by_turn.clone();
+
+    provider(&core, move |body, _| {
+        let msgs = body["messages"].as_array().unwrap();
+        if let Some(tools) = body["tools"].as_array()
+            && msgs.last().and_then(|m| m["role"].as_str()) != Some("tool")
+        {
+            let names: Vec<String> = tools
+                .iter()
+                .filter_map(|t| {
+                    t.pointer("/function/name")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                })
+                .collect();
+            adv_c.lock().unwrap().push(names);
+        }
+        if msgs.last().and_then(|m| m["role"].as_str()) == Some("tool") {
+            for m in msgs {
+                if m["role"] == "tool" {
+                    let id = m["tool_call_id"].as_str().unwrap_or("").to_string();
+                    let content = m["content"].as_str().unwrap_or("").to_string();
+                    let mut g = res_c.lock().unwrap();
+                    if !g.iter().any(|(existing, _)| existing == &id) {
+                        g.push((id, content));
+                    }
+                }
+            }
+            return reply(json!({"content": "Scoped MCP round complete"}), 15, 3);
+        }
+        let prompt = msgs
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("");
+        if prompt.contains("SCOPED_PARENT") {
+            reply(
+                json!({
+                    "tool_calls": [
+                        call(0, "c_alpha_ok", "alpha_ping", json!({})),
+                        call(1, "c_beta_denied", "beta_ping", json!({}))
+                    ]
+                }),
+                12,
+                5,
+            )
+        } else if prompt.contains("CHILD_FAIL_CLOSED") {
+            reply(
+                json!({
+                    "tool_calls": [
+                        call(0, "c_child_alpha_denied", "alpha_ping", json!({}))
+                    ]
+                }),
+                12,
+                5,
+            )
+        } else {
+            reply(json!({"content": "Post-unregister ok"}), 12, 3)
+        }
+    })
+    .await;
+
+    // 1. Parent session on `scoped-agent`: sees ONLY `alpha_ping`, never `beta_ping`.
+    let parent_created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "Scoped Parent",
+                "agentId": "scoped-agent",
+                "providerId": "openai",
+                "modelId": "gpt-4o",
+                "permissionMode": "full_access",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let parent_sid = parent_created["session"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let parent_reply = send(&core, &parent_sid, "SCOPED_PARENT").await;
+    assert_eq!(parent_reply["status"], "sent", "{parent_reply}");
+
+    // 2. Child session under `parent_sid`: fails closed with ZERO ambient MCP servers!
+    let child_created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "Scoped Child",
+                "agentId": "scoped-agent",
+                "parentSessionId": parent_sid,
+                "providerId": "openai",
+                "modelId": "gpt-4o",
+                "permissionMode": "full_access",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let child_sid = child_created["session"]["id"].as_str().unwrap().to_string();
+    core.sessions
+        .database(|db| {
+            db.execute(
+                "UPDATE new_sessions SET session_kind = 'subagent', parent_session_id = ?1 WHERE id = ?2",
+                rusqlite::params![&parent_sid, &child_sid],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+    let child_reply = send(&core, &child_sid, "CHILD_FAIL_CLOSED").await;
+    assert_eq!(child_reply["status"], "sent", "{child_reply}");
+
+    // 3. Unregister `alpha` -> live MCP catalog change propagates via ToolProviderChanged!
     assert!(
-        reqs[0].contains("OCR_EXTRACTED_INVOICE_42"),
-        "async OCR text must be injected into model prompt without nested runtime: {}",
-        reqs[0]
+        core.mcp
+            .unregister_plugin_mcp_server_by_id("test.alpha", "alpha")
     );
+    let after_unreg = send(&core, &parent_sid, "AFTER_UNREGISTER").await;
+    assert_eq!(after_unreg["status"], "sent", "{after_unreg}");
+
+    {
+        let turns = advertised_by_turn.lock().unwrap();
+        assert_eq!(turns.len(), 3, "expected 3 turns, got {turns:?}");
+        assert!(
+            turns[0].contains(&"alpha_ping".to_string()),
+            "scoped parent must advertise allowed `alpha_ping`: {:?}",
+            turns[0]
+        );
+        assert!(
+            !turns[0].contains(&"beta_ping".to_string()),
+            "scoped parent must NOT advertise disabled `beta_ping`: {:?}",
+            turns[0]
+        );
+        assert!(
+            !turns[1].contains(&"alpha_ping".to_string())
+                && !turns[1].contains(&"beta_ping".to_string()),
+            "child session must fail closed with zero ambient MCP tools: {:?}",
+            turns[1]
+        );
+        assert!(
+            !turns[2].contains(&"alpha_ping".to_string()),
+            "unregistering `alpha` must propagate ToolProviderChanged to Dim: {:?}",
+            turns[2]
+        );
+    }
+
+    {
+        let results = tool_results_by_turn.lock().unwrap();
+        let get = |id: &str| {
+            results
+                .iter()
+                .find(|(k, _)| k == id)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
+        assert!(
+            get("c_alpha_ok").contains("pong-from-alpha"),
+            "allowed alpha_ping must execute: {}",
+            get("c_alpha_ok")
+        );
+        assert!(
+            !get("c_beta_denied").contains("pong-from-beta"),
+            "disabled beta_ping must be blocked: {}",
+            get("c_beta_denied")
+        );
+        assert!(
+            !get("c_child_alpha_denied").contains("pong-from-alpha"),
+            "child call to ambient alpha_ping must fail closed: {}",
+            get("c_child_alpha_denied")
+        );
+    }
+    assert!(
+        alpha_log.exists(),
+        "alpha server should have been invoked once"
+    );
+    assert!(
+        !beta_log.exists(),
+        "beta server must NEVER be spawned when excluded by McpToolScope"
+    );
+    core.mcp.shutdown().await;
     core.shutdown_async().await;
 }

@@ -127,8 +127,22 @@ pub(crate) trait DimToolSurface: Send + Sync + 'static {
     /// Monotonic catalog version for `ToolSourceSet.version` and `ToolProviderChanged`.
     fn catalog_version(&self) -> u64;
 
+    /// Asynchronously warms uncached scoped MCP servers before sync `ToolProvider::sets()`.
+    fn refresh_tool_catalog<'a>(
+        &'a self,
+        _ctx: &'a ToolSurfaceContext,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
+
     /// Subscribe to dynamic tool catalog version bumps (MCP start/stop, plugin toggles).
     fn subscribe_catalog_changes(&self) -> broadcast::Receiver<u64>;
+
+    /// Optional subscription to `McpService` catalog version bumps for Dim `ToolProviderChanged`.
+    fn subscribe_mcp_catalog_changes(&self) -> Option<broadcast::Receiver<u64>> {
+        None
+    }
 
     /// Bumps the catalog version and notifies active Dim sessions to refresh tool bindings.
     fn notify_catalog_changed(&self);
@@ -160,7 +174,7 @@ pub(crate) trait DimContextHost: Send + Sync + 'static {
     fn hook_sources<'a>(
         &'a self,
         cancel: CancellationToken,
-    ) -> HostFuture<'a, Vec<(String, PathBuf, Vec<Value>)>>;
+    ) -> HostFuture<'a, Vec<crate::plugins::EnabledPluginHookSource>>;
 }
 
 /// Narrow port for permission rules (`ReadCommandRules`), policy evaluation,
@@ -197,6 +211,7 @@ pub(crate) trait DimOcrHost: Send + Sync + 'static {
 /// Narrow sink for projecting committed Dim events into DeepChat's UI, database
 /// transcripts, tool tape, HTML panels, delegation progress, and interaction docks.
 pub(crate) trait DimProjectionSink: Send + Sync + 'static {
+    #[allow(clippy::too_many_arguments)]
     fn emit_snapshot(
         &self,
         request_id: &str,
@@ -378,7 +393,7 @@ impl DimContextHost for DesktopContextHost {
     fn hook_sources<'a>(
         &'a self,
         cancel: CancellationToken,
-    ) -> HostFuture<'a, Vec<(String, PathBuf, Vec<Value>)>> {
+    ) -> HostFuture<'a, Vec<crate::plugins::EnabledPluginHookSource>> {
         let plugins = self.plugins.get().and_then(Weak::upgrade);
         Box::pin(async move {
             let Some(plugins) = plugins else {
@@ -386,7 +401,7 @@ impl DimContextHost for DesktopContextHost {
             };
             tokio::select! {
                 _ = cancel.cancelled() => Err(HostError::Cancelled("Stopped".into())),
-                result = tokio::task::spawn_blocking(move || plugins.hook_sources()) => {
+                result = tokio::task::spawn_blocking(move || plugins.enabled_hook_sources()) => {
                     result.map_err(|_| HostError::failed("Cannot verify plugin hooks"))
                 }
             }
@@ -394,17 +409,55 @@ impl DimContextHost for DesktopContextHost {
     }
 }
 
+/// Resolves the per-session `McpToolScope` from session metadata (`agentId`, `parentSessionId`,
+/// and optional `allowedMcpServers`). Child/delegated sessions fail closed with zero ambient
+/// global or plugin MCP servers unless explicitly authorized.
+pub(crate) fn resolve_session_mcp_scope(
+    sessions: &SessionService,
+    mcp: &crate::mcp::McpService,
+    session_id: &str,
+) -> crate::mcp::McpToolScope {
+    if session_id.trim().is_empty() {
+        return crate::mcp::McpToolScope::global();
+    }
+    let Some(session) = sessions.get_session(session_id).ok().flatten() else {
+        return mcp.resolve_scope_for_session(session_id, None, false, None);
+    };
+    let agent_id = session
+        .get("agentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let is_child = session
+        .get("parentSessionId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || session.get("sessionKind").and_then(Value::as_str) == Some("subagent");
+    let child_allowed = session
+        .get("allowedMcpServers")
+        .or_else(|| session.pointer("/subagentMeta/allowedMcpServers"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<HashSet<String>>()
+        });
+    mcp.resolve_scope_for_session(session_id, agent_id, is_child, child_allowed)
+}
+
 /// Default `DimToolSurface` backed by DeepChat's product tools, `SkillService` drafts,
 /// workspace boundary checker, and scoped `McpService` catalog.
 pub(crate) struct DesktopToolSurface {
     pub sessions: Arc<SessionService>,
     pub skills: Arc<crate::skills::SkillService>,
+    pub mcp: std::sync::OnceLock<Arc<crate::mcp::McpService>>,
     pub tool_lister: RwLock<Option<ToolListerCallback>>,
     pub tool_executor: RwLock<Option<ToolExecutorCallback>>,
     pub tool_policy: RwLock<Option<ToolPolicy>>,
     pub workspace_checker: RwLock<Option<crate::tools::WorkspaceBoundaryChecker>>,
-    pub workspace_roots_provider:
-        RwLock<Option<Arc<dyn Fn(&str, &Path) -> Vec<PathBuf> + Send + Sync>>>,
+    pub workspace_roots_provider: RwLock<Option<crate::chat::WorkspaceRootsProvider>>,
     pub test_override: std::sync::atomic::AtomicBool,
     version: AtomicU64,
     changes: broadcast::Sender<u64>,
@@ -416,6 +469,7 @@ impl DesktopToolSurface {
         Self {
             sessions,
             skills,
+            mcp: std::sync::OnceLock::new(),
             tool_lister: RwLock::new(None),
             tool_executor: RwLock::new(None),
             tool_policy: RwLock::new(None),
@@ -425,6 +479,11 @@ impl DesktopToolSurface {
             version: AtomicU64::new(1),
             changes,
         }
+    }
+
+    pub fn set_mcp(&self, mcp: Arc<crate::mcp::McpService>) {
+        let _ = self.mcp.set(mcp);
+        self.notify_catalog_changed();
     }
 
     pub fn set_lister(&self, lister: ToolListerCallback) {
@@ -459,10 +518,7 @@ impl DesktopToolSurface {
         }
     }
 
-    pub fn set_workspace_roots_provider(
-        &self,
-        provider: Arc<dyn Fn(&str, &Path) -> Vec<PathBuf> + Send + Sync>,
-    ) {
+    pub fn set_workspace_roots_provider(&self, provider: crate::chat::WorkspaceRootsProvider) {
         if let Ok(mut g) = self.workspace_roots_provider.write() {
             *g = Some(provider);
         }
@@ -606,12 +662,11 @@ impl DimToolSurface for DesktopToolSurface {
             target.to_path_buf()
         };
         let normalized = crate::tools::normalize_path_for_boundary(&resolved)?;
-        if let Some(dir) = project_dir.filter(|s| !s.trim().is_empty()) {
-            if let Ok(ws) = std::fs::canonicalize(dir)
-                && normalized.starts_with(&ws)
-            {
-                return Ok(normalized);
-            }
+        if let Some(dir) = project_dir.filter(|s| !s.trim().is_empty())
+            && let Ok(ws) = std::fs::canonicalize(dir)
+            && normalized.starts_with(&ws)
+        {
+            return Ok(normalized);
         }
         if let Ok(guard) = self.workspace_checker.read()
             && let Some(checker) = guard.as_ref()
@@ -635,11 +690,43 @@ impl DimToolSurface for DesktopToolSurface {
     }
 
     fn catalog_version(&self) -> u64 {
-        self.version.load(Ordering::Acquire)
+        let local = self.version.load(Ordering::Acquire);
+        let mcp = self
+            .mcp
+            .get()
+            .map_or(0, |service| service.catalog_version());
+        local.wrapping_add(mcp)
+    }
+
+    fn refresh_tool_catalog<'a>(
+        &'a self,
+        ctx: &'a ToolSurfaceContext,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        let mcp = self.mcp.get().cloned();
+        let sessions = self.sessions.clone();
+        let sid = ctx.session_id.clone();
+        Box::pin(async move {
+            let Some(mcp) = mcp else {
+                return;
+            };
+            let scope = resolve_session_mcp_scope(&sessions, &mcp, &sid);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = mcp.refresh_tool_catalog_for_scope(&scope) => {}
+            }
+        })
     }
 
     fn subscribe_catalog_changes(&self) -> broadcast::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    fn subscribe_mcp_catalog_changes(&self) -> Option<broadcast::Receiver<u64>> {
+        self.mcp
+            .get()
+            .map(|service| service.subscribe_catalog_changes())
     }
 
     fn notify_catalog_changed(&self) {
@@ -695,38 +782,33 @@ impl DimPermissionHost for DesktopPermissionHost {
         if matches!(
             call.name.as_str(),
             "read" | "write" | "edit" | "glob" | "grep" | "read_file" | "write_file" | "edit_text"
-        ) {
-            if let Some(path_str) = call
-                .input
-                .get("path")
-                .or_else(|| call.input.get("file_path"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            {
-                if let Err(reason) = self.tools.check_workspace_path(
-                    &ctx.session_id,
-                    ctx.project_dir.as_deref(),
-                    Path::new(path_str),
-                ) {
-                    return PermissionVerdict::Deny { reason };
-                }
-            }
+        ) && let Some(path_str) = call
+            .input
+            .get("path")
+            .or_else(|| call.input.get("file_path"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            && let Err(reason) = self.tools.check_workspace_path(
+                &ctx.session_id,
+                ctx.project_dir.as_deref(),
+                Path::new(path_str),
+            )
+        {
+            return PermissionVerdict::Deny { reason };
         }
-        if matches!(call.name.as_str(), "exec" | "execute") {
-            if let Some(cwd_str) = call
+        if matches!(call.name.as_str(), "exec" | "execute")
+            && let Some(cwd_str) = call
                 .input
                 .get("cwd")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-            {
-                if let Err(reason) = self.tools.check_workspace_path(
-                    &ctx.session_id,
-                    ctx.project_dir.as_deref(),
-                    Path::new(cwd_str),
-                ) {
-                    return PermissionVerdict::Deny { reason };
-                }
-            }
+            && let Err(reason) = self.tools.check_workspace_path(
+                &ctx.session_id,
+                ctx.project_dir.as_deref(),
+                Path::new(cwd_str),
+            )
+        {
+            return PermissionVerdict::Deny { reason };
         }
         let policy = self.tools.tool_policy(&name);
         if policy.as_deref() == Some("deny") {

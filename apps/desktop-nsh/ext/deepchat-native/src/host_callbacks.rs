@@ -1,5 +1,5 @@
 use crate::sandbox_http::SandboxHttpServer;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::process::Command;
 
 /// Handles reverse `host_req` callbacks from Headless Core that can be fulfilled natively in Rust.
@@ -21,10 +21,7 @@ pub fn try_handle_native_host_callback(
                 .and_then(Value::as_str)
                 .unwrap_or("default")
                 .to_string();
-            let csp = params
-                .get("csp")
-                .and_then(Value::as_str)
-                .map(String::from);
+            let csp = params.get("csp").and_then(Value::as_str).map(String::from);
             if let Some(root_dir) = params.get("rootDir").and_then(Value::as_str) {
                 Some(server.register_view(view_id, "dir", root_dir.to_string(), csp))
             } else if let Some(html) = params.get("html").and_then(Value::as_str) {
@@ -39,12 +36,26 @@ pub fn try_handle_native_host_callback(
                 None => return Some(Ok(json!({ "ok": true }))),
             };
             let view_id = params.get("viewId").and_then(Value::as_str).unwrap_or("");
-            Some(server.unregister_view(view_id).map(|_| json!({ "ok": true })))
+            Some(
+                server
+                    .unregister_view(view_id)
+                    .map(|_| json!({ "ok": true })),
+            )
         }
         "shell.openExternal" => {
             let url = match params.get("url").and_then(Value::as_str) {
-                Some(u) if u.starts_with("http://") || u.starts_with("https://") || u.starts_with("mailto:") => u,
-                _ => return Some(Err("shell.openExternal rejected disallowed URL scheme".into())),
+                Some(u)
+                    if u.starts_with("http://")
+                        || u.starts_with("https://")
+                        || u.starts_with("mailto:") =>
+                {
+                    u
+                }
+                _ => {
+                    return Some(Err(
+                        "shell.openExternal rejected disallowed URL scheme".into()
+                    ));
+                }
             };
             Some(open_system_target(url).map(|_| json!({ "ok": true })))
         }
@@ -85,8 +96,8 @@ fn show_native_open_dialog(params: &Value) -> Result<Value, String> {
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let open_directory = props.iter().any(|p| *p == "openDirectory");
-    let multi_selections = props.iter().any(|p| *p == "multiSelections");
+    let open_directory = props.contains(&"openDirectory");
+    let multi_selections = props.contains(&"multiSelections");
     let title = params
         .get("title")
         .and_then(Value::as_str)
@@ -174,7 +185,7 @@ fn show_native_open_dialog(params: &Value) -> Result<Value, String> {
         if paths.is_empty() {
             return Ok(json!({ "canceled": true, "filePaths": [] }));
         }
-        return Ok(json!({ "canceled": false, "filePaths": paths }));
+        Ok(json!({ "canceled": false, "filePaths": paths }))
     }
 
     #[cfg(target_os = "windows")]
@@ -265,7 +276,7 @@ fn show_native_save_dialog(params: &Value) -> Result<Value, String> {
         if path.is_empty() {
             return Ok(json!({ "canceled": true }));
         }
-        return Ok(json!({ "canceled": false, "filePath": path }));
+        Ok(json!({ "canceled": false, "filePath": path }))
     }
 
     #[cfg(target_os = "windows")]
@@ -349,21 +360,19 @@ fn show_native_message_box(params: &Value) -> Result<Value, String> {
             .map(|b| format!("\"{}\"", b.replace('"', "")))
             .collect::<Vec<_>>()
             .join(", ");
-        let script = format!("button returned of (display dialog \"{esc_msg}\" buttons {{{btn_list}}})");
+        let script =
+            format!("button returned of (display dialog \"{esc_msg}\" buttons {{{btn_list}}})");
         let output = Command::new("osascript")
             .args(["-e", &script])
             .output()
             .map_err(|e| e.to_string())?;
         if !output.status.success() {
-            let cancel_id = params
-                .get("cancelId")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
+            let cancel_id = params.get("cancelId").and_then(Value::as_i64).unwrap_or(0);
             return Ok(json!({ "response": cancel_id }));
         }
         let clicked = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let idx = buttons.iter().position(|b| b == &clicked).unwrap_or(0);
-        return Ok(json!({ "response": idx }));
+        Ok(json!({ "response": idx }))
     }
 
     #[cfg(not(target_os = "macos"))]

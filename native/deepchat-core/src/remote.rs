@@ -425,9 +425,15 @@ impl RemoteControlService {
         normalize_channel_settings(channel, &raw, self.master_key(), false)
     }
 
-    fn persist_channel_settings(&self, channel: &str, input_settings: &Value) -> Result<Value, String> {
-        let normalized_plain = normalize_channel_settings(channel, input_settings, self.master_key(), false);
-        let to_store = normalize_channel_settings(channel, &normalized_plain, self.master_key(), true);
+    fn persist_channel_settings(
+        &self,
+        channel: &str,
+        input_settings: &Value,
+    ) -> Result<Value, String> {
+        let normalized_plain =
+            normalize_channel_settings(channel, input_settings, self.master_key(), false);
+        let to_store =
+            normalize_channel_settings(channel, &normalized_plain, self.master_key(), true);
         let key = format!("remote.settings.{channel}");
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             set_app_setting(conn, &key, &to_store, true)
@@ -568,11 +574,11 @@ impl RemoteControlService {
     }
 
     fn build_pairing_snapshot(&self, channel: &str) -> Value {
-        let active = self.pair_codes.lock().ok().and_then(|g| {
-            g.get(channel)
-                .filter(|p| p.expires_at > now_ms())
-                .cloned()
-        });
+        let active = self
+            .pair_codes
+            .lock()
+            .ok()
+            .and_then(|g| g.get(channel).filter(|p| p.expires_at > now_ms()).cloned());
         let pair_code: Value = active
             .as_ref()
             .map(|p| json!(p.code))
@@ -648,7 +654,13 @@ impl RemoteControlService {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| current.get("appId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                current
+                    .get("appId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or("")
             .to_string();
         let app_secret = input
@@ -656,12 +668,20 @@ impl RemoteControlService {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| current.get("appSecret").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                current
+                    .get("appSecret")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or("")
             .to_string();
 
         if app_id.is_empty() || app_secret.is_empty() {
-            return Err("Feishu App ID and App Secret are required before scan authorization.".into());
+            return Err(
+                "Feishu App ID and App Secret are required before scan authorization.".into(),
+            );
         }
 
         // Bind loopback OAuth callback server (prefer default port 32178, fall back to ephemeral)
@@ -676,7 +696,9 @@ impl RemoteControlService {
             let parsed = url::Url::parse(&uri).map_err(|e| format!("invalid redirectUri: {e}"))?;
             let host = parsed.host_str().unwrap_or("127.0.0.1");
             if host != "127.0.0.1" && host != "localhost" {
-                return Err("Feishu redirectUri must use loopback host 127.0.0.1 or localhost".into());
+                return Err(
+                    "Feishu redirectUri must use loopback host 127.0.0.1 or localhost".into(),
+                );
             }
             let port = parsed.port().unwrap_or(FEISHU_AUTH_DEFAULT_PORT);
             let l = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -684,14 +706,22 @@ impl RemoteControlService {
                 .map_err(|e| format!("failed binding Feishu OAuth callback port {port}: {e}"))?;
             (l, uri)
         } else {
-            let l = match tokio::net::TcpListener::bind(("127.0.0.1", FEISHU_AUTH_DEFAULT_PORT)).await {
+            let l = match tokio::net::TcpListener::bind(("127.0.0.1", FEISHU_AUTH_DEFAULT_PORT))
+                .await
+            {
                 Ok(l) => l,
                 Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0))
                     .await
                     .map_err(|e| format!("failed binding Feishu OAuth callback listener: {e}"))?,
             };
-            let port = l.local_addr().map(|a| a.port()).unwrap_or(FEISHU_AUTH_DEFAULT_PORT);
-            (l, format!("http://127.0.0.1:{port}{FEISHU_AUTH_CALLBACK_PATH}"))
+            let port = l
+                .local_addr()
+                .map(|a| a.port())
+                .unwrap_or(FEISHU_AUTH_DEFAULT_PORT);
+            (
+                l,
+                format!("http://127.0.0.1:{port}{FEISHU_AUTH_CALLBACK_PATH}"),
+            )
         };
 
         let session_key = uuid::Uuid::new_v4().simple().to_string();
@@ -744,8 +774,8 @@ impl RemoteControlService {
                         let path_and_query = first_line.split_whitespace().nth(1).unwrap_or("/");
                         if let Ok(parsed) = url::Url::parse(&format!("http://127.0.0.1{path_and_query}")) {
                             let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
-                            if params.get("state").map(String::as_str) == Some(expected_state.as_str()) {
-                                if let Some(code) = params.get("code").filter(|c| !c.is_empty()) {
+                            if params.get("state").map(String::as_str) == Some(expected_state.as_str())
+                                && let Some(code) = params.get("code").filter(|c| !c.is_empty()) {
                                     let body = "<html><body><h3>Authorization complete. You may close this window.</h3></body></html>";
                                     let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                                     let _ = stream.write_all(resp.as_bytes()).await;
@@ -754,7 +784,6 @@ impl RemoteControlService {
                                     }
                                     break;
                                 }
-                            }
                         }
                         let body = "<html><body><h3>Invalid authorization callback.</h3></body></html>";
                         let resp = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -925,7 +954,11 @@ impl RemoteControlService {
             .await
             .map_err(|e| format!("Invalid Feishu user_info response: {e}"))?;
         let data = user_json.get("data").unwrap_or(&user_json);
-        let open_id = data.get("open_id").and_then(Value::as_str).unwrap_or("").trim();
+        let open_id = data
+            .get("open_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         if open_id.is_empty() {
             return Ok(json!({
                 "result": {
@@ -939,10 +972,12 @@ impl RemoteControlService {
         let _guard = self.changes.lock().unwrap();
         // Persist open_id into pairedUserOpenIds
         let mut settings = self.load_channel_settings("feishu");
-        if let Some(arr) = settings.get_mut("pairedUserOpenIds").and_then(Value::as_array_mut) {
-            if !arr.iter().any(|v| v.as_str() == Some(open_id)) {
-                arr.push(json!(open_id));
-            }
+        if let Some(arr) = settings
+            .get_mut("pairedUserOpenIds")
+            .and_then(Value::as_array_mut)
+            && !arr.iter().any(|v| v.as_str() == Some(open_id))
+        {
+            arr.push(json!(open_id));
         }
         self.persist_channel_settings("feishu", &settings)?;
 
@@ -951,10 +986,18 @@ impl RemoteControlService {
             "openId": open_id,
             "messageKey": "settings.remote.feishu.authSuccess",
         });
-        if let Some(u) = data.get("union_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(u) = data
+            .get("union_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             res_obj["unionId"] = json!(u);
         }
-        if let Some(n) = data.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(n) = data
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             res_obj["name"] = json!(n);
         }
         Ok(json!({ "result": res_obj }))
@@ -976,7 +1019,9 @@ impl RemoteControlService {
 
         let client = self.http_client(15)?;
         let resp = client
-            .post(format!("{FEISHU_ACCOUNTS_BASE_URL}/oauth/v1/app/registration"))
+            .post(format!(
+                "{FEISHU_ACCOUNTS_BASE_URL}/oauth/v1/app/registration"
+            ))
             .header("content-type", "application/x-www-form-urlencoded")
             .body(form_body)
             .send()
@@ -1013,7 +1058,11 @@ impl RemoteControlService {
         if install_url.is_empty() || device_code.is_empty() {
             return Err("Feishu PersonalAgent registration response was incomplete".into());
         }
-        let interval_sec = data.get("interval").and_then(Value::as_u64).unwrap_or(5).max(1);
+        let interval_sec = data
+            .get("interval")
+            .and_then(Value::as_u64)
+            .unwrap_or(5)
+            .max(1);
         let expire_sec = data
             .get("expire_in")
             .or_else(|| data.get("expires_in"))
@@ -1114,65 +1163,73 @@ impl RemoteControlService {
                 .send()
                 .await;
 
-            if let Ok(r) = resp {
-                if let Ok(data) = r.json::<Value>().await {
-                    if let Some(cid) = data.get("client_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                        let csec = data.get("client_secret").and_then(Value::as_str).unwrap_or("");
-                        let open_id = data
-                            .pointer("/user_info/open_id")
-                            .or_else(|| data.get("open_id"))
-                            .and_then(Value::as_str)
-                            .map(String::from);
-                        let resolved_brand = match data
-                            .pointer("/user_info/tenant_brand")
-                            .and_then(Value::as_str)
-                        {
-                            Some("lark") => "lark",
-                            Some("feishu") => "feishu",
-                            _ => poll_brand.as_str(),
-                        };
+            if let Ok(r) = resp
+                && let Ok(data) = r.json::<Value>().await
+            {
+                if let Some(cid) = data
+                    .get("client_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let csec = data
+                        .get("client_secret")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let open_id = data
+                        .pointer("/user_info/open_id")
+                        .or_else(|| data.get("open_id"))
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    let resolved_brand = match data
+                        .pointer("/user_info/tenant_brand")
+                        .and_then(Value::as_str)
+                    {
+                        Some("lark") => "lark",
+                        Some("feishu") => "feishu",
+                        _ => poll_brand.as_str(),
+                    };
 
-                        let _guard = self.changes.lock().unwrap();
-                        let mut settings = self.load_channel_settings("feishu");
-                        settings["brand"] = json!(resolved_brand);
-                        settings["appId"] = json!(cid);
-                        if !csec.is_empty() {
-                            settings["appSecret"] = json!(csec);
-                        }
-                        if let Some(ref oid) = open_id {
-                            if let Some(arr) = settings.get_mut("pairedUserOpenIds").and_then(Value::as_array_mut) {
-                                if !arr.iter().any(|v| v.as_str() == Some(oid.as_str())) {
-                                    arr.push(json!(oid));
-                                }
-                            }
-                        }
-                        self.persist_channel_settings("feishu", &settings)?;
-                        self.reconcile("feishu");
-                        if let Ok(mut g) = self.feishu_install_sessions.lock() {
-                            g.remove(session_key);
-                        }
-
-                        let mut res_obj = json!({
-                            "installed": true,
-                            "brand": resolved_brand,
-                            "appId": cid,
-                            "messageKey": "settings.remote.feishu.installSuccess",
-                        });
-                        if let Some(oid) = open_id {
-                            res_obj["openId"] = json!(oid);
-                        }
-                        return Ok(json!({ "result": res_obj }));
+                    let _guard = self.changes.lock().unwrap();
+                    let mut settings = self.load_channel_settings("feishu");
+                    settings["brand"] = json!(resolved_brand);
+                    settings["appId"] = json!(cid);
+                    if !csec.is_empty() {
+                        settings["appSecret"] = json!(csec);
+                    }
+                    if let Some(ref oid) = open_id
+                        && let Some(arr) = settings
+                            .get_mut("pairedUserOpenIds")
+                            .and_then(Value::as_array_mut)
+                        && !arr.iter().any(|v| v.as_str() == Some(oid.as_str()))
+                    {
+                        arr.push(json!(oid));
+                    }
+                    self.persist_channel_settings("feishu", &settings)?;
+                    self.reconcile("feishu");
+                    if let Ok(mut g) = self.feishu_install_sessions.lock() {
+                        g.remove(session_key);
                     }
 
-                    let err_code = data.get("error").and_then(Value::as_str).unwrap_or("");
-                    if err_code == "access_denied" || err_code == "expired_token" {
-                        break;
+                    let mut res_obj = json!({
+                        "installed": true,
+                        "brand": resolved_brand,
+                        "appId": cid,
+                        "messageKey": "settings.remote.feishu.installSuccess",
+                    });
+                    if let Some(oid) = open_id {
+                        res_obj["openId"] = json!(oid);
                     }
-                    if let Some(tb) = data.get("tenant_brand").and_then(Value::as_str) {
-                        if tb == "lark" || tb == "feishu" {
-                            poll_brand = tb.to_string();
-                        }
-                    }
+                    return Ok(json!({ "result": res_obj }));
+                }
+
+                let err_code = data.get("error").and_then(Value::as_str).unwrap_or("");
+                if err_code == "access_denied" || err_code == "expired_token" {
+                    break;
+                }
+                if let Some(tb) = data.get("tenant_brand").and_then(Value::as_str)
+                    && (tb == "lark" || tb == "feishu")
+                {
+                    poll_brand = tb.to_string();
                 }
             }
 
@@ -1200,23 +1257,26 @@ impl RemoteControlService {
     async fn start_weixin_ilink_login(&self, input: &Value) -> Result<Value, String> {
         let force = input.get("force").and_then(Value::as_bool).unwrap_or(false);
         let now = now_ms();
-        if !force {
-            if let Ok(g) = self.weixin_login_sessions.lock() {
-                if let Some((key, sess)) = g.iter().find(|(_, s)| now - s.started_at < WEIXIN_ILINK_LOGIN_TTL_MS) {
-                    return Ok(json!({
-                        "session": {
-                            "sessionKey": key,
-                            "loginUrl": sess.login_url,
-                            "messageKey": "settings.remote.weixinIlink.loginWindowOpened",
-                        }
-                    }));
+        if !force
+            && let Ok(g) = self.weixin_login_sessions.lock()
+            && let Some((key, sess)) = g
+                .iter()
+                .find(|(_, s)| now - s.started_at < WEIXIN_ILINK_LOGIN_TTL_MS)
+        {
+            return Ok(json!({
+                "session": {
+                    "sessionKey": key,
+                    "loginUrl": sess.login_url,
+                    "messageKey": "settings.remote.weixinIlink.loginWindowOpened",
                 }
-            }
+            }));
         }
 
         let client = self.http_client(15)?;
         let resp = client
-            .get(format!("{WEIXIN_ILINK_BASE_URL}/ilink/bot/get_bot_qrcode?bot_type=3"))
+            .get(format!(
+                "{WEIXIN_ILINK_BASE_URL}/ilink/bot/get_bot_qrcode?bot_type=3"
+            ))
             .send()
             .await
             .map_err(|e| format!("Weixin iLink QR request failed: {e}"))?;
@@ -1231,7 +1291,12 @@ impl RemoteControlService {
             .await
             .map_err(|e| format!("Invalid Weixin iLink QR response: {e}"))?;
         check_weixin_ilink_response(&body, "Weixin iLink QR request failed.")?;
-        let qrcode = body.get("qrcode").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let qrcode = body
+            .get("qrcode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
         let login_url = body
             .get("qrcode_img_content")
             .and_then(Value::as_str)
@@ -1307,87 +1372,96 @@ impl RemoteControlService {
             let qs = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("qrcode", &login.qrcode)
                 .finish();
-            let url = format!("{}/ilink/bot/get_qrcode_status?{qs}", login.base_url.trim_end_matches('/'));
-            if let Ok(resp) = client.get(&url).send().await {
-                if let Ok(v) = resp.json::<Value>().await {
-                    if let Err(err) =
-                        check_weixin_ilink_response(&v, "Weixin iLink QR status check failed.")
-                    {
-                        self.set_channel_runtime("weixin-ilink", |st| {
-                            st.last_error = Some(err.clone());
+            let url = format!(
+                "{}/ilink/bot/get_qrcode_status?{qs}",
+                login.base_url.trim_end_matches('/')
+            );
+            if let Ok(resp) = client.get(&url).send().await
+                && let Ok(v) = resp.json::<Value>().await
+            {
+                if let Err(err) =
+                    check_weixin_ilink_response(&v, "Weixin iLink QR status check failed.")
+                {
+                    self.set_channel_runtime("weixin-ilink", |st| {
+                        st.last_error = Some(err.clone());
+                    });
+                    if let Ok(mut g) = self.weixin_login_sessions.lock() {
+                        g.remove(session_key);
+                    }
+                    return Err(err);
+                }
+                match v.get("status").and_then(Value::as_str).unwrap_or("wait") {
+                    "confirmed" => {
+                        let account_id = v
+                            .get("ilink_bot_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let owner_user_id = v
+                            .get("ilink_user_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let base_url = v
+                            .get("baseurl")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&login.base_url)
+                            .to_string();
+                        let token = read_str(&v, "bot_token", "");
+                        if account_id.is_empty()
+                            || owner_user_id.is_empty()
+                            || token.is_empty()
+                            || !channels::valid_ilink_origin(&base_url)
+                        {
+                            return Err("Invalid iLink login credentials".into());
+                        }
+                        let account_summary = json!({
+                            "accountId": account_id,
+                            "ownerUserId": owner_user_id,
+                            "baseUrl": base_url,
+                            "enabled": true,
                         });
+                        let _guard = self.changes.lock().unwrap();
+                        let mut settings = self.load_channel_settings("weixin-ilink");
+                        if let Some(arr) =
+                            settings.get_mut("accounts").and_then(Value::as_array_mut)
+                        {
+                            arr.retain(|a| a.get("accountId") != account_summary.get("accountId"));
+                            arr.push(account_summary.clone());
+                        }
+                        self.store_ilink_login(&account_summary, &token)?;
+                        settings["remoteEnabled"] = json!(true);
+                        self.persist_channel_settings("weixin-ilink", &settings)?;
+                        self.reconcile("weixin-ilink");
                         if let Ok(mut g) = self.weixin_login_sessions.lock() {
                             g.remove(session_key);
                         }
-                        return Err(err);
+                        return Ok(json!({
+                            "result": {
+                                "connected": true,
+                                "account": account_summary,
+                                "messageKey": "settings.remote.weixinIlink.loginConnected",
+                            }
+                        }));
                     }
-                    match v.get("status").and_then(Value::as_str).unwrap_or("wait") {
-                        "confirmed" => {
-                            let account_id = v
-                                .get("ilink_bot_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .trim()
-                                .to_string();
-                            let owner_user_id = v
-                                .get("ilink_user_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .trim()
-                                .to_string();
-                            let base_url = v
-                                .get("baseurl")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(&login.base_url)
-                                .to_string();
-                            let token = read_str(&v, "bot_token", "");
-                            if account_id.is_empty()
-                                || owner_user_id.is_empty()
-                                || token.is_empty()
-                                || !channels::valid_ilink_origin(&base_url)
-                            {
-                                return Err("Invalid iLink login credentials".into());
-                            }
-                            let account_summary = json!({
-                                "accountId": account_id,
-                                "ownerUserId": owner_user_id,
-                                "baseUrl": base_url,
-                                "enabled": true,
-                            });
-                            let _guard = self.changes.lock().unwrap();
-                            let mut settings = self.load_channel_settings("weixin-ilink");
-                            if let Some(arr) = settings.get_mut("accounts").and_then(Value::as_array_mut) {
-                                arr.retain(|a| a.get("accountId") != account_summary.get("accountId"));
-                                arr.push(account_summary.clone());
-                            }
-                            self.store_ilink_login(&account_summary, &token)?;
-                            settings["remoteEnabled"] = json!(true);
-                            self.persist_channel_settings("weixin-ilink", &settings)?;
-                            self.reconcile("weixin-ilink");
-                            if let Ok(mut g) = self.weixin_login_sessions.lock() {
-                                g.remove(session_key);
-                            }
-                            return Ok(json!({
-                                "result": {
-                                    "connected": true,
-                                    "account": account_summary,
-                                    "messageKey": "settings.remote.weixinIlink.loginConnected",
-                                }
-                            }));
-                        }
-                        "expired" => break,
-                        "scaned_but_redirect" => {
-                            if let Some(host) = v.get("redirect_host").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                                let url = format!("https://{host}");
-                                if channels::valid_ilink_origin(&url) {
-                                    login.base_url = url;
-                                }
+                    "expired" => break,
+                    "scaned_but_redirect" => {
+                        if let Some(host) = v
+                            .get("redirect_host")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let url = format!("https://{host}");
+                            if channels::valid_ilink_origin(&url) {
+                                login.base_url = url;
                             }
                         }
-                        _ => {}
                     }
+                    _ => {}
                 }
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1508,24 +1582,31 @@ impl RemoteControlService {
             "remoteControl.getChannelStatus" => {
                 Some(Ok(json!({ "status": self.build_channel_status(channel) })))
             }
-            "remoteControl.getTelegramStatus" => {
-                Some(Ok(json!({ "status": self.build_channel_status("telegram") })))
-            }
-            "remoteControl.getWeixinIlinkStatus" => {
-                Some(Ok(json!({ "status": self.build_channel_status("weixin-ilink") })))
-            }
+            "remoteControl.getTelegramStatus" => Some(Ok(
+                json!({ "status": self.build_channel_status("telegram") }),
+            )),
+            "remoteControl.getWeixinIlinkStatus" => Some(Ok(
+                json!({ "status": self.build_channel_status("weixin-ilink") }),
+            )),
             "remoteControl.getChannelBindings" => {
                 let mut list = self.load_bindings(channel);
-                list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                let summaries: Vec<Value> = list.iter().map(RemoteBinding::to_summary_json).collect();
+                list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+                let summaries: Vec<Value> =
+                    list.iter().map(RemoteBinding::to_summary_json).collect();
                 Some(Ok(json!({ "bindings": summaries })))
             }
             "remoteControl.removeChannelBinding" => {
                 let _guard = self.changes.lock().unwrap();
-                let ek = input.get("endpointKey").and_then(Value::as_str).unwrap_or("");
+                let ek = input
+                    .get("endpointKey")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let mut list = self.load_bindings(channel);
                 list.retain(|b| b.endpoint_key != ek);
-                Some(self.save_bindings(channel, &list).map(|_| json!({ "removed": true })))
+                Some(
+                    self.save_bindings(channel, &list)
+                        .map(|_| json!({ "removed": true })),
+                )
             }
             "remoteControl.removeChannelPrincipal" => {
                 let _guard = self.changes.lock().unwrap();
@@ -1546,14 +1627,18 @@ impl RemoteControlService {
                             }
                             "feishu" => {
                                 let mut s = self.load_channel_settings("feishu");
-                                if let Some(arr) = s.get_mut("pairedUserOpenIds").and_then(Value::as_array_mut) {
+                                if let Some(arr) =
+                                    s.get_mut("pairedUserOpenIds").and_then(Value::as_array_mut)
+                                {
                                     arr.retain(|v| v.as_str() != Some(pid));
                                 }
                                 let _ = self.persist_channel_settings("feishu", &s)?;
                             }
                             "qqbot" => {
                                 let mut s = self.load_channel_settings("qqbot");
-                                if let Some(arr) = s.get_mut("pairedUserIds").and_then(Value::as_array_mut) {
+                                if let Some(arr) =
+                                    s.get_mut("pairedUserIds").and_then(Value::as_array_mut)
+                                {
                                     arr.retain(|v| v.as_str() != Some(pid));
                                 }
                                 if let Some(arr) = s["pairedGroupIds"].as_array_mut() {
@@ -1563,7 +1648,9 @@ impl RemoteControlService {
                             }
                             "discord" => {
                                 let mut s = self.load_channel_settings("discord");
-                                if let Some(arr) = s.get_mut("pairedChannelIds").and_then(Value::as_array_mut) {
+                                if let Some(arr) =
+                                    s.get_mut("pairedChannelIds").and_then(Value::as_array_mut)
+                                {
                                     arr.retain(|v| v.as_str() != Some(pid));
                                 }
                                 let _ = self.persist_channel_settings("discord", &s)?;
@@ -1578,9 +1665,9 @@ impl RemoteControlService {
                 })();
                 Some(res)
             }
-            "remoteControl.getChannelPairingSnapshot" => {
-                Some(Ok(json!({ "snapshot": self.build_pairing_snapshot(channel) })))
-            }
+            "remoteControl.getChannelPairingSnapshot" => Some(Ok(
+                json!({ "snapshot": self.build_pairing_snapshot(channel) }),
+            )),
             "remoteControl.createChannelPairCode" => {
                 let (code, expires_at) = self.create_pair_code(channel);
                 Some(Ok(json!({ "code": code, "expiresAt": expires_at })))
@@ -1594,22 +1681,28 @@ impl RemoteControlService {
             "remoteControl.startFeishuAuth" => Some(self.start_feishu_auth(input).await),
             "remoteControl.waitForFeishuAuth" => Some(self.wait_for_feishu_auth(input).await),
             "remoteControl.cancelFeishuAuth" => {
-                let key = input.get("sessionKey").and_then(Value::as_str).unwrap_or("");
-                if let Ok(mut g) = self.feishu_auth_sessions.lock() {
-                    if let Some(entry) = g.remove(key) {
-                        entry.cancel.cancel();
-                    }
+                let key = input
+                    .get("sessionKey")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if let Ok(mut g) = self.feishu_auth_sessions.lock()
+                    && let Some(entry) = g.remove(key)
+                {
+                    entry.cancel.cancel();
                 }
                 Some(Ok(json!({ "cancelled": true })))
             }
             "remoteControl.startFeishuInstall" => Some(self.start_feishu_install(input).await),
             "remoteControl.waitForFeishuInstall" => Some(self.wait_for_feishu_install(input).await),
             "remoteControl.cancelFeishuInstall" => {
-                let key = input.get("sessionKey").and_then(Value::as_str).unwrap_or("");
-                if let Ok(mut g) = self.feishu_install_sessions.lock() {
-                    if let Some(entry) = g.remove(key) {
-                        entry.cancel.cancel();
-                    }
+                let key = input
+                    .get("sessionKey")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if let Ok(mut g) = self.feishu_install_sessions.lock()
+                    && let Some(entry) = g.remove(key)
+                {
+                    entry.cancel.cancel();
                 }
                 Some(Ok(json!({ "cancelled": true })))
             }
@@ -1860,7 +1953,7 @@ fn remove_fence_indent(line: &str, fence_width: usize) -> String {
         .take_while(|b| matches!(b, b' ' | b'\t'))
         .count();
     let indent = &line[..indent_len];
-    if fence_width % 4 != 0 && indent.contains('\t') {
+    if !fence_width.is_multiple_of(4) && indent.contains('\t') {
         let remaining = get_indent_width(indent).saturating_sub(fence_width);
         let mut out = String::with_capacity(remaining + line.len() - indent_len);
         for _ in 0..remaining {
@@ -1899,9 +1992,7 @@ fn is_markdown_table_separator(cells: &[String]) -> bool {
     cells.len() >= 2
         && cells.iter().all(|cell| {
             let norm: String = cell.chars().filter(|c| !c.is_whitespace()).collect();
-            let stripped = norm
-                .strip_prefix(':')
-                .unwrap_or(&norm);
+            let stripped = norm.strip_prefix(':').unwrap_or(&norm);
             let stripped = stripped.strip_suffix(':').unwrap_or(stripped);
             stripped.len() >= 3 && stripped.bytes().all(|b| b == b'-')
         })
@@ -1971,27 +2062,29 @@ fn convert_markdown_tables_to_code_blocks(text: &str) -> String {
             continue;
         }
         let header = parse_markdown_table_row(line);
-        let separator = lines.get(index + 1).and_then(|l| parse_markdown_table_row(l));
-        if let (Some(h), Some(s)) = (header, separator) {
-            if is_markdown_table_separator(&s) {
-                let mut rows = vec![h];
-                index += 2;
-                while index < lines.len() {
-                    if let Some(row) = parse_markdown_table_row(lines[index]) {
-                        if is_markdown_table_separator(&row) {
-                            break;
-                        }
-                        rows.push(row);
-                        index += 1;
-                    } else {
+        let separator = lines
+            .get(index + 1)
+            .and_then(|l| parse_markdown_table_row(l));
+        if let (Some(h), Some(s)) = (header, separator)
+            && is_markdown_table_separator(&s)
+        {
+            let mut rows = vec![h];
+            index += 2;
+            while index < lines.len() {
+                if let Some(row) = parse_markdown_table_row(lines[index]) {
+                    if is_markdown_table_separator(&row) {
                         break;
                     }
+                    rows.push(row);
+                    index += 1;
+                } else {
+                    break;
                 }
-                output.push("```".to_string());
-                output.push(format_markdown_table_as_text(&rows));
-                output.push("```".to_string());
-                continue;
             }
+            output.push("```".to_string());
+            output.push(format_markdown_table_as_text(&rows));
+            output.push("```".to_string());
+            continue;
         }
         output.push(line.to_string());
         index += 1;
@@ -2124,9 +2217,7 @@ fn replace_delimited_italic(text: &str, marker: char) -> String {
     let is_before_boundary = |c: Option<char>| -> bool {
         match c {
             None => true,
-            Some(ch) => {
-                ch.is_whitespace() || matches!(ch, '(' | '[' | '{' | '"' | '\'' | '>')
-            }
+            Some(ch) => ch.is_whitespace() || matches!(ch, '(' | '[' | '{' | '"' | '\'' | '>'),
         }
     };
     let is_after_boundary = |c: Option<char>| -> bool {
@@ -2568,13 +2659,21 @@ fn normalize_channel_settings(
     let remote_enabled = read_bool(raw, &["remoteEnabled", "enabled"], false);
     let default_agent_id = {
         let a = read_str(raw, "defaultAgentId", "deepchat");
-        if a.trim().is_empty() { "deepchat".into() } else { a }
+        if a.trim().is_empty() {
+            "deepchat".into()
+        } else {
+            a
+        }
     };
     let default_workdir = read_str(raw, "defaultWorkdir", "");
 
     match channel {
         "telegram" => {
-            let bot_token = transform_secret(master_key, &read_str(raw, "botToken", ""), encrypt_for_storage);
+            let bot_token = transform_secret(
+                master_key,
+                &read_str(raw, "botToken", ""),
+                encrypt_for_storage,
+            );
             json!({
                 "botToken": bot_token,
                 "remoteEnabled": remote_enabled,
@@ -2587,8 +2686,16 @@ fn normalize_channel_settings(
                 "lark" => "lark",
                 _ => "feishu",
             };
-            let app_secret = transform_secret(master_key, &read_str(raw, "appSecret", ""), encrypt_for_storage);
-            let encrypt_key = transform_secret(master_key, &read_str(raw, "encryptKey", ""), encrypt_for_storage);
+            let app_secret = transform_secret(
+                master_key,
+                &read_str(raw, "appSecret", ""),
+                encrypt_for_storage,
+            );
+            let encrypt_key = transform_secret(
+                master_key,
+                &read_str(raw, "encryptKey", ""),
+                encrypt_for_storage,
+            );
             json!({
                 "brand": brand,
                 "appId": read_str(raw, "appId", ""),
@@ -2603,7 +2710,11 @@ fn normalize_channel_settings(
             })
         }
         "qqbot" => {
-            let client_secret = transform_secret(master_key, &read_str(raw, "clientSecret", ""), encrypt_for_storage);
+            let client_secret = transform_secret(
+                master_key,
+                &read_str(raw, "clientSecret", ""),
+                encrypt_for_storage,
+            );
             json!({
                 "appId": read_str(raw, "appId", ""),
                 "clientSecret": client_secret,
@@ -2615,7 +2726,11 @@ fn normalize_channel_settings(
             })
         }
         "discord" => {
-            let bot_token = transform_secret(master_key, &read_str(raw, "botToken", ""), encrypt_for_storage);
+            let bot_token = transform_secret(
+                master_key,
+                &read_str(raw, "botToken", ""),
+                encrypt_for_storage,
+            );
             json!({
                 "botToken": bot_token,
                 "remoteEnabled": remote_enabled,
@@ -2771,9 +2886,7 @@ mod tests {
         let md = "See [API_docs](https://en.wikipedia.org/wiki/Foo_(bar)_baz) and *italic*.";
         let html = render_telegram_html(md);
         assert!(
-            html.contains(
-                r#"<a href="https://en.wikipedia.org/wiki/Foo_(bar)_baz">API_docs</a>"#
-            ),
+            html.contains(r#"<a href="https://en.wikipedia.org/wiki/Foo_(bar)_baz">API_docs</a>"#),
             "link URL must remain intact without emphasis mangling: {html}"
         );
         assert!(html.contains("<i>italic</i>"));
@@ -2796,7 +2909,10 @@ mod tests {
         // Indented fence with tab-stop de-indentation & inner fence indented >= 4 cols
         let indented = "  ```ts\n  const a = 1\n      ```\n  const b = 2\n  ```";
         let html_ind = render_telegram_html(indented);
-        assert!(html_ind.contains("const a = 1\n    ```\nconst b = 2"), "got: {html_ind}");
+        assert!(
+            html_ind.contains("const a = 1\n    ```\nconst b = 2"),
+            "got: {html_ind}"
+        );
 
         // Tilde fence
         let tilde = "~~~rust\nfn main() {}\n~~~";
@@ -2837,7 +2953,10 @@ mod tests {
         let inline = format!("Use `{img}` in markdown");
         assert_eq!(strip_invalid_feishu_image_keys(&inline), inline);
         // Text exceeding FEISHU_OUTBOUND_TEXT_LIMIT strips even inside code
-        let huge = format!("```md\n{}\n{img}\n```", "a".repeat(FEISHU_OUTBOUND_TEXT_LIMIT));
+        let huge = format!(
+            "```md\n{}\n{img}\n```",
+            "a".repeat(FEISHU_OUTBOUND_TEXT_LIMIT)
+        );
         assert!(!strip_invalid_feishu_image_keys(&huge).contains("!["));
     }
 
@@ -2853,12 +2972,21 @@ mod tests {
         assert_eq!(code.len(), 10);
         assert!(code.chars().all(|c| matches!(c, '0'..='9' | 'A'..='F')));
 
-        assert_eq!(parse_permission_reply(&format!("ALLOW {code}"), &code), Some(true));
-        assert_eq!(parse_permission_reply(&format!("deny {}", code.to_lowercase()), &code), Some(false));
+        assert_eq!(
+            parse_permission_reply(&format!("ALLOW {code}"), &code),
+            Some(true)
+        );
+        assert_eq!(
+            parse_permission_reply(&format!("deny {}", code.to_lowercase()), &code),
+            Some(false)
+        );
         assert_eq!(parse_permission_reply("ALLOW", &code), None);
         assert_eq!(parse_permission_reply("DENY", &code), None);
         assert_eq!(parse_permission_reply("ALLOW 0000000000", &code), None);
-        assert_eq!(parse_permission_reply(&format!("ALLOW {code} extra"), &code), None);
+        assert_eq!(
+            parse_permission_reply(&format!("ALLOW {code} extra"), &code),
+            None
+        );
 
         // Changing args changes the code
         let other_code = permission_reply_code(

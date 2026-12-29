@@ -1073,7 +1073,7 @@ pub(crate) async fn embed_with_aimux(
                 && items.iter().any(|item| item.get("index").is_some())
         }) {
         let mut ordered = vec![Vec::new(); result.embeddings.len()];
-        for (item, vec) in items.iter().zip(result.embeddings.into_iter()) {
+        for (item, vec) in items.iter().zip(result.embeddings) {
             let index = item["index"]
                 .as_u64()
                 .and_then(|v| usize::try_from(v).ok())

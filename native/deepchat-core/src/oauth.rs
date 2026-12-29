@@ -28,8 +28,7 @@ const CHATGPT_REDIRECT_URI: &str = "http://127.0.0.1:1455/auth/callback";
 
 const XAI_GROK_OAUTH_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 const XAI_GROK_OAUTH_DISCOVERY_URL: &str = "https://auth.x.ai/.well-known/openid-configuration";
-const XAI_GROK_OAUTH_SCOPE: &str =
-    "openid profile email offline_access grok-cli:access api:access";
+const XAI_GROK_OAUTH_SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
 const XAI_GROK_DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 const GITHUB_COPILOT_CLIENT_ID: &str = "Iv1.b507a08c87ecfe98";
@@ -68,11 +67,17 @@ pub struct PendingOAuthFlow {
 }
 
 async fn xai_discovery(client: &reqwest::Client) -> Result<Value, String> {
-    client.get(XAI_GROK_OAUTH_DISCOVERY_URL)
+    client
+        .get(XAI_GROK_OAUTH_DISCOVERY_URL)
         .header("User-Agent", "DeepChat/xai-grok-oauth")
-        .send().await.map_err(|_| "xAI OIDC discovery failed")?
-        .error_for_status().map_err(|_| "xAI OIDC discovery rejected")?
-        .json().await.map_err(|_| "Invalid xAI OIDC discovery JSON".into())
+        .send()
+        .await
+        .map_err(|_| "xAI OIDC discovery failed")?
+        .error_for_status()
+        .map_err(|_| "xAI OIDC discovery rejected")?
+        .json()
+        .await
+        .map_err(|_| "Invalid xAI OIDC discovery JSON".into())
 }
 
 type RefreshFlight = OnceCell<Result<String, String>>;
@@ -194,10 +199,10 @@ impl OAuthManager {
     }
 
     pub fn clear_tokens(&self, provider_id: &str) -> Result<(), String> {
-        if provider_id == "github-copilot" {
-            if let Ok(mut c) = self.copilot_session_cache.lock() {
-                *c = None;
-            }
+        if provider_id == "github-copilot"
+            && let Ok(mut c) = self.copilot_session_cache.lock()
+        {
+            *c = None;
         }
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             conn.execute(
@@ -217,12 +222,12 @@ impl OAuthManager {
         let _exchange = self.copilot_exchange.lock().await;
         let source: [u8; 32] = Sha256::digest(oauth_token.as_bytes()).into();
         let now = now_ms();
-        if let Ok(guard) = self.copilot_session_cache.lock() {
-            if let Some(cached) = guard.as_ref() {
-                if cached.source == source && cached.expires_at_ms > now + 60_000 {
-                    return Ok(cached.token.clone());
-                }
-            }
+        if let Ok(guard) = self.copilot_session_cache.lock()
+            && let Some(cached) = guard.as_ref()
+            && cached.source == source
+            && cached.expires_at_ms > now + 60_000
+        {
+            return Ok(cached.token.clone());
         }
         let client = self.ctx.http_client(20)?;
         let resp = client
@@ -507,10 +512,10 @@ impl OAuthManager {
         if let Ok(mut flows) = self.pending_flows.lock() {
             flows.remove(provider_id);
         }
-        if let Ok(mut senders) = self.cancel_senders.lock() {
-            if let Some(tx) = senders.remove(provider_id) {
-                let _ = tx.send(());
-            }
+        if let Ok(mut senders) = self.cancel_senders.lock()
+            && let Some(tx) = senders.remove(provider_id)
+        {
+            let _ = tx.send(());
         }
     }
 
@@ -578,44 +583,57 @@ impl OAuthManager {
                     .body(encode_form(&form))
                     .send()
                     .await
+                    && resp.status().is_success()
+                    && let Ok(body) = resp.json::<Value>().await
+                    && let Some(access) = body.get("access_token").and_then(Value::as_str)
                 {
-                    if resp.status().is_success() {
-                        if let Ok(body) = resp.json::<Value>().await {
-                            if let Some(access) = body.get("access_token").and_then(Value::as_str) {
-                                let refresh = body.get("refresh_token").and_then(Value::as_str).map(String::from);
-                                let expires_in = body.get("expires_in").and_then(Value::as_i64).unwrap_or(3600);
-                                let scope_str = body.get("scope").and_then(Value::as_str).unwrap_or("");
-                                let plan_enabled = scope_str.contains("chatgpt.tokens.use.direct") || !access.is_empty();
-                                let jwt_claims = body
-                                    .get("id_token")
-                                    .and_then(Value::as_str)
-                                    .map(decode_jwt_payload)
-                                    .unwrap_or_else(|| json!({}));
-                                let email = jwt_claims.get("email").and_then(Value::as_str).map(String::from);
-                                let tokens = StoredOAuthTokens {
-                                    access_token: access.to_string(),
-                                    refresh_token: refresh,
-                                    expires_at: Some(now_ms() + expires_in * 1000),
-                                    email,
-                                    account_id: jwt_claims.get("sub").and_then(Value::as_str).map(String::from),
-                                    account_label: None,
-                                    client_id: body.get("client_id").and_then(Value::as_str).map(String::from),
-                                    plan_usage_enabled: plan_enabled,
-                                };
-                                let plain = serde_json::to_string(&tokens).unwrap_or_default();
-                                let encrypted = encrypt_secret(ctx.master_key.as_ref(), &plain);
-                                let _ = with_main_db(&storage, &main_db_handle, |conn| {
-                                    conn.execute(
+                    let refresh = body
+                        .get("refresh_token")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    let expires_in = body
+                        .get("expires_in")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(3600);
+                    let scope_str = body.get("scope").and_then(Value::as_str).unwrap_or("");
+                    let plan_enabled =
+                        scope_str.contains("chatgpt.tokens.use.direct") || !access.is_empty();
+                    let jwt_claims = body
+                        .get("id_token")
+                        .and_then(Value::as_str)
+                        .map(decode_jwt_payload)
+                        .unwrap_or_else(|| json!({}));
+                    let email = jwt_claims
+                        .get("email")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    let tokens = StoredOAuthTokens {
+                        access_token: access.to_string(),
+                        refresh_token: refresh,
+                        expires_at: Some(now_ms() + expires_in * 1000),
+                        email,
+                        account_id: jwt_claims
+                            .get("sub")
+                            .and_then(Value::as_str)
+                            .map(String::from),
+                        account_label: None,
+                        client_id: body
+                            .get("client_id")
+                            .and_then(Value::as_str)
+                            .map(String::from),
+                        plan_usage_enabled: plan_enabled,
+                    };
+                    let plain = serde_json::to_string(&tokens).unwrap_or_default();
+                    let encrypted = encrypt_secret(ctx.master_key.as_ref(), &plain);
+                    let _ = with_main_db(&storage, &main_db_handle, |conn| {
+                        conn.execute(
                                         "INSERT INTO oauth_sessions (provider_id, state, encrypted_tokens, metadata_json, expires_at, updated_at)
                                          VALUES ('chatgpt', 'authenticated', ?1, ?2, ?3, ?4)
                                          ON CONFLICT(provider_id) DO UPDATE SET state='authenticated', encrypted_tokens=excluded.encrypted_tokens, metadata_json=excluded.metadata_json, expires_at=excluded.expires_at, updated_at=excluded.updated_at",
                                         params![encrypted, json!({"email": tokens.email, "planUsageEnabled": tokens.plan_usage_enabled}).to_string(), tokens.expires_at, now_ms()],
                                     ).map_err(|e| e.to_string())?;
-                                    Ok(())
-                                });
-                            }
-                        }
-                    }
+                        Ok(())
+                    });
                 }
             }
 
@@ -625,10 +643,18 @@ impl OAuthManager {
             if let Ok(mut g) = cancel_senders.lock() {
                 g.remove("chatgpt");
             }
-            let storage_kind = if ctx.master_key.is_some() { "safeStorage" } else { "file" };
+            let storage_kind = if ctx.master_key.is_some() {
+                "safeStorage"
+            } else {
+                "file"
+            };
             let authenticated = with_main_db(&storage, &main_db_handle, |conn| {
                 let exists: bool = conn
-                    .query_row("SELECT 1 FROM oauth_sessions WHERE provider_id = 'chatgpt'", [], |_| Ok(true))
+                    .query_row(
+                        "SELECT 1 FROM oauth_sessions WHERE provider_id = 'chatgpt'",
+                        [],
+                        |_| Ok(true),
+                    )
                     .optional()
                     .unwrap_or(None)
                     .unwrap_or(false);
@@ -701,8 +727,15 @@ impl OAuthManager {
             .and_then(Value::as_str)
             .map(String::from)
             .unwrap_or_else(|| format!("{verification_uri}?user_code={user_code}"));
-        let interval_secs = dev_resp.get("interval").and_then(Value::as_u64).unwrap_or(5).max(1);
-        let expires_in = dev_resp.get("expires_in").and_then(Value::as_u64).unwrap_or(600);
+        let interval_secs = dev_resp
+            .get("interval")
+            .and_then(Value::as_u64)
+            .unwrap_or(5)
+            .max(1);
+        let expires_in = dev_resp
+            .get("expires_in")
+            .and_then(Value::as_u64)
+            .unwrap_or(600);
 
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
         if let Ok(mut g) = self.pending_flows.lock() {
@@ -755,8 +788,14 @@ impl OAuthManager {
                 };
                 if let Ok(body) = resp.json::<Value>().await {
                     if let Some(access) = body.get("access_token").and_then(Value::as_str) {
-                        let refresh = body.get("refresh_token").and_then(Value::as_str).map(String::from);
-                        let exp = body.get("expires_in").and_then(Value::as_i64).map(|s| now_ms() + s * 1000);
+                        let refresh = body
+                            .get("refresh_token")
+                            .and_then(Value::as_str)
+                            .map(String::from);
+                        let exp = body
+                            .get("expires_in")
+                            .and_then(Value::as_i64)
+                            .map(|s| now_ms() + s * 1000);
                         let claims = body
                             .get("id_token")
                             .and_then(Value::as_str)
@@ -766,9 +805,15 @@ impl OAuthManager {
                             access_token: access.to_string(),
                             refresh_token: refresh,
                             expires_at: exp,
-                            email: claims.get("email").and_then(Value::as_str).map(String::from),
+                            email: claims
+                                .get("email")
+                                .and_then(Value::as_str)
+                                .map(String::from),
                             account_id: claims.get("sub").and_then(Value::as_str).map(String::from),
-                            account_label: claims.get("email").and_then(Value::as_str).map(String::from),
+                            account_label: claims
+                                .get("email")
+                                .and_then(Value::as_str)
+                                .map(String::from),
                             client_id: Some(XAI_GROK_OAUTH_CLIENT_ID.to_string()),
                             plan_usage_enabled: true,
                         };
@@ -801,10 +846,18 @@ impl OAuthManager {
             if let Ok(mut g) = cancel_senders.lock() {
                 g.remove("xai-grok");
             }
-            let storage_kind = if ctx.master_key.is_some() { "safeStorage" } else { "file" };
+            let storage_kind = if ctx.master_key.is_some() {
+                "safeStorage"
+            } else {
+                "file"
+            };
             let authenticated = with_main_db(&storage, &main_db_handle, |conn| {
                 let exists: bool = conn
-                    .query_row("SELECT 1 FROM oauth_sessions WHERE provider_id = 'xai-grok'", [], |_| Ok(true))
+                    .query_row(
+                        "SELECT 1 FROM oauth_sessions WHERE provider_id = 'xai-grok'",
+                        [],
+                        |_| Ok(true),
+                    )
                     .optional()
                     .unwrap_or(None)
                     .unwrap_or(false);
@@ -840,7 +893,10 @@ impl OAuthManager {
             .await
             .map_err(|e| format!("GitHub device flow request failed: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!("GitHub device flow HTTP {}", resp.status().as_u16()));
+            return Err(format!(
+                "GitHub device flow HTTP {}",
+                resp.status().as_u16()
+            ));
         }
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
         let device_code = body
@@ -852,12 +908,20 @@ impl OAuthManager {
             .get("verification_uri")
             .and_then(Value::as_str)
             .unwrap_or("https://github.com/login/device");
-        let interval = body.get("interval").and_then(Value::as_u64).unwrap_or(5).max(5);
-        let expires_in = body.get("expires_in").and_then(Value::as_u64).unwrap_or(900);
+        let interval = body
+            .get("interval")
+            .and_then(Value::as_u64)
+            .unwrap_or(5)
+            .max(5);
+        let expires_in = body
+            .get("expires_in")
+            .and_then(Value::as_u64)
+            .unwrap_or(900);
 
         let _ = self.ctx.host.open_external(verification_uri);
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires_in.min(300));
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(expires_in.min(300));
         let mut poll_secs = interval;
         while std::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_secs(poll_secs)).await;
@@ -936,22 +1000,25 @@ impl OAuthManager {
                 self.cancel_flow("chatgpt");
                 let existing = self.load_tokens("chatgpt");
                 let mut revocation_confirmed = existing.is_none();
-                if let Some(tok) = existing {
-                    if let Some(rt) = tok.refresh_token.as_deref() {
-                        if let Ok(client) = self.ctx.http_client(15)
-                            && let Ok(resp) = client
-                            .post(format!("{CHATGPT_ISSUER}/oauth/revoke"))
-                            .header("Content-Type", "application/x-www-form-urlencoded")
-                            .body(encode_form(&[
-                                ("token", rt),
-                                ("client_id", tok.client_id.as_deref().unwrap_or(CHATGPT_DYNAMIC_CLIENT_ID)),
-                            ]))
-                            .send()
-                            .await
-                        {
-                            revocation_confirmed = resp.status().is_success();
-                        }
-                    }
+                if let Some(tok) = existing
+                    && let Some(rt) = tok.refresh_token.as_deref()
+                    && let Ok(client) = self.ctx.http_client(15)
+                    && let Ok(resp) = client
+                        .post(format!("{CHATGPT_ISSUER}/oauth/revoke"))
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .body(encode_form(&[
+                            ("token", rt),
+                            (
+                                "client_id",
+                                tok.client_id
+                                    .as_deref()
+                                    .unwrap_or(CHATGPT_DYNAMIC_CLIENT_ID),
+                            ),
+                        ]))
+                        .send()
+                        .await
+                {
+                    revocation_confirmed = resp.status().is_success();
                 }
                 let _ = self.clear_tokens("chatgpt");
                 self.emit_chatgpt_status();
@@ -963,7 +1030,12 @@ impl OAuthManager {
             "oauth.chatgpt.dismissNotice" => {
                 if input.get("notice").and_then(Value::as_str) == Some("codexRetired") {
                     let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        set_app_setting(conn, "oauth.chatgpt.codexRetiredPending", &json!(false), false)
+                        set_app_setting(
+                            conn,
+                            "oauth.chatgpt.codexRetiredPending",
+                            &json!(false),
+                            false,
+                        )
                     });
                     self.emit_chatgpt_status();
                 }
@@ -994,7 +1066,10 @@ impl OAuthManager {
     }
 }
 
-async fn accept_oauth_callback(listener: TcpListener, expected_state: &str) -> Result<String, String> {
+async fn accept_oauth_callback(
+    listener: TcpListener,
+    expected_state: &str,
+) -> Result<String, String> {
     let (mut stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; 8192];
     let n = stream.read(&mut buf).await.map_err(|e| e.to_string())?;
@@ -1061,12 +1136,12 @@ fn percent_decode(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(v) = u8::from_str_radix(hex_str, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(v) = u8::from_str_radix(hex_str, 16)
+            {
+                out.push(v);
+                i += 3;
+                continue;
             }
         } else if bytes[i] == b'+' {
             out.push(b' ');
@@ -1101,6 +1176,7 @@ fn encode_form(pairs: &[(&str, &str)]) -> String {
 }
 
 /// Pure-Rust AWS Signature Version 4 header generator for Amazon Bedrock.
+#[allow(clippy::too_many_arguments)]
 pub fn sign_aws_sigv4(
     method: &str,
     url_str: &str,
@@ -1123,7 +1199,8 @@ pub fn sign_aws_sigv4(
     let date_stamp = now.format("%Y%m%d").to_string();
 
     let payload_hash = hex_lower(&Sha256::digest(body));
-    let mut canonical_headers = format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
+    let mut canonical_headers =
+        format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
     let mut signed_headers = "host;x-amz-content-sha256;x-amz-date".to_string();
     if let Some(tok) = session_token {
         canonical_headers.push_str(&format!("x-amz-security-token:{tok}\n"));
@@ -1139,7 +1216,10 @@ pub fn sign_aws_sigv4(
         hex_lower(&Sha256::digest(canonical_request.as_bytes()))
     );
 
-    let k_date = hmac_sha256(format!("AWS4{secret_access_key}").as_bytes(), date_stamp.as_bytes())?;
+    let k_date = hmac_sha256(
+        format!("AWS4{secret_access_key}").as_bytes(),
+        date_stamp.as_bytes(),
+    )?;
     let k_region = hmac_sha256(&k_date, region.as_bytes())?;
     let k_service = hmac_sha256(&k_region, service.as_bytes())?;
     let k_signing = hmac_sha256(&k_service, b"aws4_request")?;

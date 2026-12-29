@@ -80,7 +80,10 @@ impl NativeHostBridge for StandaloneHostBridge {
     }
 
     fn open_external(&self, url: &str) -> Result<(), String> {
-        if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:")) {
+        if !(url.starts_with("http://")
+            || url.starts_with("https://")
+            || url.starts_with("mailto:"))
+        {
             return Err("disallowed external URL scheme".into());
         }
         open_os_target(url)
@@ -305,6 +308,7 @@ impl CoreRuntimeContext {
         candidates.into_iter().find(|p| p.exists())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_settings_activity(
         &self,
         conn: &Connection,

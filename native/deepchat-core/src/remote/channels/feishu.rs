@@ -36,9 +36,11 @@ impl Frame {
             .map_or("", |h| &h.value)
     }
 }
+type FragmentSlot = (Instant, Vec<Option<Vec<u8>>>);
+
 #[derive(Default)]
 struct Fragments {
-    messages: HashMap<String, (Instant, Vec<Option<Vec<u8>>>)>,
+    messages: HashMap<String, FragmentSlot>,
 }
 impl Fragments {
     fn collect(&mut self, frame: &mut Frame) -> Result<bool, String> {

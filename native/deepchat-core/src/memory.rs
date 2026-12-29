@@ -1,10 +1,10 @@
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as BASE64URL};
 use crate::llm::NativeLlmEngine;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{
     decrypt_secret, encrypt_secret, get_app_setting, now_ms, set_app_setting, table_columns,
     with_main_db,
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as BASE64URL};
 use deepchat_storage::StorageRuntime;
 use deepchat_storage::fts::escape_like_pattern;
 use deepchat_storage::vector_store::{SqliteVectorStore, VectorMetric};
@@ -152,21 +152,24 @@ impl MemoryService {
                 )
                 .optional()
                 .map(|o| o.flatten())
+                && let Ok(cfg) = serde_json::from_str::<Value>(&cfg_raw)
             {
-                if let Ok(cfg) = serde_json::from_str::<Value>(&cfg_raw) {
-                    for ptr in ["/memory/embeddingModel", "/memoryEmbeddingModel", "/embeddingModel"] {
-                        if let Some((p, m)) = parse_model_selection(cfg.pointer(ptr)) {
-                            return Ok((Some(p), Some(m)));
-                        }
+                for ptr in [
+                    "/memory/embeddingModel",
+                    "/memoryEmbeddingModel",
+                    "/embeddingModel",
+                ] {
+                    if let Some((p, m)) = parse_model_selection(cfg.pointer(ptr)) {
+                        return Ok((Some(p), Some(m)));
                     }
                 }
             }
             // 2. Global `app_settings`
             for key in ["memoryEmbeddingModel", "defaultEmbeddingModel"] {
-                if let Some(val) = get_app_setting(conn, key) {
-                    if let Some((p, m)) = parse_model_selection(Some(&val)) {
-                        return Ok((Some(p), Some(m)));
-                    }
+                if let Some(val) = get_app_setting(conn, key)
+                    && let Some((p, m)) = parse_model_selection(Some(&val))
+                {
+                    return Ok((Some(p), Some(m)));
                 }
             }
             Ok((None, None))
@@ -185,10 +188,10 @@ impl MemoryService {
             .vector_stores
             .lock()
             .map_err(|_| "vector store lock poisoned")?;
-        if let Some(existing) = guard.get(agent_id) {
-            if existing.dimensions() == dims {
-                return Ok(Arc::clone(existing));
-            }
+        if let Some(existing) = guard.get(agent_id)
+            && existing.dimensions() == dims
+        {
+            return Ok(Arc::clone(existing));
         }
         let safe: String = agent_id
             .chars()
@@ -226,7 +229,11 @@ impl MemoryService {
         self.vector_store_with_spec(agent_id, dims, "local-hash", "local-v1")
     }
 
-    async fn embed_for_agent(&self, agent_id: &str, texts: &[String]) -> (Vec<Vec<f32>>, String, String) {
+    async fn embed_for_agent(
+        &self,
+        agent_id: &str,
+        texts: &[String],
+    ) -> (Vec<Vec<f32>>, String, String) {
         let (pid, mid) = self.resolve_embedding_model(agent_id);
         let vecs = self
             .llm
@@ -234,7 +241,9 @@ impl MemoryService {
             .await;
         let used_remote = pid.is_some()
             && mid.is_some()
-            && vecs.first().is_some_and(|v| v.len() != MEMORY_EMBED_DIMS || pid.is_some());
+            && vecs
+                .first()
+                .is_some_and(|v| v.len() != MEMORY_EMBED_DIMS || pid.is_some());
         let (p_label, m_label) = if used_remote {
             (
                 pid.unwrap_or_else(|| "local-hash".into()),
@@ -281,6 +290,7 @@ impl MemoryService {
 
     /// Adds a memory item with tombstone check (prevents resurrecting user-deleted claims unless
     /// explicitly manual), FTS5 indexing, exact f32 vector indexing, and per-agent quota enforcement.
+    #[allow(clippy::too_many_arguments)]
     pub async fn add_memory(
         &self,
         agent_id: &str,
@@ -343,58 +353,61 @@ impl MemoryService {
             None
         };
 
-        let (early_return, reauthorized) = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            // Check tombstone suppression in SINGULAR `agent_memory_tombstone`
-            let tombstoned: bool = conn
-                .query_row(
-                    "SELECT 1 FROM agent_memory_tombstone
+        let (early_return, reauthorized) = with_main_db(
+            &self.storage,
+            &self.main_db_handle,
+            |conn| {
+                // Check tombstone suppression in SINGULAR `agent_memory_tombstone`
+                let tombstoned: bool = conn
+                    .query_row(
+                        "SELECT 1 FROM agent_memory_tombstone
                      WHERE agent_id = ?1 AND identity_hash IN (?2, ?3)
                      LIMIT 1",
-                    params![agent_id, id_hash, content_hash],
-                    |_| Ok(true),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?
-                .unwrap_or(false);
-            if tombstoned && !is_manual {
-                return Ok((
-                    Some(json!({ "action": "noop", "reason": "suppressed_by_tombstone" })),
-                    false,
-                ));
-            }
-            let mut did_reauth = false;
-            if tombstoned && is_manual {
-                let _ = conn.execute(
+                        params![agent_id, id_hash, content_hash],
+                        |_| Ok(true),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or(false);
+                if tombstoned && !is_manual {
+                    return Ok((
+                        Some(json!({ "action": "noop", "reason": "suppressed_by_tombstone" })),
+                        false,
+                    ));
+                }
+                let mut did_reauth = false;
+                if tombstoned && is_manual {
+                    let _ = conn.execute(
                     "DELETE FROM agent_memory_tombstone WHERE agent_id = ?1 AND identity_hash IN (?2, ?3)",
                     params![agent_id, id_hash, content_hash],
                 );
-                did_reauth = true;
-            }
+                    did_reauth = true;
+                }
 
-            // Duplicate check among active non-superseded rows
-            let dup: Option<String> = conn
-                .query_row(
-                    "SELECT id FROM agent_memory
+                // Duplicate check among active non-superseded rows
+                let dup: Option<String> = conn
+                    .query_row(
+                        "SELECT id FROM agent_memory
                      WHERE agent_id = ?1 AND provenance_key = ?2
                        AND lifecycle_state = 'active' AND superseded_by IS NULL
                      LIMIT 1",
-                    params![agent_id, id_hash],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            if let Some(existing_id) = dup {
-                return Ok((
-                    Some(json!({
-                        "action": "noop",
-                        "memoryId": existing_id,
-                        "reason": "duplicate",
-                    })),
-                    false,
-                ));
-            }
+                        params![agent_id, id_hash],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if let Some(existing_id) = dup {
+                    return Ok((
+                        Some(json!({
+                            "action": "noop",
+                            "memoryId": existing_id,
+                            "reason": "duplicate",
+                        })),
+                        false,
+                    ));
+                }
 
-            conn.execute(
+                conn.execute(
                 "INSERT INTO agent_memory (
                     id, agent_id, user_scope, scope_type, scope_id, kind, category, content,
                     importance, status, lifecycle_state, embedding_state, source_session,
@@ -421,54 +434,59 @@ impl MemoryService {
             )
             .map_err(|e| e.to_string())?;
 
-            if !is_internal {
-                let _ = conn.execute(
+                if !is_internal {
+                    let _ = conn.execute(
                     "INSERT INTO agent_memory_fts (memory_id, agent_scope, content) VALUES (?1, ?2, ?3)",
                     params![memory_id, agent_id, trimmed],
                 );
-            }
+                }
 
-            insert_memory_audit(
-                conn,
-                agent_id,
-                if is_manual { "memory/manual_add" } else { "memory/extract" },
-                if is_manual { "user" } else { "runtime" },
-                source_session,
-                json!({}),
-                json!({ "memoryId": memory_id, "action": "created" }),
-                None,
-                None,
-                "completed",
-                None,
-                Some(&memory_id),
-                now,
-            );
+                insert_memory_audit(
+                    conn,
+                    agent_id,
+                    if is_manual {
+                        "memory/manual_add"
+                    } else {
+                        "memory/extract"
+                    },
+                    if is_manual { "user" } else { "runtime" },
+                    source_session,
+                    json!({}),
+                    json!({ "memoryId": memory_id, "action": "created" }),
+                    None,
+                    None,
+                    "completed",
+                    None,
+                    Some(&memory_id),
+                    now,
+                );
 
-            // Enforce per-agent memory quota (never evict anchors or persona)
-            let count: i64 = conn
-                .query_row(
-                    "SELECT count(*) FROM agent_memory
+                // Enforce per-agent memory quota (never evict anchors or persona)
+                let count: i64 = conn
+                    .query_row(
+                        "SELECT count(*) FROM agent_memory
                      WHERE agent_id = ?1 AND lifecycle_state = 'active' AND superseded_by IS NULL
                        AND kind NOT IN ('persona', 'working')",
-                    params![agent_id],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            if count as usize > DEFAULT_AGENT_MEMORY_QUOTA {
-                let excess = count as usize - DEFAULT_AGENT_MEMORY_QUOTA;
-                let _ = conn.execute(
-                    "UPDATE agent_memory SET status = 'archived', lifecycle_state = 'archived'
+                        params![agent_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                if count as usize > DEFAULT_AGENT_MEMORY_QUOTA {
+                    let excess = count as usize - DEFAULT_AGENT_MEMORY_QUOTA;
+                    let _ = conn.execute(
+                        "UPDATE agent_memory SET status = 'archived', lifecycle_state = 'archived'
                      WHERE id IN (
                        SELECT id FROM agent_memory
                        WHERE agent_id = ?1 AND lifecycle_state = 'active' AND superseded_by IS NULL
                          AND is_anchor = 0 AND kind NOT IN ('persona', 'working')
                        ORDER BY importance ASC, created_at ASC LIMIT ?2
                      )",
-                    params![agent_id, excess as i64],
-                );
-            }
-            Ok((None, did_reauth))
-        })?;
+                        params![agent_id, excess as i64],
+                    );
+                }
+                Ok((None, did_reauth))
+            },
+        )?;
 
         if let Some(early) = early_return {
             return Ok(early);
@@ -480,19 +498,21 @@ impl MemoryService {
                 self.embed_for_agent(agent_id, &[trimmed.to_string()]).await;
             if let Some(emb) = vecs.into_iter().next() {
                 let dim = emb.len();
-                if let Ok(vs) = self.vector_store_with_spec(agent_id, dim, &p_label, &m_label) {
-                    if vs.upsert_memory_vectors(&[(memory_id.clone(), emb)]).is_ok() {
-                        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                            let _ = conn.execute(
-                                "UPDATE agent_memory
+                if let Ok(vs) = self.vector_store_with_spec(agent_id, dim, &p_label, &m_label)
+                    && vs
+                        .upsert_memory_vectors(&[(memory_id.clone(), emb)])
+                        .is_ok()
+                {
+                    let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let _ = conn.execute(
+                            "UPDATE agent_memory
                                  SET embedding_state = 'ready', status = 'embedded',
                                      embedding_id = ?2, embedding_dim = ?3, embedding_model = ?4
                                  WHERE id = ?1",
-                                params![memory_id, memory_id, dim as i64, m_label],
-                            );
-                            Ok(())
-                        });
-                    }
+                            params![memory_id, memory_id, dim as i64, m_label],
+                        );
+                        Ok(())
+                    });
                 }
             }
         }
@@ -514,7 +534,8 @@ impl MemoryService {
         query: &str,
         limit: usize,
     ) -> Result<Vec<Value>, String> {
-        self.hybrid_search_scoped(agent_id, query, limit, None).await
+        self.hybrid_search_scoped(agent_id, query, limit, None)
+            .await
     }
 
     async fn hybrid_search_scoped(
@@ -533,20 +554,19 @@ impl MemoryService {
         // 1. FTS5 + escaped LIKE fallback candidates
         let fts_ids: Vec<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut ids = Vec::new();
-            if let Some(fts_q) = build_memory_fts_match_query(trimmed) {
-                if let Ok(mut stmt) = conn.prepare(
+            if let Some(fts_q) = build_memory_fts_match_query(trimmed)
+                && let Ok(mut stmt) = conn.prepare(
                     "SELECT memory_id FROM agent_memory_fts
                      WHERE agent_scope = ?1 AND agent_memory_fts MATCH ?2
                      ORDER BY bm25(agent_memory_fts) LIMIT ?3",
-                ) {
-                    if let Ok(rows) = stmt.query_map(
-                        params![agent_id, fts_q, (max_k * 3) as i64],
-                        |r| r.get::<_, String>(0),
-                    ) {
-                        for id in rows.flatten() {
-                            ids.push(id);
-                        }
-                    }
+                )
+                && let Ok(rows) = stmt
+                    .query_map(params![agent_id, fts_q, (max_k * 3) as i64], |r| {
+                        r.get::<_, String>(0)
+                    })
+            {
+                for id in rows.flatten() {
+                    ids.push(id);
                 }
             }
             if ids.is_empty() {
@@ -557,14 +577,13 @@ impl MemoryService {
                        AND kind NOT IN ('persona', 'working')
                        AND content LIKE ?2 ESCAPE '\\'
                      ORDER BY importance DESC, created_at DESC LIMIT ?3",
-                ) {
-                    if let Ok(rows) = stmt.query_map(
-                        params![agent_id, pat, (max_k * 3) as i64],
-                        |r| r.get::<_, String>(0),
-                    ) {
-                        for id in rows.flatten() {
-                            ids.push(id);
-                        }
+                ) && let Ok(rows) = stmt
+                    .query_map(params![agent_id, pat, (max_k * 3) as i64], |r| {
+                        r.get::<_, String>(0)
+                    })
+                {
+                    for id in rows.flatten() {
+                        ids.push(id);
                     }
                 }
             }
@@ -634,9 +653,17 @@ impl MemoryService {
                 if scope_ctx.is_some() {
                     let scope_ok = match row.scope_type.as_str() {
                         "agent" => true,
-                        "user" => user_id_filter.is_some() && row.scope_id.as_deref() == user_id_filter,
-                        "project" => project_id_filter.is_some() && row.scope_id.as_deref() == project_id_filter,
-                        "session" => session_id_filter.is_some() && row.scope_id.as_deref() == session_id_filter,
+                        "user" => {
+                            user_id_filter.is_some() && row.scope_id.as_deref() == user_id_filter
+                        }
+                        "project" => {
+                            project_id_filter.is_some()
+                                && row.scope_id.as_deref() == project_id_filter
+                        }
+                        "session" => {
+                            session_id_filter.is_some()
+                                && row.scope_id.as_deref() == session_id_filter
+                        }
                         _ => false,
                     };
                     if !scope_ok {
@@ -692,7 +719,10 @@ impl MemoryService {
         let recall_flag = cfg
             .get("recallEnabled")
             .and_then(Value::as_bool)
-            .or_else(|| cfg.pointer("/memory/recallEnabled").and_then(Value::as_bool))
+            .or_else(|| {
+                cfg.pointer("/memory/recallEnabled")
+                    .and_then(Value::as_bool)
+            })
             .unwrap_or(true);
         let limit = cfg
             .pointer("/memory/recallLimit")
@@ -770,14 +800,12 @@ impl MemoryService {
                     "SELECT kind, content FROM agent_memory_directive
                      WHERE agent_id = ?1 AND status = 'active'
                      ORDER BY updated_at DESC, id ASC LIMIT 32",
-                ) {
-                    if let Ok(rows) = stmt.query_map(params![agent_id], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    }) {
-                        for row in rows.flatten() {
-                            if !row.1.trim().is_empty() {
-                                directives.push(row);
-                            }
+                ) && let Ok(rows) = stmt.query_map(params![agent_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for row in rows.flatten() {
+                        if !row.1.trim().is_empty() {
+                            directives.push(row);
                         }
                     }
                 }
@@ -954,7 +982,11 @@ impl MemoryService {
                     archived_count += 1;
                 } else if lc == "conflicted" {
                     conflicted_count += 1;
-                } else if lc == "active" && superseded_by.is_none() && kind != "persona" && kind != "working" {
+                } else if lc == "active"
+                    && superseded_by.is_none()
+                    && kind != "persona"
+                    && kind != "working"
+                {
                     active_count += 1;
                     if is_anchor == 0 && conflict_state.is_none() {
                         let old_enough = created_at < now - ARCHIVE_AGE_MS;
@@ -1009,45 +1041,43 @@ impl MemoryService {
             if let Ok(mut a_stmt) = conn.prepare(
                 "SELECT event_type, status, reason, created_at FROM agent_memory_audit
                  WHERE agent_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+            ) && let Ok(a_rows) = a_stmt.query_map(
+                params![agent_id, MEMORY_HEALTH_DEFAULT_AUDIT_SCAN_LIMIT as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
             ) {
-                if let Ok(a_rows) = a_stmt.query_map(
-                    params![agent_id, MEMORY_HEALTH_DEFAULT_AUDIT_SCAN_LIMIT as i64],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                            r.get::<_, i64>(3)?,
-                        ))
-                    },
-                ) {
-                    for (ev, st, reason, ts) in a_rows.flatten() {
-                        match normalize_audit_status(&st) {
-                            "completed" => maint_completed += 1,
-                            "skipped" => {
-                                maint_skipped += 1;
-                                if recent_failures.len() < 10 {
-                                    recent_failures.push(json!({
-                                        "eventType": ev,
-                                        "status": "skipped",
-                                        "reason": reason,
-                                        "createdAt": ts,
-                                    }));
-                                }
+                for (ev, st, reason, ts) in a_rows.flatten() {
+                    match normalize_audit_status(&st) {
+                        "completed" => maint_completed += 1,
+                        "skipped" => {
+                            maint_skipped += 1;
+                            if recent_failures.len() < 10 {
+                                recent_failures.push(json!({
+                                    "eventType": ev,
+                                    "status": "skipped",
+                                    "reason": reason,
+                                    "createdAt": ts,
+                                }));
                             }
-                            "failed" => {
-                                maint_failed += 1;
-                                if recent_failures.len() < 10 {
-                                    recent_failures.push(json!({
-                                        "eventType": ev,
-                                        "status": "failed",
-                                        "reason": reason,
-                                        "createdAt": ts,
-                                    }));
-                                }
-                            }
-                            _ => {}
                         }
+                        "failed" => {
+                            maint_failed += 1;
+                            if recent_failures.len() < 10 {
+                                recent_failures.push(json!({
+                                    "eventType": ev,
+                                    "status": "failed",
+                                    "reason": reason,
+                                    "createdAt": ts,
+                                }));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1297,10 +1327,12 @@ impl MemoryService {
                                  LIMIT ?4",
                             )
                             .map_err(|e| e.to_string())?;
-                        stmt.query_map(params![agent_id, c_created, c_id, fetch_limit], |r| r.get(0))
-                            .map_err(|e| e.to_string())?
-                            .flatten()
-                            .collect()
+                        stmt.query_map(params![agent_id, c_created, c_id, fetch_limit], |r| {
+                            r.get(0)
+                        })
+                        .map_err(|e| e.to_string())?
+                        .flatten()
+                        .collect()
                     } else {
                         let mut stmt = conn
                             .prepare(
@@ -1443,9 +1475,10 @@ impl MemoryService {
             }
 
             // 3. memory.getHealth
-            "memory.getHealth" => {
-                Some(self.get_content_free_health(agent_id).map(|h| json!({ "health": h })))
-            }
+            "memory.getHealth" => Some(
+                self.get_content_free_health(agent_id)
+                    .map(|h| json!({ "health": h })),
+            ),
 
             // 4. memory.reindex
             "memory.reindex" => Some(self.reindex_agent(agent_id).await),
@@ -1495,7 +1528,11 @@ impl MemoryService {
                         scanned += 1;
                         if let Some(row) = load_memory_row(conn, id)? {
                             let lc = derive_lifecycle_dto(&row, now);
-                            if lc.pointer("/archiveEligibility/eligible").and_then(Value::as_bool) == Some(true) {
+                            if lc
+                                .pointer("/archiveEligibility/eligible")
+                                .and_then(Value::as_bool)
+                                == Some(true)
+                            {
                                 if lifecycles.len() >= MEMORY_ARCHIVE_CANDIDATE_PREVIEW_LIMIT {
                                     preview_truncated = true;
                                     break;
@@ -1504,7 +1541,9 @@ impl MemoryService {
                             }
                         }
                     }
-                    let scan_truncated = has_more_to_scan && scanned == MEMORY_ARCHIVE_CANDIDATE_SCAN_LIMIT && !preview_truncated;
+                    let scan_truncated = has_more_to_scan
+                        && scanned == MEMORY_ARCHIVE_CANDIDATE_SCAN_LIMIT
+                        && !preview_truncated;
                     Ok(json!({
                         "preview": {
                             "lifecycles": lifecycles,
@@ -1559,17 +1598,17 @@ impl MemoryService {
                     )
                     .await
                     .map(|res| {
-                        if let Some(mid) = res.get("memoryId").and_then(Value::as_str) {
-                            if res.get("action").and_then(Value::as_str) == Some("created") {
-                                self.emit_memory_updated(
-                                    agent_id,
-                                    "manual-edit",
-                                    Some(mid),
-                                    None,
-                                    session_id,
-                                    Some(vec![mid.to_string()]),
-                                );
-                            }
+                        if let Some(mid) = res.get("memoryId").and_then(Value::as_str)
+                            && res.get("action").and_then(Value::as_str) == Some("created")
+                        {
+                            self.emit_memory_updated(
+                                agent_id,
+                                "manual-edit",
+                                Some(mid),
+                                None,
+                                session_id,
+                                Some(vec![mid.to_string()]),
+                            );
                         }
                         json!({ "result": res })
                     }),
@@ -1618,10 +1657,11 @@ impl MemoryService {
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let mut memories = Vec::new();
                     for id in ids {
-                        if let Some(row) = load_memory_row(conn, &id)? {
-                            if row.agent_id == agent_id && row.kind != "working" {
-                                memories.push(row_to_memory_item_dto(&row, None));
-                            }
+                        if let Some(row) = load_memory_row(conn, &id)?
+                            && row.agent_id == agent_id
+                            && row.kind != "working"
+                        {
+                            memories.push(row_to_memory_item_dto(&row, None));
                         }
                     }
                     Ok(json!({ "memories": memories }))
@@ -1734,35 +1774,35 @@ impl MemoryService {
                          FROM deepchat_tape_entries
                          WHERE kind = 'memory_view_manifest'
                          ORDER BY created_at DESC LIMIT 500",
-                    ) {
-                        if let Ok(rows) = stmt.query_map([], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, i64>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, i64>(3)?,
-                            ))
-                        }) {
-                            for (sid, eid, raw, ts) in rows.flatten() {
-                                let Ok(p) = serde_json::from_str::<Value>(&raw) else {
-                                    continue;
-                                };
-                                if p.get("agentId").and_then(Value::as_str) != Some(agent_id) {
-                                    continue;
-                                }
-                                if session_filter.is_some_and(|f| f != sid) {
-                                    continue;
-                                }
-                                let msg_id = p.get("messageId").and_then(Value::as_str).map(String::from);
-                                if message_filter.is_some_and(|f| msg_id.as_deref() != Some(f)) {
-                                    continue;
-                                }
-                                let selected_ids: Value = p
-                                    .get("selectedIds")
-                                    .filter(|v| v.is_array())
-                                    .cloned()
-                                    .unwrap_or(Value::Null);
-                                manifests.push(json!({
+                    ) && let Ok(rows) = stmt.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                        ))
+                    }) {
+                        for (sid, eid, raw, ts) in rows.flatten() {
+                            let Ok(p) = serde_json::from_str::<Value>(&raw) else {
+                                continue;
+                            };
+                            if p.get("agentId").and_then(Value::as_str) != Some(agent_id) {
+                                continue;
+                            }
+                            if session_filter.is_some_and(|f| f != sid) {
+                                continue;
+                            }
+                            let msg_id =
+                                p.get("messageId").and_then(Value::as_str).map(String::from);
+                            if message_filter.is_some_and(|f| msg_id.as_deref() != Some(f)) {
+                                continue;
+                            }
+                            let selected_ids: Value = p
+                                .get("selectedIds")
+                                .filter(|v| v.is_array())
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                            manifests.push(json!({
                                     "sessionId": sid,
                                     "messageId": msg_id,
                                     "entryId": eid,
@@ -1775,9 +1815,8 @@ impl MemoryService {
                                     "queryHash": p.get("queryHash").and_then(Value::as_str),
                                     "createdAt": ts,
                                 }));
-                                if manifests.len() >= limit {
-                                    break;
-                                }
+                            if manifests.len() >= limit {
+                                break;
                             }
                         }
                     }
@@ -1828,7 +1867,9 @@ impl MemoryService {
                                  VALUES (?1, 'provenance', ?2, ?3, 'selective_delete')",
                                 params![row.agent_id, id_hash, now],
                             );
-                            if let Some(prov) = row.provenance_key.as_deref().filter(|s| !s.is_empty()) {
+                            if let Some(prov) =
+                                row.provenance_key.as_deref().filter(|s| !s.is_empty())
+                            {
                                 let prov_hash = if is_hex64(prov) {
                                     prov.to_string()
                                 } else {
@@ -1841,7 +1882,10 @@ impl MemoryService {
                                 );
                             }
                         }
-                        let _ = conn.execute("DELETE FROM agent_memory_fts WHERE memory_id = ?1", params![id]);
+                        let _ = conn.execute(
+                            "DELETE FROM agent_memory_fts WHERE memory_id = ?1",
+                            params![id],
+                        );
                         let _ = conn.execute(
                             "DELETE FROM agent_memory_derivation WHERE agent_id = ?1 AND (parent_memory_id = ?2 OR child_memory_id = ?2)",
                             params![agent_id, id],
@@ -1908,7 +1952,10 @@ impl MemoryService {
                             params![id],
                         )
                         .map_err(|e| e.to_string())?;
-                        let _ = conn.execute("DELETE FROM agent_memory_fts WHERE memory_id = ?1", params![id]);
+                        let _ = conn.execute(
+                            "DELETE FROM agent_memory_fts WHERE memory_id = ?1",
+                            params![id],
+                        );
                         insert_memory_audit(
                             conn,
                             agent_id,
@@ -1927,7 +1974,14 @@ impl MemoryService {
                         Ok(json!({ "action": "applied" }))
                     })?;
                     if outcome.get("action").and_then(Value::as_str) == Some("applied") {
-                        self.emit_memory_updated(agent_id, "manual-edit", Some(id), None, None, None);
+                        self.emit_memory_updated(
+                            agent_id,
+                            "manual-edit",
+                            Some(id),
+                            None,
+                            None,
+                            None,
+                        );
                     }
                     Ok(outcome)
                 })())
@@ -1941,28 +1995,26 @@ impl MemoryService {
                     if let Ok(mut stmt) = conn.prepare(
                         "SELECT scope_type, scope_id, kind, content FROM agent_memory
                          WHERE agent_id = ?1 AND kind NOT IN ('persona', 'working')",
-                    ) {
-                        if let Ok(rows) = stmt.query_map(params![agent_id], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, Option<String>>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, String>(3)?,
-                            ))
-                        }) {
-                            for (st, sid, _kind, content) in rows.flatten() {
-                                let hash = Self::content_tombstone_hash(
-                                    agent_id,
-                                    &st,
-                                    sid.as_deref(),
-                                    &content,
-                                );
-                                let _ = conn.execute(
+                    ) && let Ok(rows) = stmt.query_map(params![agent_id], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    }) {
+                        for (st, sid, _kind, content) in rows.flatten() {
+                            let hash = Self::content_tombstone_hash(
+                                agent_id,
+                                &st,
+                                sid.as_deref(),
+                                &content,
+                            );
+                            let _ = conn.execute(
                                     "INSERT OR IGNORE INTO agent_memory_tombstone (agent_id, identity_kind, identity_hash, created_at, reason)
                                      VALUES (?1, 'content', ?2, ?3, 'agent_clear')",
                                     params![agent_id, hash, now],
                                 );
-                            }
                         }
                     }
                     let _ = conn.execute(
@@ -1974,7 +2026,10 @@ impl MemoryService {
                         params![agent_id],
                     );
                     let changes = conn
-                        .execute("DELETE FROM agent_memory WHERE agent_id = ?1", params![agent_id])
+                        .execute(
+                            "DELETE FROM agent_memory WHERE agent_id = ?1",
+                            params![agent_id],
+                        )
                         .map_err(|e| e.to_string())?;
                     insert_memory_audit(
                         conn,
@@ -2016,32 +2071,36 @@ impl MemoryService {
                     if row.agent_id != agent_id {
                         return Ok(json!({ "span": Value::Null }));
                     }
-                    let Some(source_session) = row.source_session.as_deref().filter(|s| !s.is_empty()) else {
+                    let Some(source_session) =
+                        row.source_session.as_deref().filter(|s| !s.is_empty())
+                    else {
                         return Ok(json!({ "span": Value::Null }));
                     };
                     let mut entries = Vec::new();
                     if let Ok(mut stmt) = conn.prepare(
                         "SELECT order_seq, role, content FROM deepchat_messages
                          WHERE session_id = ?1 ORDER BY order_seq ASC LIMIT 20",
-                    ) {
-                        if let Ok(rows) = stmt.query_map(params![source_session], |r| {
-                            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-                        }) {
-                            for (order_seq, role, content_raw) in rows.flatten() {
-                                if role != "user" && role != "assistant" {
-                                    continue;
-                                }
-                                let text = extract_readable_message_text(&role, &content_raw);
-                                if text.is_empty() {
-                                    continue;
-                                }
-                                entries.push(json!({
-                                    "entryId": order_seq.max(0),
-                                    "role": role,
-                                    "content": text,
-                                    "orderSeq": order_seq,
-                                }));
+                    ) && let Ok(rows) = stmt.query_map(params![source_session], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    }) {
+                        for (order_seq, role, content_raw) in rows.flatten() {
+                            if role != "user" && role != "assistant" {
+                                continue;
                             }
+                            let text = extract_readable_message_text(&role, &content_raw);
+                            if text.is_empty() {
+                                continue;
+                            }
+                            entries.push(json!({
+                                "entryId": order_seq.max(0),
+                                "role": role,
+                                "content": text,
+                                "orderSeq": order_seq,
+                            }));
                         }
                     }
                     if entries.is_empty() {
@@ -2067,7 +2126,10 @@ impl MemoryService {
                     .clamp(1, 50) as usize;
                 let cursor = parse_lineage_cursor(input.get("cursor"));
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    if load_memory_row(conn, id)?.filter(|r| r.agent_id == agent_id).is_none() {
+                    if load_memory_row(conn, id)?
+                        .filter(|r| r.agent_id == agent_id)
+                        .is_none()
+                    {
                         return Ok(json!({ "page": Value::Null }));
                     }
                     let mut stmt = conn
@@ -2092,7 +2154,8 @@ impl MemoryService {
                         .flatten()
                         .filter(|(cid, dk, ts)| match &cursor {
                             Some((c_ts, c_id, c_dk)) => {
-                                (*ts, cid.as_str(), dk.as_str()) > (*c_ts, c_id.as_str(), c_dk.as_str())
+                                (*ts, cid.as_str(), dk.as_str())
+                                    > (*c_ts, c_id.as_str(), c_dk.as_str())
                             }
                             None => true,
                         })
@@ -2225,7 +2288,10 @@ impl MemoryService {
                     .clamp(1, 50) as usize;
                 let cursor = parse_lineage_cursor(input.get("cursor"));
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    if load_memory_row(conn, id)?.filter(|r| r.agent_id == agent_id).is_none() {
+                    if load_memory_row(conn, id)?
+                        .filter(|r| r.agent_id == agent_id)
+                        .is_none()
+                    {
                         return Ok(json!({ "page": Value::Null }));
                     }
                     let sql = if direction == "children" {
@@ -2252,7 +2318,8 @@ impl MemoryService {
                         .flatten()
                         .filter(|(rel_id, dk, ts)| match &cursor {
                             Some((c_ts, c_id, c_dk)) => {
-                                (*ts, rel_id.as_str(), dk.as_str()) > (*c_ts, c_id.as_str(), c_dk.as_str())
+                                (*ts, rel_id.as_str(), dk.as_str())
+                                    > (*c_ts, c_id.as_str(), c_dk.as_str())
                             }
                             None => true,
                         })
@@ -2292,34 +2359,36 @@ impl MemoryService {
             }
 
             // 21. memory.listConflicts
-            "memory.listConflicts" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, conflict_with FROM agent_memory
+            "memory.listConflicts" => {
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT id, conflict_with FROM agent_memory
                          WHERE agent_id = ?1 AND lifecycle_state = 'conflicted'
                            AND superseded_by IS NULL AND conflict_with IS NOT NULL
                          ORDER BY created_at DESC",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let pairs: Vec<(String, String)> = stmt
-                    .query_map(params![agent_id], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect();
-                let mut conflicts = Vec::new();
-                for (challenger_id, target_id) in pairs {
-                    if let (Some(c_row), Some(t_row)) = (
-                        load_memory_row(conn, &challenger_id)?,
-                        load_memory_row(conn, &target_id)?,
-                    ) {
-                        conflicts.push(json!({
-                            "challenger": row_to_memory_item_dto(&c_row, None),
-                            "target": row_to_memory_item_dto(&t_row, None),
-                        }));
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let pairs: Vec<(String, String)> = stmt
+                        .query_map(params![agent_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map_err(|e| e.to_string())?
+                        .flatten()
+                        .collect();
+                    let mut conflicts = Vec::new();
+                    for (challenger_id, target_id) in pairs {
+                        if let (Some(c_row), Some(t_row)) = (
+                            load_memory_row(conn, &challenger_id)?,
+                            load_memory_row(conn, &target_id)?,
+                        ) {
+                            conflicts.push(json!({
+                                "challenger": row_to_memory_item_dto(&c_row, None),
+                                "target": row_to_memory_item_dto(&t_row, None),
+                            }));
+                        }
                     }
-                }
-                Ok(json!({ "conflicts": conflicts }))
-            })),
+                    Ok(json!({ "conflicts": conflicts }))
+                }))
+            }
 
             // 22. memory.resolveConflict
             "memory.resolveConflict" => {
@@ -2734,9 +2803,8 @@ impl MemoryService {
                             )
                             .optional()
                             .map_err(|e| e.to_string())?;
-                        let already_active = existing
-                            .as_ref()
-                            .is_some_and(|(_, st)| st == "active");
+                        let already_active =
+                            existing.as_ref().is_some_and(|(_, st)| st == "active");
                         if !already_active {
                             let active_cnt: i64 = conn
                                 .query_row(
@@ -2870,7 +2938,11 @@ impl MemoryService {
                     .and_then(Value::as_i64)
                     .unwrap_or(50)
                     .clamp(1, 200);
-                let offset = input.get("offset").and_then(Value::as_i64).unwrap_or(0).max(0);
+                let offset = input
+                    .get("offset")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .max(0);
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let mut stmt = conn
                         .prepare(
@@ -2976,7 +3048,9 @@ impl MemoryService {
                         return Ok(Err(json!({ "action": "noop", "reason": "empty" })));
                     }
                     if trimmed.chars().count() > AGENT_MEMORY_MANUAL_CONTENT_MAX_CHARS {
-                        return Ok(Err(json!({ "action": "noop", "reason": "content-too-large" })));
+                        return Ok(Err(
+                            json!({ "action": "noop", "reason": "content-too-large" }),
+                        ));
                     }
                     Some(trimmed.to_string())
                 }
@@ -3070,22 +3144,21 @@ impl MemoryService {
             let (vecs, p_label, m_label) = self.embed_for_agent(agent_id, &[c]).await;
             if let Some(emb) = vecs.into_iter().next() {
                 let dim = emb.len();
-                if let Ok(vs) = self.vector_store_with_spec(agent_id, dim, &p_label, &m_label) {
-                    if vs
+                if let Ok(vs) = self.vector_store_with_spec(agent_id, dim, &p_label, &m_label)
+                    && vs
                         .upsert_memory_vectors(&[(memory_id.to_string(), emb)])
                         .is_ok()
-                    {
-                        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                            let _ = conn.execute(
-                                "UPDATE agent_memory
+                {
+                    let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let _ = conn.execute(
+                            "UPDATE agent_memory
                                  SET embedding_state = 'ready', status = 'embedded',
                                      embedding_id = ?2, embedding_dim = ?3, embedding_model = ?4
                                  WHERE id = ?1",
-                                params![memory_id, memory_id, dim as i64, m_label],
-                            );
-                            Ok(())
-                        });
-                    }
+                            params![memory_id, memory_id, dim as i64, m_label],
+                        );
+                        Ok(())
+                    });
                 }
             }
         }
@@ -3108,7 +3181,9 @@ impl MemoryService {
                 || row.kind == "persona"
                 || row.kind == "working"
             {
-                return Ok(Err(json!({ "action": "rejected", "reason": "invalid-state" })));
+                return Ok(Err(
+                    json!({ "action": "rejected", "reason": "invalid-state" }),
+                ));
             }
             conn.execute(
                 "UPDATE agent_memory
@@ -3152,22 +3227,21 @@ impl MemoryService {
         let (vecs, p_label, m_label) = self.embed_for_agent(agent_id, &[content]).await;
         if let Some(emb) = vecs.into_iter().next() {
             let dim = emb.len();
-            if let Ok(vs) = self.vector_store_with_spec(agent_id, dim, &p_label, &m_label) {
-                if vs
+            if let Ok(vs) = self.vector_store_with_spec(agent_id, dim, &p_label, &m_label)
+                && vs
                     .upsert_memory_vectors(&[(memory_id.to_string(), emb)])
                     .is_ok()
-                {
-                    let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        let _ = conn.execute(
-                            "UPDATE agent_memory
+            {
+                let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let _ = conn.execute(
+                        "UPDATE agent_memory
                              SET embedding_state = 'ready', status = 'embedded',
                                  embedding_id = ?2, embedding_dim = ?3, embedding_model = ?4
                              WHERE id = ?1",
-                            params![memory_id, memory_id, dim as i64, m_label],
-                        );
-                        Ok(())
-                    });
-                }
+                        params![memory_id, memory_id, dim as i64, m_label],
+                    );
+                    Ok(())
+                });
             }
         }
 
@@ -3187,7 +3261,9 @@ impl MemoryService {
                 return Ok(Err(json!({ "action": "rejected", "reason": "not-found" })));
             };
             if challenger.agent_id != agent_id || challenger.lifecycle_state != "conflicted" {
-                return Ok(Err(json!({ "action": "rejected", "reason": "invalid-state" })));
+                return Ok(Err(
+                    json!({ "action": "rejected", "reason": "invalid-state" }),
+                ));
             }
             let Some(target_id) = challenger.conflict_with.clone() else {
                 return Ok(Err(json!({ "action": "rejected", "reason": "not-found" })));
@@ -3257,7 +3333,9 @@ impl MemoryService {
                     need_embed = Some(challenger.content);
                 }
                 _ => {
-                    return Ok(Err(json!({ "action": "rejected", "reason": "invalid-state" })));
+                    return Ok(Err(
+                        json!({ "action": "rejected", "reason": "invalid-state" }),
+                    ));
                 }
             }
             insert_memory_audit(
@@ -3286,26 +3364,32 @@ impl MemoryService {
             let (vecs, p_label, m_label) = self.embed_for_agent(agent_id, &[content]).await;
             if let Some(emb) = vecs.into_iter().next() {
                 let dim = emb.len();
-                if let Ok(vs) = self.vector_store_with_spec(agent_id, dim, &p_label, &m_label) {
-                    if vs
+                if let Ok(vs) = self.vector_store_with_spec(agent_id, dim, &p_label, &m_label)
+                    && vs
                         .upsert_memory_vectors(&[(challenger_id.to_string(), emb)])
                         .is_ok()
-                    {
-                        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                            let _ = conn.execute(
-                                "UPDATE agent_memory
+                {
+                    let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let _ = conn.execute(
+                            "UPDATE agent_memory
                                  SET embedding_state = 'ready', status = 'embedded',
                                      embedding_id = ?2, embedding_dim = ?3, embedding_model = ?4
                                  WHERE id = ?1",
-                                params![challenger_id, challenger_id, dim as i64, m_label],
-                            );
-                            Ok(())
-                        });
-                    }
+                            params![challenger_id, challenger_id, dim as i64, m_label],
+                        );
+                        Ok(())
+                    });
                 }
             }
         }
-        self.emit_memory_updated(agent_id, "manual-edit", Some(challenger_id), None, None, None);
+        self.emit_memory_updated(
+            agent_id,
+            "manual-edit",
+            Some(challenger_id),
+            None,
+            None,
+            None,
+        );
         Ok(json!({ "action": "applied" }))
     }
 
@@ -3321,22 +3405,23 @@ impl MemoryService {
             guard.insert(agent_id.to_string());
         }
 
-        let items: Vec<(String, String)> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, content FROM agent_memory
+        let items: Vec<(String, String)> =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, content FROM agent_memory
                      WHERE agent_id = ?1 AND lifecycle_state = 'active' AND superseded_by IS NULL
                        AND kind NOT IN ('persona', 'working')",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![agent_id], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(|e| e.to_string())?
-                .flatten()
-                .collect();
-            Ok(rows)
-        })
-        .unwrap_or_default();
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![agent_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect();
+                Ok(rows)
+            })
+            .unwrap_or_default();
 
         if !items.is_empty() {
             let texts: Vec<String> = items.iter().map(|(_, c)| c.clone()).collect();
@@ -3345,11 +3430,8 @@ impl MemoryService {
                 let dim = first.len();
                 if let Ok(vs) = self.vector_store_with_spec(agent_id, dim, &p_label, &m_label) {
                     let _ = vs.clear();
-                    let pairs: Vec<(String, Vec<f32>)> = items
-                        .iter()
-                        .map(|(id, _)| id.clone())
-                        .zip(vecs.into_iter())
-                        .collect();
+                    let pairs: Vec<(String, Vec<f32>)> =
+                        items.iter().map(|(id, _)| id.clone()).zip(vecs).collect();
                     if vs.upsert_memory_vectors(&pairs).is_ok() {
                         let now = now_ms();
                         let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -3514,9 +3596,9 @@ impl MemoryService {
 
     fn update_nowledge_config(&self, patch: &Value) -> Result<Value, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let mut cur = get_app_setting(conn, "nowledgeMemConfig").unwrap_or_else(|| {
-                json!({ "baseUrl": "http://127.0.0.1:14242", "timeout": 15000 })
-            });
+            let mut cur = get_app_setting(conn, "nowledgeMemConfig").unwrap_or_else(
+                || json!({ "baseUrl": "http://127.0.0.1:14242", "timeout": 15000 }),
+            );
             if !cur.is_object() {
                 cur = json!({ "baseUrl": "http://127.0.0.1:14242", "timeout": 15000 });
             }
@@ -3537,10 +3619,10 @@ impl MemoryService {
                         if let Some(u) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                             cm.insert("baseUrl".into(), json!(u));
                         }
-                    } else if k == "timeout" {
-                        if let Some(t) = v.as_i64().filter(|&t| t > 0) {
-                            cm.insert("timeout".into(), json!(t));
-                        }
+                    } else if k == "timeout"
+                        && let Some(t) = v.as_i64().filter(|&t| t > 0)
+                    {
+                        cm.insert("timeout".into(), json!(t));
                     }
                 }
             }
@@ -3550,7 +3632,10 @@ impl MemoryService {
         self.get_nowledge_config()
     }
 
-    async fn test_nowledge_connection(&self, override_cfg: Option<&Value>) -> Result<Value, String> {
+    async fn test_nowledge_connection(
+        &self,
+        override_cfg: Option<&Value>,
+    ) -> Result<Value, String> {
         let (saved_url, saved_key, saved_timeout) = self
             .read_nowledge_config_resolved()
             .unwrap_or_else(|_| ("http://127.0.0.1:14242".into(), None, 15000));
@@ -3818,7 +3903,9 @@ fn row_to_memory_item_dto(row: &MemoryRow, needs_review: Option<bool>) -> Value 
     let raw_tk = row.temporal_kind.as_str();
     let valid_tk = VALID_TEMPORAL_KINDS.contains(&raw_tk) && raw_tk != "atemporal";
     let (tk, vf, vu, tc, tp, ttz) = if valid_tk {
-        let conf_ok = row.temporal_confidence.filter(|c| c.is_finite() && *c >= 0.0 && *c <= 1.0);
+        let conf_ok = row
+            .temporal_confidence
+            .filter(|c| c.is_finite() && *c >= 0.0 && *c <= 1.0);
         let prec_ok = row
             .temporal_precision
             .as_deref()
@@ -3932,9 +4019,7 @@ fn derive_lifecycle_dto(row: &MemoryRow, now: i64) -> Value {
     let age_ms = (now - anchor_at).max(0) as f64;
     let forget_half_life_ms = FORGET_HALF_LIFE_MS * (1.0 + importance);
     let d_score = compute_decay_score(row.created_at, row.last_accessed, importance, now);
-    let materialized_stale = row
-        .decay_score
-        .is_some_and(|m| (m - d_score).abs() > 1e-9);
+    let materialized_stale = row.decay_score.is_some_and(|m| (m - d_score).abs() > 1e-9);
 
     let old_enough = row.created_at < now - ARCHIVE_AGE_MS;
     let decayed_enough = d_score < ARCHIVE_DECAY_THRESHOLD;
@@ -3966,7 +4051,8 @@ fn derive_lifecycle_dto(row: &MemoryRow, now: i64) -> Value {
             .map(|c| c.clamp(0.0, 1.0))
             .unwrap_or(DEFAULT_CONFIDENCE);
         let base = 0.6 * FTS_SIMILARITY_BASELINE + 0.25 * recency + 0.15 * importance;
-        let confidence_factor = (1.0 + CONFIDENCE_BOOST * (confidence - DEFAULT_CONFIDENCE)).max(0.0);
+        let confidence_factor =
+            (1.0 + CONFIDENCE_BOOST * (confidence - DEFAULT_CONFIDENCE)).max(0.0);
         let importance_floor = IMPORTANCE_FLOOR_COEF * importance;
         let final_score = (base * confidence_factor).max(importance_floor);
         json!({
@@ -4186,10 +4272,18 @@ fn parse_source_entry_ids(raw: Option<&str>) -> Value {
                 return n >= 0;
             }
             v.get("kind").and_then(Value::as_str) == Some("dim")
-                && v.get("sessionId").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
-                && v.get("branchId").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
-                && v.get("through").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
-                && v.get("messageId").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                && v.get("sessionId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                && v.get("branchId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                && v.get("through")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                && v.get("messageId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
         })
         .collect();
     if valid.is_empty() {
@@ -4250,7 +4344,10 @@ fn parse_lineage_cursor(val: Option<&Value>) -> Option<(i64, String, String)> {
     let obj = val?.as_object()?;
     let ts = obj.get("createdAt").and_then(Value::as_i64)?;
     let mid = obj.get("memoryId").and_then(Value::as_str)?.to_string();
-    let dk = obj.get("derivationKind").and_then(Value::as_str)?.to_string();
+    let dk = obj
+        .get("derivationKind")
+        .and_then(Value::as_str)?
+        .to_string();
     Some((ts, mid, dk))
 }
 
@@ -4535,10 +4632,10 @@ fn malformed_field_matches(text: &str, names: &[&str]) -> bool {
                 return true;
             }
             let mut trimmed_before = before;
-            if let Some(last) = trimmed_before.chars().next_back() {
-                if is_any_quote(last) {
-                    trimmed_before = &trimmed_before[..trimmed_before.len() - last.len_utf8()];
-                }
+            if let Some(last) = trimmed_before.chars().next_back()
+                && is_any_quote(last)
+            {
+                trimmed_before = &trimmed_before[..trimmed_before.len() - last.len_utf8()];
             }
             trimmed_before = trimmed_before.trim_end();
             if matches!(trimmed_before.chars().next_back(), Some('{' | ',')) {
@@ -4561,24 +4658,24 @@ fn malformed_field_matches(text: &str, names: &[&str]) -> bool {
 
             // 2b. `["'`”’]?\s*["'`“‘](?!s\b)\w`
             let mut after_q = after;
-            if let Some(c) = after_q.chars().next() {
-                if is_close_quote(c) {
-                    after_q = &after_q[c.len_utf8()..];
-                }
+            if let Some(c) = after_q.chars().next()
+                && is_close_quote(c)
+            {
+                after_q = &after_q[c.len_utf8()..];
             }
             let after_ws = after_q.trim_start();
-            if let Some(open_q) = after_ws.chars().next() {
-                if is_open_quote(open_q) {
-                    let rest = &after_ws[open_q.len_utf8()..];
-                    let mut rest_chars = rest.chars();
-                    if let Some(first) = rest_chars.next() {
-                        if is_word_char(first) {
-                            let is_possessive_s = (first == 's' || first == 'S')
-                                && !rest_chars.next().is_some_and(is_word_char);
-                            if !is_possessive_s {
-                                return true;
-                            }
-                        }
+            if let Some(open_q) = after_ws.chars().next()
+                && is_open_quote(open_q)
+            {
+                let rest = &after_ws[open_q.len_utf8()..];
+                let mut rest_chars = rest.chars();
+                if let Some(first) = rest_chars.next()
+                    && is_word_char(first)
+                {
+                    let is_possessive_s = (first == 's' || first == 'S')
+                        && !rest_chars.next().is_some_and(is_word_char);
+                    if !is_possessive_s {
+                        return true;
                     }
                 }
             }
@@ -4593,7 +4690,8 @@ fn malformed_field_matches(text: &str, names: &[&str]) -> bool {
                     .sum();
                 if word_len > 0 {
                     let tail = &after_ws[word_len..];
-                    let tail_trimmed = tail.trim_start_matches(|c: char| c.is_whitespace() && c != '\n' && c != '\r');
+                    let tail_trimmed = tail
+                        .trim_start_matches(|c: char| c.is_whitespace() && c != '\n' && c != '\r');
                     if tail_trimmed.is_empty()
                         || matches!(tail_trimmed.chars().next(), Some('}' | ',' | '\n' | '\r'))
                     {
@@ -4630,7 +4728,7 @@ fn has_unclosed_container(text: &str) -> bool {
         if open == '{' || open == '[' {
             let end = find_container_end(text, start);
             let close = if open == '{' { '}' } else { ']' };
-            if end == text.len() && text.chars().next_back() != Some(close) {
+            if end == text.len() && !text.ends_with(close) {
                 return true;
             }
             position = end;
@@ -4869,7 +4967,13 @@ fn is_recall_stop_word(token: &str) -> bool {
 fn build_memory_fts_match_query(raw: &str) -> Option<String> {
     let cleaned: String = raw
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '_' { c } else { ' ' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect();
     let all_tokens: Vec<String> = cleaned
         .split_whitespace()
@@ -4945,12 +5049,11 @@ fn sanitize_memory_for_injection(text: &str) -> String {
     static TAG_RE: OnceLock<Regex> = OnceLock::new();
     static FENCE_RE: OnceLock<Regex> = OnceLock::new();
     static ROLE_RE: OnceLock<Regex> = OnceLock::new();
-    let tag_re = TAG_RE.get_or_init(|| {
-        Regex::new(r"(?i)<(/?(?:context-data|runtime-directives)\b)").unwrap()
-    });
+    let tag_re = TAG_RE
+        .get_or_init(|| Regex::new(r"(?i)<(/?(?:context-data|runtime-directives)\b)").unwrap());
     let fence_re = FENCE_RE.get_or_init(|| Regex::new(r"`{3,}").unwrap());
-    let role_re =
-        ROLE_RE.get_or_init(|| Regex::new(r"(?i)^(\s*)(system|assistant|user|human)(\s*:)").unwrap());
+    let role_re = ROLE_RE
+        .get_or_init(|| Regex::new(r"(?i)^(\s*)(system|assistant|user|human)(\s*:)").unwrap());
 
     let step1 = tag_re.replace_all(text, format!("<{ZWSP}$1"));
     let step2 = fence_re.replace_all(&step1, |caps: &regex::Captures| {
@@ -5114,7 +5217,12 @@ mod tests {
     #[test]
     fn extract_json_container_parses_clean_and_bracketed_replies() {
         let array = r#"[{"content":"uses redis","evidenceIds":["m1"]}]"#;
-        for note in ["[m1]", "[1]", r#"{"contentType":"text"}"#, "content and a literal ]"] {
+        for note in [
+            "[m1]",
+            "[1]",
+            r#"{"contentType":"text"}"#,
+            "content and a literal ]",
+        ] {
             let reply = format!("{array}\nNote: {note} is the source.");
             let extracted = extract_json_container(
                 &reply,
@@ -5127,7 +5235,8 @@ mod tests {
         }
 
         // Heading ending with `:` before a code fence is neutralized via end_heading
-        let fenced = "My decision:\n```json\n{\"decision\":\"auto_allow\",\"riskLevel\":\"low\"}\n```";
+        let fenced =
+            "My decision:\n```json\n{\"decision\":\"auto_allow\",\"riskLevel\":\"low\"}\n```";
         let extracted = extract_json_container(
             fenced,
             JsonContainerShape::Object,
@@ -5144,14 +5253,25 @@ mod tests {
         let dual = r#"{"memories":[{"content":"one"}]}
 [{"content":"two"}]"#;
         assert_eq!(
-            extract_json_container(dual, JsonContainerShape::Either, &["content", "memories"], true),
+            extract_json_container(
+                dual,
+                JsonContainerShape::Either,
+                &["content", "memories"],
+                true
+            ),
             None
         );
 
         // Two containers across code fence and trailing text -> exclusive returns None
-        let fenced_plus_second = "```json\n{\"decision\":\"auto_allow\"}\n```\nOr {\"decision\":\"ask_user\"}";
+        let fenced_plus_second =
+            "```json\n{\"decision\":\"auto_allow\"}\n```\nOr {\"decision\":\"ask_user\"}";
         assert_eq!(
-            extract_json_container(fenced_plus_second, JsonContainerShape::Object, &["decision"], true),
+            extract_json_container(
+                fenced_plus_second,
+                JsonContainerShape::Object,
+                &["decision"],
+                true
+            ),
             None
         );
 

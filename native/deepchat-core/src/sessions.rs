@@ -221,10 +221,10 @@ impl SessionService {
     }
 
     fn cancel_chat_turn(&self, session_id: &str, request: Option<&str>) {
-        if let Ok(g) = self.chat_canceller.read() {
-            if let Some(canceller) = g.as_ref() {
-                let _ = canceller(session_id, request);
-            }
+        if let Ok(g) = self.chat_canceller.read()
+            && let Some(canceller) = g.as_ref()
+        {
+            let _ = canceller(session_id, request);
         }
     }
 
@@ -249,10 +249,10 @@ impl SessionService {
     }
 
     pub fn has_active_run(&self, session_id: &str) -> bool {
-        if let Ok(g) = self.active_runs.lock() {
-            if g.values().any(|s| s == session_id) {
-                return true;
-            }
+        if let Ok(g) = self.active_runs.lock()
+            && g.values().any(|s| s == session_id)
+        {
+            return true;
         }
         self.session_statuses
             .lock()
@@ -266,10 +266,10 @@ impl SessionService {
     }
 
     fn http_client(&self, timeout_secs: u64) -> Result<reqwest::Client, String> {
-        if let Ok(g) = self.ctx.read() {
-            if let Some(ctx) = g.as_ref() {
-                return ctx.http_client(timeout_secs);
-            }
+        if let Ok(g) = self.ctx.read()
+            && let Some(ctx) = g.as_ref()
+        {
+            return ctx.http_client(timeout_secs);
         }
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(timeout_secs))
@@ -278,10 +278,10 @@ impl SessionService {
     }
 
     fn dispose_session_terminal(&self, session_id: &str) {
-        if let Ok(g) = self.infra.read() {
-            if let Some(infra) = g.as_ref() {
-                infra.terminals.dispose_session(session_id);
-            }
+        if let Ok(g) = self.infra.read()
+            && let Some(infra) = g.as_ref()
+        {
+            infra.terminals.dispose_session(session_id);
         }
     }
 
@@ -290,10 +290,10 @@ impl SessionService {
     }
 
     pub fn get_session_status(&self, session_id: &str) -> String {
-        if let Ok(g) = self.active_runs.lock() {
-            if g.values().any(|s| s == session_id) {
-                return "generating".into();
-            }
+        if let Ok(g) = self.active_runs.lock()
+            && g.values().any(|s| s == session_id)
+        {
+            return "generating".into();
         }
         self.session_statuses
             .lock()
@@ -802,15 +802,15 @@ impl SessionService {
                     meta_src,
                     meta_json,
                 ) = row;
-                if let Some(f_aid) = agent_id {
-                    if aid != f_aid {
-                        continue;
-                    }
+                if let Some(f_aid) = agent_id
+                    && aid != f_aid
+                {
+                    continue;
                 }
-                if let Some(f_dir) = project_dir {
-                    if pdir.as_deref() != Some(f_dir) {
-                        continue;
-                    }
+                if let Some(f_dir) = project_dir
+                    && pdir.as_deref() != Some(f_dir)
+                {
+                    continue;
                 }
                 if let Some(f_parent) = parent_session_id {
                     if parent_id.as_deref() != Some(f_parent) {
@@ -1126,7 +1126,7 @@ impl SessionService {
         )
         .map_err(|e| e.to_string())?;
         if norm_role == "assistant" {
-            sync_assistant_blocks(conn, &id, content_json, now)?;
+            sync_assistant_blocks(conn, id, content_json, now)?;
         }
         conn.execute(
             "UPDATE new_sessions SET is_draft = 0, updated_at = ?1, revision = revision + 1 WHERE id = ?2",
@@ -1138,7 +1138,7 @@ impl SessionService {
             "message",
             Some(&format!("message.{norm_role}")),
             Some("message"),
-            Some(&id),
+            Some(id),
             &json!({ "role": norm_role, "status": norm_status }),
             now,
         );
@@ -1371,6 +1371,7 @@ impl SessionService {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_message_trace(
         &self,
         message_id: &str,
@@ -2622,10 +2623,11 @@ impl SessionService {
                     .get("subscriptionId")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                if !sub_id.is_empty() && !sid.is_empty() {
-                    if let Ok(mut g) = self.tape_subscriptions.lock() {
-                        g.insert(sub_id.to_string(), sid.to_string());
-                    }
+                if !sub_id.is_empty()
+                    && !sid.is_empty()
+                    && let Ok(mut g) = self.tape_subscriptions.lock()
+                {
+                    g.insert(sub_id.to_string(), sid.to_string());
                 }
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let (incarnation, max_id) = tape_incarnation_and_max(conn, sid);
@@ -2948,18 +2950,16 @@ impl SessionService {
             .unwrap_or_default();
         if let Some(inlines) = input.get("inlineItems").and_then(Value::as_array) {
             for item in inlines {
-                if item.get("type").and_then(Value::as_str) == Some("skill") {
-                    if let Some(name) = item
+                if item.get("type").and_then(Value::as_str) == Some("skill")
+                    && let Some(name) = item
                         .get("skillName")
                         .or_else(|| item.get("name"))
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                    {
-                        if !active_skills.iter().any(|existing| existing == name) {
-                            active_skills.push(name.to_string());
-                        }
-                    }
+                    && !active_skills.iter().any(|existing| existing == name)
+                {
+                    active_skills.push(name.to_string());
                 }
             }
         }
@@ -3198,30 +3198,30 @@ impl SessionService {
                 if !include_subagents && skind == "subagent" {
                     continue;
                 }
-                if let Some(f_aid) = agent_id {
-                    if aid != f_aid {
-                        continue;
-                    }
+                if let Some(f_aid) = agent_id
+                    && aid != f_aid
+                {
+                    continue;
                 }
-                if let Some(f_pin) = is_pinned_filter {
-                    if is_pinned != f_pin {
-                        continue;
-                    }
+                if let Some(f_pin) = is_pinned_filter
+                    && is_pinned != f_pin
+                {
+                    continue;
                 }
-                if let Some(f_dir) = project_dir {
-                    if pdir.as_deref() != Some(f_dir) {
-                        continue;
-                    }
+                if let Some(f_dir) = project_dir
+                    && pdir.as_deref() != Some(f_dir)
+                {
+                    continue;
                 }
-                if let Some(ref dirs) = project_dirs {
-                    if !dirs.iter().any(|d| d.as_deref() == pdir.as_deref()) {
-                        continue;
-                    }
+                if let Some(ref dirs) = project_dirs
+                    && !dirs.iter().any(|d| d.as_deref() == pdir.as_deref())
+                {
+                    continue;
                 }
-                if let Some(ref q) = query {
-                    if !title.to_ascii_lowercase().contains(q) {
-                        continue;
-                    }
+                if let Some(ref q) = query
+                    && !title.to_ascii_lowercase().contains(q)
+                {
+                    continue;
                 }
                 if let Some(c_ts) = cursor_updated_at {
                     let cid = cursor_id.unwrap_or("");
@@ -3254,11 +3254,11 @@ impl SessionService {
                 filtered.push(to_lightweight_session(&full));
             }
 
-            if let Some(prio) = prioritize_id {
-                if let Some(pos) = filtered.iter().position(|s| s["id"].as_str() == Some(prio)) {
-                    let item = filtered.remove(pos);
-                    filtered.insert(0, item);
-                }
+            if let Some(prio) = prioritize_id
+                && let Some(pos) = filtered.iter().position(|s| s["id"].as_str() == Some(prio))
+            {
+                let item = filtered.remove(pos);
+                filtered.insert(0, item);
             }
 
             let has_more = filtered.len() > limit as usize;
@@ -3755,15 +3755,15 @@ impl SessionService {
                 .map_err(|e| format!("pending input not found: {e}"))?;
             let mut payload: Value =
                 serde_json::from_str(&raw_payload).unwrap_or_else(|_| json!({ "text": "" }));
-            if action == "send_without_image_content" {
-                if let Some(files) = payload.get_mut("files").and_then(Value::as_array_mut) {
-                    files.retain(|f| {
-                        !f.get("mimeType")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .starts_with("image/")
-                    });
-                }
+            if action == "send_without_image_content"
+                && let Some(files) = payload.get_mut("files").and_then(Value::as_array_mut)
+            {
+                files.retain(|f| {
+                    !f.get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .starts_with("image/")
+                });
             }
             conn.execute(
                 "UPDATE deepchat_pending_inputs
@@ -4029,19 +4029,17 @@ impl SessionService {
                  FROM new_sessions
                  WHERE is_draft = 0 AND title LIKE ?1 ESCAPE '\\'
                  ORDER BY updated_at DESC LIMIT ?2",
-            ) {
-                if let Ok(rows) = stmt.query_map(params![pat, limit as i64], |r| {
-                    Ok(json!({
-                        "kind": "session",
-                        "sessionId": r.get::<_, String>(0)?,
-                        "title": r.get::<_, String>(1)?,
-                        "projectDir": r.get::<_, Option<String>>(2)?,
-                        "updatedAt": r.get::<_, i64>(3)?,
-                    }))
-                }) {
-                    for hit in rows.flatten() {
-                        hits.push(hit);
-                    }
+            ) && let Ok(rows) = stmt.query_map(params![pat, limit as i64], |r| {
+                Ok(json!({
+                    "kind": "session",
+                    "sessionId": r.get::<_, String>(0)?,
+                    "title": r.get::<_, String>(1)?,
+                    "projectDir": r.get::<_, Option<String>>(2)?,
+                    "updatedAt": r.get::<_, i64>(3)?,
+                }))
+            }) {
+                for hit in rows.flatten() {
+                    hits.push(hit);
                 }
             }
 
@@ -4253,14 +4251,14 @@ impl SessionService {
 
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let (incarnation, max_entry_id) = tape_incarnation_and_max(conn, sid);
-            if let Some(exp) = expected_inc {
-                if exp != incarnation {
-                    return Ok(json!({
-                        "status": "reset",
-                        "tapeIncarnationId": incarnation,
-                        "snapshotMaxEntryId": max_entry_id,
-                    }));
-                }
+            if let Some(exp) = expected_inc
+                && exp != incarnation
+            {
+                return Ok(json!({
+                    "status": "reset",
+                    "tapeIncarnationId": incarnation,
+                    "snapshotMaxEntryId": max_entry_id,
+                }));
             }
 
             let mut stmt = conn
@@ -4300,12 +4298,11 @@ impl SessionService {
                         let mut rec = build_tape_fact_record(
                             eid, &kind, name, st, sid_val, sseq, &payload, &meta, created_at,
                         );
-                        if is_assistant_message_tape_record(&rec) {
-                            if let Some(mid) = rec.get("messageId").and_then(Value::as_str) {
-                                if let Some(proj) = assistant_projections.get(mid) {
-                                    apply_assistant_projection_to_fact_record(&mut rec, proj);
-                                }
-                            }
+                        if is_assistant_message_tape_record(&rec)
+                            && let Some(mid) = rec.get("messageId").and_then(Value::as_str)
+                            && let Some(proj) = assistant_projections.get(mid)
+                        {
+                            apply_assistant_projection_to_fact_record(&mut rec, proj);
                         }
                         rec
                     },
@@ -4325,20 +4322,20 @@ impl SessionService {
                             return false;
                         }
                     }
-                    if let Some(ref families) = filter_families {
-                        if !families.contains(rec_family) {
-                            return false;
-                        }
+                    if let Some(ref families) = filter_families
+                        && !families.contains(rec_family)
+                    {
+                        return false;
                     }
-                    if let Some(want_name) = filter_name {
-                        if rec_name != want_name {
-                            return false;
-                        }
+                    if let Some(want_name) = filter_name
+                        && rec_name != want_name
+                    {
+                        return false;
                     }
-                    if let Some(prefix) = filter_name_prefix {
-                        if !rec_name.starts_with(prefix) {
-                            return false;
-                        }
+                    if let Some(prefix) = filter_name_prefix
+                        && !rec_name.starts_with(prefix)
+                    {
+                        return false;
                     }
                     if let Some(want_status) = filter_fact_status {
                         let got = rec
@@ -4352,15 +4349,15 @@ impl SessionService {
                     if filter_errors_only && !is_err {
                         return false;
                     }
-                    if let Some(want_mid) = filter_message_id {
-                        if rec.get("messageId").and_then(Value::as_str) != Some(want_mid) {
-                            return false;
-                        }
+                    if let Some(want_mid) = filter_message_id
+                        && rec.get("messageId").and_then(Value::as_str) != Some(want_mid)
+                    {
+                        return false;
                     }
-                    if let Some(want_seq) = filter_request_seq {
-                        if rec.get("requestSeq").and_then(Value::as_i64) != Some(want_seq) {
-                            return false;
-                        }
+                    if let Some(want_seq) = filter_request_seq
+                        && rec.get("requestSeq").and_then(Value::as_i64) != Some(want_seq)
+                    {
+                        return false;
                     }
                     true
                 })
@@ -4427,10 +4424,10 @@ impl SessionService {
                 })
                 .map_err(|e| e.to_string())?;
             for (tid, mid, rseq, lround, pattempt, pid, mod_id, cat, trunc) in rows.flatten() {
-                if let Some(want) = filter_mid {
-                    if mid != want {
-                        continue;
-                    }
+                if let Some(want) = filter_mid
+                    && mid != want
+                {
+                    continue;
                 }
                 let mut rec = json!({
                     "recordType": "evidence",
@@ -4561,18 +4558,15 @@ impl SessionService {
             let mut detail = build_tape_record_detail(
                 eid, &kind, name, st, sid_val, sseq, prov_key, &payload, &meta, created_at,
             );
-            if let Some(rec) = detail.get("record") {
-                if is_assistant_message_tape_record(rec) {
-                    if let Some(mid) = rec
-                        .get("messageId")
-                        .and_then(Value::as_str)
-                        .map(String::from)
-                    {
-                        if let Some(proj) = load_single_assistant_projection(conn, &mid) {
-                            apply_assistant_projection_to_record_detail(&mut detail, &proj);
-                        }
-                    }
-                }
+            if let Some(rec) = detail.get("record")
+                && is_assistant_message_tape_record(rec)
+                && let Some(mid) = rec
+                    .get("messageId")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                && let Some(proj) = load_single_assistant_projection(conn, &mid)
+            {
+                apply_assistant_projection_to_record_detail(&mut detail, &proj);
             }
             Ok(json!({
                 "status": "ok",
@@ -4618,18 +4612,15 @@ impl SessionService {
                         &r.get::<_, String>(8)?,
                         r.get(9)?,
                     );
-                    if let Some(rec) = detail.get("record") {
-                        if is_assistant_message_tape_record(rec) {
-                            if let Some(mid) = rec
-                                .get("messageId")
-                                .and_then(Value::as_str)
-                                .map(String::from)
-                            {
-                                if let Some(proj) = assistant_projections.get(&mid) {
-                                    apply_assistant_projection_to_record_detail(&mut detail, proj);
-                                }
-                            }
-                        }
+                    if let Some(rec) = detail.get("record")
+                        && is_assistant_message_tape_record(rec)
+                        && let Some(mid) = rec
+                            .get("messageId")
+                            .and_then(Value::as_str)
+                            .map(String::from)
+                        && let Some(proj) = assistant_projections.get(&mid)
+                    {
+                        apply_assistant_projection_to_record_detail(&mut detail, proj);
                     }
                     Ok(detail)
                 })
@@ -4750,16 +4741,14 @@ impl SessionService {
                     }
                     if let Some(av) =
                         avatar_raw.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        && av.is_object()
                     {
-                        if av.is_object() {
-                            obj["avatar"] = av;
-                        }
+                        obj["avatar"] = av;
                     }
                     if let Some(cfg) = cfg_raw.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        && cfg.is_object()
                     {
-                        if cfg.is_object() {
-                            obj["config"] = cfg;
-                        }
+                        obj["config"] = cfg;
                     }
                     Ok(obj)
                 })
@@ -5994,11 +5983,11 @@ impl SessionService {
             "model": model_id,
             "prompt": prompt,
         });
-        if let Some(ref opts) = options {
-            if let Some(obj) = opts.as_object() {
-                for (k, v) in obj {
-                    body[k] = v.clone();
-                }
+        if let Some(ref opts) = options
+            && let Some(obj) = opts.as_object()
+        {
+            for (k, v) in obj {
+                body[k] = v.clone();
             }
         }
         let client = self.http_client(300)?;
@@ -6592,7 +6581,7 @@ impl SessionService {
         let now = now_ms();
         let (sections, replaced) = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             ensure_html_render_panels_table(conn)?;
-            let row: Option<(
+            type HtmlPanelRow = (
                 String,
                 Option<String>,
                 Option<String>,
@@ -6600,7 +6589,8 @@ impl SessionService {
                 String,
                 Option<i64>,
                 String,
-            )> = conn
+            );
+            let row: Option<HtmlPanelRow> = conn
                 .query_row(
                     "SELECT session_id, message_id, block_id, title, html, height, sections_json
                      FROM deepchat_html_render_panels WHERE panel_id = ?1",
@@ -6863,10 +6853,9 @@ impl SessionService {
         if let Some((cfg_pid, cfg_mid)) = agent_cfg
             .as_deref()
             .and_then(extract_image_model_pair_from_json_str)
+            && provider_ready(&cfg_pid)
         {
-            if provider_ready(&cfg_pid) {
-                return Some((cfg_pid, cfg_mid));
-            }
+            return Some((cfg_pid, cfg_mid));
         }
         let pid = provider_id.map(str::trim).unwrap_or("");
         let mid = model_id.map(str::trim).unwrap_or("");
@@ -6894,10 +6883,10 @@ impl SessionService {
         &self,
         session_filter: Option<&str>,
     ) -> Result<usize, String> {
-        if let Some(sid) = session_filter {
-            if sid.trim().is_empty() || self.is_session_run_active(sid) {
-                return Ok(0);
-            }
+        if let Some(sid) = session_filter
+            && (sid.trim().is_empty() || self.is_session_run_active(sid))
+        {
+            return Ok(0);
         }
 
         let active_sessions: HashSet<String> = self
@@ -7172,30 +7161,29 @@ impl SessionService {
                                 .pointer("/tool_call/response")
                                 .and_then(Value::as_str)
                                 .is_some_and(|s| !s.trim().is_empty());
-                            if !has_resp {
-                                if let Some(tc_obj) =
+                            if !has_resp
+                                && let Some(tc_obj) =
                                     blk.get_mut("tool_call").and_then(Value::as_object_mut)
-                                {
-                                    tc_obj.insert(
-                                        "response".into(),
-                                        json!(
-                                            json!({
-                                                "ok": false,
-                                                "isError": true,
-                                                "status": "interrupted",
-                                                "interrupted": true,
-                                                "recoverable": retryable,
-                                                "reason": if tc_name == "ask_user" {
-                                                    "app_restarted_while_waiting_for_answer"
-                                                } else {
-                                                    "app_restarted_while_waiting"
-                                                },
-                                                "error": interrupted_err,
-                                            })
-                                            .to_string()
-                                        ),
-                                    );
-                                }
+                            {
+                                tc_obj.insert(
+                                    "response".into(),
+                                    json!(
+                                        json!({
+                                            "ok": false,
+                                            "isError": true,
+                                            "status": "interrupted",
+                                            "interrupted": true,
+                                            "recoverable": retryable,
+                                            "reason": if tc_name == "ask_user" {
+                                                "app_restarted_while_waiting_for_answer"
+                                            } else {
+                                                "app_restarted_while_waiting"
+                                            },
+                                            "error": interrupted_err,
+                                        })
+                                        .to_string()
+                                    ),
+                                );
                             }
                             if let Some(obj) = blk.as_object_mut() {
                                 let ex =
@@ -8401,10 +8389,9 @@ impl SessionService {
                 if let Some((cfg_pid, cfg_mid)) = cfg_raw
                     .as_deref()
                     .and_then(extract_image_model_pair_from_json_str)
+                    && provider_ready(&cfg_pid)
                 {
-                    if provider_ready(&cfg_pid) {
-                        return Some((cfg_pid, cfg_mid));
-                    }
+                    return Some((cfg_pid, cfg_mid));
                 }
                 // 2. Active session's own model supports image generation
                 if !pid.is_empty() && !mid.is_empty() && provider_ready(&pid) {
@@ -8429,20 +8416,20 @@ impl SessionService {
         // 3. Global app_settings (`imageGenerationModel` / `defaultImageGenerationModel`)
         let app_pair = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             for key in ["imageGenerationModel", "defaultImageGenerationModel"] {
-                if let Some(val) = get_app_setting(conn, key) {
-                    if let Some(pair) = extract_image_model_pair_from_value(&val) {
-                        return Ok(Some(pair));
-                    }
+                if let Some(val) = get_app_setting(conn, key)
+                    && let Some(pair) = extract_image_model_pair_from_value(&val)
+                {
+                    return Ok(Some(pair));
                 }
             }
             Ok(None)
         })
         .ok()
         .flatten();
-        if let Some((pid, mid)) = app_pair {
-            if provider_ready(&pid) {
-                return Some((pid, mid));
-            }
+        if let Some((pid, mid)) = app_pair
+            && provider_ready(&pid)
+        {
+            return Some((pid, mid));
         }
 
         // 4. Any enabled provider with an enabled image-generation model in DB
@@ -8528,16 +8515,14 @@ impl SessionService {
 
         // Merge session default imageGeneration options with per-call overrides
         let mut opts = Map::new();
-        if !session_id.trim().is_empty() {
-            if let Ok(Some(sess)) = self.get_session(session_id) {
-                if let Some(defaults) = sess
-                    .pointer("/generationSettings/imageGeneration")
-                    .and_then(Value::as_object)
-                {
-                    for (k, v) in defaults {
-                        opts.insert(k.clone(), v.clone());
-                    }
-                }
+        if !session_id.trim().is_empty()
+            && let Ok(Some(sess)) = self.get_session(session_id)
+            && let Some(defaults) = sess
+                .pointer("/generationSettings/imageGeneration")
+                .and_then(Value::as_object)
+        {
+            for (k, v) in defaults {
+                opts.insert(k.clone(), v.clone());
             }
         }
         for key in [
@@ -9393,8 +9378,7 @@ fn derive_session_max_tokens(context_length: i64) -> i64 {
     let ctx = context_length.max(1);
     (ctx / 2)
         .min(DEFAULT_MODEL_MAX_TOKENS)
-        .min(AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP)
-        .max(1)
+        .clamp(1, AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9428,10 +9412,10 @@ fn build_generation_settings_json(
         .unwrap_or(DEFAULT_MODEL_CONTEXT_LENGTH);
     let persisted_max_tokens = max_tokens.filter(|&v| v > 0);
     let resolved_max_tokens = persisted_max_tokens.unwrap_or_else(|| {
-        if let Some(c) = model_caps {
-            if !c.derived_max_tokens {
-                return c.max_tokens as i64;
-            }
+        if let Some(c) = model_caps
+            && !c.derived_max_tokens
+        {
+            return c.max_tokens as i64;
         }
         derive_session_max_tokens(resolved_context_length)
     });
@@ -9471,15 +9455,15 @@ fn build_generation_settings_json(
     if let Some(vb) = verbosity.filter(|s| matches!(s.as_str(), "low" | "medium" | "high")) {
         map.insert("verbosity".into(), json!(vb));
     }
-    if let Some(ig) = image_gen_json.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
-        if ig.is_object() {
-            map.insert("imageGeneration".into(), ig);
-        }
+    if let Some(ig) = image_gen_json.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        && ig.is_object()
+    {
+        map.insert("imageGeneration".into(), ig);
     }
-    if let Some(vg) = video_gen_json.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
-        if vg.is_object() {
-            map.insert("videoGeneration".into(), vg);
-        }
+    if let Some(vg) = video_gen_json.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        && vg.is_object()
+    {
+        map.insert("videoGeneration".into(), vg);
     }
     Value::Object(map)
 }
@@ -9822,10 +9806,10 @@ fn build_tape_fact_record(
         }
         if let Some(is_err) = payload.get("isError").and_then(Value::as_bool) {
             facts.insert("isError".into(), json!(is_err));
-        } else if let Some(status) = payload.get("status").and_then(Value::as_str) {
-            if matches!(status, "error" | "denied" | "interrupted") {
-                facts.insert("isError".into(), json!(true));
-            }
+        } else if let Some(status) = payload.get("status").and_then(Value::as_str)
+            && matches!(status, "error" | "denied" | "interrupted")
+        {
+            facts.insert("isError".into(), json!(true));
         }
         if let Some(preview) = payload
             .get("summary")
@@ -10681,10 +10665,10 @@ fn extract_image_model_pair_from_json_str(raw: &str) -> Option<(String, String)>
         "/defaultImageGenerationModel",
         "/media/imageModel",
     ] {
-        if let Some(v) = val.pointer(ptr) {
-            if let Some(pair) = extract_image_model_pair_from_value(v) {
-                return Some(pair);
-            }
+        if let Some(v) = val.pointer(ptr)
+            && let Some(pair) = extract_image_model_pair_from_value(v)
+        {
+            return Some(pair);
         }
     }
     None
@@ -10904,28 +10888,28 @@ fn update_message_html_render_block(
         if !matches {
             continue;
         }
-        if let Some(h) = new_html {
-            if let Some(tc) = blk.get_mut("tool_call").and_then(Value::as_object_mut) {
-                let mut params_obj = tc
-                    .get("params")
-                    .and_then(Value::as_str)
-                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
-                params_obj.insert("title".into(), json!(title));
-                params_obj.insert("html".into(), json!(h));
+        if let Some(h) = new_html
+            && let Some(tc) = blk.get_mut("tool_call").and_then(Value::as_object_mut)
+        {
+            let mut params_obj = tc
+                .get("params")
+                .and_then(Value::as_str)
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            params_obj.insert("title".into(), json!(title));
+            params_obj.insert("html".into(), json!(h));
+            if let Some(ht) = height {
+                params_obj.insert("height".into(), json!(ht));
+            }
+            tc.insert(
+                "params".into(),
+                json!(Value::Object(params_obj).to_string()),
+            );
+            if let Some(hr) = tc.get_mut("htmlRender").and_then(Value::as_object_mut) {
+                hr.insert("title".into(), json!(title));
                 if let Some(ht) = height {
-                    params_obj.insert("height".into(), json!(ht));
-                }
-                tc.insert(
-                    "params".into(),
-                    json!(Value::Object(params_obj).to_string()),
-                );
-                if let Some(hr) = tc.get_mut("htmlRender").and_then(Value::as_object_mut) {
-                    hr.insert("title".into(), json!(title));
-                    if let Some(ht) = height {
-                        hr.insert("height".into(), json!(ht));
-                    }
+                    hr.insert("height".into(), json!(ht));
                 }
             }
         }

@@ -2,6 +2,7 @@ use crate::boundaries;
 use crate::fmt_lint;
 use crate::icons;
 use crate::locales;
+use crate::sync;
 use crate::util::{discover_crate_manifests, has_root_cargo_workspace, run_status};
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
@@ -54,22 +55,25 @@ pub fn run_test(
 }
 
 pub fn run_ci(repo_root: &Path) -> Result<()> {
-    println!("[ci] 1/8 Checking dependency boundaries...");
-    boundaries::run(repo_root, false)?;
+    println!("[ci] 1/9 Checking dependency boundaries and version parity...");
+    boundaries::run(repo_root, true)?;
 
-    println!("[ci] 2/8 Checking locales...");
+    println!("[ci] 2/9 Checking locales...");
     locales::run(repo_root, true, false)?;
 
-    println!("[ci] 3/8 Checking icons...");
+    println!("[ci] 3/9 Checking icons...");
     icons::run(repo_root, true, false, None)?;
 
-    println!("[ci] 4/8 Checking formatting...");
+    println!("[ci] 4/9 Verifying vendored Dim digests...");
+    sync::sync_dim(repo_root, None, true)?;
+
+    println!("[ci] 5/9 Checking formatting...");
     fmt_lint::run_fmt(repo_root, true, false, false)?;
 
-    println!("[ci] 5/8 Running linters...");
+    println!("[ci] 6/9 Running linters...");
     fmt_lint::run_lint(repo_root, false, false)?;
 
-    println!("[ci] 6/8 Running `nsh check apps/desktop-nsh`...");
+    println!("[ci] 7/9 Running `nsh check apps/desktop-nsh`...");
     run_status(
         "nsh",
         &["check", "apps/desktop-nsh"],
@@ -77,10 +81,10 @@ pub fn run_ci(repo_root: &Path) -> Result<()> {
         &BTreeMap::new(),
     )?;
 
-    println!("[ci] 7/8 Running Rust workspace tests...");
+    println!("[ci] 8/9 Running Rust workspace tests...");
     run_rust_tests(repo_root)?;
 
-    println!("[ci] 8/8 Running NSH tests...");
+    println!("[ci] 9/9 Running NSH tests...");
     run_nsh_tests(repo_root, &[])?;
 
     println!("[ci] All checks passed.");

@@ -150,7 +150,11 @@ pub fn extract_document(path: &Path) -> Result<ExtractedDocument, String> {
                     truncated: false,
                 });
             } else {
-                (String::from_utf8_lossy(&bytes).into_owned(), "text".into(), None)
+                (
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                    "text".into(),
+                    None,
+                )
             }
         }
     };
@@ -167,13 +171,11 @@ pub fn extract_document(path: &Path) -> Result<ExtractedDocument, String> {
 
 fn truncate_chars(s: &str, max_chars: usize) -> (String, bool) {
     let mut out = String::new();
-    let mut count = 0usize;
-    for ch in s.chars() {
+    for (count, ch) in s.chars().enumerate() {
         if count >= max_chars {
             return (out, true);
         }
         out.push(ch);
-        count += 1;
     }
     (out, false)
 }
@@ -253,20 +255,18 @@ fn parse_delimited_rows(content: &str, delimiter: char) -> Vec<Vec<String>> {
     let mut blank = true;
     let mut quoted_cell = false;
 
-    let end_cell = |row: &mut Vec<String>,
-                    cell: &mut String,
-                    blank: &mut bool,
-                    quoted_cell: &mut bool| {
-        let value = normalize_table_cell(cell);
-        row.push(if *quoted_cell {
-            value
-        } else {
-            value.trim().to_string()
-        });
-        cell.clear();
-        *blank = true;
-        *quoted_cell = false;
-    };
+    let end_cell =
+        |row: &mut Vec<String>, cell: &mut String, blank: &mut bool, quoted_cell: &mut bool| {
+            let value = normalize_table_cell(cell);
+            row.push(if *quoted_cell {
+                value
+            } else {
+                value.trim().to_string()
+            });
+            cell.clear();
+            *blank = true;
+            *quoted_cell = false;
+        };
 
     let end_row = |rows: &mut Vec<Vec<String>>,
                    row: &mut Vec<String>,
@@ -410,10 +410,7 @@ pub fn extract_delimited_markdown(content: &str, delimiter: char) -> String {
     }
     let mut out = String::new();
     for (r_idx, row) in rows.iter().enumerate() {
-        let escaped: Vec<String> = row
-            .iter()
-            .map(|c| escape_markdown_table_pipes(c))
-            .collect();
+        let escaped: Vec<String> = row.iter().map(|c| escape_markdown_table_pipes(c)).collect();
         out.push_str("| ");
         out.push_str(&escaped.join(" | "));
         out.push_str(" |\n");
@@ -596,7 +593,7 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                 out,
                 run,
                 decoder,
-                *current_encoding,
+                current_encoding,
                 half_character,
                 pending_high_surrogate,
             );
@@ -633,7 +630,10 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                         end += 1;
                     }
                     if let Ok(dest) = std::str::from_utf8(&bytes[i + 2..end]) {
-                        if matches!(dest, "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict") {
+                        if matches!(
+                            dest,
+                            "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict"
+                        ) {
                             skip_depth = depth;
                         }
                         if dest == "fonttbl" {
@@ -673,17 +673,16 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                     continue;
                 };
                 i = next_i;
-                if word == "uc" {
-                    if let Some(p) = parameter {
-                        uc = p;
-                    }
+                if word == "uc"
+                    && let Some(p) = parameter
+                {
+                    uc = p;
                 }
-                if word == "bin" {
-                    if let Some(p) = parameter {
-                        if p > 0 {
-                            i = i.saturating_add(p as usize).min(len);
-                        }
-                    }
+                if word == "bin"
+                    && let Some(p) = parameter
+                    && p > 0
+                {
+                    i = i.saturating_add(p as usize).min(len);
                 }
                 if font_table_depth != 0
                     && let Some(p) = parameter
@@ -708,10 +707,10 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                 }
                 match word {
                     "ansicpg" => {
-                        if let Some(p) = parameter {
-                            if p >= 0 {
-                                document_code_page = p as u32;
-                            }
+                        if let Some(p) = parameter
+                            && p >= 0
+                        {
+                            document_code_page = p as u32;
                         }
                     }
                     "deff" => {
@@ -896,12 +895,11 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                                         parse_rtf_control_word(bytes, i)
                                     {
                                         i = fb_next;
-                                        if fb_word == "bin" {
-                                            if let Some(p) = fb_param {
-                                                if p > 0 {
-                                                    i = i.saturating_add(p as usize).min(len);
-                                                }
-                                            }
+                                        if fb_word == "bin"
+                                            && let Some(p) = fb_param
+                                            && p > 0
+                                        {
+                                            i = i.saturating_add(p as usize).min(len);
                                         }
                                     } else {
                                         i += 1;
@@ -923,22 +921,22 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                 }
             } else if next == b'\'' {
                 let hex_val = parse_rtf_hex_byte(bytes, i + 2);
-                if skip_depth == 0 {
-                    if let Some(b) = hex_val {
-                        push_encoded_byte(
-                            b,
-                            &mut out,
-                            &mut run,
-                            &mut decoder,
-                            &mut current_encoding,
-                            &mut half_character,
-                            &mut pending_high_surrogate,
-                            &font_pages,
-                            font,
-                            default_font,
-                            document_code_page,
-                        );
-                    }
+                if skip_depth == 0
+                    && let Some(b) = hex_val
+                {
+                    push_encoded_byte(
+                        b,
+                        &mut out,
+                        &mut run,
+                        &mut decoder,
+                        &mut current_encoding,
+                        &mut half_character,
+                        &mut pending_high_surrogate,
+                        &font_pages,
+                        font,
+                        default_font,
+                        document_code_page,
+                    );
                 }
                 i += if hex_val.is_some() { 4 } else { 2 };
             } else if next == b'\r' || next == b'\n' {
@@ -1077,33 +1075,33 @@ fn parse_docx_style_headings(xml: &str) -> HashMap<String, usize> {
                             cur_style_id = Some(attr.value.to_string());
                         }
                     }
-                    if let Some(ref sid) = cur_style_id {
-                        if let Some(lvl) = parse_word_heading_level(sid) {
-                            map.insert(sid.clone(), lvl);
-                        }
+                    if let Some(ref sid) = cur_style_id
+                        && let Some(lvl) = parse_word_heading_level(sid)
+                    {
+                        map.insert(sid.clone(), lvl);
                     }
-                } else if local == "name" {
-                    if let Some(ref sid) = cur_style_id {
-                        for attr in e.attributes().flatten() {
-                            if local_name(attr.key.as_ref()) == "val" {
-                                if let Some(lvl) = parse_word_heading_level(&attr.value) {
-                                    map.insert(sid.clone(), lvl);
-                                }
-                            }
+                } else if local == "name"
+                    && let Some(ref sid) = cur_style_id
+                {
+                    for attr in e.attributes().flatten() {
+                        if local_name(attr.key.as_ref()) == "val"
+                            && let Some(lvl) = parse_word_heading_level(&attr.value)
+                        {
+                            map.insert(sid.clone(), lvl);
                         }
                     }
                 }
             }
             Ok(XmlEvent::Empty(e)) => {
                 let local = local_name(e.name().as_ref());
-                if local == "name" {
-                    if let Some(ref sid) = cur_style_id {
-                        for attr in e.attributes().flatten() {
-                            if local_name(attr.key.as_ref()) == "val" {
-                                if let Some(lvl) = parse_word_heading_level(&attr.value) {
-                                    map.insert(sid.clone(), lvl);
-                                }
-                            }
+                if local == "name"
+                    && let Some(ref sid) = cur_style_id
+                {
+                    for attr in e.attributes().flatten() {
+                        if local_name(attr.key.as_ref()) == "val"
+                            && let Some(lvl) = parse_word_heading_level(&attr.value)
+                        {
+                            map.insert(sid.clone(), lvl);
                         }
                     }
                 }
@@ -1181,10 +1179,10 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
                 } else if local == "pPr" {
                     in_ppr = true;
                 } else if local == "pStyle" && in_ppr {
-                    if let Some(lvl) = extract_pstyle_level(&e) {
-                        if let Some(top) = para_stack.last_mut() {
-                            top.0 = Some(lvl);
-                        }
+                    if let Some(lvl) = extract_pstyle_level(&e)
+                        && let Some(top) = para_stack.last_mut()
+                    {
+                        top.0 = Some(lvl);
                     }
                 } else if local == "t" {
                     in_text = true;
@@ -1205,10 +1203,10 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
             Ok(XmlEvent::Empty(e)) => {
                 let local = local_name(e.name().as_ref());
                 if local == "pStyle" && in_ppr {
-                    if let Some(lvl) = extract_pstyle_level(&e) {
-                        if let Some(top) = para_stack.last_mut() {
-                            top.0 = Some(lvl);
-                        }
+                    if let Some(lvl) = extract_pstyle_level(&e)
+                        && let Some(top) = para_stack.last_mut()
+                    {
+                        top.0 = Some(lvl);
                     }
                 } else if local == "tab" {
                     if let Some(top) = para_stack.last_mut() {
@@ -1630,7 +1628,11 @@ impl<'a> DeflateBitReader<'a> {
     }
 
     fn read_slice_aligned(&mut self, len: usize) -> Result<&'a [u8], String> {
-        if self.pos.checked_add(len).is_none_or(|end| end > self.data.len()) {
+        if self
+            .pos
+            .checked_add(len)
+            .is_none_or(|end| end > self.data.len())
+        {
             return Err("unexpected EOF reading stored block payload".into());
         }
         let slice = &self.data[self.pos..self.pos + len];
@@ -1879,7 +1881,7 @@ fn has_valid_zlib_header(data: &[u8]) -> bool {
     let flg = data[1];
     let cm = cmf & 0x0f;
     let cinfo = cmf >> 4;
-    cm == 8 && cinfo <= 7 && (((cmf as u16) << 8) | (flg as u16)) % 31 == 0
+    cm == 8 && cinfo <= 7 && (((cmf as u16) << 8) | (flg as u16)).is_multiple_of(31)
 }
 
 fn decompress_zlib(data: &[u8], max_output: usize) -> Result<Vec<u8>, String> {
@@ -1922,7 +1924,21 @@ fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 fn is_pdf_delim_or_ws(b: u8) -> bool {
     matches!(
         b,
-        0x00 | b'\t' | b'\n' | 0x0c | b'\r' | b' ' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        0x00 | b'\t'
+            | b'\n'
+            | 0x0c
+            | b'\r'
+            | b' '
+            | b'('
+            | b')'
+            | b'<'
+            | b'>'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b'/'
+            | b'%'
     )
 }
 
@@ -2065,9 +2081,7 @@ fn tokenize_pdf_content(data: &[u8]) -> Vec<PdfToken> {
                 i += 1;
                 let mut items = Vec::new();
                 while i < len {
-                    while i < len
-                        && matches!(data[i], 0x00 | b'\t' | b'\n' | 0x0c | b'\r' | b' ')
-                    {
+                    while i < len && matches!(data[i], 0x00 | b'\t' | b'\n' | 0x0c | b'\r' | b' ') {
                         i += 1;
                     }
                     if i >= len || data[i] == b']' {
@@ -2094,10 +2108,10 @@ fn tokenize_pdf_content(data: &[u8]) -> Vec<PdfToken> {
                             }
                             if i == start {
                                 i += 1;
-                            } else if let Ok(s) = std::str::from_utf8(&data[start..i]) {
-                                if let Ok(num) = s.parse::<f64>() {
-                                    items.push(PdfToken::Number(num));
-                                }
+                            } else if let Ok(s) = std::str::from_utf8(&data[start..i])
+                                && let Ok(num) = s.parse::<f64>()
+                            {
+                                items.push(PdfToken::Number(num));
                             }
                         }
                     }
@@ -2137,11 +2151,13 @@ fn tokenize_pdf_content(data: &[u8]) -> Vec<PdfToken> {
 }
 
 fn decode_utf16be(bytes: &[u8]) -> Option<String> {
-    if bytes.len() < 2 || bytes.len() % 2 != 0 {
+    if bytes.len() < 2 || !bytes.len().is_multiple_of(2) {
         return None;
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_be_bytes([c[0], c[1]]))
         .collect();
     Some(String::from_utf16_lossy(&units))
@@ -2159,10 +2175,10 @@ fn parse_tounicode_cmap(data: &[u8], cmap: &mut HashMap<Vec<u8>, String>) {
     for section in text.split("beginbfchar").skip(1) {
         let body = section.split("endbfchar").next().unwrap_or("");
         for cap in hex_pair_re.captures_iter(body) {
-            if let (Some(src), Some(dst)) = (decode_hex_str(&cap[1]), decode_hex_str(&cap[2])) {
-                if let Some(decoded) = decode_utf16be(&dst) {
-                    cmap.insert(src, decoded);
-                }
+            if let (Some(src), Some(dst)) = (decode_hex_str(&cap[1]), decode_hex_str(&cap[2]))
+                && let Some(decoded) = decode_utf16be(&dst)
+            {
+                cmap.insert(src, decoded);
             }
         }
     }
@@ -2173,22 +2189,23 @@ fn parse_tounicode_cmap(data: &[u8], cmap: &mut HashMap<Vec<u8>, String>) {
                 decode_hex_str(&cap[1]),
                 decode_hex_str(&cap[2]),
                 decode_hex_str(&cap[3]),
-            ) {
-                if start_b.len() == end_b.len() && start_b.len() <= 2 && dst_b.len() == 2 {
-                    let s_val = bytes_to_u32_be(&start_b);
-                    let e_val = bytes_to_u32_be(&end_b);
-                    let base_cp = u16::from_be_bytes([dst_b[0], dst_b[1]]) as u32;
-                    let span = e_val.saturating_sub(s_val).min(512);
-                    for offset in 0..=span {
-                        let code = s_val + offset;
-                        let key = if start_b.len() == 1 {
-                            vec![code as u8]
-                        } else {
-                            vec![(code >> 8) as u8, (code & 0xff) as u8]
-                        };
-                        if let Some(ch) = char::from_u32(base_cp + offset) {
-                            cmap.insert(key, ch.to_string());
-                        }
+            ) && start_b.len() == end_b.len()
+                && start_b.len() <= 2
+                && dst_b.len() == 2
+            {
+                let s_val = bytes_to_u32_be(&start_b);
+                let e_val = bytes_to_u32_be(&end_b);
+                let base_cp = u16::from_be_bytes([dst_b[0], dst_b[1]]) as u32;
+                let span = e_val.saturating_sub(s_val).min(512);
+                for offset in 0..=span {
+                    let code = s_val + offset;
+                    let key = if start_b.len() == 1 {
+                        vec![code as u8]
+                    } else {
+                        vec![(code >> 8) as u8, (code & 0xff) as u8]
+                    };
+                    if let Some(ch) = char::from_u32(base_cp + offset) {
+                        cmap.insert(key, ch.to_string());
                     }
                 }
             }
@@ -2220,31 +2237,27 @@ fn bytes_to_u32_be(bytes: &[u8]) -> u32 {
     v
 }
 
-fn decode_pdf_string_bytes(
-    bytes: &[u8],
-    is_hex: bool,
-    cmap: &HashMap<Vec<u8>, String>,
-) -> String {
+fn decode_pdf_string_bytes(bytes: &[u8], is_hex: bool, cmap: &HashMap<Vec<u8>, String>) -> String {
     if bytes.is_empty() {
         return String::new();
     }
-    if bytes.starts_with(&[0xfe, 0xff]) {
-        if let Some(s) = decode_utf16be(&bytes[2..]) {
-            return s;
-        }
+    if bytes.starts_with(&[0xfe, 0xff])
+        && let Some(s) = decode_utf16be(&bytes[2..])
+    {
+        return s;
     }
-    if !cmap.is_empty() && (is_hex || bytes.len() % 2 == 0) {
+    if !cmap.is_empty() && (is_hex || bytes.len().is_multiple_of(2)) {
         let mut mapped = String::new();
         let mut hit_count = 0usize;
         let mut i = 0;
         while i < bytes.len() {
-            if i + 2 <= bytes.len() {
-                if let Some(s) = cmap.get(&bytes[i..i + 2]) {
-                    mapped.push_str(s);
-                    hit_count += 1;
-                    i += 2;
-                    continue;
-                }
+            if i + 2 <= bytes.len()
+                && let Some(s) = cmap.get(&bytes[i..i + 2])
+            {
+                mapped.push_str(s);
+                hit_count += 1;
+                i += 2;
+                continue;
             }
             if let Some(s) = cmap.get(&bytes[i..i + 1]) {
                 mapped.push_str(s);
@@ -2307,10 +2320,12 @@ fn extract_pdf_text_from_stream(
                                     PdfToken::LiteralString(_) | PdfToken::HexString(_) => {
                                         append_pdf_text_token(&mut out, item, cmap);
                                     }
-                                    PdfToken::Number(kern) if *kern <= -180.0 => {
-                                        if !out.ends_with(' ') && !out.ends_with('\n') {
-                                            out.push(' ');
-                                        }
+                                    PdfToken::Number(kern)
+                                        if *kern <= -180.0
+                                            && !out.ends_with(' ')
+                                            && !out.ends_with('\n') =>
+                                    {
+                                        out.push(' ');
                                     }
                                     _ => {}
                                 }
@@ -2363,13 +2378,12 @@ fn extract_pdf_text_from_stream(
                     }
                     "Tm" if in_text => {
                         if let Some(PdfToken::Number(y)) = operands.last() {
-                            if let Some(prev_y) = last_tm_y {
-                                if (*y - prev_y).abs() > 1.0
-                                    && !out.is_empty()
-                                    && !out.ends_with('\n')
-                                {
-                                    out.push('\n');
-                                }
+                            if let Some(prev_y) = last_tm_y
+                                && (*y - prev_y).abs() > 1.0
+                                && !out.is_empty()
+                                && !out.ends_with('\n')
+                            {
+                                out.push('\n');
                             }
                             last_tm_y = Some(*y);
                         }
@@ -2439,7 +2453,9 @@ pub fn extract_pdf_text(path: &Path) -> Result<(String, usize), String> {
         while data_start < bytes.len() && bytes[data_start] == b' ' {
             data_start += 1;
         }
-        if data_start + 1 < bytes.len() && bytes[data_start] == b'\r' && bytes[data_start + 1] == b'\n'
+        if data_start + 1 < bytes.len()
+            && bytes[data_start] == b'\r'
+            && bytes[data_start + 1] == b'\n'
         {
             data_start += 2;
         } else if data_start < bytes.len()
@@ -2569,8 +2585,8 @@ fn strip_svg_prolog(content: &str) -> &str {
                 break;
             };
             idx += end + 2;
-        } else if rest.starts_with("<!--") {
-            let Some(end) = rest[4..].find("-->") else {
+        } else if let Some(after_comment) = rest.strip_prefix("<!--") {
+            let Some(end) = after_comment.find("-->") else {
                 break;
             };
             idx += 4 + end + 3;
@@ -2623,18 +2639,18 @@ fn decode_html_entities_iter(value: &str) -> String {
         let next = entity_re
             .replace_all(&decoded, |caps: &regex::Captures<'_>| {
                 if let Some(dec) = caps.get(1) {
-                    if let Ok(cp) = dec.as_str().parse::<u32>() {
-                        if let Some(ch) = char::from_u32(cp) {
-                            return ch.to_string();
-                        }
+                    if let Ok(cp) = dec.as_str().parse::<u32>()
+                        && let Some(ch) = char::from_u32(cp)
+                    {
+                        return ch.to_string();
                     }
                     return caps[0].to_string();
                 }
                 if let Some(hex) = caps.get(2) {
-                    if let Ok(cp) = u32::from_str_radix(hex.as_str(), 16) {
-                        if let Some(ch) = char::from_u32(cp) {
-                            return ch.to_string();
-                        }
+                    if let Ok(cp) = u32::from_str_radix(hex.as_str(), 16)
+                        && let Some(ch) = char::from_u32(cp)
+                    {
+                        return ch.to_string();
                     }
                     return caps[0].to_string();
                 }
@@ -2738,9 +2754,10 @@ fn sanitize_css_content(css: &str) -> String {
     let import_re = Regex::new(r"(?is)@import\b[^;]*(?:;|$)").unwrap();
     cleaned = import_re.replace_all(&cleaned, "").into_owned();
 
-    let danger_prop_re =
-        Regex::new(r"(?is)(?:expression\s*\([^)]*\)|-moz-binding\s*:[^;]*(?:;|$)|behavior\s*:[^;]*(?:;|$))")
-            .unwrap();
+    let danger_prop_re = Regex::new(
+        r"(?is)(?:expression\s*\([^)]*\)|-moz-binding\s*:[^;]*(?:;|$)|behavior\s*:[^;]*(?:;|$))",
+    )
+    .unwrap();
     cleaned = danger_prop_re.replace_all(&cleaned, "").into_owned();
 
     let url_re = Regex::new(r#"(?is)url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)"#).unwrap();
@@ -2995,10 +3012,9 @@ fn validate_sanitized_svg(output: &str) -> bool {
     }
 
     // Ensure no surviving external URLs inside href/xlink:href/src/url(...)
-    let external_attr_re = Regex::new(
-        r#"(?is)(?:xlink:href|href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#,
-    )
-    .unwrap();
+    let external_attr_re =
+        Regex::new(r#"(?is)(?:xlink:href|href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
+            .unwrap();
     for caps in external_attr_re.captures_iter(output) {
         let val = caps
             .get(1)
@@ -3025,7 +3041,10 @@ pub fn write_base64_file(dir: &Path, name: &str, base64_content: &str) -> Result
         .map(|(_, b)| b)
         .unwrap_or(base64_content)
         .trim();
-    let compact: String = stripped.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let compact: String = stripped
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
     let bytes = BASE64
         .decode(&compact)
         .map_err(|e| format!("invalid base64 payload: {e}"))?;
@@ -3131,7 +3150,10 @@ fn resolve_confined_user_data_file(
     Ok(canon_target)
 }
 
-fn read_confined_user_data_file(relative_path: &str, user_data_dir: &Path) -> Result<String, String> {
+fn read_confined_user_data_file(
+    relative_path: &str,
+    user_data_dir: &Path,
+) -> Result<String, String> {
     let canon_target = resolve_confined_user_data_file(relative_path, user_data_dir)?;
     let meta = std::fs::metadata(&canon_target).map_err(|e| format!("stat failed: {e}"))?;
     if meta.len() > MAX_READ_FILE_BYTES {
@@ -3169,17 +3191,18 @@ pub fn prepare_file_metadata(path: &Path, mime_override: Option<&str>) -> Result
                     let h = img_meta.height.min(1024) as f64;
                     token_count = ((w * h) / 750.0).round().max(1.0) as usize;
                 }
-                if let Ok((jpeg, _, _)) = deepchat_infra::imaging::resize_jpeg(&bytes, 256, 256, 75) {
+                if let Ok((jpeg, _, _)) = deepchat_infra::imaging::resize_jpeg(&bytes, 256, 256, 75)
+                {
                     thumbnail = Some(format!("data:image/jpeg;base64,{}", BASE64.encode(&jpeg)));
                 }
             }
         } else if mime.starts_with("audio/") {
             token_count = estimate_tokens(&format!("Audio file path: {}", path.display()));
-        } else if !mime.starts_with("video/") {
-            if let Ok(doc) = extract_document(path) {
-                token_count = estimate_tokens(&doc.text);
-                content = doc.text;
-            }
+        } else if !mime.starts_with("video/")
+            && let Ok(doc) = extract_document(path)
+        {
+            token_count = estimate_tokens(&doc.text);
+            content = doc.text;
         }
     }
 
@@ -3289,7 +3312,10 @@ pub fn export_session(
         "txt" => {
             let mut txt = format!("{title}\n{}\n\n", "=".repeat(title.chars().count().max(4)));
             for msg in messages {
-                let role = msg.get("role").and_then(Value::as_str).unwrap_or("assistant");
+                let role = msg
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("assistant");
                 let heading = if role == "user" { "User" } else { "Assistant" };
                 txt.push_str(&format!("[{heading}]\n"));
                 txt.push_str(&extract_message_display_text(msg));
@@ -3301,7 +3327,10 @@ pub fn export_session(
             let mut body = String::new();
             body.push_str(&format!("<h1>{}</h1>\n", html_escape::encode_text(title)));
             for msg in messages {
-                let role = msg.get("role").and_then(Value::as_str).unwrap_or("assistant");
+                let role = msg
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("assistant");
                 let text = extract_message_display_text(msg);
                 let parser = pulldown_cmark::Parser::new(&text);
                 let mut html_frag = String::new();
@@ -3323,13 +3352,16 @@ pub fn export_session(
         }
         _ => {
             let mut md = format!("# {title}\n\n");
-            if let Some(settings) = session.get("generationSettings") {
-                if let Some(temp) = settings.get("temperature").and_then(Value::as_f64) {
-                    md.push_str(&format!("> Temperature: `{temp}`\n\n"));
-                }
+            if let Some(settings) = session.get("generationSettings")
+                && let Some(temp) = settings.get("temperature").and_then(Value::as_f64)
+            {
+                md.push_str(&format!("> Temperature: `{temp}`\n\n"));
             }
             for msg in messages {
-                let role = msg.get("role").and_then(Value::as_str).unwrap_or("assistant");
+                let role = msg
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("assistant");
                 let heading = if role == "user" { "User" } else { "Assistant" };
                 md.push_str(&format!("## {heading}\n\n"));
                 md.push_str(&extract_message_display_text(msg));
@@ -3364,12 +3396,11 @@ fn extract_text_from_content_value(val: &Value) -> String {
         let mut parts = Vec::new();
         for block in arr {
             let btype = block.get("type").and_then(Value::as_str).unwrap_or("");
-            if matches!(btype, "content" | "text" | "reasoning_content" | "error") {
-                if let Some(c) = block.get("content").and_then(Value::as_str) {
-                    if !c.is_empty() {
-                        parts.push(c.to_string());
-                    }
-                }
+            if matches!(btype, "content" | "text" | "reasoning_content" | "error")
+                && let Some(c) = block.get("content").and_then(Value::as_str)
+                && !c.is_empty()
+            {
+                parts.push(c.to_string());
             }
         }
         return parts.join("\n\n");
@@ -3464,11 +3495,7 @@ fn image_ext_from_mime(mime: &str) -> String {
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric())
                 .collect();
-            if sub.is_empty() {
-                "png".into()
-            } else {
-                sub
-            }
+            if sub.is_empty() { "png".into() } else { sub }
         }
         None => "png".into(),
     }
@@ -3567,8 +3594,8 @@ fn resolve_image_source(
         let mime = normalize_image_mime(Some(&detected))
             .or_else(|| normalize_image_mime(mime_hint))
             .ok_or_else(|| "invalid cached image type".to_string())?;
-        let bytes = std::fs::read(&resolved)
-            .map_err(|e| format!("failed reading cached image: {e}"))?;
+        let bytes =
+            std::fs::read(&resolved).map_err(|e| format!("failed reading cached image: {e}"))?;
         return Ok((bytes, mime));
     }
 
@@ -3612,7 +3639,9 @@ fn resolve_image_source(
                 }
                 let mime = normalize_image_mime(header_mime.as_deref())
                     .or_else(|| normalize_image_mime(hint_owned.as_deref()))
-                    .or_else(|| normalize_image_mime(Some(&detect_mime_type(Path::new(&path_owned)))))
+                    .or_else(|| {
+                        normalize_image_mime(Some(&detect_mime_type(Path::new(&path_owned))))
+                    })
                     .ok_or_else(|| "remote URL is not an image".to_string())?;
                 Ok((bytes.to_vec(), mime))
             })
@@ -3713,7 +3742,10 @@ pub fn handle_file_route(
         }
         "file.readFile" => {
             let p = input.get("path").and_then(Value::as_str).unwrap_or("");
-            Some(read_confined_user_data_file(p, user_data_dir).map(|content| json!({ "content": content })))
+            Some(
+                read_confined_user_data_file(p, user_data_dir)
+                    .map(|content| json!({ "content": content })),
+            )
         }
         "file.prepareFile" => {
             let p = input.get("path").and_then(Value::as_str).unwrap_or("");
@@ -3725,7 +3757,10 @@ pub fn handle_file_route(
             Some(handle_prepare_directory(p))
         }
         "file.writeImageBase64" => {
-            let name = input.get("name").and_then(Value::as_str).unwrap_or("image.png");
+            let name = input
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("image.png");
             let content = input.get("content").and_then(Value::as_str).unwrap_or("");
             Some(
                 write_image_base64_to_images(user_data_dir, name, content)
@@ -3733,8 +3768,14 @@ pub fn handle_file_route(
             )
         }
         "file.writeTempBase64" => {
-            let name = input.get("name").and_then(Value::as_str).unwrap_or("temp.bin");
-            let content = input.get("contentBase64").and_then(Value::as_str).unwrap_or("");
+            let name = input
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("temp.bin");
+            let content = input
+                .get("contentBase64")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let dir = user_data_dir.join("temp");
             Some(
                 write_base64_file(&dir, name, content)
@@ -3764,7 +3805,9 @@ pub fn handle_file_route_with_ctx(
                 let default_name = build_default_image_filename(&mime, suggested_name);
                 let preferred_ext = image_ext_from_mime(&mime);
                 let mut exts = vec![preferred_ext.clone()];
-                for ext in ["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif", "ico"] {
+                for ext in [
+                    "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif", "ico",
+                ] {
                     if ext != preferred_ext {
                         exts.push(ext.to_string());
                     }
@@ -3872,15 +3915,40 @@ pub fn language_separators(language: &str) -> Vec<&'static str> {
         ),
         (
             "rust",
-            vec!["\nfn ", "\nimpl ", "\nstruct ", "\nenum ", "\nmod ", "\n\n", "\n", " "],
+            vec![
+                "\nfn ",
+                "\nimpl ",
+                "\nstruct ",
+                "\nenum ",
+                "\nmod ",
+                "\n\n",
+                "\n",
+                " ",
+            ],
         ),
         (
             "typescript",
-            vec!["\nexport ", "\nfunction ", "\nclass ", "\nconst ", "\n\n", "\n", " "],
+            vec![
+                "\nexport ",
+                "\nfunction ",
+                "\nclass ",
+                "\nconst ",
+                "\n\n",
+                "\n",
+                " ",
+            ],
         ),
         (
             "javascript",
-            vec!["\nexport ", "\nfunction ", "\nclass ", "\nconst ", "\n\n", "\n", " "],
+            vec![
+                "\nexport ",
+                "\nfunction ",
+                "\nclass ",
+                "\nconst ",
+                "\n\n",
+                "\n",
+                " ",
+            ],
         ),
         (
             "python",
@@ -3888,7 +3956,15 @@ pub fn language_separators(language: &str) -> Vec<&'static str> {
         ),
         (
             "html",
-            vec!["</section>", "</article>", "</div>", "</p>", "\n\n", "\n", " "],
+            vec![
+                "</section>",
+                "</article>",
+                "</div>",
+                "</p>",
+                "\n\n",
+                "\n",
+                " ",
+            ],
         ),
     ]);
     map.get(language.to_ascii_lowercase().as_str())
@@ -3971,9 +4047,13 @@ mod tests {
         let secret = outside.path().join("secret.txt");
         std::fs::write(&secret, "top-secret").unwrap();
 
-        let ok = handle_file_route("file.readFile", &json!({ "path": "notes/hello.txt" }), dir.path())
-            .unwrap()
-            .unwrap();
+        let ok = handle_file_route(
+            "file.readFile",
+            &json!({ "path": "notes/hello.txt" }),
+            dir.path(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(ok["content"], "safe-content");
 
         // Reject absolute path
@@ -3989,9 +4069,13 @@ mod tests {
 
         // Reject .. traversal
         assert!(
-            handle_file_route("file.readFile", &json!({ "path": "../secret.txt" }), dir.path())
-                .unwrap()
-                .is_err()
+            handle_file_route(
+                "file.readFile",
+                &json!({ "path": "../secret.txt" }),
+                dir.path()
+            )
+            .unwrap()
+            .is_err()
         );
 
         // Reject symlink escaping user_data_dir
@@ -4000,9 +4084,13 @@ mod tests {
             let link = inside_sub.join("escape.txt");
             std::os::unix::fs::symlink(&secret, &link).unwrap();
             assert!(
-                handle_file_route("file.readFile", &json!({ "path": "notes/escape.txt" }), dir.path())
-                    .unwrap()
-                    .is_err()
+                handle_file_route(
+                    "file.readFile",
+                    &json!({ "path": "notes/escape.txt" }),
+                    dir.path()
+                )
+                .unwrap()
+                .is_err()
             );
         }
     }
@@ -4167,13 +4255,10 @@ mod tests {
         assert_eq!(save_res["canceled"], false);
         assert!(export_target.is_file());
 
-        let copy_res = handle_file_route_with_ctx(
-            "file.copyImage",
-            &json!({ "source": data_url }),
-            &ctx,
-        )
-        .unwrap()
-        .unwrap();
+        let copy_res =
+            handle_file_route_with_ctx("file.copyImage", &json!({ "source": data_url }), &ctx)
+                .unwrap()
+                .unwrap();
         assert_eq!(copy_res["copied"], true);
         assert_eq!(copied_log.lock().unwrap().len(), 1);
 
@@ -4218,14 +4303,18 @@ mod tests {
 
         // Truncated UTF-16 LE trailing odd byte emits U+FFFD
         let trunc_path = dir.path().join("utf16-trunc.txt");
-        std::fs::write(&trunc_path, &[0xFF, 0xFE, b'A', 0x00, 0x42]).unwrap();
+        std::fs::write(&trunc_path, [0xFF, 0xFE, b'A', 0x00, 0x42]).unwrap();
         let trunc_doc = extract_document(&trunc_path).unwrap();
         assert_eq!(trunc_doc.format, "text");
         assert_eq!(trunc_doc.text, "A\u{FFFD}");
 
         // UTF-32 LE BOM (FF FE 00 00) must NOT be decoded as UTF-16 LE
         let utf32_path = dir.path().join("utf32le.txt");
-        std::fs::write(&utf32_path, &[0xFF, 0xFE, 0x00, 0x00, b'A', 0x00, 0x00, 0x00]).unwrap();
+        std::fs::write(
+            &utf32_path,
+            [0xFF, 0xFE, 0x00, 0x00, b'A', 0x00, 0x00, 0x00],
+        )
+        .unwrap();
         let utf32_doc = extract_document(&utf32_path).unwrap();
         assert_eq!(utf32_doc.format, "binary");
         assert!(utf32_doc.text.is_empty());
@@ -4406,8 +4495,11 @@ mod tests {
             use std::io::Write;
             let file = std::fs::File::create(&xlsx_path).unwrap();
             let mut z = zip::ZipWriter::new(file);
-            z.start_file("xl/sharedStrings.xml", zip::write::SimpleFileOptions::default())
-                .unwrap();
+            z.start_file(
+                "xl/sharedStrings.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
             z.write_all(
                 b"<sst><si><t>Name</t></si><si><t>Notes</t></si><si><t>Ada</t></si><si><t>Line1\r\nLine2\tCol\\|Pipe</t></si></sst>",
             )
@@ -4438,8 +4530,11 @@ mod tests {
                 br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style></w:styles>"#,
             )
             .unwrap();
-            z.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
-                .unwrap();
+            z.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
             z.write_all(
                 br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Intro</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Opening</w:t></w:r></w:p><w:p><w:r><w:t>Details</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Next</w:t></w:r></w:p></w:body></w:document>"#,
             )
@@ -4514,7 +4609,9 @@ mod tests {
             "svg.1:animateTransform",
             "ns.v2:discard",
         ] {
-            let input = format!(r##"<svg><{tag} attributeName="href" to="#target" /><rect width="10" height="10"/></svg>"##);
+            let input = format!(
+                r##"<svg><{tag} attributeName="href" to="#target" /><rect width="10" height="10"/></svg>"##
+            );
             assert!(
                 !validate_sanitized_svg(&input),
                 "validate_sanitized_svg must reject SMIL tag `{tag}`"

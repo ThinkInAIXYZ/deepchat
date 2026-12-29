@@ -210,6 +210,7 @@ impl PluginSupervisor {
 
     /// Only explicitly selected hooks from enabled, intact packages can
     /// contribute to a Dim session. Do not discover commands in a workspace.
+    #[cfg(test)]
     pub(crate) fn hook_sources(&self) -> Vec<(String, PathBuf, Vec<Value>)> {
         self.enabled_hook_sources()
             .into_iter()
@@ -2099,22 +2100,22 @@ mod tests {
         let fake_feishu_root = tmp.path().join("feishu-plugin");
         std::fs::create_dir_all(&fake_feishu_root).unwrap();
 
-        if let Ok(mut pg) = sup.plugins.lock() {
-            if let Some(r) = pg.get_mut(FEISHU_PLUGIN_ID) {
-                r.root_dir = Some(fake_feishu_root.display().to_string());
-            }
+        if let Ok(mut pg) = sup.plugins.lock()
+            && let Some(r) = pg.get_mut(FEISHU_PLUGIN_ID)
+        {
+            r.root_dir = Some(fake_feishu_root.display().to_string());
         }
-        if let Ok(mut mg) = sup.plugin_meta.lock() {
-            if let Some(m) = mg.get_mut(FEISHU_PLUGIN_ID) {
-                m.mcp_servers = vec![json!({
-                    "id": "feishu-tools",
-                    "displayName": "Feishu/Lark Tools",
-                    "transport": "stdio",
-                    "command": "node",
-                    "args": ["${plugin.root}/mcp/serve.mjs"],
-                    "env": {}
-                })];
-            }
+        if let Ok(mut mg) = sup.plugin_meta.lock()
+            && let Some(m) = mg.get_mut(FEISHU_PLUGIN_ID)
+        {
+            m.mcp_servers = vec![json!({
+                "id": "feishu-tools",
+                "displayName": "Feishu/Lark Tools",
+                "transport": "stdio",
+                "command": "node",
+                "args": ["${plugin.root}/mcp/serve.mjs"],
+                "env": {}
+            })];
         }
 
         let set_res = sup
@@ -2172,14 +2173,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (sup, mcp) = make_plugin_and_mcp(tmp.path());
 
-        if let Ok(mut mg) = sup.plugin_meta.lock() {
-            if let Some(m) = mg.get_mut(MEMCODE_PLUGIN_ID) {
-                m.mcp_servers = vec![json!({
-                    "id": "memcode-connection",
-                    "displayName": "Memcode",
-                    "transport": "http"
-                })];
-            }
+        if let Ok(mut mg) = sup.plugin_meta.lock()
+            && let Some(m) = mg.get_mut(MEMCODE_PLUGIN_ID)
+        {
+            m.mcp_servers = vec![json!({
+                "id": "memcode-connection",
+                "displayName": "Memcode",
+                "transport": "http"
+            })];
         }
         sup.enable_plugin(MEMCODE_PLUGIN_ID).unwrap();
         let auth = sup
@@ -2606,14 +2607,14 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let (sup, mcp) = make_plugin_and_mcp(tmp.path());
-        if let Ok(mut mg) = sup.plugin_meta.lock() {
-            if let Some(m) = mg.get_mut(MEMCODE_PLUGIN_ID) {
-                m.mcp_servers = vec![json!({
-                    "id": "memcode-connection",
-                    "displayName": "Memcode",
-                    "transport": "http"
-                })];
-            }
+        if let Ok(mut mg) = sup.plugin_meta.lock()
+            && let Some(m) = mg.get_mut(MEMCODE_PLUGIN_ID)
+        {
+            m.mcp_servers = vec![json!({
+                "id": "memcode-connection",
+                "displayName": "Memcode",
+                "transport": "http"
+            })];
         }
         let cfg_res = sup
             .handle_invoke_action(

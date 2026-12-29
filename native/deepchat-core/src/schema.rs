@@ -78,10 +78,7 @@ fn strip_ascii_ci_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
 /// `base64(b"dcn1" || nonce || ct)` blob. Returns `Err` if the input is an undecryptable `dcn1`
 /// secret or an unmigrated legacy Electron `safeStorage` ciphertext (`v10`/`v11`/DPAPI,
 /// `safeStorage:`, `enc:`), so callers never treat undecryptable ciphertext as plaintext.
-pub fn try_decrypt_secret(
-    master_key: Option<&[u8; 32]>,
-    stored: &str,
-) -> Result<String, String> {
+pub fn try_decrypt_secret(master_key: Option<&[u8; 32]>, stored: &str) -> Result<String, String> {
     let trimmed = stored.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
@@ -127,27 +124,27 @@ pub fn try_decrypt_secret(
 
     // Compatibility with `secret_store.rs` binary envelope: BASE64(b"dcn1" || nonce[12] || ct)
     // and detection of unmigrated Electron safeStorage blobs (v10 / v11 / DPAPI).
-    if !trimmed.contains(char::is_whitespace) {
-        if let Ok(bytes) = BASE64.decode(trimmed) {
-            if is_dcn1_binary_blob(&bytes) {
-                let key = master_key.ok_or_else(|| {
-                    "cannot decrypt binary dcn1 secret without master key".to_string()
-                })?;
-                let cipher = Aes256Gcm::new_from_slice(key)
-                    .map_err(|e| format!("invalid master key: {e}"))?;
-                let nonce = Nonce::from_slice(&bytes[4..16]);
-                let pt = cipher.decrypt(nonce, &bytes[16..]).map_err(|_| {
-                    "failed to decrypt binary dcn1 secret with current master key".to_string()
-                })?;
-                return String::from_utf8(pt)
-                    .map_err(|e| format!("decrypted binary dcn1 secret is not valid UTF-8: {e}"));
-            }
-            if is_legacy_electron_blob(&bytes) {
-                return Err(
-                    "unmigrated legacy Electron safeStorage ciphertext cannot be imported as plaintext"
-                        .into(),
-                );
-            }
+    if !trimmed.contains(char::is_whitespace)
+        && let Ok(bytes) = BASE64.decode(trimmed)
+    {
+        if is_dcn1_binary_blob(&bytes) {
+            let key = master_key.ok_or_else(|| {
+                "cannot decrypt binary dcn1 secret without master key".to_string()
+            })?;
+            let cipher =
+                Aes256Gcm::new_from_slice(key).map_err(|e| format!("invalid master key: {e}"))?;
+            let nonce = Nonce::from_slice(&bytes[4..16]);
+            let pt = cipher.decrypt(nonce, &bytes[16..]).map_err(|_| {
+                "failed to decrypt binary dcn1 secret with current master key".to_string()
+            })?;
+            return String::from_utf8(pt)
+                .map_err(|e| format!("decrypted binary dcn1 secret is not valid UTF-8: {e}"));
+        }
+        if is_legacy_electron_blob(&bytes) {
+            return Err(
+                "unmigrated legacy Electron safeStorage ciphertext cannot be imported as plaintext"
+                    .into(),
+            );
         }
     }
 
@@ -218,9 +215,8 @@ pub fn open_main_db_handle(
     ensure_schema_column_migrations(&conn)?;
     migrate_legacy_electron_json_configs(&storage.user_data_dir, &conn, master_key)?;
     cleanup_stale_plugin_mcp_rows(&conn);
-    let _ = deepchat_storage::duckdb_importer::inspect_legacy_duckdb_directory(
-        &storage.user_data_dir,
-    );
+    let _ =
+        deepchat_storage::duckdb_importer::inspect_legacy_duckdb_directory(&storage.user_data_dir);
     Ok(handle_id)
 }
 
@@ -274,12 +270,11 @@ pub fn delete_app_setting(conn: &Connection, key: &str) -> Result<(), String> {
 }
 
 pub fn get_or_create_device_id(conn: &Connection) -> String {
-    if let Some(existing) = get_app_setting(conn, "sync.deviceId")
-        .and_then(|v| v.as_str().map(String::from))
+    if let Some(existing) =
+        get_app_setting(conn, "sync.deviceId").and_then(|v| v.as_str().map(String::from))
+        && !existing.trim().is_empty()
     {
-        if !existing.trim().is_empty() {
-            return existing;
-        }
+        return existing;
     }
     let id = format!("dc-{}", uuid::Uuid::new_v4());
     let _ = set_app_setting(conn, "sync.deviceId", &json!(id), false);
@@ -289,11 +284,11 @@ pub fn get_or_create_device_id(conn: &Connection) -> String {
 pub fn table_columns(conn: &Connection, table: &str) -> HashSet<String> {
     let mut cols = HashSet::new();
     let sql = format!("PRAGMA table_info({table})");
-    if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
-            for col in rows.flatten() {
-                cols.insert(col);
-            }
+    if let Ok(mut stmt) = conn.prepare(&sql)
+        && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1))
+    {
+        for col in rows.flatten() {
+            cols.insert(col);
         }
     }
     cols
@@ -311,20 +306,60 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, ddl_suffix: &str)
 /// Adds missing columns on pre-v68 Electron 1.2.x databases without losing existing rows.
 pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> {
     // new_sessions optional columns added across Electron 1.2.x versions
-    ensure_column(conn, "new_sessions", "is_draft", "INTEGER NOT NULL DEFAULT 0");
-    ensure_column(conn, "new_sessions", "active_skills", "TEXT NOT NULL DEFAULT '[]'");
-    ensure_column(conn, "new_sessions", "disabled_agent_tools", "TEXT NOT NULL DEFAULT '[]'");
-    ensure_column(conn, "new_sessions", "subagent_enabled", "INTEGER NOT NULL DEFAULT 0");
-    ensure_column(conn, "new_sessions", "session_kind", "TEXT NOT NULL DEFAULT 'regular'");
+    ensure_column(
+        conn,
+        "new_sessions",
+        "is_draft",
+        "INTEGER NOT NULL DEFAULT 0",
+    );
+    ensure_column(
+        conn,
+        "new_sessions",
+        "active_skills",
+        "TEXT NOT NULL DEFAULT '[]'",
+    );
+    ensure_column(
+        conn,
+        "new_sessions",
+        "disabled_agent_tools",
+        "TEXT NOT NULL DEFAULT '[]'",
+    );
+    ensure_column(
+        conn,
+        "new_sessions",
+        "subagent_enabled",
+        "INTEGER NOT NULL DEFAULT 0",
+    );
+    ensure_column(
+        conn,
+        "new_sessions",
+        "session_kind",
+        "TEXT NOT NULL DEFAULT 'regular'",
+    );
     ensure_column(conn, "new_sessions", "parent_session_id", "TEXT");
     ensure_column(conn, "new_sessions", "subagent_meta_json", "TEXT");
-    ensure_column(conn, "new_sessions", "revision", "INTEGER NOT NULL DEFAULT 0");
-    ensure_column(conn, "new_sessions", "orchestration_policy", "TEXT NOT NULL DEFAULT 'explicit'");
+    ensure_column(
+        conn,
+        "new_sessions",
+        "revision",
+        "INTEGER NOT NULL DEFAULT 0",
+    );
+    ensure_column(
+        conn,
+        "new_sessions",
+        "orchestration_policy",
+        "TEXT NOT NULL DEFAULT 'explicit'",
+    );
     ensure_column(conn, "new_sessions", "tool_mode_override", "TEXT");
 
     // acp_turns native extension columns (preserves Electron 1.2.x columns verbatim)
     ensure_column(conn, "acp_turns", "prompt", "TEXT NOT NULL DEFAULT ''");
-    ensure_column(conn, "acp_turns", "response_json", "TEXT NOT NULL DEFAULT '{}'");
+    ensure_column(
+        conn,
+        "acp_turns",
+        "response_json",
+        "TEXT NOT NULL DEFAULT '{}'",
+    );
     ensure_column(conn, "acp_turns", "stop_reason", "TEXT");
     ensure_column(conn, "acp_turns", "completed_at", "INTEGER");
 
@@ -339,7 +374,12 @@ pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> 
     ensure_column(conn, "deepchat_sessions", "reasoning_visibility", "TEXT");
     ensure_column(conn, "deepchat_sessions", "verbosity", "TEXT");
     ensure_column(conn, "deepchat_sessions", "summary_text", "TEXT");
-    ensure_column(conn, "deepchat_sessions", "summary_cursor_order_seq", "INTEGER NOT NULL DEFAULT 1");
+    ensure_column(
+        conn,
+        "deepchat_sessions",
+        "summary_cursor_order_seq",
+        "INTEGER NOT NULL DEFAULT 1",
+    );
     ensure_column(conn, "deepchat_sessions", "summary_updated_at", "INTEGER");
     // Older summaries could include a truncated transcript but claim the full range.
     ensure_column(
@@ -379,22 +419,67 @@ pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> 
         )).map_err(|e| e.to_string())?;
     }
     ensure_column(conn, "deepchat_sessions", "timeout_ms", "INTEGER");
-    ensure_column(conn, "deepchat_sessions", "force_interleaved_thinking_compat", "INTEGER");
-    ensure_column(conn, "deepchat_sessions", "image_generation_options_json", "TEXT");
-    ensure_column(conn, "deepchat_sessions", "video_generation_options_json", "TEXT");
-    ensure_column(conn, "deepchat_sessions", "memory_cursor_order_seq", "INTEGER");
+    ensure_column(
+        conn,
+        "deepchat_sessions",
+        "force_interleaved_thinking_compat",
+        "INTEGER",
+    );
+    ensure_column(
+        conn,
+        "deepchat_sessions",
+        "image_generation_options_json",
+        "TEXT",
+    );
+    ensure_column(
+        conn,
+        "deepchat_sessions",
+        "video_generation_options_json",
+        "TEXT",
+    );
+    ensure_column(
+        conn,
+        "deepchat_sessions",
+        "memory_cursor_order_seq",
+        "INTEGER",
+    );
 
     // deepchat_pending_inputs columns matching Electron 1.2.x
     ensure_column(conn, "deepchat_pending_inputs", "consumed_at", "INTEGER");
     ensure_column(conn, "deepchat_pending_inputs", "blocking_json", "TEXT");
-    ensure_column(conn, "deepchat_pending_inputs", "message_ids_json", "TEXT NOT NULL DEFAULT '[]'");
-    ensure_column(conn, "deepchat_pending_inputs", "assistant_message_id", "TEXT");
-    ensure_column(conn, "deepchat_pending_inputs", "retry_required_at", "INTEGER");
+    ensure_column(
+        conn,
+        "deepchat_pending_inputs",
+        "message_ids_json",
+        "TEXT NOT NULL DEFAULT '[]'",
+    );
+    ensure_column(
+        conn,
+        "deepchat_pending_inputs",
+        "assistant_message_id",
+        "TEXT",
+    );
+    ensure_column(
+        conn,
+        "deepchat_pending_inputs",
+        "retry_required_at",
+        "INTEGER",
+    );
 
     // deepchat_message_traces columns matching Electron 1.2.x
-    ensure_column(conn, "deepchat_message_traces", "request_seq", "INTEGER NOT NULL DEFAULT 1");
+    ensure_column(
+        conn,
+        "deepchat_message_traces",
+        "request_seq",
+        "INTEGER NOT NULL DEFAULT 1",
+    );
     ensure_column(conn, "deepchat_message_traces", "logical_round", "INTEGER");
-    ensure_column(conn, "deepchat_message_traces", "physical_attempt", "INTEGER");
+    ensure_column(
+        conn,
+        "deepchat_message_traces",
+        "physical_attempt",
+        "INTEGER",
+    );
 
     // agents optional columns
     ensure_column(conn, "agents", "source", "TEXT NOT NULL DEFAULT 'builtin'");
@@ -415,8 +500,8 @@ pub fn is_legacy_json_migration_completed(user_data_dir: &Path) -> bool {
     if !db_path.is_file() {
         return false;
     }
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
         return false;
     };
@@ -487,166 +572,167 @@ fn migrate_legacy_electron_json_configs_inner(
     // 1. app-settings.json (Electron 1.2.x primary settings file) & fallback config.json
     for cfg_name in ["config.json", "app-settings.json"] {
         let p = user_data_dir.join(cfg_name);
-        if let Ok(raw) = fs::read_to_string(&p) {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-                for (k, v) in map {
-                    if k == "floatingButtonEnabled" {
-                        // Gracefully ignore retired floating button switch
-                        continue;
-                    }
-                    if k == "providers" {
-                        if let Some(arr) = v.as_array() {
-                            for (idx, prov) in arr.iter().enumerate() {
-                                import_legacy_provider_entry(
-                                    conn,
-                                    prov,
-                                    idx as i64,
-                                    master_key,
-                                    now,
-                                )?;
-                            }
+        if let Ok(raw) = fs::read_to_string(&p)
+            && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
+        {
+            for (k, v) in map {
+                if k == "floatingButtonEnabled" {
+                    // Gracefully ignore retired floating button switch
+                    continue;
+                }
+                if k == "providers" {
+                    if let Some(arr) = v.as_array() {
+                        for (idx, prov) in arr.iter().enumerate() {
+                            import_legacy_provider_entry(conn, prov, idx as i64, master_key, now)?;
                         }
-                        continue;
                     }
-                    if get_app_setting(conn, &k).is_none() {
-                        let sensitive = k.to_ascii_lowercase().contains("secret")
-                            || k.to_ascii_lowercase().contains("credential");
-                        let stored_val = if sensitive {
-                            if let Some(s) = v.as_str() {
-                                let plain = try_decrypt_secret(master_key, s).map_err(|e| {
-                                    format!("legacy setting '{k}' in {cfg_name} could not be decrypted: {e}")
-                                })?;
-                                json!(encrypt_secret(master_key, &plain))
-                            } else {
-                                let resolved = decrypt_or_validate_legacy_value(
+                    continue;
+                }
+                if get_app_setting(conn, &k).is_none() {
+                    let sensitive = k.to_ascii_lowercase().contains("secret")
+                        || k.to_ascii_lowercase().contains("credential");
+                    let stored_val = if sensitive {
+                        if let Some(s) = v.as_str() {
+                            let plain = try_decrypt_secret(master_key, s).map_err(|e| {
+                                format!(
+                                    "legacy setting '{k}' in {cfg_name} could not be decrypted: {e}"
+                                )
+                            })?;
+                            json!(encrypt_secret(master_key, &plain))
+                        } else {
+                            let resolved = decrypt_or_validate_legacy_value(
                                     master_key, &v, true,
                                 )
                                 .map_err(|e| {
                                     format!("legacy setting '{k}' in {cfg_name} contains undecryptable secret: {e}")
                                 })?;
-                                json!(encrypt_secret(master_key, &resolved.to_string()))
-                            }
-                        } else {
-                            decrypt_or_validate_legacy_value(master_key, &v, false).map_err(
+                            json!(encrypt_secret(master_key, &resolved.to_string()))
+                        }
+                    } else {
+                        decrypt_or_validate_legacy_value(master_key, &v, false).map_err(
                                 |e| {
                                     format!("legacy setting '{k}' in {cfg_name} contains undecryptable secret: {e}")
                                 },
                             )?
-                        };
-                        let _ = set_app_setting(conn, &k, &stored_val, sensitive);
-                    }
+                    };
+                    let _ = set_app_setting(conn, &k, &stored_val, sensitive);
                 }
             }
         }
     }
 
     // 2. custom_prompts.json
-    if let Ok(raw) = fs::read_to_string(user_data_dir.join("custom_prompts.json")) {
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            if let Some(prompts) = v.get("prompts") {
-                if get_app_setting(conn, "customPrompts").is_none() {
-                    let _ = set_app_setting(conn, "customPrompts", prompts, false);
-                }
-            }
-        }
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("custom_prompts.json"))
+        && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        && let Some(prompts) = v.get("prompts")
+        && get_app_setting(conn, "customPrompts").is_none()
+    {
+        let _ = set_app_setting(conn, "customPrompts", prompts, false);
     }
 
     // 3. system_prompts.json
-    if let Ok(raw) = fs::read_to_string(user_data_dir.join("system_prompts.json")) {
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            if let Some(prompts) = v.get("prompts") {
-                if get_app_setting(conn, "systemPrompts").is_none() {
-                    let _ = set_app_setting(conn, "systemPrompts", prompts, false);
-                }
-            }
-        }
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("system_prompts.json"))
+        && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        && let Some(prompts) = v.get("prompts")
+        && get_app_setting(conn, "systemPrompts").is_none()
+    {
+        let _ = set_app_setting(conn, "systemPrompts", prompts, false);
     }
 
     // 4. knowledge-configs.json
-    if let Ok(raw) = fs::read_to_string(user_data_dir.join("knowledge-configs.json")) {
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            if let Some(configs) = v.get("knowledgeConfigs") {
-                if get_app_setting(conn, "knowledgeConfigs").is_none() {
-                    let _ = set_app_setting(conn, "knowledgeConfigs", configs, false);
-                }
-            }
-        }
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("knowledge-configs.json"))
+        && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        && let Some(configs) = v.get("knowledgeConfigs")
+        && get_app_setting(conn, "knowledgeConfigs").is_none()
+    {
+        let _ = set_app_setting(conn, "knowledgeConfigs", configs, false);
     }
 
     // 5. mcp-settings.json -> mcp_servers + mcp_settings
-    if let Ok(raw) = fs::read_to_string(user_data_dir.join("mcp-settings.json")) {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-            if let Some(Value::Object(servers)) = map.get("mcpServers") {
-                for (idx, (name, cfg)) in servers.iter().enumerate() {
-                    if crate::mcp::is_plugin_owned_mcp_config(name, cfg) {
-                        continue;
-                    }
-                    let _ = conn.execute(
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("mcp-settings.json"))
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
+    {
+        if let Some(Value::Object(servers)) = map.get("mcpServers") {
+            for (idx, (name, cfg)) in servers.iter().enumerate() {
+                if crate::mcp::is_plugin_owned_mcp_config(name, cfg) {
+                    continue;
+                }
+                let _ = conn.execute(
                         "INSERT OR IGNORE INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4, ?4)",
                         params![name, cfg.to_string(), idx as i64, now],
                     );
-                }
             }
-            for setting_key in ["mcpEnabled", "autoDetectNpmRegistry", "npmRegistryCache", "removedBuiltInServers"] {
-                if let Some(val) = map.get(setting_key) {
-                    let _ = conn.execute(
+        }
+        for setting_key in [
+            "mcpEnabled",
+            "autoDetectNpmRegistry",
+            "npmRegistryCache",
+            "removedBuiltInServers",
+        ] {
+            if let Some(val) = map.get(setting_key) {
+                let _ = conn.execute(
                         "INSERT OR IGNORE INTO mcp_settings (key, value_json, updated_at) VALUES (?1, ?2, ?3)",
                         params![setting_key, val.to_string(), now],
                     );
-                }
             }
         }
     }
 
     // 6. acp_agents.json
-    if let Ok(raw) = fs::read_to_string(user_data_dir.join("acp_agents.json")) {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-            if let Some(enabled) = map.get("enabled") {
-                if get_app_setting(conn, "acp.enabled").is_none() {
-                    let _ = set_app_setting(conn, "acp.enabled", enabled, false);
-                }
-            }
-            if let Some(manual) = map.get("manualAgents") {
-                if get_app_setting(conn, "acp.manualAgents").is_none() {
-                    let _ = set_app_setting(conn, "acp.manualAgents", manual, false);
-                }
-            }
-            if let Some(shared) = map.get("sharedMcpSelections") {
-                if get_app_setting(conn, "acp.sharedMcpSelections").is_none() {
-                    let _ = set_app_setting(conn, "acp.sharedMcpSelections", shared, false);
-                }
-            }
-            if let Some(reg_states) = map.get("registryStates") {
-                if get_app_setting(conn, "acp.registryStates").is_none() {
-                    let _ = set_app_setting(conn, "acp.registryStates", reg_states, false);
-                }
-            }
-            if let Some(install_states) = map.get("installStates") {
-                if get_app_setting(conn, "acp.installStates").is_none() {
-                    let _ = set_app_setting(conn, "acp.installStates", install_states, false);
-                }
-            }
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("acp_agents.json"))
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
+    {
+        if let Some(enabled) = map.get("enabled")
+            && get_app_setting(conn, "acp.enabled").is_none()
+        {
+            let _ = set_app_setting(conn, "acp.enabled", enabled, false);
+        }
+        if let Some(manual) = map.get("manualAgents")
+            && get_app_setting(conn, "acp.manualAgents").is_none()
+        {
+            let _ = set_app_setting(conn, "acp.manualAgents", manual, false);
+        }
+        if let Some(shared) = map.get("sharedMcpSelections")
+            && get_app_setting(conn, "acp.sharedMcpSelections").is_none()
+        {
+            let _ = set_app_setting(conn, "acp.sharedMcpSelections", shared, false);
+        }
+        if let Some(reg_states) = map.get("registryStates")
+            && get_app_setting(conn, "acp.registryStates").is_none()
+        {
+            let _ = set_app_setting(conn, "acp.registryStates", reg_states, false);
+        }
+        if let Some(install_states) = map.get("installStates")
+            && get_app_setting(conn, "acp.installStates").is_none()
+        {
+            let _ = set_app_setting(conn, "acp.installStates", install_states, false);
         }
     }
 
     // 7. model-config.json
-    if let Ok(raw) = fs::read_to_string(user_data_dir.join("model-config.json")) {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-            for (cache_key, entry) in map {
-                if cache_key == "__meta__" {
-                    continue;
-                }
-                let pid = entry.get("providerId").and_then(Value::as_str).unwrap_or("");
-                let mid = entry.get("id").and_then(Value::as_str).unwrap_or("");
-                let source = entry.get("source").and_then(Value::as_str).unwrap_or("user");
-                if !mid.is_empty() {
-                    let _ = conn.execute(
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("model-config.json"))
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
+    {
+        for (cache_key, entry) in map {
+            if cache_key == "__meta__" {
+                continue;
+            }
+            let pid = entry
+                .get("providerId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let mid = entry.get("id").and_then(Value::as_str).unwrap_or("");
+            let source = entry
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
+            if !mid.is_empty() {
+                let _ = conn.execute(
                         "INSERT OR IGNORE INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                         params![cache_key, pid, mid, source, entry.to_string(), now],
                     );
-                }
             }
         }
     }
@@ -664,31 +750,32 @@ fn migrate_legacy_electron_json_configs_inner(
             if provider_id.is_empty() {
                 continue;
             }
-            if let Ok(raw) = fs::read_to_string(&path) {
-                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                    let models = val
-                        .get("models")
-                        .and_then(Value::as_array)
-                        .or_else(|| val.as_array());
-                    if let Some(arr) = models {
-                        for (idx, m) in arr.iter().enumerate() {
-                            let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
-                            if mid.is_empty() {
-                                continue;
-                            }
-                            let name = m.get("name").and_then(Value::as_str).unwrap_or(mid);
-                            let group = m.get("group").and_then(Value::as_str).unwrap_or("default");
-                            let source = if m.get("isCustom").and_then(Value::as_bool).unwrap_or(false) {
-                                "custom"
-                            } else {
-                                "provider"
-                            };
-                            let _ = conn.execute(
+            if let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(val) = serde_json::from_str::<Value>(&raw)
+            {
+                let models = val
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .or_else(|| val.as_array());
+                if let Some(arr) = models {
+                    for (idx, m) in arr.iter().enumerate() {
+                        let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+                        if mid.is_empty() {
+                            continue;
+                        }
+                        let name = m.get("name").and_then(Value::as_str).unwrap_or(mid);
+                        let group = m.get("group").and_then(Value::as_str).unwrap_or("default");
+                        let source = if m.get("isCustom").and_then(Value::as_bool).unwrap_or(false)
+                        {
+                            "custom"
+                        } else {
+                            "provider"
+                        };
+                        let _ = conn.execute(
                                 "INSERT OR IGNORE INTO provider_models (provider_id, model_id, source, name, group_name, sort_order, model_json, created_at, updated_at)
                                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
                                 params![provider_id, mid, source, name, group, idx as i64, m.to_string(), now],
                             );
-                        }
                     }
                 }
             }
@@ -696,12 +783,11 @@ fn migrate_legacy_electron_json_configs_inner(
     }
 
     // 9. plugin-settings.json
-    if let Ok(raw) = fs::read_to_string(user_data_dir.join("plugin-settings.json")) {
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            if get_app_setting(conn, "pluginSettings.legacy").is_none() {
-                let _ = set_app_setting(conn, "pluginSettings.legacy", &v, false);
-            }
-        }
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("plugin-settings.json"))
+        && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        && get_app_setting(conn, "pluginSettings.legacy").is_none()
+    {
+        let _ = set_app_setting(conn, "pluginSettings.legacy", &v, false);
     }
 
     // 10. Legacy OAuth credentials (`chatgpt-auth/credentials.json`, `xai-grok-auth/credentials.json`)
@@ -758,19 +844,18 @@ fn migrate_legacy_electron_json_configs_inner(
                     }
                 }
             };
-            if let Some(parsed) = parsed_oauth {
-                if parsed
+            if let Some(parsed) = parsed_oauth
+                && parsed
                     .get("accessToken")
                     .or_else(|| parsed.get("access_token"))
                     .is_some()
-                {
-                    let enc = encrypt_secret(master_key, &parsed.to_string());
-                    let _ = conn.execute(
+            {
+                let enc = encrypt_secret(master_key, &parsed.to_string());
+                let _ = conn.execute(
                         "INSERT OR IGNORE INTO oauth_sessions (provider_id, state, encrypted_tokens, metadata_json, expires_at, updated_at)
                          VALUES (?1, 'authenticated', ?2, '{}', NULL, ?3)",
                         params![pid, enc, now],
                     );
-                }
             }
         }
     }
@@ -804,15 +889,16 @@ pub fn cleanup_stale_plugin_mcp_rows(conn: &Connection) {
     }
 
     let mut to_delete: Vec<String> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT name, config_json FROM mcp_servers") {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            for (name, raw) in rows.flatten() {
-                let is_plugin_owned = serde_json::from_str::<Value>(&raw)
-                    .ok()
-                    .is_some_and(|cfg| crate::mcp::is_plugin_owned_mcp_config(&name, &cfg));
-                if is_plugin_owned {
-                    to_delete.push(name);
-                }
+    if let Ok(mut stmt) = conn.prepare("SELECT name, config_json FROM mcp_servers")
+        && let Ok(rows) =
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+    {
+        for (name, raw) in rows.flatten() {
+            let is_plugin_owned = serde_json::from_str::<Value>(&raw)
+                .ok()
+                .is_some_and(|cfg| crate::mcp::is_plugin_owned_mcp_config(&name, &cfg));
+            if is_plugin_owned {
+                to_delete.push(name);
             }
         }
     }
@@ -832,7 +918,11 @@ fn import_legacy_provider_entry(
     master_key: Option<&[u8; 32]>,
     now: i64,
 ) -> Result<(), String> {
-    let Some(id) = prov.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+    let Some(id) = prov
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
         return Ok(());
     };
     let name = prov.get("name").and_then(Value::as_str).unwrap_or(id);
@@ -862,9 +952,10 @@ fn import_legacy_provider_entry(
     if let Some(obj) = sanitized.as_object_mut() {
         obj.remove("apiKey");
     }
-    let sanitized = decrypt_or_validate_legacy_value(master_key, &sanitized, false).map_err(|e| {
-        format!("provider '{id}' contains undecryptable legacy secret during import: {e}")
-    })?;
+    let sanitized =
+        decrypt_or_validate_legacy_value(master_key, &sanitized, false).map_err(|e| {
+            format!("provider '{id}' contains undecryptable legacy secret during import: {e}")
+        })?;
     let _ = conn.execute(
         "INSERT OR IGNORE INTO providers (id, name, api_type, api_key, base_url, enabled, custom, capability_provider_id, sort_order, provider_json, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
@@ -1759,8 +1850,8 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let err =
-            migrate_legacy_electron_json_configs(dir.path(), &conn, Some(&current_key)).unwrap_err();
+        let err = migrate_legacy_electron_json_configs(dir.path(), &conn, Some(&current_key))
+            .unwrap_err();
         assert!(
             err.contains("safeStorage") || err.contains("could not be decrypted"),
             "unexpected err: {err}"
@@ -1849,9 +1940,11 @@ mod tests {
         assert!(has_migration_marker(&conn, "nsh_legacy_json_v1"));
 
         let stored_api_key: String = conn
-            .query_row("SELECT api_key FROM providers WHERE id = 'openai'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT api_key FROM providers WHERE id = 'openai'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(stored_api_key.starts_with(ENC_PREFIX));
         assert_eq!(

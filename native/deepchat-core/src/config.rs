@@ -18,14 +18,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, UNIX_EPOCH};
 
-const SENSITIVE_WORKSPACE_PATTERNS: &[&str] = &[
-    ".env",
-    ".pem",
-    ".key",
-    "credentials",
-    "secret",
-    "password",
-];
+const SENSITIVE_WORKSPACE_PATTERNS: &[&str] =
+    &[".env", ".pem", ".key", "credentials", "secret", "password"];
 
 /// Blocks sensitive workspace files (`.env` except `.env.example`, `.pem`, `.key`,
 /// `credentials`, `secret`, `password`) matching Electron's `checkSensitiveFile`.
@@ -38,10 +32,12 @@ pub fn is_sensitive_workspace_path(rel_path: &str) -> bool {
     if trimmed == ".env.example" {
         return false;
     }
-    if let Some(parent) = trimmed.strip_suffix("/.env.example") {
-        if !SENSITIVE_WORKSPACE_PATTERNS.iter().any(|p| parent.contains(p)) {
-            return false;
-        }
+    if let Some(parent) = trimmed.strip_suffix("/.env.example")
+        && !SENSITIVE_WORKSPACE_PATTERNS
+            .iter()
+            .any(|p| parent.contains(p))
+    {
+        return false;
     }
     SENSITIVE_WORKSPACE_PATTERNS
         .iter()
@@ -50,12 +46,33 @@ pub fn is_sensitive_workspace_path(rel_path: &str) -> bool {
 
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 const WATCH_IGNORED_DIRS: &[&str] = &[
-    "node_modules", "dist", "build", "__pycache__", ".venv", "venv",
-    ".idea", ".vscode", ".cache", "coverage", ".next", ".nuxt", "out", ".turbo", ".git",
+    "node_modules",
+    "dist",
+    "build",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".idea",
+    ".vscode",
+    ".cache",
+    "coverage",
+    ".next",
+    ".nuxt",
+    "out",
+    ".turbo",
+    ".git",
 ];
 const DIR_EXCLUDED_NAMES: &[&str] = &[
-    ".DS_Store", ".git", "node_modules", ".env", ".env.local", ".env.production",
-    ".env.development", "__pycache__", ".venv", "Thumbs.db",
+    ".DS_Store",
+    ".git",
+    "node_modules",
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    "__pycache__",
+    ".venv",
+    "Thumbs.db",
 ];
 const GUIDED_ONBOARDING_STEP_IDS: &[(&str, bool)] = &[
     ("select-provider", true),
@@ -67,6 +84,8 @@ const GUIDED_ONBOARDING_STEP_IDS: &[(&str, bool)] = &[
     ("switch-model", true),
     ("first-chat", true),
 ];
+
+type GroupedEnvironments = (Vec<Value>, Vec<Value>, Vec<Value>);
 
 pub struct ConfigWorkspaceService {
     storage: Arc<StorageRuntime>,
@@ -102,10 +121,10 @@ impl ConfigWorkspaceService {
 
     fn hydrate_proxy_from_db(&self) {
         let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let mode = get_app_setting(conn, "proxyMode")
-                .and_then(|v| v.as_str().map(String::from));
-            let custom = get_app_setting(conn, "customProxyUrl")
-                .and_then(|v| v.as_str().map(String::from));
+            let mode =
+                get_app_setting(conn, "proxyMode").and_then(|v| v.as_str().map(String::from));
+            let custom =
+                get_app_setting(conn, "customProxyUrl").and_then(|v| v.as_str().map(String::from));
             self.ctx.set_proxy(mode.as_deref(), custom.as_deref());
             Ok(())
         });
@@ -121,10 +140,10 @@ impl ConfigWorkspaceService {
             p
         };
         let canon = fs::canonicalize(&stripped).unwrap_or_else(|_| stripped.clone());
-        if let Ok(guard) = self.active_watches.lock() {
-            if let Some((orig, _)) = guard.get(&canon) {
-                return orig.clone();
-            }
+        if let Ok(guard) = self.active_watches.lock()
+            && let Some((orig, _)) = guard.get(&canon)
+        {
+            return orig.clone();
         }
         stripped.display().to_string()
     }
@@ -149,10 +168,10 @@ impl ConfigWorkspaceService {
             return Ok(resolved);
         }
         let default_ws = self.default_chat_workspace_path();
-        if let Ok(canon_default) = canonicalize_allowing_missing_leaf(&default_ws) {
-            if resolved.starts_with(canon_default) {
-                return Ok(resolved);
-            }
+        if let Ok(canon_default) = canonicalize_allowing_missing_leaf(&default_ws)
+            && resolved.starts_with(canon_default)
+        {
+            return Ok(resolved);
         }
         // Check persisted project_dir / new_projects / new_environments so direct opens after restart work
         // while still blocking arbitrary OS paths (e.g. /etc/passwd, ~/.ssh).
@@ -163,15 +182,14 @@ impl ConfigWorkspaceService {
                 "SELECT path FROM new_environments",
                 "SELECT DISTINCT project_dir FROM new_sessions WHERE project_dir IS NOT NULL AND project_dir != ''",
             ] {
-                if let Ok(mut stmt) = conn.prepare(sql) {
-                    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                if let Ok(mut stmt) = conn.prepare(sql)
+                    && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
                         for p in rows.flatten() {
                             if let Ok(root) = canonicalize_allowing_missing_leaf(Path::new(&p)) {
                                 roots.push(root);
                             }
                         }
                     }
-                }
             }
             Ok(roots.iter().any(|r| resolved.starts_with(r)))
         })
@@ -192,7 +210,10 @@ impl ConfigWorkspaceService {
                 return docs;
             }
         }
-        self.storage.user_data_dir.join("workspaces").join("DeepChat")
+        self.storage
+            .user_data_dir
+            .join("workspaces")
+            .join("DeepChat")
     }
 
     pub fn settings_snapshot(&self, keys: Option<&[String]>) -> Result<Value, String> {
@@ -218,10 +239,10 @@ impl ConfigWorkspaceService {
             let mut values = Map::new();
             let def_map = defaults.as_object().unwrap();
             for (k, def_val) in def_map {
-                if let Some(filter) = keys {
-                    if !filter.iter().any(|f| f == k) {
-                        continue;
-                    }
+                if let Some(filter) = keys
+                    && !filter.iter().any(|f| f == k)
+                {
+                    continue;
                 }
                 let val = get_app_setting(conn, k).unwrap_or_else(|| def_val.clone());
                 values.insert(k.clone(), val);
@@ -357,11 +378,10 @@ impl ConfigWorkspaceService {
                 ];
                 let mut values = Map::new();
                 for k in all_keys {
-                    if let Some(ref filter) = keys {
-                        if !filter.iter().any(|f| f == k) {
+                    if let Some(ref filter) = keys
+                        && !filter.iter().any(|f| f == k) {
                             continue;
                         }
-                    }
                     if let Some(v) = get_app_setting(conn, k) {
                         values.insert(k.to_string(), v);
                     }
@@ -671,8 +691,8 @@ impl ConfigWorkspaceService {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let default_project_path = get_app_setting(conn, "defaultProjectPath")
                 .and_then(|v| v.as_str().map(String::from));
-            let active_id = get_app_setting(conn, "activeSessionId")
-                .and_then(|v| v.as_str().map(String::from));
+            let active_id =
+                get_app_setting(conn, "activeSessionId").and_then(|v| v.as_str().map(String::from));
             Ok(json!({
                 "bootstrap": {
                     "startupRunId": uuid::Uuid::new_v4().to_string(),
@@ -758,7 +778,10 @@ impl ConfigWorkspaceService {
                 }
                 "onboarding.setStepStatus" => {
                     let step_id = input.get("stepId").and_then(Value::as_str).unwrap_or("");
-                    let next_status = input.get("status").and_then(Value::as_str).unwrap_or("completed");
+                    let next_status = input
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("completed");
                     if let Some(steps) = state.get_mut("steps").and_then(Value::as_array_mut) {
                         for s in steps.iter_mut() {
                             if s.get("id").and_then(Value::as_str) == Some(step_id) {
@@ -795,15 +818,17 @@ impl ConfigWorkspaceService {
                 }
                 "onboarding.complete" => {
                     let force = input.get("force").and_then(Value::as_bool).unwrap_or(false);
-                    let all_req_done = state
-                        .get("steps")
-                        .and_then(Value::as_array)
-                        .is_some_and(|steps| {
-                            steps.iter().all(|s| {
-                                !s.get("required").and_then(Value::as_bool).unwrap_or(false)
-                                    || s.get("status").and_then(Value::as_str) == Some("completed")
-                            })
-                        });
+                    let all_req_done =
+                        state
+                            .get("steps")
+                            .and_then(Value::as_array)
+                            .is_some_and(|steps| {
+                                steps.iter().all(|s| {
+                                    !s.get("required").and_then(Value::as_bool).unwrap_or(false)
+                                        || s.get("status").and_then(Value::as_str)
+                                            == Some("completed")
+                                })
+                            });
                     if force || all_req_done {
                         state["status"] = json!("completed");
                         state["completedAt"] = json!(now);
@@ -831,10 +856,16 @@ impl ConfigWorkspaceService {
                 .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params![limit], |r| {
-                    let rp_raw: String = r.get::<_, Option<String>>(7)?.unwrap_or_else(|| "{}".into());
-                    let sp_raw: String = r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "{}".into());
-                    let route_params: Value = serde_json::from_str(&rp_raw).unwrap_or_else(|_| json!({}));
-                    let summary_params: Value = serde_json::from_str(&sp_raw).unwrap_or_else(|_| json!({}));
+                    let rp_raw: String = r
+                        .get::<_, Option<String>>(7)?
+                        .unwrap_or_else(|| "{}".into());
+                    let sp_raw: String = r
+                        .get::<_, Option<String>>(9)?
+                        .unwrap_or_else(|| "{}".into());
+                    let route_params: Value =
+                        serde_json::from_str(&rp_raw).unwrap_or_else(|_| json!({}));
+                    let summary_params: Value =
+                        serde_json::from_str(&sp_raw).unwrap_or_else(|_| json!({}));
                     Ok(json!({
                         "id": r.get::<_, String>(0)?,
                         "category": r.get::<_, String>(1)?,
@@ -918,6 +949,7 @@ impl ConfigWorkspaceService {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn format_agent_row(
         id: String,
         agent_type: String,
@@ -953,9 +985,13 @@ impl ConfigWorkspaceService {
 
     pub fn list_agents(&self, input: &Value) -> Result<Value, String> {
         let filter_type = input.get("agentType").and_then(Value::as_str);
-        let filter_ids: Option<HashSet<String>> = input.get("ids").and_then(Value::as_array).map(|a| {
-            a.iter().filter_map(Value::as_str).map(String::from).collect()
-        });
+        let filter_ids: Option<HashSet<String>> =
+            input.get("ids").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            });
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut stmt = conn
                 .prepare("SELECT id, agent_type, COALESCE(source, 'builtin'), name, enabled, protected, description, icon, avatar_json, config_json FROM agents ORDER BY protected DESC, created_at ASC")
@@ -977,20 +1013,24 @@ impl ConfigWorkspaceService {
                         .get::<_, Option<String>>(9)?
                         .and_then(|s| serde_json::from_str(&s).ok())
                         .unwrap_or_else(|| json!({}));
-                    Ok((id, agent_type, source, name, enabled, protected, desc, icon, avatar, cfg))
+                    Ok((
+                        id, agent_type, source, name, enabled, protected, desc, icon, avatar, cfg,
+                    ))
                 })
                 .map_err(|e| e.to_string())?;
             let mut agents = Vec::new();
-            for (id, agent_type, source, name, enabled, protected, desc, icon, avatar, cfg) in rows.flatten() {
-                if let Some(ft) = filter_type {
-                    if agent_type != ft {
-                        continue;
-                    }
+            for (id, agent_type, source, name, enabled, protected, desc, icon, avatar, cfg) in
+                rows.flatten()
+            {
+                if let Some(ft) = filter_type
+                    && agent_type != ft
+                {
+                    continue;
                 }
-                if let Some(ref fids) = filter_ids {
-                    if !fids.contains(&id) {
-                        continue;
-                    }
+                if let Some(ref fids) = filter_ids
+                    && !fids.contains(&id)
+                {
+                    continue;
                 }
                 agents.push(Self::format_agent_row(
                     id, agent_type, source, name, enabled, protected, desc, icon, avatar, cfg,
@@ -1007,8 +1047,14 @@ impl ConfigWorkspaceService {
             .and_then(Value::as_str)
             .unwrap_or("Custom Agent")
             .to_string();
-        let enabled = input.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        let desc = input.get("description").and_then(Value::as_str).map(String::from);
+        let enabled = input
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let desc = input
+            .get("description")
+            .and_then(Value::as_str)
+            .map(String::from);
         let icon = input.get("icon").and_then(Value::as_str).map(String::from);
         let avatar = input.get("avatar").cloned().filter(|v| !v.is_null());
         let cfg = input.get("config").cloned().unwrap_or_else(|| json!({}));
@@ -1031,7 +1077,8 @@ impl ConfigWorkspaceService {
             .map_err(|e| e.to_string())?;
             Ok(())
         })?;
-        self.ctx.emit("config.agents.changed", json!({ "agentId": id }));
+        self.ctx
+            .emit("config.agents.changed", json!({ "agentId": id }));
         Ok(json!({
             "agent": Self::format_agent_row(id, "deepchat".into(), "manual".into(), name, enabled, false, desc, icon, avatar, cfg)
         }))
@@ -1046,7 +1093,17 @@ impl ConfigWorkspaceService {
         let updates = input.get("updates").unwrap_or(input);
         let now = now_ms();
         let updated = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let existing: Option<(String, i64, i64, Option<String>, Option<String>, Option<String>, Option<String>, String)> = conn
+            type AgentRow = (
+                String,
+                i64,
+                i64,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                String,
+            );
+            let existing: Option<AgentRow> = conn
                 .query_row(
                     "SELECT name, enabled, protected, description, icon, avatar_json, config_json, COALESCE(source, 'manual') FROM agents WHERE id = ?1",
                     params![agent_id],
@@ -1054,18 +1111,33 @@ impl ConfigWorkspaceService {
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some((cur_name, cur_en, cur_prot, cur_desc, cur_icon, cur_av, cur_cfg, source)) = existing else {
+            let Some((cur_name, cur_en, cur_prot, cur_desc, cur_icon, cur_av, cur_cfg, source)) =
+                existing
+            else {
                 return Ok(Value::Null);
             };
-            let name = updates.get("name").and_then(Value::as_str).map(String::from).unwrap_or(cur_name);
-            let enabled = updates.get("enabled").and_then(Value::as_bool).unwrap_or(cur_en != 0);
+            let name = updates
+                .get("name")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or(cur_name);
+            let enabled = updates
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(cur_en != 0);
             let desc = if updates.get("description").is_some() {
-                updates.get("description").and_then(Value::as_str).map(String::from)
+                updates
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(String::from)
             } else {
                 cur_desc
             };
             let icon = if updates.get("icon").is_some() {
-                updates.get("icon").and_then(Value::as_str).map(String::from)
+                updates
+                    .get("icon")
+                    .and_then(Value::as_str)
+                    .map(String::from)
             } else {
                 cur_icon
             };
@@ -1112,7 +1184,8 @@ impl ConfigWorkspaceService {
                 cfg,
             ))
         })?;
-        self.ctx.emit("config.agents.changed", json!({ "agentId": agent_id }));
+        self.ctx
+            .emit("config.agents.changed", json!({ "agentId": agent_id }));
         Ok(json!({ "agent": updated }))
     }
 
@@ -1124,17 +1197,24 @@ impl ConfigWorkspaceService {
             .unwrap_or("");
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let changes = conn
-                .execute("DELETE FROM agents WHERE id = ?1 AND protected = 0", params![id])
+                .execute(
+                    "DELETE FROM agents WHERE id = ?1 AND protected = 0",
+                    params![id],
+                )
                 .map_err(|e| e.to_string())?;
             if changes > 0 {
-                self.ctx.emit("config.agents.changed", json!({ "agentId": id }));
+                self.ctx
+                    .emit("config.agents.changed", json!({ "agentId": id }));
             }
             Ok(json!({ "removed": changes > 0, "cleanupPendingRestart": false }))
         })
     }
 
     fn resolve_deepchat_agent_config(&self, input: &Value) -> Result<Value, String> {
-        let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+        let agent_id = input
+            .get("agentId")
+            .and_then(Value::as_str)
+            .unwrap_or("deepchat");
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             Ok(json!({ "config": resolved_agent_config(conn, agent_id)? }))
         })
@@ -1173,29 +1253,43 @@ impl ConfigWorkspaceService {
                     return Ok(json!({ "prompts": prompts, "defaultPromptId": default_id }));
                 }
                 "config.setSystemPrompts" => {
-                    prompts = input.get("prompts").and_then(Value::as_array).cloned().unwrap_or_default();
+                    prompts = input
+                        .get("prompts")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
                     set_app_setting(conn, "systemPrompts", &Value::Array(prompts.clone()), false)?;
                 }
                 "config.addSystemPrompt" => {
                     if let Some(p) = input.get("prompt").cloned() {
                         prompts.push(p);
-                        set_app_setting(conn, "systemPrompts", &Value::Array(prompts.clone()), false)?;
+                        set_app_setting(
+                            conn,
+                            "systemPrompts",
+                            &Value::Array(prompts.clone()),
+                            false,
+                        )?;
                     }
                 }
                 "config.updateSystemPrompt" => {
                     let pid = input.get("promptId").and_then(Value::as_str).unwrap_or("");
                     if let Some(updates) = input.get("updates").and_then(Value::as_object) {
                         for p in &mut prompts {
-                            if p.get("id").and_then(Value::as_str) == Some(pid) {
-                                if let Some(m) = p.as_object_mut() {
-                                    for (k, v) in updates {
-                                        m.insert(k.clone(), v.clone());
-                                    }
-                                    m.insert("updatedAt".into(), json!(now_ms()));
+                            if p.get("id").and_then(Value::as_str) == Some(pid)
+                                && let Some(m) = p.as_object_mut()
+                            {
+                                for (k, v) in updates {
+                                    m.insert(k.clone(), v.clone());
                                 }
+                                m.insert("updatedAt".into(), json!(now_ms()));
                             }
                         }
-                        set_app_setting(conn, "systemPrompts", &Value::Array(prompts.clone()), false)?;
+                        set_app_setting(
+                            conn,
+                            "systemPrompts",
+                            &Value::Array(prompts.clone()),
+                            false,
+                        )?;
                     }
                 }
                 "config.deleteSystemPrompt" => {
@@ -1204,18 +1298,37 @@ impl ConfigWorkspaceService {
                     set_app_setting(conn, "systemPrompts", &Value::Array(prompts.clone()), false)?;
                 }
                 "config.getDefaultSystemPrompt" => {
-                    return Ok(json!({ "prompt": default_prompt_text, "defaultPromptId": default_id }));
+                    return Ok(
+                        json!({ "prompt": default_prompt_text, "defaultPromptId": default_id }),
+                    );
                 }
                 "config.setDefaultSystemPrompt" => {
-                    default_prompt_text = input.get("prompt").and_then(Value::as_str).unwrap_or("").to_string();
-                    set_app_setting(conn, "default_system_prompt", &json!(default_prompt_text), false)?;
-                    self.ctx.emit("config.systemPrompts.changed", json!({ "prompts": prompts, "defaultPromptId": default_id }));
-                    return Ok(json!({ "prompt": default_prompt_text, "defaultPromptId": default_id }));
+                    default_prompt_text = input
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    set_app_setting(
+                        conn,
+                        "default_system_prompt",
+                        &json!(default_prompt_text),
+                        false,
+                    )?;
+                    self.ctx.emit(
+                        "config.systemPrompts.changed",
+                        json!({ "prompts": prompts, "defaultPromptId": default_id }),
+                    );
+                    return Ok(
+                        json!({ "prompt": default_prompt_text, "defaultPromptId": default_id }),
+                    );
                 }
                 "config.clearDefaultSystemPrompt" => {
                     set_app_setting(conn, "default_system_prompt", &json!(""), false)?;
                     set_app_setting(conn, "defaultSystemPromptId", &json!(""), false)?;
-                    self.ctx.emit("config.systemPrompts.changed", json!({ "prompts": prompts, "defaultPromptId": "" }));
+                    self.ctx.emit(
+                        "config.systemPrompts.changed",
+                        json!({ "prompts": prompts, "defaultPromptId": "" }),
+                    );
                     return Ok(json!({ "prompt": "", "defaultPromptId": "" }));
                 }
                 "config.resetDefaultSystemPrompt" => {
@@ -1223,11 +1336,20 @@ impl ConfigWorkspaceService {
                     default_prompt_text = String::new();
                     set_app_setting(conn, "default_system_prompt", &json!(""), false)?;
                     set_app_setting(conn, "defaultSystemPromptId", &json!(default_id), false)?;
-                    self.ctx.emit("config.systemPrompts.changed", json!({ "prompts": prompts, "defaultPromptId": default_id }));
-                    return Ok(json!({ "prompts": prompts, "prompt": default_prompt_text, "defaultPromptId": default_id }));
+                    self.ctx.emit(
+                        "config.systemPrompts.changed",
+                        json!({ "prompts": prompts, "defaultPromptId": default_id }),
+                    );
+                    return Ok(
+                        json!({ "prompts": prompts, "prompt": default_prompt_text, "defaultPromptId": default_id }),
+                    );
                 }
                 "config.setDefaultSystemPromptId" => {
-                    default_id = input.get("promptId").and_then(Value::as_str).unwrap_or("default").to_string();
+                    default_id = input
+                        .get("promptId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("default")
+                        .to_string();
                     default_prompt_text = prompts
                         .iter()
                         .find(|p| p.get("id").and_then(Value::as_str) == Some(default_id.as_str()))
@@ -1235,13 +1357,26 @@ impl ConfigWorkspaceService {
                         .unwrap_or("")
                         .to_string();
                     set_app_setting(conn, "defaultSystemPromptId", &json!(default_id), false)?;
-                    set_app_setting(conn, "default_system_prompt", &json!(default_prompt_text), false)?;
-                    self.ctx.emit("config.systemPrompts.changed", json!({ "prompts": prompts, "defaultPromptId": default_id }));
-                    return Ok(json!({ "prompts": prompts, "defaultPromptId": default_id, "prompt": default_prompt_text }));
+                    set_app_setting(
+                        conn,
+                        "default_system_prompt",
+                        &json!(default_prompt_text),
+                        false,
+                    )?;
+                    self.ctx.emit(
+                        "config.systemPrompts.changed",
+                        json!({ "prompts": prompts, "defaultPromptId": default_id }),
+                    );
+                    return Ok(
+                        json!({ "prompts": prompts, "defaultPromptId": default_id, "prompt": default_prompt_text }),
+                    );
                 }
                 _ => {}
             }
-            self.ctx.emit("config.systemPrompts.changed", json!({ "prompts": prompts, "defaultPromptId": default_id }));
+            self.ctx.emit(
+                "config.systemPrompts.changed",
+                json!({ "prompts": prompts, "defaultPromptId": default_id }),
+            );
             Ok(json!({ "prompts": prompts, "defaultPromptId": default_id }))
         })
     }
@@ -1254,7 +1389,11 @@ impl ConfigWorkspaceService {
             match route {
                 "config.listCustomPrompts" => return Ok(json!({ "prompts": prompts })),
                 "config.setCustomPrompts" => {
-                    prompts = input.get("prompts").and_then(Value::as_array).cloned().unwrap_or_default();
+                    prompts = input
+                        .get("prompts")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
                 }
                 "config.addCustomPrompt" => {
                     if let Some(p) = input.get("prompt").cloned() {
@@ -1265,13 +1404,13 @@ impl ConfigWorkspaceService {
                     let pid = input.get("promptId").and_then(Value::as_str).unwrap_or("");
                     if let Some(updates) = input.get("updates").and_then(Value::as_object) {
                         for p in &mut prompts {
-                            if p.get("id").and_then(Value::as_str) == Some(pid) {
-                                if let Some(m) = p.as_object_mut() {
-                                    for (k, v) in updates {
-                                        m.insert(k.clone(), v.clone());
-                                    }
-                                    m.insert("updatedAt".into(), json!(now_ms()));
+                            if p.get("id").and_then(Value::as_str) == Some(pid)
+                                && let Some(m) = p.as_object_mut()
+                            {
+                                for (k, v) in updates {
+                                    m.insert(k.clone(), v.clone());
                                 }
+                                m.insert("updatedAt".into(), json!(now_ms()));
                             }
                         }
                     }
@@ -1283,7 +1422,10 @@ impl ConfigWorkspaceService {
                 _ => {}
             }
             set_app_setting(conn, "customPrompts", &Value::Array(prompts.clone()), false)?;
-            self.ctx.emit("config.customPrompts.changed", json!({ "prompts": prompts }));
+            self.ctx.emit(
+                "config.customPrompts.changed",
+                json!({ "prompts": prompts }),
+            );
             Ok(json!({ "prompts": prompts }))
         })
     }
@@ -1291,17 +1433,21 @@ impl ConfigWorkspaceService {
     fn handle_shortcuts(&self, route: &str, input: &Value) -> Result<Value, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let shortcuts = match route {
-                "config.getShortcutKeys" => get_app_setting(conn, "shortcutKey").unwrap_or_else(|| json!({})),
+                "config.getShortcutKeys" => {
+                    get_app_setting(conn, "shortcutKey").unwrap_or_else(|| json!({}))
+                }
                 "config.setShortcutKeys" => {
                     let s = input.get("shortcuts").cloned().unwrap_or_else(|| json!({}));
                     set_app_setting(conn, "shortcutKey", &s, false)?;
-                    self.ctx.emit("config.shortcutKeys.changed", json!({ "shortcuts": s }));
+                    self.ctx
+                        .emit("config.shortcutKeys.changed", json!({ "shortcuts": s }));
                     s
                 }
                 "config.resetShortcutKeys" => {
                     let s = json!({});
                     set_app_setting(conn, "shortcutKey", &s, false)?;
-                    self.ctx.emit("config.shortcutKeys.changed", json!({ "shortcuts": s }));
+                    self.ctx
+                        .emit("config.shortcutKeys.changed", json!({ "shortcuts": s }));
                     s
                 }
                 _ => json!({}),
@@ -1313,7 +1459,10 @@ impl ConfigWorkspaceService {
     fn handle_hooks_config(&self, route: &str, input: &Value) -> Result<Value, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             if route == "config.setHooksNotifications" {
-                let cfg = input.get("config").cloned().unwrap_or_else(|| json!({ "hooks": [] }));
+                let cfg = input
+                    .get("config")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "hooks": [] }));
                 set_app_setting(conn, "hooksNotifications", &cfg, false)?;
                 Ok(json!({ "config": cfg }))
             } else {
@@ -1328,12 +1477,14 @@ impl ConfigWorkspaceService {
     async fn test_hook_command(&self, input: &Value) -> Result<Value, String> {
         let hook_id = input.get("hookId").and_then(Value::as_str).unwrap_or("");
         let cmd_str: Option<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let cfg = get_app_setting(conn, "hooksNotifications").unwrap_or_else(|| json!({ "hooks": [] }));
+            let cfg = get_app_setting(conn, "hooksNotifications")
+                .unwrap_or_else(|| json!({ "hooks": [] }));
             Ok(cfg
                 .get("hooks")
                 .and_then(Value::as_array)
                 .and_then(|arr| {
-                    arr.iter().find(|h| h.get("id").and_then(Value::as_str) == Some(hook_id))
+                    arr.iter()
+                        .find(|h| h.get("id").and_then(Value::as_str) == Some(hook_id))
                 })
                 .and_then(|h| h.get("command").and_then(Value::as_str))
                 .map(String::from))
@@ -1409,12 +1560,12 @@ impl ConfigWorkspaceService {
     fn list_environments_grouped(
         &self,
         conn: &rusqlite::Connection,
-    ) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>), String> {
+    ) -> Result<GroupedEnvironments, String> {
         let mut prefs: HashMap<String, (String, i64, Option<i64>, Option<i64>)> = HashMap::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT path, status, sort_order, archived_at, removed_at FROM new_environment_preferences",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
+        )
+            && let Ok(rows) = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -1427,22 +1578,26 @@ impl ConfigWorkspaceService {
                     prefs.insert(p, (st, so, ar, rm));
                 }
             }
-        }
 
         let mut env_stats: HashMap<String, (i64, i64)> = HashMap::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT path, session_count, last_used_at FROM new_environments") {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
-            }) {
-                for (p, sc, lu) in rows.flatten() {
-                    env_stats.insert(p, (sc, lu));
-                }
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT path, session_count, last_used_at FROM new_environments")
+            && let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+        {
+            for (p, sc, lu) in rows.flatten() {
+                env_stats.insert(p, (sc, lu));
             }
         }
         if let Ok(mut stmt) = conn.prepare(
             "SELECT project_dir, COUNT(*), MAX(updated_at) FROM new_sessions WHERE project_dir IS NOT NULL AND project_dir != '' GROUP BY project_dir",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
+        )
+            && let Ok(rows) = stmt.query_map([], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
             }) {
                 for (p, sc, lu) in rows.flatten() {
@@ -1451,7 +1606,6 @@ impl ConfigWorkspaceService {
                     entry.1 = entry.1.max(lu);
                 }
             }
-        }
         for p in prefs.keys() {
             env_stats.entry(p.clone()).or_insert((0, now_ms()));
         }
@@ -1491,8 +1645,8 @@ impl ConfigWorkspaceService {
         }
 
         active.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-        archived.sort_by(|a, b| b.1.cmp(&a.1));
-        removed.sort_by(|a, b| b.1.cmp(&a.1));
+        archived.sort_by_key(|a| std::cmp::Reverse(a.1));
+        removed.sort_by_key(|a| std::cmp::Reverse(a.1));
 
         Ok((
             active.into_iter().map(|x| x.2).collect(),
@@ -1548,7 +1702,11 @@ impl ConfigWorkspaceService {
                 }))
             }),
             "project.listRecent" => {
-                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(20).clamp(1, 200);
+                let limit = input
+                    .get("limit")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(20)
+                    .clamp(1, 200);
                 with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let mut stmt = conn
                         .prepare("SELECT path, name, icon, last_accessed_at FROM new_projects ORDER BY last_accessed_at DESC LIMIT ?1")
@@ -1586,7 +1744,12 @@ impl ConfigWorkspaceService {
                 let paths: Vec<String> = input
                     .get("paths")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     for (idx, p) in paths.iter().enumerate() {
@@ -1599,7 +1762,8 @@ impl ConfigWorkspaceService {
                     }
                     Ok(())
                 })?;
-                self.ctx.emit("project:environments-changed", json!({ "version": now }));
+                self.ctx
+                    .emit("project:environments-changed", json!({ "version": now }));
                 Ok(json!({ "updated": true }))
             }
             "project.archiveEnvironment" => {
@@ -1614,7 +1778,8 @@ impl ConfigWorkspaceService {
                     .map_err(|e| e.to_string())?;
                     Ok(())
                 })?;
-                self.ctx.emit("project:environments-changed", json!({ "version": now }));
+                self.ctx
+                    .emit("project:environments-changed", json!({ "version": now }));
                 Ok(json!({ "updated": true, "version": now }))
             }
             "project.restoreEnvironment" => {
@@ -1629,7 +1794,8 @@ impl ConfigWorkspaceService {
                     .map_err(|e| e.to_string())?;
                     Ok(())
                 })?;
-                self.ctx.emit("project:environments-changed", json!({ "version": now }));
+                self.ctx
+                    .emit("project:environments-changed", json!({ "version": now }));
                 Ok(json!({ "updated": true }))
             }
             "project.removeEnvironment" => {
@@ -1657,7 +1823,8 @@ impl ConfigWorkspaceService {
                     tx.commit().map_err(|e| e.to_string())?;
                     Ok(ids)
                 })?;
-                self.ctx.emit("project:environments-changed", json!({ "version": now }));
+                self.ctx
+                    .emit("project:environments-changed", json!({ "version": now }));
                 Ok(json!({ "clearedSessionIds": cleared }))
             }
             "project.openDirectory" => {
@@ -1698,7 +1865,8 @@ impl ConfigWorkspaceService {
                         );
                         Ok(())
                     });
-                    self.ctx.emit("project:environments-changed", json!({ "version": now }));
+                    self.ctx
+                        .emit("project:environments-changed", json!({ "version": now }));
                 }
                 Ok(json!({ "path": picked, "version": now }))
             }
@@ -1708,7 +1876,10 @@ impl ConfigWorkspaceService {
 
     // === Workspace ===
     fn ws_register(&self, input: &Value) -> Result<Value, String> {
-        let p = input.get("workspacePath").and_then(Value::as_str).unwrap_or("");
+        let p = input
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if p.is_empty() {
             return Ok(json!({ "registered": false }));
         }
@@ -1716,7 +1887,10 @@ impl ConfigWorkspaceService {
         if let Ok(mut guard) = self.registered_workspaces.lock() {
             guard.insert(canon);
         }
-        let name = Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
+        let name = Path::new(p)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(p);
         let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let _ = conn.execute(
                 "INSERT INTO new_projects (path, name, icon, last_accessed_at) VALUES (?1, ?2, NULL, ?3)
@@ -1729,7 +1903,10 @@ impl ConfigWorkspaceService {
     }
 
     fn ws_unregister(&self, input: &Value) -> Result<Value, String> {
-        let p = input.get("workspacePath").and_then(Value::as_str).unwrap_or("");
+        let p = input
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let Ok(canon) = canonicalize_allowing_missing_leaf(Path::new(p)) else {
             return Ok(json!({ "unregistered": false }));
         };
@@ -1742,15 +1919,23 @@ impl ConfigWorkspaceService {
     }
 
     fn ws_watch(&self, input: &Value) -> Result<Value, String> {
-        let p = input.get("workspacePath").and_then(Value::as_str).unwrap_or("");
+        let p = input
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if p.is_empty() || !Path::new(p).exists() {
             return Ok(json!({ "watching": false }));
         }
         let _ = self.ws_register(input);
         let canon = fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
         let should_start = {
-            let mut guard = self.active_watches.lock().map_err(|_| "watch lock poisoned")?;
-            let entry = guard.entry(canon.clone()).or_insert_with(|| (p.to_string(), 0));
+            let mut guard = self
+                .active_watches
+                .lock()
+                .map_err(|_| "watch lock poisoned")?;
+            let entry = guard
+                .entry(canon.clone())
+                .or_insert_with(|| (p.to_string(), 0));
             entry.0 = p.to_string();
             entry.1 += 1;
             entry.1 == 1
@@ -1786,10 +1971,16 @@ impl ConfigWorkspaceService {
     }
 
     fn ws_unwatch(&self, input: &Value) -> Result<Value, String> {
-        let p = input.get("workspacePath").and_then(Value::as_str).unwrap_or("");
+        let p = input
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let canon = fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
         let should_stop = {
-            let mut guard = self.active_watches.lock().map_err(|_| "watch lock poisoned")?;
+            let mut guard = self
+                .active_watches
+                .lock()
+                .map_err(|_| "watch lock poisoned")?;
             if let Some((_, count)) = guard.get_mut(&canon) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
@@ -1803,8 +1994,12 @@ impl ConfigWorkspaceService {
             }
         };
         if should_stop {
-            self.infra.watcher.unwatch(&format!("ws:fs:{}", canon.display()));
-            self.infra.watcher.unwatch(&format!("ws:git:{}", canon.display()));
+            self.infra
+                .watcher
+                .unwatch(&format!("ws:fs:{}", canon.display()));
+            self.infra
+                .watcher
+                .unwatch(&format!("ws:git:{}", canon.display()));
         }
         Ok(json!({ "watching": false }))
     }
@@ -1894,7 +2089,11 @@ impl ConfigWorkspaceService {
                 ("text_ok", String::from_utf8_lossy(&bytes).to_string())
             }
         };
-        let resolved_kind = if final_kind == "text_ok" { kind } else { final_kind };
+        let resolved_kind = if final_kind == "text_ok" {
+            kind
+        } else {
+            final_kind
+        };
         let language = if resolved_kind == "text" && !ext.is_empty() {
             Some(ext)
         } else {
@@ -1944,13 +2143,15 @@ impl ConfigWorkspaceService {
             .unwrap_or(25 * 1024 * 1024)
             .min(25 * 1024 * 1024);
         let resolved = self.require_workspace_access(Path::new(p))?;
-        let rel_path = self.relative_to_registered_root(&resolved).unwrap_or_else(|| {
-            resolved
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string()
-        });
+        let rel_path = self
+            .relative_to_registered_root(&resolved)
+            .unwrap_or_else(|| {
+                resolved
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string()
+            });
         if is_sensitive_workspace_path(&rel_path) {
             return Err(format!("Sensitive file access blocked: {rel_path}"));
         }
@@ -1966,11 +2167,7 @@ impl ConfigWorkspaceService {
         let ws = input.get("workspacePath").and_then(Value::as_str);
         let source_file = input.get("sourceFilePath").and_then(Value::as_str);
         let raw_href = input.get("href").and_then(Value::as_str).unwrap_or("");
-        let stripped = raw_href
-            .split(['#', '?'])
-            .next()
-            .unwrap_or("")
-            .trim();
+        let stripped = raw_href.split(['#', '?']).next().unwrap_or("").trim();
         let cleaned = stripped.strip_prefix("file://").unwrap_or(stripped);
         if cleaned.is_empty() {
             return Ok(json!({ "resolution": Value::Null }));
@@ -1978,7 +2175,10 @@ impl ConfigWorkspaceService {
         let candidate = if Path::new(cleaned).is_absolute() {
             PathBuf::from(cleaned)
         } else if let Some(sf) = source_file {
-            Path::new(sf).parent().unwrap_or_else(|| Path::new(".")).join(cleaned)
+            Path::new(sf)
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(cleaned)
         } else if let Some(root) = ws {
             Path::new(root).join(cleaned)
         } else {
@@ -2021,7 +2221,11 @@ impl ConfigWorkspaceService {
     }
 
     async fn ws_git_status(&self, input: &Value) -> Result<Value, String> {
-        let ws = input.get("workspacePath").and_then(Value::as_str).unwrap_or("").to_string();
+        let ws = input
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         if ws.is_empty() || !Path::new(&ws).exists() {
             return Ok(json!({ "state": Value::Null }));
         }
@@ -2150,10 +2354,15 @@ impl ConfigWorkspaceService {
                         } else {
                             None
                         }
-                    } else if let Some(untracked) = s.strip_prefix("? ") {
-                        Some(("?".to_string(), "?".to_string(), untracked.to_string(), None))
                     } else {
-                        None
+                        s.strip_prefix("? ").map(|untracked| {
+                            (
+                                "?".to_string(),
+                                "?".to_string(),
+                                untracked.to_string(),
+                                None,
+                            )
+                        })
                     };
 
                 if let Some((x_raw, y_raw, rel_raw, prev_path)) = parsed_entry {
@@ -2227,8 +2436,15 @@ impl ConfigWorkspaceService {
     }
 
     async fn ws_git_diff(&self, input: &Value) -> Result<Value, String> {
-        let ws = input.get("workspacePath").and_then(Value::as_str).unwrap_or("").to_string();
-        let file_path = input.get("filePath").and_then(Value::as_str).map(String::from);
+        let ws = input
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let file_path = input
+            .get("filePath")
+            .and_then(Value::as_str)
+            .map(String::from);
         if ws.is_empty() || !Path::new(&ws).exists() {
             return Ok(json!({ "diff": Value::Null }));
         }
@@ -2334,34 +2550,33 @@ impl ConfigWorkspaceService {
             };
             // Verify the file is untracked via `git ls-files --others --exclude-standard` before
             // building a `--no-index` diff against `/dev/null`.
-            if unstaged.is_empty() && staged.is_empty() {
-                if let Some(ref rel) = rel_path {
-                    let literal = format!(":(literal){rel}");
-                    let untracked = run_git_stdout(&[
-                        "ls-files",
-                        "--others",
-                        "--exclude-standard",
-                        "--",
-                        &literal,
-                    ]);
-                    if !untracked.trim().is_empty() {
-                        let null_dev = if cfg!(target_os = "windows") { "NUL" } else { "/dev/null" };
-                        if let Ok(out) = run_hardened_git_command(
-                            cwd,
-                            &[
-                                "diff",
-                                "--no-index",
-                                "--no-ext-diff",
-                                "--no-textconv",
-                                "--",
-                                null_dev,
-                                rel,
-                            ],
-                        ) {
-                            if out.status.success() || out.status.code() == Some(1) {
-                                unstaged = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
-                            }
-                        }
+            if unstaged.is_empty()
+                && staged.is_empty()
+                && let Some(ref rel) = rel_path
+            {
+                let literal = format!(":(literal){rel}");
+                let untracked =
+                    run_git_stdout(&["ls-files", "--others", "--exclude-standard", "--", &literal]);
+                if !untracked.trim().is_empty() {
+                    let null_dev = if cfg!(target_os = "windows") {
+                        "NUL"
+                    } else {
+                        "/dev/null"
+                    };
+                    if let Ok(out) = run_hardened_git_command(
+                        cwd,
+                        &[
+                            "diff",
+                            "--no-index",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--",
+                            null_dev,
+                            rel,
+                        ],
+                    ) && (out.status.success() || out.status.code() == Some(1))
+                    {
+                        unstaged = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
                     }
                 }
             }
@@ -2380,8 +2595,16 @@ impl ConfigWorkspaceService {
     }
 
     async fn ws_search_files(&self, input: &Value) -> Result<Value, String> {
-        let ws = input.get("workspacePath").and_then(Value::as_str).unwrap_or("").to_string();
-        let query = input.get("query").and_then(Value::as_str).unwrap_or("").to_string();
+        let ws = input
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let query = input
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         if ws.is_empty() || !Path::new(&ws).exists() {
             return Ok(json!({ "nodes": [] }));
         }
@@ -2402,24 +2625,24 @@ impl ConfigWorkspaceService {
             let ok = self.ctx.host.reveal_in_folder(p).is_ok();
             return Ok(json!({ "revealed": ok }));
         }
-        if route == "workspace.openFileWithApp" {
-            if let Some(app_id) = input.get("appId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                #[cfg(target_os = "macos")]
-                {
-                    let ok = Command::new("/usr/bin/open")
-                        .args(["-a", app_id, p])
-                        .status()
-                        .is_ok_and(|s| s.success());
-                    return Ok(json!({ "opened": ok }));
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let ok = Command::new(app_id)
-                        .arg(p)
-                        .spawn()
-                        .is_ok();
-                    return Ok(json!({ "opened": ok }));
-                }
+        if route == "workspace.openFileWithApp"
+            && let Some(app_id) = input
+                .get("appId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            #[cfg(target_os = "macos")]
+            {
+                let ok = Command::new("/usr/bin/open")
+                    .args(["-a", app_id, p])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                return Ok(json!({ "opened": ok }));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let ok = Command::new(app_id).arg(p).spawn().is_ok();
+                return Ok(json!({ "opened": ok }));
             }
         }
         let ok = self.ctx.host.open_path(p).is_ok();
@@ -2432,10 +2655,20 @@ impl ConfigWorkspaceService {
         #[cfg(target_os = "macos")]
         {
             for (id, name, kind, bundle) in [
-                ("Visual Studio Code", "VS Code", "editor", "/Applications/Visual Studio Code.app"),
+                (
+                    "Visual Studio Code",
+                    "VS Code",
+                    "editor",
+                    "/Applications/Visual Studio Code.app",
+                ),
                 ("Cursor", "Cursor", "editor", "/Applications/Cursor.app"),
                 ("Zed", "Zed", "editor", "/Applications/Zed.app"),
-                ("Terminal", "Terminal", "terminal", "/System/Applications/Utilities/Terminal.app"),
+                (
+                    "Terminal",
+                    "Terminal",
+                    "terminal",
+                    "/System/Applications/Utilities/Terminal.app",
+                ),
             ] {
                 if Path::new(bundle).exists() {
                     apps.push(json!({ "id": id, "name": name, "kind": kind }));
@@ -2492,7 +2725,10 @@ fn canonicalize_existing_or_missing_dir(dir: &Path) -> Result<PathBuf, String> {
                 cur = parent.to_path_buf();
             }
             Err(e) => {
-                return Err(format!("failed inspecting ancestor `{}`: {e}", cur.display()));
+                return Err(format!(
+                    "failed inspecting ancestor `{}`: {e}",
+                    cur.display()
+                ));
             }
         }
     }
@@ -2521,7 +2757,10 @@ fn resolve_path_preserving_leaf(path: &Path) -> Result<PathBuf, String> {
         return Err(format!("path has no parent directory: {}", path.display()));
     };
     if parent == path || parent.as_os_str().is_empty() {
-        return Err(format!("path has no resolvable parent directory: {}", path.display()));
+        return Err(format!(
+            "path has no resolvable parent directory: {}",
+            path.display()
+        ));
     }
     let canon_parent = canonicalize_existing_or_missing_dir(parent)?;
     Ok(canon_parent.join(last_normal))
@@ -2546,12 +2785,10 @@ fn resolve_target_with_missing_tail(base_dir: &Path, raw_target: &Path) -> Resul
             }
             std::path::Component::Normal(seg) => {
                 cur.push(seg);
-                if fs::symlink_metadata(&cur)
-                    .is_ok_and(|m| m.file_type().is_symlink())
+                if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink())
+                    && let Ok(canon) = fs::canonicalize(&cur)
                 {
-                    if let Ok(canon) = fs::canonicalize(&cur) {
-                        cur = canon;
-                    }
+                    cur = canon;
                 }
             }
         }
@@ -2601,7 +2838,10 @@ fn resolve_symlink_target_for_access(canonical_entry_path: &Path) -> Result<Path
                 return canonicalize_existing_or_missing_dir(&probe);
             }
             Err(e) => {
-                return Err(format!("failed inspecting symlink target `{}`: {e}", probe.display()));
+                return Err(format!(
+                    "failed inspecting symlink target `{}`: {e}",
+                    probe.display()
+                ));
             }
         }
     }
@@ -2645,7 +2885,10 @@ fn canonicalize_allowing_missing_leaf(path: &Path) -> Result<PathBuf, String> {
                 cur = parent.to_path_buf();
             }
             Err(e) => {
-                return Err(format!("failed inspecting ancestor `{}`: {e}", cur.display()));
+                return Err(format!(
+                    "failed inspecting ancestor `{}`: {e}",
+                    cur.display()
+                ));
             }
         }
     }
@@ -2761,7 +3004,8 @@ fn format_language_response(requested: &str) -> Value {
         requested
     };
     let lower = locale.to_ascii_lowercase();
-    let direction = if lower.starts_with("ar") || lower.starts_with("he") || lower.starts_with("fa") {
+    let direction = if lower.starts_with("ar") || lower.starts_with("he") || lower.starts_with("fa")
+    {
         "rtl"
     } else {
         "ltr"
@@ -2834,12 +3078,10 @@ fn enumerate_system_fonts() -> Vec<String> {
                     if matches!(
                         p.extension().and_then(|s| s.to_str()),
                         Some("ttf" | "otf" | "ttc")
-                    ) {
-                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                            if !stem.starts_with('.') {
-                                fonts.push(stem.to_string());
-                            }
-                        }
+                    ) && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                        && !stem.starts_with('.')
+                    {
+                        fonts.push(stem.to_string());
                     }
                 }
             }
@@ -2877,10 +3119,10 @@ fn enumerate_system_fonts() -> Vec<String> {
 fn detect_total_memory_bytes() -> u64 {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = Command::new("sysctl").args(["-n", "hw.memsize"]).output() {
-            if let Ok(v) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>() {
-                return v;
-            }
+        if let Ok(out) = Command::new("sysctl").args(["-n", "hw.memsize"]).output()
+            && let Ok(v) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>()
+        {
+            return v;
         }
     }
     #[cfg(target_os = "linux")]
@@ -2888,7 +3130,11 @@ fn detect_total_memory_bytes() -> u64 {
         if let Ok(txt) = fs::read_to_string("/proc/meminfo") {
             for line in txt.lines() {
                 if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                    if let Some(kb) = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
                         return kb * 1024;
                     }
                 }
@@ -2944,28 +3190,27 @@ pub(crate) fn resolved_agent_config(
             "autoCompactionTriggerThreshold",
             "autoCompactionRetainRecentPairs",
         ] {
-            if !m.contains_key(key) {
-                if let Some(value) = get_app_setting(conn, key) {
-                    m.insert(key.into(), value);
-                }
-            }
-        }
-        if !m.contains_key("defaultModel") {
-            if let Some(dm) = get_app_setting(conn, "defaultModel")
-                .or_else(|| get_app_setting(conn, "preferredModel"))
+            if !m.contains_key(key)
+                && let Some(value) = get_app_setting(conn, key)
             {
-                m.insert("defaultModel".into(), dm);
+                m.insert(key.into(), value);
             }
         }
-        if !m.contains_key("defaultProjectPath") {
-            if let Some(dp) = get_app_setting(conn, "defaultProjectPath") {
-                m.insert("defaultProjectPath".into(), dp);
-            }
+        if !m.contains_key("defaultModel")
+            && let Some(dm) = get_app_setting(conn, "defaultModel")
+                .or_else(|| get_app_setting(conn, "preferredModel"))
+        {
+            m.insert("defaultModel".into(), dm);
         }
-        if !m.contains_key("systemPrompt") {
-            if let Some(sp) = get_app_setting(conn, "default_system_prompt") {
-                m.insert("systemPrompt".into(), sp);
-            }
+        if !m.contains_key("defaultProjectPath")
+            && let Some(dp) = get_app_setting(conn, "defaultProjectPath")
+        {
+            m.insert("defaultProjectPath".into(), dp);
+        }
+        if !m.contains_key("systemPrompt")
+            && let Some(sp) = get_app_setting(conn, "default_system_prompt")
+        {
+            m.insert("systemPrompt".into(), sp);
         }
     }
     Ok(cfg)
@@ -3174,14 +3419,23 @@ mod tests {
         svc.ws_register(&json!({ "workspacePath": ws.to_str().unwrap() }))
             .unwrap();
 
-        assert!(svc.ws_read_preview(&json!({ "path": env_file.to_str().unwrap() })).is_err());
-        assert!(svc.ws_read_base64(&json!({ "path": env_file.to_str().unwrap() })).is_err());
+        assert!(
+            svc.ws_read_preview(&json!({ "path": env_file.to_str().unwrap() }))
+                .is_err()
+        );
+        assert!(
+            svc.ws_read_base64(&json!({ "path": env_file.to_str().unwrap() }))
+                .is_err()
+        );
 
         let ok_prev = svc
             .ws_read_preview(&json!({ "path": example_file.to_str().unwrap() }))
             .unwrap();
         assert_eq!(ok_prev["preview"]["content"], json!("API_KEY=changeme\n"));
-        assert!(svc.ws_read_base64(&json!({ "path": example_file.to_str().unwrap() })).is_ok());
+        assert!(
+            svc.ws_read_base64(&json!({ "path": example_file.to_str().unwrap() }))
+                .is_ok()
+        );
 
         #[cfg(unix)]
         {
@@ -3244,8 +3498,14 @@ mod tests {
             .iter()
             .filter_map(|c| c["path"].as_str().map(PathBuf::from))
             .collect();
-        assert!(paths.contains(&tracked), "expected {tracked:?} in {paths:?}");
-        assert!(paths.contains(&untracked), "expected {untracked:?} in {paths:?}");
+        assert!(
+            paths.contains(&tracked),
+            "expected {tracked:?} in {paths:?}"
+        );
+        assert!(
+            paths.contains(&untracked),
+            "expected {untracked:?} in {paths:?}"
+        );
 
         // 2. Subfolder tracked & untracked diffs work cleanly (#2785)
         let tracked_diff = svc
@@ -3255,8 +3515,18 @@ mod tests {
             }))
             .await
             .unwrap();
-        assert!(tracked_diff["diff"]["staged"].as_str().unwrap().contains("+staged"));
-        assert!(tracked_diff["diff"]["unstaged"].as_str().unwrap().contains("+unstaged"));
+        assert!(
+            tracked_diff["diff"]["staged"]
+                .as_str()
+                .unwrap()
+                .contains("+staged")
+        );
+        assert!(
+            tracked_diff["diff"]["unstaged"]
+                .as_str()
+                .unwrap()
+                .contains("+unstaged")
+        );
 
         let untracked_diff = svc
             .ws_git_diff(&json!({
@@ -3265,7 +3535,12 @@ mod tests {
             }))
             .await
             .unwrap();
-        assert!(untracked_diff["diff"]["unstaged"].as_str().unwrap().contains("+untracked"));
+        assert!(
+            untracked_diff["diff"]["unstaged"]
+                .as_str()
+                .unwrap()
+                .contains("+untracked")
+        );
 
         // 3. Literal pathspec prevents `[id].txt` from matching sibling `i.txt`
         let bracket_diff = svc
@@ -3334,7 +3609,11 @@ mod tests {
         let outside_secret = outside.join("secret.txt");
         fs::write(&outside_secret, "SECRET\n").unwrap();
         symlink(&outside_secret, real_repo.join("escape-existing.txt")).unwrap();
-        symlink(outside.join("missing.txt"), real_repo.join("escape-dangling.txt")).unwrap();
+        symlink(
+            outside.join("missing.txt"),
+            real_repo.join("escape-dangling.txt"),
+        )
+        .unwrap();
 
         let svc = make_test_config_service(tmp.path());
         svc.ws_register(&json!({ "workspacePath": real_repo.to_str().unwrap() }))
@@ -3356,9 +3635,15 @@ mod tests {
                 .expect("diff through alias must succeed");
             assert_eq!(res["diff"]["relativePath"], "active.txt");
             let patch = res["diff"]["unstaged"].as_str().unwrap();
-            assert!(patch.contains("120000"), "expected 120000 symlink mode in patch: {patch}");
+            assert!(
+                patch.contains("120000"),
+                "expected 120000 symlink mode in patch: {patch}"
+            );
             assert!(patch.contains("-first.txt"), "expected -first.txt: {patch}");
-            assert!(patch.contains("+second.txt"), "expected +second.txt: {patch}");
+            assert!(
+                patch.contains("+second.txt"),
+                "expected +second.txt: {patch}"
+            );
         }
 
         // 2. Simultaneously modify target second.txt -> active.txt diff must NOT bleed OTHER_FILE_CONTENT
@@ -3421,7 +3706,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del_file["diff"]["relativePath"], "removed.txt");
-        assert!(del_file["diff"]["unstaged"].as_str().unwrap().contains("-DELETED_MARKER"));
+        assert!(
+            del_file["diff"]["unstaged"]
+                .as_str()
+                .unwrap()
+                .contains("-DELETED_MARKER")
+        );
 
         let del_dir = svc
             .ws_git_diff(&json!({
@@ -3431,7 +3721,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del_dir["diff"]["relativePath"], "gone-dir/child.txt");
-        assert!(del_dir["diff"]["unstaged"].as_str().unwrap().contains("-GONE_DIR_MARKER"));
+        assert!(
+            del_dir["diff"]["unstaged"]
+                .as_str()
+                .unwrap()
+                .contains("-GONE_DIR_MARKER")
+        );
 
         // 6. Security boundaries: escaping symlinks (existing & dangling) and outside paths return Err
         assert!(
@@ -3536,7 +3831,10 @@ mod tests {
             find_root("sub/untracked.txt").unwrap()["path"],
             root_link.join("sub/untracked.txt").display().to_string()
         );
-        assert_eq!(find_root("sub/untracked.txt").unwrap()["unstagedStatus"], "?");
+        assert_eq!(
+            find_root("sub/untracked.txt").unwrap()["unstagedStatus"],
+            "?"
+        );
         assert!(find_root("sub/revert-me.txt").is_none());
 
         // 2. Renamed subdirectory symlink (`nested` -> `sub`) scopes to `sub` and maps paths to `nested/...`
@@ -3563,7 +3861,10 @@ mod tests {
         };
 
         let mod_entry = find_nested("sub/file.txt");
-        assert_eq!(mod_entry["path"], nested_link.join("file.txt").display().to_string());
+        assert_eq!(
+            mod_entry["path"],
+            nested_link.join("file.txt").display().to_string()
+        );
         assert_eq!(mod_entry["stagedStatus"], "M");
         assert_eq!(mod_entry["unstagedStatus"], "M");
         assert_eq!(mod_entry["type"], "modified");
@@ -3602,8 +3903,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(nested_diff["diff"]["relativePath"], "sub/file.txt");
-        assert!(nested_diff["diff"]["staged"].as_str().unwrap().contains("+STAGED_LINE"));
-        assert!(nested_diff["diff"]["unstaged"].as_str().unwrap().contains("+UNSTAGED_LINE"));
+        assert!(
+            nested_diff["diff"]["staged"]
+                .as_str()
+                .unwrap()
+                .contains("+STAGED_LINE")
+        );
+        assert!(
+            nested_diff["diff"]["unstaged"]
+                .as_str()
+                .unwrap()
+                .contains("+UNSTAGED_LINE")
+        );
     }
 
     #[tokio::test]
@@ -3656,12 +3967,21 @@ mod tests {
         assert_eq!(committed["state"]["detached"], false);
 
         // 3. Push upstream, diverge with ahead=2 and behind=1
-        run_git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run_git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
         run_git(&repo, &["push", "-u", "origin", "topic/example"]);
 
         run_git(
             tmp.path(),
-            &["clone", "-b", "topic/example", remote.to_str().unwrap(), peer.to_str().unwrap()],
+            &[
+                "clone",
+                "-b",
+                "topic/example",
+                remote.to_str().unwrap(),
+                peer.to_str().unwrap(),
+            ],
         );
         fs::write(peer.join("remote.txt"), "from-remote\n").unwrap();
         run_git(&peer, &["add", "."]);
@@ -3767,7 +4087,13 @@ mod tests {
 
         // 3. Other SemVer prerelease formats & build metadata
         assert_eq!(default_update_channel_for_version("1.3.0-alpha.1"), "beta");
-        assert_eq!(default_update_channel_for_version("1.3.0-rc.2+build.9"), "beta");
-        assert_eq!(default_update_channel_for_version("1.3.0+build.9"), "stable");
+        assert_eq!(
+            default_update_channel_for_version("1.3.0-rc.2+build.9"),
+            "beta"
+        );
+        assert_eq!(
+            default_update_channel_for_version("1.3.0+build.9"),
+            "stable"
+        );
     }
 }

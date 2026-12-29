@@ -73,7 +73,11 @@ impl StreamCoalescer {
             .and_then(Value::as_str)
             .unwrap_or("default");
         let is_terminal = payload
-            .and_then(|p| p.get("done").or_else(|| p.get("finished")).and_then(Value::as_bool))
+            .and_then(|p| {
+                p.get("done")
+                    .or_else(|| p.get("finished"))
+                    .and_then(Value::as_bool)
+            })
             .unwrap_or(false)
             || payload
                 .and_then(|p| p.get("status").and_then(Value::as_str))
@@ -95,11 +99,19 @@ impl StreamCoalescer {
             Some(p) => p,
             None => return vec![event],
         };
-        let terminal_id = match payload.get("terminalId").or_else(|| payload.get("id")).and_then(Value::as_str) {
+        let terminal_id = match payload
+            .get("terminalId")
+            .or_else(|| payload.get("id"))
+            .and_then(Value::as_str)
+        {
             Some(id) => id.to_string(),
             None => return vec![event],
         };
-        let chunk = match payload.get("data").or_else(|| payload.get("chunk")).and_then(Value::as_str) {
+        let chunk = match payload
+            .get("data")
+            .or_else(|| payload.get("chunk"))
+            .and_then(Value::as_str)
+        {
             Some(s) => s,
             None => return vec![event],
         };
@@ -268,14 +280,16 @@ mod tests {
     fn concatenates_terminal_chunks_and_flushes_on_64kib_watermark() {
         let mut coalescer = StreamCoalescer::new();
         let chunk = "A".repeat(40 * 1024);
-        assert!(coalescer
-            .push(json!({
-                "type": "event",
-                "seq": 1,
-                "name": "terminal.output",
-                "payload": { "terminalId": "t1", "offset": 128, "data": chunk }
-            }))
-            .is_empty());
+        assert!(
+            coalescer
+                .push(json!({
+                    "type": "event",
+                    "seq": 1,
+                    "name": "terminal.output",
+                    "payload": { "terminalId": "t1", "offset": 128, "data": chunk }
+                }))
+                .is_empty()
+        );
 
         let flushed = coalescer.push(json!({
             "type": "event",

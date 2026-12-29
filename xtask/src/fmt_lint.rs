@@ -4,6 +4,18 @@ use anyhow::{Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// DeepChat-owned workspace crates. Vendored upstream crates under `native/dim/` are
+/// deliberately excluded from `cargo fmt` and `cargo clippy` so their SHA-256 digests
+/// stay byte-identical to `native/dim/UPSTREAM.json` (`cargo xtask sync-dim --check`).
+const DEEPCHAT_WORKSPACE_CRATES: &[&str] = &[
+    "deepchat-infra",
+    "deepchat-storage",
+    "deepchat-core",
+    "deepchat-cli",
+    "deepchat-native",
+    "xtask",
+];
+
 pub fn run_fmt(repo_root: &Path, check: bool, rust_only: bool, biome_only: bool) -> Result<()> {
     if rust_only && biome_only {
         bail!("--rust-only and --biome-only cannot be used together");
@@ -14,7 +26,11 @@ pub fn run_fmt(repo_root: &Path, check: bool, rust_only: bool, biome_only: bool)
 
     if run_rust {
         if has_root_cargo_workspace(repo_root) {
-            let mut args = vec!["fmt", "--all"];
+            let mut args = vec!["fmt"];
+            for pkg in DEEPCHAT_WORKSPACE_CRATES {
+                args.push("-p");
+                args.push(pkg);
+            }
             if check {
                 args.push("--");
                 args.push("--check");
@@ -60,19 +76,13 @@ pub fn run_lint(repo_root: &Path, rust_only: bool, biome_only: bool) -> Result<(
 
     if run_rust {
         if has_root_cargo_workspace(repo_root) {
-            run_status(
-                "cargo",
-                &[
-                    "clippy",
-                    "--workspace",
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
-                repo_root,
-                &env,
-            )?;
+            let mut args = vec!["clippy"];
+            for pkg in DEEPCHAT_WORKSPACE_CRATES {
+                args.push("-p");
+                args.push(pkg);
+            }
+            args.extend(["--all-targets", "--", "-D", "warnings"]);
+            run_status("cargo", &args, repo_root, &env)?;
         } else {
             for manifest in discover_crate_manifests(repo_root) {
                 let manifest_str = manifest.to_string_lossy().into_owned();

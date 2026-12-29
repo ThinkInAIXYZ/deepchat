@@ -273,20 +273,20 @@ impl AcpStreamState {
     }
 
     fn close_active_content(&mut self) {
-        if let Some(idx) = self.active_content_idx.take() {
-            if let Some(blk) = self.blocks.get_mut(idx) {
-                blk["status"] = json!("success");
-            }
+        if let Some(idx) = self.active_content_idx.take()
+            && let Some(blk) = self.blocks.get_mut(idx)
+        {
+            blk["status"] = json!("success");
         }
     }
 
     fn close_active_reasoning(&mut self) {
-        if let Some(idx) = self.active_reasoning_idx.take() {
-            if let Some(blk) = self.blocks.get_mut(idx) {
-                blk["status"] = json!("success");
-                if let Some(rt) = blk.get_mut("reasoning_time").and_then(Value::as_object_mut) {
-                    rt.insert("end".into(), json!(now_ms()));
-                }
+        if let Some(idx) = self.active_reasoning_idx.take()
+            && let Some(blk) = self.blocks.get_mut(idx)
+        {
+            blk["status"] = json!("success");
+            if let Some(rt) = blk.get_mut("reasoning_time").and_then(Value::as_object_mut) {
+                rt.insert("end".into(), json!(now_ms()));
             }
         }
     }
@@ -296,16 +296,15 @@ impl AcpStreamState {
             return self.blocks.clone();
         }
         self.close_active_reasoning();
-        if let Some(idx) = self.active_content_idx {
-            if let Some(blk) = self.blocks.get_mut(idx) {
-                if let Some(cur) = blk.get("content").and_then(Value::as_str) {
-                    let mut next = String::with_capacity(cur.len() + chunk.len());
-                    next.push_str(cur);
-                    next.push_str(chunk);
-                    blk["content"] = json!(next);
-                    return self.blocks.clone();
-                }
-            }
+        if let Some(idx) = self.active_content_idx
+            && let Some(blk) = self.blocks.get_mut(idx)
+            && let Some(cur) = blk.get("content").and_then(Value::as_str)
+        {
+            let mut next = String::with_capacity(cur.len() + chunk.len());
+            next.push_str(cur);
+            next.push_str(chunk);
+            blk["content"] = json!(next);
+            return self.blocks.clone();
         }
         let seq = self.content_block_seq;
         self.content_block_seq += 1;
@@ -327,19 +326,18 @@ impl AcpStreamState {
         }
         self.close_active_content();
         let now = now_ms();
-        if let Some(idx) = self.active_reasoning_idx {
-            if let Some(blk) = self.blocks.get_mut(idx) {
-                if let Some(cur) = blk.get("content").and_then(Value::as_str) {
-                    let mut next = String::with_capacity(cur.len() + chunk.len());
-                    next.push_str(cur);
-                    next.push_str(chunk);
-                    blk["content"] = json!(next);
-                    if let Some(rt) = blk.get_mut("reasoning_time").and_then(Value::as_object_mut) {
-                        rt.insert("end".into(), json!(now));
-                    }
-                    return self.blocks.clone();
-                }
+        if let Some(idx) = self.active_reasoning_idx
+            && let Some(blk) = self.blocks.get_mut(idx)
+            && let Some(cur) = blk.get("content").and_then(Value::as_str)
+        {
+            let mut next = String::with_capacity(cur.len() + chunk.len());
+            next.push_str(cur);
+            next.push_str(chunk);
+            blk["content"] = json!(next);
+            if let Some(rt) = blk.get_mut("reasoning_time").and_then(Value::as_object_mut) {
+                rt.insert("end".into(), json!(now));
             }
+            return self.blocks.clone();
         }
         let seq = self.reasoning_block_seq;
         self.reasoning_block_seq += 1;
@@ -371,13 +369,13 @@ impl AcpStreamState {
             "entries": entries,
             "rawPlan": raw,
         });
-        if let Some(idx) = self.plan_block_idx {
-            if let Some(blk) = self.blocks.get_mut(idx) {
-                blk["content"] = json!(formatted);
-                blk["status"] = json!(status);
-                blk["extra"] = extra;
-                return self.blocks.clone();
-            }
+        if let Some(idx) = self.plan_block_idx
+            && let Some(blk) = self.blocks.get_mut(idx)
+        {
+            blk["content"] = json!(formatted);
+            blk["status"] = json!(status);
+            blk["extra"] = extra;
+            return self.blocks.clone();
         }
         self.close_active_content();
         self.close_active_reasoning();
@@ -477,8 +475,8 @@ impl AcpStreamState {
                 summary: params_str.clone(),
             });
         } else if let Some(tracked) = self.tool_calls.get_mut(&key) {
-            if let Some(ref new_title) = title.as_ref().filter(|s| !s.is_empty()) {
-                tracked.tool_name = (*new_title).clone();
+            if let Some(new_title) = title.as_ref().filter(|s| !s.is_empty()) {
+                tracked.tool_name = new_title.clone();
             }
             if let Some(ref resp) = response_str {
                 tracked.last_output = Some(resp.clone());
@@ -535,38 +533,36 @@ impl AcpStreamState {
             }
         }
 
-        if let Some(trace_st) = terminal_trace_status {
-            if let Some(tracked) = self.tool_calls.get_mut(&key) {
-                if !tracked.result_recorded {
-                    tracked.result_recorded = true;
-                    let dur_ms = tracked.started_at.elapsed().as_millis() as i64;
-                    let is_err = trace_st == "error";
-                    let out_preview = tracked.last_output.clone();
-                    tapes.push(AcpTapeRecord {
-                        kind: "tool_result",
-                        tool_call_id: tracked.tool_call_id.clone(),
-                        tool_name: tracked.tool_name.clone(),
-                        status: trace_st,
-                        duration_ms: Some(dur_ms),
-                        error_summary: if is_err {
-                            out_preview.clone().or_else(|| {
-                                Some(format!("ACP tool `{}` failed", tracked.tool_name))
-                            })
-                        } else {
-                            None
-                        },
-                        summary: if trace_st == "cancelled" {
-                            out_preview.or_else(|| {
-                                Some(format!("ACP tool `{}` cancelled", tracked.tool_name))
-                            })
-                        } else if !is_err {
-                            out_preview
-                        } else {
-                            None
-                        },
-                    });
-                }
-            }
+        if let Some(trace_st) = terminal_trace_status
+            && let Some(tracked) = self.tool_calls.get_mut(&key)
+            && !tracked.result_recorded
+        {
+            tracked.result_recorded = true;
+            let dur_ms = tracked.started_at.elapsed().as_millis() as i64;
+            let is_err = trace_st == "error";
+            let out_preview = tracked.last_output.clone();
+            tapes.push(AcpTapeRecord {
+                kind: "tool_result",
+                tool_call_id: tracked.tool_call_id.clone(),
+                tool_name: tracked.tool_name.clone(),
+                status: trace_st,
+                duration_ms: Some(dur_ms),
+                error_summary: if is_err {
+                    out_preview
+                        .clone()
+                        .or_else(|| Some(format!("ACP tool `{}` failed", tracked.tool_name)))
+                } else {
+                    None
+                },
+                summary: if trace_st == "cancelled" {
+                    out_preview
+                        .or_else(|| Some(format!("ACP tool `{}` cancelled", tracked.tool_name)))
+                } else if !is_err {
+                    out_preview
+                } else {
+                    None
+                },
+            });
         }
 
         (self.blocks.clone(), tapes)
@@ -847,20 +843,19 @@ fn format_acp_tool_output(content: Option<&Value>, raw_output: Option<&Value>) -
                 } else if item.get("type").and_then(Value::as_str) == Some("diff") {
                     let p = item.get("path").and_then(Value::as_str).unwrap_or("");
                     parts.push(format!("diff: {p}"));
-                } else if let Some(s) = item.as_str() {
-                    if !s.is_empty() {
-                        parts.push(s.to_string());
-                    }
+                } else if let Some(s) = item.as_str()
+                    && !s.is_empty()
+                {
+                    parts.push(s.to_string());
                 }
             }
         } else if let Some(txt) = c
             .pointer("/content/text")
             .or_else(|| c.get("text"))
             .and_then(Value::as_str)
+            && !txt.is_empty()
         {
-            if !txt.is_empty() {
-                parts.push(txt.to_string());
-            }
+            parts.push(txt.to_string());
         }
         if !parts.is_empty() {
             return Some(parts.join("\n"));

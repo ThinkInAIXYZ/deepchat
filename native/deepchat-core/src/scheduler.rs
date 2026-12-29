@@ -150,7 +150,11 @@ impl CronSchedulerService {
     }
 
     /// Computes up to `count` upcoming scheduled timestamps in UTC (capped at 10).
-    pub fn preview_schedule(cron_expr: &str, count: usize, from_ms: i64) -> Result<Vec<i64>, String> {
+    pub fn preview_schedule(
+        cron_expr: &str,
+        count: usize,
+        from_ms: i64,
+    ) -> Result<Vec<i64>, String> {
         Self::preview_schedule_in_tz(cron_expr, "UTC", count, from_ms)
     }
 
@@ -550,35 +554,35 @@ impl CronSchedulerService {
                             )
                             .map_err(|e| e.to_string())?;
                         let rows = stmt
-                            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
+                            .query_map([], |r| {
+                                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                            })
                             .map_err(|e| e.to_string())?;
                         for (jid, snap) in rows.flatten() {
-                            if let Some(s) = snap {
-                                if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                                    if v.get("dedupKey").and_then(Value::as_str) == Some(dk)
-                                        && v.get("sessionId").and_then(Value::as_str) == Some(session_id)
-                                    {
-                                        return Ok(Some(jid));
-                                    }
-                                }
+                            if let Some(s) = snap
+                                && let Ok(v) = serde_json::from_str::<Value>(&s)
+                                && v.get("dedupKey").and_then(Value::as_str) == Some(dk)
+                                && v.get("sessionId").and_then(Value::as_str) == Some(session_id)
+                            {
+                                return Ok(Some(jid));
                             }
                         }
                         Ok(None)
                     })?;
-                    if let Some(existing_id) = existing {
-                        if let Some(job) = self.load_job(&existing_id)? {
-                            return Ok(json!({
-                                "ok": true,
-                                "jobId": existing_id,
-                                "deduplicated": true,
-                                "timezone": tz,
-                                "cronExpr": expr,
-                                "workspace": project_dir,
-                                "nextRunAt": job["nextRunAt"],
-                                "upcomingRuns": upcoming,
-                                "job": job,
-                            }));
-                        }
+                    if let Some(existing_id) = existing
+                        && let Some(job) = self.load_job(&existing_id)?
+                    {
+                        return Ok(json!({
+                            "ok": true,
+                            "jobId": existing_id,
+                            "deduplicated": true,
+                            "timezone": tz,
+                            "cronExpr": expr,
+                            "workspace": project_dir,
+                            "nextRunAt": job["nextRunAt"],
+                            "upcomingRuns": upcoming,
+                            "job": job,
+                        }));
                     }
                 }
 
@@ -706,14 +710,7 @@ impl CronSchedulerService {
                     .or(project_dir);
 
                 let (record, deduplicated) = self.create_scheduled_trigger(
-                    "wait",
-                    session_id,
-                    workspace,
-                    tz,
-                    trigger_at,
-                    reason,
-                    dedup_key,
-                    now,
+                    "wait", session_id, workspace, tz, trigger_at, reason, dedup_key, now,
                 )?;
                 let id = record["id"].as_str().unwrap_or("").to_string();
 
@@ -829,14 +826,7 @@ impl CronSchedulerService {
                     .or(project_dir);
 
                 let (record, deduplicated) = self.create_scheduled_trigger(
-                    "wakeup",
-                    session_id,
-                    workspace,
-                    tz,
-                    trigger_at,
-                    prompt,
-                    dedup_key,
-                    now,
+                    "wakeup", session_id, workspace, tz, trigger_at, prompt, dedup_key, now,
                 )?;
                 Ok(json!({
                     "ok": true,
@@ -1405,7 +1395,11 @@ impl CronSchedulerService {
         let last_err = self.last_error.lock().ok().and_then(|g| g.clone());
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let enabled_count: i64 = conn
-                .query_row("SELECT count(*) FROM cron_jobs WHERE enabled = 1", [], |r| r.get(0))
+                .query_row(
+                    "SELECT count(*) FROM cron_jobs WHERE enabled = 1",
+                    [],
+                    |r| r.get(0),
+                )
                 .unwrap_or(0);
             let next_run: Option<i64> = conn
                 .query_row(
@@ -1475,22 +1469,40 @@ impl CronSchedulerService {
         match route {
             "cronJobs.validateSchedule" => {
                 let expr = input.get("cronExpr").and_then(Value::as_str).unwrap_or("");
-                let timezone = input.get("timezone").and_then(Value::as_str).unwrap_or("UTC");
-                let from = input.get("from").and_then(Value::as_i64).unwrap_or_else(now_ms);
-                Some(Ok(match Self::compute_next_run_at_in_tz(expr, timezone, from) {
-                    Ok(next) => json!({ "valid": true, "error": Value::Null, "nextRunAt": next }),
-                    Err(e) => json!({ "valid": false, "error": e, "nextRunAt": Value::Null }),
-                }))
+                let timezone = input
+                    .get("timezone")
+                    .and_then(Value::as_str)
+                    .unwrap_or("UTC");
+                let from = input
+                    .get("from")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_else(now_ms);
+                Some(Ok(
+                    match Self::compute_next_run_at_in_tz(expr, timezone, from) {
+                        Ok(next) => {
+                            json!({ "valid": true, "error": Value::Null, "nextRunAt": next })
+                        }
+                        Err(e) => json!({ "valid": false, "error": e, "nextRunAt": Value::Null }),
+                    },
+                ))
             }
             "cronJobs.previewSchedule" => {
                 let expr = input.get("cronExpr").and_then(Value::as_str).unwrap_or("");
-                let timezone = input.get("timezone").and_then(Value::as_str).unwrap_or("UTC");
+                let timezone = input
+                    .get("timezone")
+                    .and_then(Value::as_str)
+                    .unwrap_or("UTC");
                 let count = input.get("count").and_then(Value::as_u64).unwrap_or(5) as usize;
-                let from = input.get("from").and_then(Value::as_i64).unwrap_or_else(now_ms);
-                Some(Ok(match Self::preview_schedule_in_tz(expr, timezone, count, from) {
-                    Ok(runs) => json!({ "runs": runs, "error": Value::Null }),
-                    Err(e) => json!({ "runs": [], "error": e }),
-                }))
+                let from = input
+                    .get("from")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_else(now_ms);
+                Some(Ok(
+                    match Self::preview_schedule_in_tz(expr, timezone, count, from) {
+                        Ok(runs) => json!({ "runs": runs, "error": Value::Null }),
+                        Err(e) => json!({ "runs": [], "error": e }),
+                    },
+                ))
             }
             "cronJobs.list" => Some((|| {
                 let jobs = with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -1534,30 +1546,48 @@ impl CronSchedulerService {
                     .get("name")
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
-                    .or_else(|| existing.as_ref().and_then(|j| j.get("name").and_then(Value::as_str)))
+                    .or_else(|| {
+                        existing
+                            .as_ref()
+                            .and_then(|j| j.get("name").and_then(Value::as_str))
+                    })
                     .unwrap_or("Scheduled Task");
                 let desc = if input.get("description").is_some() {
                     input.get("description").and_then(Value::as_str)
                 } else {
-                    existing.as_ref().and_then(|j| j.get("description").and_then(Value::as_str))
+                    existing
+                        .as_ref()
+                        .and_then(|j| j.get("description").and_then(Value::as_str))
                 };
                 let enabled = input
                     .get("enabled")
                     .and_then(Value::as_bool)
-                    .or_else(|| existing.as_ref().and_then(|j| j.get("enabled").and_then(Value::as_bool)))
+                    .or_else(|| {
+                        existing
+                            .as_ref()
+                            .and_then(|j| j.get("enabled").and_then(Value::as_bool))
+                    })
                     .unwrap_or(true);
                 let cron_expr = input
                     .get("cronExpr")
                     .or_else(|| input.get("schedule"))
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
-                    .or_else(|| existing.as_ref().and_then(|j| j.get("cronExpr").and_then(Value::as_str)))
+                    .or_else(|| {
+                        existing
+                            .as_ref()
+                            .and_then(|j| j.get("cronExpr").and_then(Value::as_str))
+                    })
                     .unwrap_or("0 * * * *");
                 let timezone = input
                     .get("timezone")
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
-                    .or_else(|| existing.as_ref().and_then(|j| j.get("timezone").and_then(Value::as_str)))
+                    .or_else(|| {
+                        existing
+                            .as_ref()
+                            .and_then(|j| j.get("timezone").and_then(Value::as_str))
+                    })
                     .unwrap_or("UTC");
                 let agent_id = if input.get("agentId").is_some() {
                     input.get("agentId").and_then(Value::as_str)
@@ -1570,18 +1600,31 @@ impl CronSchedulerService {
                     input
                         .get("misfirePolicy")
                         .and_then(Value::as_str)
-                        .or_else(|| existing.as_ref().and_then(|j| j.get("misfirePolicy").and_then(Value::as_str)))
+                        .or_else(|| {
+                            existing
+                                .as_ref()
+                                .and_then(|j| j.get("misfirePolicy").and_then(Value::as_str))
+                        })
                         .unwrap_or("skip"),
                 );
                 let max_catch = if input.get("maxCatchUpRuns").is_some() {
-                    input.get("maxCatchUpRuns").and_then(Value::as_i64).filter(|&v| v > 0)
+                    input
+                        .get("maxCatchUpRuns")
+                        .and_then(Value::as_i64)
+                        .filter(|&v| v > 0)
                 } else {
-                    existing.as_ref().and_then(|j| j.get("maxCatchUpRuns").and_then(Value::as_i64))
+                    existing
+                        .as_ref()
+                        .and_then(|j| j.get("maxCatchUpRuns").and_then(Value::as_i64))
                 };
                 let prompt = input
                     .get("taskPrompt")
                     .and_then(Value::as_str)
-                    .or_else(|| existing.as_ref().and_then(|j| j.get("taskPrompt").and_then(Value::as_str)))
+                    .or_else(|| {
+                        existing
+                            .as_ref()
+                            .and_then(|j| j.get("taskPrompt").and_then(Value::as_str))
+                    })
                     .unwrap_or("");
                 let sys_inst = if input.get("taskSystemInstruction").is_some() {
                     input.get("taskSystemInstruction").and_then(Value::as_str)
@@ -1594,35 +1637,55 @@ impl CronSchedulerService {
                     input
                         .get("taskOutputMode")
                         .and_then(Value::as_str)
-                        .or_else(|| existing.as_ref().and_then(|j| j.get("taskOutputMode").and_then(Value::as_str)))
+                        .or_else(|| {
+                            existing
+                                .as_ref()
+                                .and_then(|j| j.get("taskOutputMode").and_then(Value::as_str))
+                        })
                         .unwrap_or("final_message"),
                 );
                 let model_pol = normalize_model_policy(
                     input
                         .get("modelPolicy")
                         .and_then(Value::as_str)
-                        .or_else(|| existing.as_ref().and_then(|j| j.get("modelPolicy").and_then(Value::as_str)))
+                        .or_else(|| {
+                            existing
+                                .as_ref()
+                                .and_then(|j| j.get("modelPolicy").and_then(Value::as_str))
+                        })
                         .unwrap_or("follow_agent"),
                 );
                 let tool_pol = normalize_runtime_policy(
                     input
                         .get("toolPolicy")
                         .and_then(Value::as_str)
-                        .or_else(|| existing.as_ref().and_then(|j| j.get("toolPolicy").and_then(Value::as_str)))
+                        .or_else(|| {
+                            existing
+                                .as_ref()
+                                .and_then(|j| j.get("toolPolicy").and_then(Value::as_str))
+                        })
                         .unwrap_or("follow_agent"),
                 );
                 let perm_pol = normalize_runtime_policy(
                     input
                         .get("permissionPolicy")
                         .and_then(Value::as_str)
-                        .or_else(|| existing.as_ref().and_then(|j| j.get("permissionPolicy").and_then(Value::as_str)))
+                        .or_else(|| {
+                            existing
+                                .as_ref()
+                                .and_then(|j| j.get("permissionPolicy").and_then(Value::as_str))
+                        })
                         .unwrap_or("follow_agent"),
                 );
                 let sess_mode = normalize_session_mode(
                     input
                         .get("sessionMode")
                         .and_then(Value::as_str)
-                        .or_else(|| existing.as_ref().and_then(|j| j.get("sessionMode").and_then(Value::as_str)))
+                        .or_else(|| {
+                            existing
+                                .as_ref()
+                                .and_then(|j| j.get("sessionMode").and_then(Value::as_str))
+                        })
                         .unwrap_or("new_session"),
                 );
                 // The conflict update also preserves a binding created after load_job.
@@ -1737,8 +1800,12 @@ impl CronSchedulerService {
                 let id = input.get("id").and_then(Value::as_str).unwrap_or("");
                 Some((|| {
                     with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        let _ = conn.execute("DELETE FROM cron_job_deliveries WHERE job_id = ?1", params![id]);
-                        let _ = conn.execute("DELETE FROM cron_job_runs WHERE job_id = ?1", params![id]);
+                        let _ = conn.execute(
+                            "DELETE FROM cron_job_deliveries WHERE job_id = ?1",
+                            params![id],
+                        );
+                        let _ = conn
+                            .execute("DELETE FROM cron_job_runs WHERE job_id = ?1", params![id]);
                         let _ = conn.execute("DELETE FROM cron_jobs WHERE id = ?1", params![id]);
                         Ok(())
                     })?;
@@ -1747,7 +1814,10 @@ impl CronSchedulerService {
             }
             "cronJobs.toggle" => {
                 let id = input.get("id").and_then(Value::as_str).unwrap_or("");
-                let enabled = input.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                let enabled = input
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 Some((|| {
                     let now = now_ms();
                     let cur = self
@@ -1790,7 +1860,11 @@ impl CronSchedulerService {
             }
             "cronJobs.listRuns" => {
                 let job_id = input.get("jobId").and_then(Value::as_str);
-                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(20).clamp(1, 50);
+                let limit = input
+                    .get("limit")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(20)
+                    .clamp(1, 50);
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let runs: Vec<Value> = if let Some(jid) = job_id {
                         let mut stmt = conn
@@ -1881,9 +1955,10 @@ impl CronSchedulerService {
                     Ok(json!({ "deliveries": deliveries }))
                 }))
             }
-            "cronJobs.getSchedulerStatus" => {
-                Some(self.scheduler_status().map(|s| json!({ "schedulerStatus": s })))
-            }
+            "cronJobs.getSchedulerStatus" => Some(
+                self.scheduler_status()
+                    .map(|s| json!({ "schedulerStatus": s })),
+            ),
             "cronJobs.reconcileScheduler" => Some((|| {
                 let _ = self.reconcile_due_jobs(now_ms())?;
                 Ok(json!({ "schedulerStatus": self.scheduler_status()? }))
@@ -2221,7 +2296,10 @@ fn normalize_delivery_settings(raw: Option<&Value>) -> Value {
         .cloned()
         .unwrap_or_default();
     let suppress_success = raw
-        .and_then(|v| v.get("suppressSuccessNotification").and_then(Value::as_bool))
+        .and_then(|v| {
+            v.get("suppressSuccessNotification")
+                .and_then(Value::as_bool)
+        })
         .unwrap_or(false);
     let notify_on_failure = raw
         .and_then(|v| v.get("notifyOnFailure").and_then(Value::as_bool))
@@ -2241,7 +2319,10 @@ fn resolve_timezone_offset(tz: &str, reference_utc_ms: i64) -> Result<FixedOffse
     if trimmed.is_empty() {
         return Err("Timezone cannot be empty".into());
     }
-    if matches!(trimmed, "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT" | "Z" | "utc" | "gmt") {
+    if matches!(
+        trimmed,
+        "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT" | "Z" | "utc" | "gmt"
+    ) {
         return Ok(FixedOffset::east_opt(0).unwrap());
     }
     if trimmed.eq_ignore_ascii_case("local") {
@@ -2254,18 +2335,16 @@ fn resolve_timezone_offset(tz: &str, reference_utc_ms: i64) -> Result<FixedOffse
     }
 
     // Etc/GMT+N / Etc/GMT-N (POSIX sign is inverted: Etc/GMT-8 == UTC+8)
-    if let Some(rest) = trimmed.strip_prefix("Etc/GMT") {
-        if let Some(sign) = rest.chars().next() {
-            if (sign == '+' || sign == '-') && rest.len() > 1 {
-                if let Ok(hours) = rest[1..].parse::<i32>() {
-                    if hours <= 14 {
-                        let secs = hours * 3600 * if sign == '-' { 1 } else { -1 };
-                        if let Some(off) = FixedOffset::east_opt(secs) {
-                            return Ok(off);
-                        }
-                    }
-                }
-            }
+    if let Some(rest) = trimmed.strip_prefix("Etc/GMT")
+        && let Some(sign) = rest.chars().next()
+        && (sign == '+' || sign == '-')
+        && rest.len() > 1
+        && let Ok(hours) = rest[1..].parse::<i32>()
+        && hours <= 14
+    {
+        let secs = hours * 3600 * if sign == '-' { 1 } else { -1 };
+        if let Some(off) = FixedOffset::east_opt(secs) {
+            return Ok(off);
         }
     }
 
@@ -2273,22 +2352,20 @@ fn resolve_timezone_offset(tz: &str, reference_utc_ms: i64) -> Result<FixedOffse
     #[cfg(unix)]
     if !trimmed.contains("..") && !trimmed.starts_with('/') {
         let candidate = Path::new("/usr/share/zoneinfo").join(trimmed);
-        if candidate.is_file() {
-            if let Ok(bytes) = std::fs::read(&candidate) {
-                if let Some(utoff_secs) = parse_tzif_offset_at(&bytes, reference_utc_ms / 1000) {
-                    if let Some(off) = FixedOffset::east_opt(utoff_secs) {
-                        return Ok(off);
-                    }
-                }
-            }
+        if candidate.is_file()
+            && let Ok(bytes) = std::fs::read(&candidate)
+            && let Some(utoff_secs) = parse_tzif_offset_at(&bytes, reference_utc_ms / 1000)
+            && let Some(off) = FixedOffset::east_opt(utoff_secs)
+        {
+            return Ok(off);
         }
     }
 
     // Built-in IANA fallback table (cross-platform, covers Windows & minimal containers)
-    if let Some(mins) = builtin_iana_offset_minutes(trimmed) {
-        if let Some(off) = FixedOffset::east_opt(mins * 60) {
-            return Ok(off);
-        }
+    if let Some(mins) = builtin_iana_offset_minutes(trimmed)
+        && let Some(off) = FixedOffset::east_opt(mins * 60)
+    {
+        return Ok(off);
     }
 
     Err(format!("Invalid timezone: {trimmed}"))
@@ -2308,7 +2385,10 @@ fn parse_explicit_offset(s: &str) -> Option<FixedOffset> {
     let (h, m) = if let Some((hs, ms)) = digits.split_once(':') {
         (hs.parse::<i32>().ok()?, ms.parse::<i32>().ok()?)
     } else if digits.len() == 4 && digits.chars().all(|c| c.is_ascii_digit()) {
-        (digits[..2].parse::<i32>().ok()?, digits[2..].parse::<i32>().ok()?)
+        (
+            digits[..2].parse::<i32>().ok()?,
+            digits[2..].parse::<i32>().ok()?,
+        )
     } else if (1..=2).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit()) {
         (digits.parse::<i32>().ok()?, 0)
     } else {
@@ -2338,7 +2418,8 @@ fn parse_tzif_offset_at(data: &[u8], epoch_secs: i64) -> Option<i32> {
     let v1_char = read_u32(40)?;
 
     let (base, is_64, timecnt, typecnt) = if version == b'2' || version == b'3' {
-        let v1_body_len = v1_time * 4 + v1_time + v1_type * 6 + v1_char + v1_leap * 8 + v1_isstd + v1_isut;
+        let v1_body_len =
+            v1_time * 4 + v1_time + v1_type * 6 + v1_char + v1_leap * 8 + v1_isstd + v1_isut;
         let v2_hdr = 44 + v1_body_len;
         if data.get(v2_hdr..v2_hdr + 4) != Some(b"TZif") {
             (44usize, false, v1_time, v1_type)
@@ -2387,7 +2468,9 @@ fn parse_tzif_offset_at(data: &[u8], epoch_secs: i64) -> Option<i32> {
         chosen_type_idx = 0;
     }
     let tt_off = ttinfo_start + chosen_type_idx * 6;
-    Some(i32::from_be_bytes(data[tt_off..tt_off + 4].try_into().ok()?))
+    Some(i32::from_be_bytes(
+        data[tt_off..tt_off + 4].try_into().ok()?,
+    ))
 }
 
 fn builtin_iana_offset_minutes(tz: &str) -> Option<i32> {
@@ -2400,8 +2483,8 @@ fn builtin_iana_offset_minutes(tz: &str) -> Option<i32> {
         "Asia/Dubai" => 4 * 60,
         "Asia/Riyadh" | "Europe/Moscow" | "Europe/Istanbul" => 3 * 60,
         "Europe/Athens" | "Africa/Cairo" | "Asia/Jerusalem" => 2 * 60,
-        "Europe/Paris" | "Europe/Berlin" | "Europe/Amsterdam" | "Europe/Madrid"
-        | "Europe/Rome" | "Europe/Zurich" | "Europe/Stockholm" | "Europe/Warsaw" => 60,
+        "Europe/Paris" | "Europe/Berlin" | "Europe/Amsterdam" | "Europe/Madrid" | "Europe/Rome"
+        | "Europe/Zurich" | "Europe/Stockholm" | "Europe/Warsaw" => 60,
         "Europe/London" | "Europe/Dublin" | "Europe/Lisbon" => 0,
         "America/Sao_Paulo" | "America/Argentina/Buenos_Aires" => -3 * 60,
         "America/New_York" | "America/Toronto" | "America/Detroit" => -5 * 60,
@@ -2417,19 +2500,27 @@ fn builtin_iana_offset_minutes(tz: &str) -> Option<i32> {
 }
 
 fn row_to_cron_job_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
-    let runtime_raw: Value = serde_json::from_str(&r.get::<_, String>(20)?).unwrap_or_else(|_| json!({}));
+    let runtime_raw: Value =
+        serde_json::from_str(&r.get::<_, String>(20)?).unwrap_or_else(|_| json!({}));
     let runtime = normalize_runtime_settings(Some(&runtime_raw), None);
     let agent_snap: Value = r
         .get::<_, Option<String>>(21)?
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
-    let delivery_raw: Value = serde_json::from_str(&r.get::<_, String>(22)?).unwrap_or_else(|_| json!({}));
+    let delivery_raw: Value =
+        serde_json::from_str(&r.get::<_, String>(22)?).unwrap_or_else(|_| json!({}));
     let delivery = normalize_delivery_settings(Some(&delivery_raw));
 
     let raw_status = r.get::<_, String>(4)?;
     let status = match raw_status.as_str() {
         "ready" | "disabled" | "invalid_agent" => raw_status,
-        _ => if r.get::<_, i64>(3)? != 0 { "ready".into() } else { "disabled".into() },
+        _ => {
+            if r.get::<_, i64>(3)? != 0 {
+                "ready".into()
+            } else {
+                "disabled".into()
+            }
+        }
     };
 
     Ok(json!({
@@ -2468,7 +2559,11 @@ fn row_to_cron_run_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         _ => "completed".into(),
     };
     let raw_reason = r.get::<_, String>(8)?;
-    let reason = if raw_reason == "manual" { "manual" } else { "scheduled" };
+    let reason = if raw_reason == "manual" {
+        "manual"
+    } else {
+        "scheduled"
+    };
     Ok(json!({
         "id": r.get::<_, String>(0)?,
         "jobId": r.get::<_, String>(1)?,
@@ -2494,7 +2589,11 @@ fn row_to_delivery_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         json!({ "type": "remote", "remoteId": "telegram", "channelId": "default", "mode": "summary" })
     });
     let raw_status = r.get::<_, String>(5)?;
-    let status = if raw_status == "failed" { "failed" } else { "success" };
+    let status = if raw_status == "failed" {
+        "failed"
+    } else {
+        "success"
+    };
     Ok(json!({
         "id": r.get::<_, String>(0)?,
         "jobId": r.get::<_, String>(1)?,
@@ -2517,7 +2616,14 @@ mod tests {
     use crate::sessions::CoreEventSink;
     use std::path::PathBuf;
 
-    fn make_temp_scheduler(dir: &Path) -> (Arc<CronSchedulerService>, Arc<SessionService>, Arc<StorageRuntime>, String) {
+    fn make_temp_scheduler(
+        dir: &Path,
+    ) -> (
+        Arc<CronSchedulerService>,
+        Arc<SessionService>,
+        Arc<StorageRuntime>,
+        String,
+    ) {
         let storage = Arc::new(StorageRuntime::start_in_process(dir.to_path_buf()).unwrap());
         let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
         let events: CoreEventSink = Arc::new(|_, _| {});
@@ -2610,10 +2716,8 @@ mod tests {
             .unwrap();
         let job = &created["job"];
         assert_eq!(job["agentSnapshot"]["agent"]["id"], "deepchat");
-        save(
-            json!({"disabledAgentTools":[], "defaultToolMode":"minimal",
-                "permissionMode":"full_access", "systemPrompt":"Changed after capture"}),
-        );
+        save(json!({"disabledAgentTools":[], "defaultToolMode":"minimal",
+                "permissionMode":"full_access", "systemPrompt":"Changed after capture"}));
         let key = json!({"id":job["id"]});
         let mut edit = json!({
             "id":job["id"], "name":"Renamed", "agentId":"deepchat",
@@ -2913,7 +3017,11 @@ mod tests {
 
         // Cancel disables the job cleanly
         let cancelled = sched
-            .execute_schedule_tool(&sid, Some("/tmp/ws"), &json!({ "action": "cancel", "jobId": job_id }))
+            .execute_schedule_tool(
+                &sid,
+                Some("/tmp/ws"),
+                &json!({ "action": "cancel", "jobId": job_id }),
+            )
             .await
             .unwrap();
         assert_eq!(cancelled["cancelled"], true);
@@ -2953,7 +3061,11 @@ mod tests {
         assert_eq!(w1_dup["waitId"], wait_id);
 
         let w_cancel = sched
-            .execute_wait_tool(&sid, Some("/tmp/ws"), &json!({ "action": "cancel", "waitId": wait_id }))
+            .execute_wait_tool(
+                &sid,
+                Some("/tmp/ws"),
+                &json!({ "action": "cancel", "waitId": wait_id }),
+            )
             .await
             .unwrap();
         assert_eq!(w_cancel["cancelled"], true);
@@ -2975,7 +3087,11 @@ mod tests {
         drop(sched);
         let (sched_restarted, sessions_restarted, _, _) = make_temp_scheduler(dir.path());
         let fetched = sched_restarted
-            .execute_wakeup_tool(&sid, Some("/tmp/ws"), &json!({ "action": "get", "wakeupId": wakeup_id }))
+            .execute_wakeup_tool(
+                &sid,
+                Some("/tmp/ws"),
+                &json!({ "action": "get", "wakeupId": wakeup_id }),
+            )
             .await
             .unwrap();
         assert_eq!(fetched["trigger"]["status"], "pending");
@@ -3010,8 +3126,18 @@ mod tests {
             .unwrap();
 
         // Reconciling due wakeup fires exactly once and delivers the wakeup message
-        assert_eq!(sched_restarted.reconcile_due_triggers(trigger_at + 5000).unwrap(), 1);
-        assert_eq!(sched_restarted.reconcile_due_jobs(trigger_at + 200).unwrap(), 0);
+        assert_eq!(
+            sched_restarted
+                .reconcile_due_triggers(trigger_at + 5000)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sched_restarted
+                .reconcile_due_jobs(trigger_at + 200)
+                .unwrap(),
+            0
+        );
         let msgs = sessions_restarted.list_messages(&sid, 20).unwrap();
         assert_eq!(msgs.len(), 1);
         assert!(msgs[0]["content"].as_str().unwrap().contains("Resume task"));

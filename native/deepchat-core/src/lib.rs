@@ -655,8 +655,9 @@ impl DeepChatCore {
                                 .await,
                         );
                     }
-                    // Fallback to running MCP server tools
-                    let mcp_res = mc.call_tool_for_chat(None, &name, &args).await;
+                    // Fallback to scoped MCP server tools (enforces McpToolScope + CUA contracts!)
+                    let scope = chat::dim::ports::resolve_session_mcp_scope(&sess, &mc, &session_id);
+                    let mcp_res = mc.call_tool_for_scope(&scope, None, &name, &args).await;
                     match mcp_res {
                         Ok(val) => Some(Ok(val)),
                         Err(err) if err.contains("not found") || err.contains("No running MCP") => None,
@@ -666,7 +667,8 @@ impl DeepChatCore {
             }));
         }
 
-        // 4. Chat -> Tool lister (Mode & capability-aware DeepChat product tools + running MCP tools)
+        // 4. Chat -> Scoped MCP + Tool lister (Mode & capability-aware DeepChat product tools + scoped MCP snapshot)
+        chat.set_mcp(&mcp);
         {
             let tools_ref = Arc::clone(&tools);
             let sessions_ref = Arc::clone(&sessions);
@@ -705,7 +707,14 @@ impl DeepChatCore {
                         })
                     })
                     .collect();
-                defs.extend(mcp_ref.list_active_tool_definitions_for_chat_sync());
+                let scope = chat::dim::ports::resolve_session_mcp_scope(
+                    &sessions_ref,
+                    &mcp_ref,
+                    session_id,
+                );
+                let (_catalog_version, scoped_tools) =
+                    mcp_ref.cached_tool_catalog_snapshot_for_scope(&scope);
+                defs.extend(scoped_tools.into_iter().map(|t| t.definition));
                 defs
             }));
         }
@@ -791,54 +800,17 @@ impl DeepChatCore {
                                 "OCR cancelled".into(),
                             ));
                         }
-                        let bytes = tokio::fs::read(&path).await.map_err(|e| {
-                            dim_agent_capabilities::host::HostError::failed(e.to_string())
-                        })?;
-                        let mime = files::detect_mime_type(&path);
-                        let extracted = tokio::select! {
+                        tokio::select! {
                             biased;
                             _ = cancel.cancelled() => {
-                                return Err(dim_agent_capabilities::host::HostError::Cancelled(
+                                Err(dim_agent_capabilities::host::HostError::Cancelled(
                                     "OCR cancelled".into(),
-                                ));
+                                ))
                             }
-                            res = async {
-                                if mime == "application/pdf" {
-                                    self.infra
-                                        .ocr
-                                        .extract_document_bytes(
-                                            bytes,
-                                            "auto".into(),
-                                            16_384,
-                                            deepchat_infra::ocr::OcrPriority::Interactive,
-                                            None,
-                                        )
-                                        .await
-                                } else {
-                                    self.infra
-                                        .ocr
-                                        .extract_image_bytes(
-                                            bytes,
-                                            "auto".into(),
-                                            deepchat_infra::ocr::OcrPriority::Interactive,
-                                            None,
-                                        )
-                                        .await
-                                }
-                            } => res.map_err(dim_agent_capabilities::host::HostError::failed)?,
-                        };
-                        let text = extracted
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        if !text.trim().is_empty() {
-                            return Ok(text);
+                            res = self.infra.ocr.extract_path_async(&path) => {
+                                res.map_err(dim_agent_capabilities::host::HostError::failed)
+                            }
                         }
-                        // Fall back to in-process `dim-ocr` (Apple Vision / PDFKit) when available.
-                        chat::dim::modality::ModalityFacade::recognize_ocr_path(&path, cancel)
-                            .await
-                            .map_err(dim_agent_capabilities::host::HostError::failed)
                     })
                 }
             }
@@ -1355,10 +1327,8 @@ impl DeepChatCore {
                 "kind".into(),
                 json!(if is_pdf { "document" } else { "image" }),
             );
-            if is_pdf {
-                if let Some(hint) = source_page_hint {
-                    obj.insert("sourcePageCountHint".into(), json!(hint));
-                }
+            if is_pdf && let Some(hint) = source_page_hint {
+                obj.insert("sourcePageCountHint".into(), json!(hint));
             }
             obj.insert(
                 "benchmark".into(),
@@ -1450,12 +1420,12 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    pub(crate) fn make_test_core(
-        dir: &std::path::Path,
-    ) -> (
+    pub(crate) type TestCoreWithEvents = (
         Arc<DeepChatCore>,
         Arc<std::sync::Mutex<Vec<(String, Value)>>>,
-    ) {
+    );
+
+    pub(crate) fn make_test_core(dir: &std::path::Path) -> TestCoreWithEvents {
         let events_log = Arc::new(std::sync::Mutex::new(Vec::new()));
         let log_clone = Arc::clone(&events_log);
         let sink: CoreEventSink = Arc::new(move |name, payload| {
@@ -2794,8 +2764,10 @@ rl.on('line', (line) => {
 
         // Round 2 actually received the steered user message!
         assert_eq!(round.load(Ordering::SeqCst), 2);
-        let bodies = received_bodies.lock().unwrap();
-        assert!(bodies[1].contains("为什么不用浏览器"));
+        {
+            let bodies = received_bodies.lock().unwrap();
+            assert!(bodies[1].contains("为什么不用浏览器"));
+        }
 
         // Steered message receipt flipped from unread -> read (`readAt > 0`), and pending input consumed!
         let after_steer = core.sessions.get_message(&steer_mid).unwrap().unwrap();
@@ -3417,9 +3389,11 @@ rl.on('line', (line) => {
         }
 
         assert_eq!(turn_num.load(Ordering::SeqCst), 3);
-        let bodies = received_bodies.lock().unwrap();
-        assert!(bodies[1].contains("Queued follow-up #1"));
-        assert!(bodies[2].contains("Queued follow-up #2"));
+        {
+            let bodies = received_bodies.lock().unwrap();
+            assert!(bodies[1].contains("Queued follow-up #1"));
+            assert!(bodies[2].contains("Queued follow-up #2"));
+        }
 
         let msgs = core.sessions.list_messages(&sid, 20).unwrap();
         assert_eq!(msgs.len(), 6);
@@ -4125,11 +4099,10 @@ rl.on('line', (line) => {
                 let b = Arc::clone(&lb);
                 async move {
                     let idx = c.fetch_add(1, Ordering::SeqCst);
-                    if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
-                        if let Ok(mut g) = b.lock() {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&body)
+                        && let Ok(mut g) = b.lock() {
                             g.push(parsed);
                         }
-                    }
                     let sse = match idx {
                         // Turn 1 (recall disabled): simple completion
                         0 => "data: {\"choices\":[{\"delta\":{\"content\":\"No recall.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
@@ -4426,11 +4399,10 @@ rl.on('line', (line) => {
             post(move |body: String| {
                 let b = Arc::clone(&lb);
                 async move {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
-                        if let Ok(mut g) = b.lock() {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&body)
+                        && let Ok(mut g) = b.lock() {
                             g.push(parsed);
                         }
-                    }
                     let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
                     ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
                 }

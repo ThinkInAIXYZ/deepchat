@@ -241,25 +241,25 @@ impl StoredSelection {
     fn to_public_json(&self) -> Value {
         let mut map = serde_json::Map::new();
         map.insert("source".into(), json!(self.source));
-        if let Some(ref v) = self.version {
-            if !v.is_empty() {
-                map.insert("version".into(), json!(v));
-            }
+        if let Some(ref v) = self.version
+            && !v.is_empty()
+        {
+            map.insert("version".into(), json!(v));
         }
-        if let Some(ref cp) = self.custom_path {
-            if !cp.is_empty() {
-                map.insert("customPath".into(), json!(cp));
-            }
+        if let Some(ref cp) = self.custom_path
+            && !cp.is_empty()
+        {
+            map.insert("customPath".into(), json!(cp));
         }
         Value::Object(map)
     }
 
     fn to_persisted_json(&self) -> Value {
         let mut val = self.to_public_json();
-        if self.explicit {
-            if let Some(map) = val.as_object_mut() {
-                map.insert("explicit".into(), json!(true));
-            }
+        if self.explicit
+            && let Some(map) = val.as_object_mut()
+        {
+            map.insert("explicit".into(), json!(true));
         }
         val
     }
@@ -443,6 +443,8 @@ pub(crate) fn is_builtin_tool_allowed_for_capabilities(
     true
 }
 
+type InFlightInstalls = Arc<Mutex<HashMap<String, watch::Sender<Option<Result<Value, String>>>>>>;
+
 /// Manages built-in Agent tools (workspace-sandboxed file/search/exec/process/web tools),
 /// background command execution with process-tree cleanup, scrubbed minimal environment,
 /// per-tool approval broker, programmatic tool batching, and toolchain resolution (`node`/`uv`/`cloudflared`).
@@ -456,7 +458,7 @@ pub struct ToolsAndToolchainsService {
     pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>,
     active_pids: Arc<Mutex<HashMap<String, u32>>>,
     install_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
-    install_in_flight: Arc<Mutex<HashMap<String, watch::Sender<Option<Result<Value, String>>>>>>,
+    install_in_flight: InFlightInstalls,
     install_progress: Arc<Mutex<HashMap<String, Value>>>,
     demanded_missing: Arc<Mutex<HashMap<String, String>>>,
     probe_cache: Arc<Mutex<HashMap<PathBuf, CachedProbe>>>,
@@ -500,10 +502,10 @@ impl ToolsAndToolchainsService {
     }
 
     fn emit(&self, event: &str, payload: Value) {
-        if let Ok(guard) = self.ctx.read() {
-            if let Some(ctx) = guard.as_ref() {
-                ctx.emit(event, payload);
-            }
+        if let Ok(guard) = self.ctx.read()
+            && let Some(ctx) = guard.as_ref()
+        {
+            ctx.emit(event, payload);
         }
     }
 
@@ -824,25 +826,22 @@ impl ToolsAndToolchainsService {
     }
 
     pub fn load_runtime_versions(&self) -> RuntimeVersionsCatalog {
-        if let Ok(guard) = self.ctx.read() {
-            if let Some(ctx) = guard.as_ref() {
-                if let Some(path) = ctx.resolve_resource("runtime-versions.json") {
-                    if let Ok(raw) = std::fs::read_to_string(&path) {
-                        if let Ok(cat) = RuntimeVersionsCatalog::parse(&raw) {
-                            return cat;
-                        }
-                    }
-                }
-            }
+        if let Ok(guard) = self.ctx.read()
+            && let Some(ctx) = guard.as_ref()
+            && let Some(path) = ctx.resolve_resource("runtime-versions.json")
+            && let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(cat) = RuntimeVersionsCatalog::parse(&raw)
+        {
+            return cat;
         }
         let app_candidate = self
             .app_path
             .join("resources")
             .join("runtime-versions.json");
-        if let Ok(raw) = std::fs::read_to_string(&app_candidate) {
-            if let Ok(cat) = RuntimeVersionsCatalog::parse(&raw) {
-                return cat;
-            }
+        if let Ok(raw) = std::fs::read_to_string(&app_candidate)
+            && let Ok(cat) = RuntimeVersionsCatalog::parse(&raw)
+        {
+            return cat;
         }
         RuntimeVersionsCatalog::embedded()
     }
@@ -858,14 +857,12 @@ impl ToolsAndToolchainsService {
     fn bundled_kind_roots(&self, kind: &str) -> Vec<PathBuf> {
         let rel = format!("runtime/{kind}");
         let mut roots = Vec::new();
-        if let Ok(guard) = self.ctx.read() {
-            if let Some(ctx) = guard.as_ref() {
-                if let Some(found) = ctx.resolve_resource(&rel) {
-                    if found.is_dir() {
-                        roots.push(found);
-                    }
-                }
-            }
+        if let Ok(guard) = self.ctx.read()
+            && let Some(ctx) = guard.as_ref()
+            && let Some(found) = ctx.resolve_resource(&rel)
+            && found.is_dir()
+        {
+            roots.push(found);
         }
         for candidate in [
             self.app_path.join(&rel),
@@ -1005,10 +1002,10 @@ impl ToolsAndToolchainsService {
     ) -> ProbeOutcome<ResolvedCloudflared> {
         let catalog = self.load_runtime_versions();
         let target_ver = version.unwrap_or(&catalog.cloudflared);
-        if let Ok(ver_dir) = self.managed_kind_root("cloudflared", target_ver) {
-            if let ProbeOutcome::Complete(r) = probe_cloudflared_path(&ver_dir) {
-                return ProbeOutcome::Complete(r);
-            }
+        if let Ok(ver_dir) = self.managed_kind_root("cloudflared", target_ver)
+            && let ProbeOutcome::Complete(r) = probe_cloudflared_path(&ver_dir)
+        {
+            return ProbeOutcome::Complete(r);
         }
         let legacy_dir = self.managed_root_dir().join("cloudflared");
         if has_direct_exe(&legacy_dir, cloudflared_exe_name()) {
@@ -1204,7 +1201,7 @@ impl ToolsAndToolchainsService {
             "custom" => sel
                 .custom_path
                 .as_deref()
-                .map(|p| probe_custom_cloudflared(p))
+                .map(probe_custom_cloudflared)
                 .unwrap_or(ProbeOutcome::Missing),
             _ => ProbeOutcome::Missing,
         }
@@ -1508,12 +1505,11 @@ impl ToolsAndToolchainsService {
 
     fn probe_cached_node(&self, path: &Path) -> (Option<String>, Option<u32>) {
         let stamp = file_mtime_stamp(path);
-        if let Ok(g) = self.probe_cache.lock() {
-            if let Some(hit) = g.get(path) {
-                if hit.stamp == stamp {
-                    return (hit.version.clone(), hit.node_abi);
-                }
-            }
+        if let Ok(g) = self.probe_cache.lock()
+            && let Some(hit) = g.get(path)
+            && hit.stamp == stamp
+        {
+            return (hit.version.clone(), hit.node_abi);
         }
         let (version, abi) = probe_node_version_and_abi(path);
         if let Ok(mut g) = self.probe_cache.lock() {
@@ -1531,12 +1527,11 @@ impl ToolsAndToolchainsService {
 
     fn probe_cached_version(&self, kind: &str, path: &Path) -> Option<String> {
         let stamp = file_mtime_stamp(path);
-        if let Ok(g) = self.probe_cache.lock() {
-            if let Some(hit) = g.get(path) {
-                if hit.stamp == stamp {
-                    return hit.version.clone();
-                }
-            }
+        if let Ok(g) = self.probe_cache.lock()
+            && let Some(hit) = g.get(path)
+            && hit.stamp == stamp
+        {
+            return hit.version.clone();
         }
         let version = match kind {
             "uv" => probe_uv_version(path),
@@ -2312,7 +2307,7 @@ impl ToolsAndToolchainsService {
 
         struct InFlightCleanup {
             kind: String,
-            in_flight: Arc<Mutex<HashMap<String, watch::Sender<Option<Result<Value, String>>>>>>,
+            in_flight: InFlightInstalls,
             cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
             terminal_result: Option<Result<Value, String>>,
         }
@@ -2475,20 +2470,17 @@ impl ToolsAndToolchainsService {
         let raw = self.load_persisted_toolchain_raw();
         let mut keep_dirs: HashSet<PathBuf> = HashSet::new();
         for kind in ["node", "uv", "cloudflared"] {
-            if let Some(cat_ver) = catalog.version_for(kind) {
-                if let Ok(p) = self.managed_kind_root(kind, cat_ver) {
-                    keep_dirs.insert(p);
-                }
+            if let Some(cat_ver) = catalog.version_for(kind)
+                && let Ok(p) = self.managed_kind_root(kind, cat_ver)
+            {
+                keep_dirs.insert(p);
             }
             if let Some(sel) = Self::parse_stored_selection(raw.as_ref().and_then(|v| v.get(kind)))
+                && sel.source == "managed"
+                && let Some(ref v) = sel.version
+                && let Ok(p) = self.managed_kind_root(kind, v)
             {
-                if sel.source == "managed" {
-                    if let Some(ref v) = sel.version {
-                        if let Ok(p) = self.managed_kind_root(kind, v) {
-                            keep_dirs.insert(p);
-                        }
-                    }
-                }
+                keep_dirs.insert(p);
             }
         }
         let skip_kinds: HashSet<String> = self
@@ -2670,10 +2662,9 @@ impl ToolsAndToolchainsService {
                             if let (Some(to_ptr), Some(from_expr)) = (
                                 b.get("to").and_then(Value::as_str),
                                 b.get("from").and_then(Value::as_str),
-                            ) {
-                                if let Some(val) = resolve_step_binding(from_expr, &prior_outputs) {
-                                    apply_json_pointer_set(&mut args, to_ptr, val);
-                                }
+                            ) && let Some(val) = resolve_step_binding(from_expr, &prior_outputs)
+                            {
+                                apply_json_pointer_set(&mut args, to_ptr, val);
                             }
                         }
                     }
@@ -2707,13 +2698,13 @@ impl ToolsAndToolchainsService {
             // === Toolchains (all 7 routes) ===
             "toolchains.getStatus" => {
                 let snap = self.build_status_snapshot();
-                if let Some(arr) = snap.get("missing").and_then(Value::as_array) {
-                    if !arr.is_empty() {
-                        self.emit(
-                            "toolchains.missing",
-                            json!({ "missing": arr, "version": now_ms() }),
-                        );
-                    }
+                if let Some(arr) = snap.get("missing").and_then(Value::as_array)
+                    && !arr.is_empty()
+                {
+                    self.emit(
+                        "toolchains.missing",
+                        json!({ "missing": arr, "version": now_ms() }),
+                    );
                 }
                 Some(Ok(snap))
             }
@@ -2816,9 +2807,8 @@ impl ToolsAndToolchainsService {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(String::from);
-                    if !canceled {
-                        if let Some(path) = picked {
-                            let valid = match kind {
+                    if !canceled && let Some(path) = picked {
+                        let valid = match kind {
                                 "node" => match probe_custom_node(&path) {
                                     ProbeOutcome::Complete(_) => Ok(()),
                                     ProbeOutcome::Incomplete => Err(
@@ -2849,22 +2839,21 @@ impl ToolsAndToolchainsService {
                                 },
                                 _ => Err(format!("Unsupported toolchain kind: {kind}")),
                             };
-                            if let Err(err) = valid {
-                                return Some(Err(err));
-                            }
-                            let state = self.write_kind_selection(
-                                kind,
-                                StoredSelection {
-                                    source: "custom".into(),
-                                    version: None,
-                                    custom_path: Some(path),
-                                    explicit: true,
-                                },
-                            );
-                            self.set_install_progress(kind, "idle", 0, None, None);
-                            self.clear_demanded_missing(kind);
-                            return Some(Ok(json!({ "canceled": false, "state": state })));
+                        if let Err(err) = valid {
+                            return Some(Err(err));
                         }
+                        let state = self.write_kind_selection(
+                            kind,
+                            StoredSelection {
+                                source: "custom".into(),
+                                version: None,
+                                custom_path: Some(path),
+                                explicit: true,
+                            },
+                        );
+                        self.set_install_progress(kind, "idle", 0, None, None);
+                        self.clear_demanded_missing(kind);
+                        return Some(Ok(json!({ "canceled": false, "state": state })));
                     }
                 }
                 Some(Ok(json!({
@@ -2900,12 +2889,11 @@ impl ToolsAndToolchainsService {
         let normalized = normalize_for_boundary(&candidate, allow_create)?;
 
         // 1. Check session projectDir boundary first (if set)
-        if let Some(base) = project_dir.filter(|s| !s.trim().is_empty()) {
-            if let Ok(canon_base) = std::fs::canonicalize(base) {
-                if normalized.starts_with(&canon_base) {
-                    return Ok(normalized);
-                }
-            }
+        if let Some(base) = project_dir.filter(|s| !s.trim().is_empty())
+            && let Ok(canon_base) = std::fs::canonicalize(base)
+            && normalized.starts_with(&canon_base)
+        {
+            return Ok(normalized);
         }
 
         // 2. Check registered workspace boundary checker (if injected from ConfigWorkspaceService)
@@ -2915,12 +2903,11 @@ impl ToolsAndToolchainsService {
         }
 
         // 3. Fail-closed fallback: permit only user_data_dir/workspaces or user_data_dir/artifacts
-        if let Ok(canon_ud) = std::fs::canonicalize(&self.storage.user_data_dir) {
-            if normalized.starts_with(canon_ud.join("workspaces"))
-                || normalized.starts_with(canon_ud.join("artifacts"))
-            {
-                return Ok(normalized);
-            }
+        if let Ok(canon_ud) = std::fs::canonicalize(&self.storage.user_data_dir)
+            && (normalized.starts_with(canon_ud.join("workspaces"))
+                || normalized.starts_with(canon_ud.join("artifacts")))
+        {
+            return Ok(normalized);
         }
 
         Err(format!(
@@ -3901,13 +3888,13 @@ const O_NOFOLLOW: i32 = 0x0100;
 
 /// Writes `bytes` to `path` without following symlinks (`O_NOFOLLOW` on Unix + `lstat` guard).
 pub(crate) fn write_file_nofollow(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "refusing to write through symbolic link",
-            ));
-        }
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to write through symbolic link",
+        ));
     }
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -4571,12 +4558,12 @@ fn set_unix_executable(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            if meta.is_file() {
-                let mut perms = meta.permissions();
-                perms.set_mode(perms.mode() | 0o755);
-                let _ = std::fs::set_permissions(path, perms);
-            }
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.is_file()
+        {
+            let mut perms = meta.permissions();
+            perms.set_mode(perms.mode() | 0o755);
+            let _ = std::fs::set_permissions(path, perms);
         }
     }
     #[cfg(not(unix))]
@@ -4967,12 +4954,11 @@ fn probe_uv_version(path: &Path) -> Option<String> {
     }
     // `uv 0.13.5 (abc 2026-01-01)` -> `0.13.5`
     let mut parts = line.split_whitespace();
-    if let (Some(first), Some(second)) = (parts.next(), parts.next()) {
-        if first.eq_ignore_ascii_case("uv")
-            && second.chars().next().is_some_and(|c| c.is_ascii_digit())
-        {
-            return Some(second.to_string());
-        }
+    if let (Some(first), Some(second)) = (parts.next(), parts.next())
+        && first.eq_ignore_ascii_case("uv")
+        && second.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        return Some(second.to_string());
     }
     Some(line.to_string())
 }
@@ -4992,12 +4978,10 @@ fn probe_cloudflared_version(path: &Path) -> Option<String> {
     if let Some(pos) = tokens
         .iter()
         .position(|t| t.eq_ignore_ascii_case("version"))
+        && let Some(ver) = tokens.get(pos + 1)
+        && ver.chars().next().is_some_and(|c| c.is_ascii_digit())
     {
-        if let Some(ver) = tokens.get(pos + 1) {
-            if ver.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                return Some((*ver).to_string());
-            }
-        }
+        return Some((*ver).to_string());
     }
     Some(line.to_string())
 }
@@ -5055,18 +5039,15 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 }
 
 fn parse_response_total_bytes(resp: &reqwest::Response, received_start: u64) -> Option<u64> {
-    if resp.status().as_u16() == 206 {
-        if let Some(cr) = resp
+    if resp.status().as_u16() == 206
+        && let Some(cr) = resp
             .headers()
             .get("content-range")
             .and_then(|v| v.to_str().ok())
-        {
-            if let Some((_, total_str)) = cr.rsplit_once('/') {
-                if let Ok(total) = total_str.trim().parse::<u64>() {
-                    return Some(total);
-                }
-            }
-        }
+        && let Some((_, total_str)) = cr.rsplit_once('/')
+        && let Ok(total) = total_str.trim().parse::<u64>()
+    {
+        return Some(total);
     }
     resp.content_length().map(|len| received_start + len)
 }
@@ -5119,7 +5100,7 @@ fn extract_zip_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), Toolc
         let mut entry = archive
             .by_index(i)
             .map_err(|e| ToolchainDownloadErr::new("disk", format!("ZIP entry error: {e}")))?;
-        let Some(enclosed) = entry.enclosed_name().map(PathBuf::from) else {
+        let Some(enclosed) = entry.enclosed_name() else {
             continue;
         };
         let out_path = dest_dir.join(enclosed);
@@ -5138,11 +5119,11 @@ fn extract_zip_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), Toolc
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if let Some(mode) = entry.unix_mode() {
-                    if mode != 0 {
-                        let perms = std::fs::Permissions::from_mode((mode & 0o777) | 0o600);
-                        let _ = std::fs::set_permissions(&out_path, perms);
-                    }
+                if let Some(mode) = entry.unix_mode()
+                    && mode != 0
+                {
+                    let perms = std::fs::Permissions::from_mode((mode & 0o777) | 0o600);
+                    let _ = std::fs::set_permissions(&out_path, perms);
                 }
             }
         }
@@ -5238,14 +5219,14 @@ fn replace_directory_atomic(
         )
     })?;
 
-    if dest_dir.exists() {
-        if let Err(e) = std::fs::rename(dest_dir, &prev_dir) {
-            let _ = std::fs::remove_dir_all(&next_dir);
-            return Err(ToolchainDownloadErr::new(
-                "activation_failed",
-                format!("Could not move previous runtime aside: {e}"),
-            ));
-        }
+    if dest_dir.exists()
+        && let Err(e) = std::fs::rename(dest_dir, &prev_dir)
+    {
+        let _ = std::fs::remove_dir_all(&next_dir);
+        return Err(ToolchainDownloadErr::new(
+            "activation_failed",
+            format!("Could not move previous runtime aside: {e}"),
+        ));
     }
 
     if let Err(e) = std::fs::rename(&next_dir, dest_dir) {
@@ -5552,33 +5533,31 @@ mod tests {
                 let data = body_bytes.clone();
                 let hits = Arc::clone(&range_hits_srv);
                 async move {
-                    if let Some(range_val) = headers.get("range").and_then(|v| v.to_str().ok()) {
-                        if let Some(rest) = range_val.strip_prefix("bytes=") {
-                            if let Some((start_s, _)) = rest.split_once('-') {
-                                if let Ok(start) = start_s.parse::<usize>() {
-                                    if start >= data.len() {
-                                        return (
-                                            StatusCode::RANGE_NOT_SATISFIABLE,
-                                            HeaderMap::new(),
-                                            Body::empty(),
-                                        );
-                                    }
-                                    hits.fetch_add(1, Ordering::SeqCst);
-                                    let mut out_h = HeaderMap::new();
-                                    out_h.insert(
-                                        "content-range",
-                                        format!("bytes {start}-{}/{}", data.len() - 1, data.len())
-                                            .parse()
-                                            .unwrap(),
-                                    );
-                                    return (
-                                        StatusCode::PARTIAL_CONTENT,
-                                        out_h,
-                                        Body::from(data[start..].to_vec()),
-                                    );
-                                }
-                            }
+                    if let Some(range_val) = headers.get("range").and_then(|v| v.to_str().ok())
+                        && let Some(rest) = range_val.strip_prefix("bytes=")
+                        && let Some((start_s, _)) = rest.split_once('-')
+                        && let Ok(start) = start_s.parse::<usize>()
+                    {
+                        if start >= data.len() {
+                            return (
+                                StatusCode::RANGE_NOT_SATISFIABLE,
+                                HeaderMap::new(),
+                                Body::empty(),
+                            );
                         }
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let mut out_h = HeaderMap::new();
+                        out_h.insert(
+                            "content-range",
+                            format!("bytes {start}-{}/{}", data.len() - 1, data.len())
+                                .parse()
+                                .unwrap(),
+                        );
+                        return (
+                            StatusCode::PARTIAL_CONTENT,
+                            out_h,
+                            Body::from(data[start..].to_vec()),
+                        );
                     }
                     (StatusCode::OK, HeaderMap::new(), Body::from(data))
                 }

@@ -36,22 +36,23 @@ fn resolve_app_and_resources_paths(opts: &CoreStartOptions) -> (PathBuf, PathBuf
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(exe_dir) = exe.parent() {
-                    // 1. Packaged macOS .app bundle: <App>.app/Contents/MacOS/DeepChat -> Contents/Resources
-                    let macos_res = exe_dir.join("../Resources");
-                    if macos_res.join("core").is_dir() || macos_res.join("nsh").is_dir() {
-                        return std::fs::canonicalize(&macos_res).unwrap_or(macos_res);
-                    }
-                    // 2. Packaged Windows / Linux directory or AppImage: <dir>/DeepChat(.exe) + <dir>/core
-                    if exe_dir.join("core").is_dir() {
-                        return std::fs::canonicalize(exe_dir).unwrap_or_else(|_| exe_dir.to_path_buf());
-                    }
-                    // 3. Packaged Linux .deb / Flatpak: /usr/bin/deepchat -> /usr/share/deepchat
-                    let linux_share = exe_dir.join("../share/deepchat");
-                    if linux_share.join("core").is_dir() {
-                        return std::fs::canonicalize(&linux_share).unwrap_or(linux_share);
-                    }
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(exe_dir) = exe.parent()
+            {
+                // 1. Packaged macOS .app bundle: <App>.app/Contents/MacOS/DeepChat -> Contents/Resources
+                let macos_res = exe_dir.join("../Resources");
+                if macos_res.join("core").is_dir() || macos_res.join("nsh").is_dir() {
+                    return std::fs::canonicalize(&macos_res).unwrap_or(macos_res);
+                }
+                // 2. Packaged Windows / Linux directory or AppImage: <dir>/DeepChat(.exe) + <dir>/core
+                if exe_dir.join("core").is_dir() {
+                    return std::fs::canonicalize(exe_dir)
+                        .unwrap_or_else(|_| exe_dir.to_path_buf());
+                }
+                // 3. Packaged Linux .deb / Flatpak: /usr/bin/deepchat -> /usr/share/deepchat
+                let linux_share = exe_dir.join("../share/deepchat");
+                if linux_share.join("core").is_dir() {
+                    return std::fs::canonicalize(&linux_share).unwrap_or(linux_share);
                 }
             }
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -81,13 +82,13 @@ fn reconcile_legacy_update_marker(user_data: &std::path::Path, current_version: 
     if !marker.is_file() {
         return;
     }
-    if let Ok(raw) = std::fs::read_to_string(&marker) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            let marker_ver = val.get("version").and_then(Value::as_str).unwrap_or("");
-            if marker_ver.is_empty() || marker_ver == current_version {
-                let _ = std::fs::remove_file(&marker);
-                return;
-            }
+    if let Ok(raw) = std::fs::read_to_string(&marker)
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+    {
+        let marker_ver = val.get("version").and_then(Value::as_str).unwrap_or("");
+        if marker_ver.is_empty() || marker_ver == current_version {
+            let _ = std::fs::remove_file(&marker);
+            return;
         }
     }
     let _ = std::fs::remove_file(&marker);
@@ -142,12 +143,15 @@ struct ActiveNativeCore {
 /// directly in-process inside the NSH native host. External Node processes are spawned ONLY
 /// on-demand when a user explicitly starts a Node-based stdio MCP server, and reaped within <=5s
 /// upon stop/disable/shutdown.
+type PendingHostRequests =
+    Arc<Mutex<HashMap<String, std::sync::mpsc::Sender<Result<Value, String>>>>>;
+
 pub struct CoreSupervisor {
     active: Mutex<Option<Arc<ActiveNativeCore>>>,
     status: Mutex<CoreStatusSnapshot>,
     event_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
     host_req_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
-    pending_host_requests: Arc<Mutex<HashMap<String, std::sync::mpsc::Sender<Result<Value, String>>>>>,
+    pending_host_requests: PendingHostRequests,
     sandbox: Mutex<Option<SandboxHttpServer>>,
     next_listener_id: AtomicU64,
 }
@@ -155,7 +159,7 @@ pub struct CoreSupervisor {
 struct SupervisorHostBridge {
     sandbox: Option<SandboxHttpServer>,
     host_req_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
-    pending_host_requests: Arc<Mutex<HashMap<String, std::sync::mpsc::Sender<Result<Value, String>>>>>,
+    pending_host_requests: PendingHostRequests,
     next_req_id: AtomicU64,
 }
 
@@ -193,7 +197,9 @@ impl SupervisorHostBridge {
                 if let Ok(mut pending) = self.pending_host_requests.lock() {
                     pending.remove(&req_id);
                 }
-                Err(format!("timed out waiting for host UI response to {method}"))
+                Err(format!(
+                    "timed out waiting for host UI response to {method}"
+                ))
             }
         }
     }
@@ -201,16 +207,22 @@ impl SupervisorHostBridge {
 
 impl NativeHostBridge for SupervisorHostBridge {
     fn show_open_dialog(&self, params: &Value) -> Result<Value, String> {
-        match try_handle_native_host_callback("dialog.showOpenDialog", params, self.sandbox.as_ref())
-        {
+        match try_handle_native_host_callback(
+            "dialog.showOpenDialog",
+            params,
+            self.sandbox.as_ref(),
+        ) {
             Some(res) => res,
             None => Ok(json!({ "canceled": true, "filePaths": [] })),
         }
     }
 
     fn show_save_dialog(&self, params: &Value) -> Result<Value, String> {
-        match try_handle_native_host_callback("dialog.showSaveDialog", params, self.sandbox.as_ref())
-        {
+        match try_handle_native_host_callback(
+            "dialog.showSaveDialog",
+            params,
+            self.sandbox.as_ref(),
+        ) {
             Some(res) => res,
             None => Ok(json!({ "canceled": true })),
         }
@@ -285,7 +297,9 @@ impl NativeHostBridge for SupervisorHostBridge {
         // Only interactive host prompts explicitly answered by the NSH UI (`bridge.ts` onHostRequest)
         // may block waiting for a reply; never block async worker threads on non-interactive shell routes.
         if method != "database.requestUnlock" {
-            return Err(format!("interactive host UI handler not registered for {method}"));
+            return Err(format!(
+                "interactive host UI handler not registered for {method}"
+            ));
         }
         self.invoke_ui_request(method, params)
     }
@@ -414,20 +428,18 @@ impl CoreSupervisor {
             && deepchat_core::schema::is_legacy_json_migration_completed(&user_data);
         let skip_deferred_migration = legacy_import_done && is_migration_deferred(&user_data);
 
-        if !skip_deferred_migration {
-            if let Err(err) = run_atomic_migration(&user_data, None) {
-                if legacy_import_done {
-                    record_migration_deferred(&user_data);
-                    eprintln!(
-                        "[deepchat-native] Deferred leftover legacy Electron secret migration \
+        if !skip_deferred_migration && let Err(err) = run_atomic_migration(&user_data, None) {
+            if legacy_import_done {
+                record_migration_deferred(&user_data);
+                eprintln!(
+                    "[deepchat-native] Deferred leftover legacy Electron secret migration \
                          (agent.db already migrated): {err}"
-                    );
-                } else {
-                    return fail_startup(format!(
-                        "Legacy Electron credential migration failed and rolled back safely; \
+                );
+            } else {
+                return fail_startup(format!(
+                    "Legacy Electron credential migration failed and rolled back safely; \
                          unlock your OS keychain or supply the legacy passphrase and retry startup: {err}"
-                    ));
-                }
+                ));
             }
         }
         let (master_key, _secret_backend) = match load_or_create_master_key(&user_data) {
@@ -525,12 +537,15 @@ impl CoreSupervisor {
                     });
                     let kind = if has_overflow {
                         "full"
-                    } else if batch.purpose == "workspace-git" || batch.root_path.ends_with(".git") {
+                    } else if batch.purpose == "workspace-git" || batch.root_path.ends_with(".git")
+                    {
                         "git"
                     } else {
                         "fs"
                     };
-                    let source = if batch.mode == "snapshot-polling" || batch.mode == "git-metadata-polling" {
+                    let source = if batch.mode == "snapshot-polling"
+                        || batch.mode == "git-metadata-polling"
+                    {
                         "fallback"
                     } else {
                         "watcher"
@@ -618,7 +633,12 @@ impl CoreSupervisor {
         );
 
         // If DB is encrypted / locked and UI listeners are registered, drive the interactive unlock dialog!
-        if core_result.is_err() && (db_enc_enabled || core_result.as_ref().err().is_some_and(|e| e.contains("file is not a database") || e.contains("WrongKey"))) {
+        if core_result.is_err()
+            && (db_enc_enabled
+                || core_result.as_ref().err().is_some_and(|e| {
+                    e.contains("file is not a database") || e.contains("WrongKey")
+                }))
+        {
             let mut last_error = core_result.as_ref().err().cloned().unwrap_or_default();
             for attempt in 0..5 {
                 self.set_status(CoreStatusSnapshot {
@@ -638,7 +658,11 @@ impl CoreSupervisor {
                 let Ok(reply) = prompt_res else {
                     break;
                 };
-                if reply.get("canceled").and_then(Value::as_bool).unwrap_or(false) {
+                if reply
+                    .get("canceled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
                     break;
                 }
                 let supplied = reply
@@ -673,14 +697,15 @@ impl CoreSupervisor {
 
         // Wire McpAppHost directly to SandboxHttpServer (ZERO Node hop!).
         if let Some(sb) = sandbox_server {
-            core.mcp.set_sandbox_registrar(Arc::new(move |view_id, html, csp| {
-                sb.register_view(
-                    view_id.to_string(),
-                    "html",
-                    html.to_string(),
-                    csp.map(String::from),
-                )
-            }));
+            core.mcp
+                .set_sandbox_registrar(Arc::new(move |view_id, html, csp| {
+                    sb.register_view(
+                        view_id.to_string(),
+                        "html",
+                        html.to_string(),
+                        csp.map(String::from),
+                    )
+                }));
         }
 
         // Background coalescer flusher ensuring <=16ms latency for bursty streams.
@@ -745,7 +770,10 @@ impl CoreSupervisor {
                 .ok_or_else(|| "DeepChat native Rust core is not started".to_string())?
         };
 
-        let result = active.core.handle_route(&route, &input, eff_window_id).await?;
+        let result = active
+            .core
+            .handle_route(&route, &input, eff_window_id)
+            .await?;
         serde_json::to_string(&result).map_err(|e| e.to_string())
     }
 
@@ -866,7 +894,10 @@ mod tests {
         );
         // Wave 5 Gate 4 Invariant: ZERO resident Node daemon child process!
         assert!(started["pid"].is_null());
-        assert!(boot_ms < 2000, "Native Rust core cold start took {boot_ms}ms");
+        assert!(
+            boot_ms < 2000,
+            "Native Rust core cold start took {boot_ms}ms"
+        );
 
         // Verify legacy floating button gracefully disabled without errors
         let fb: Value = serde_json::from_str(
@@ -929,9 +960,13 @@ mod tests {
         let tid = term["terminalId"].as_str().unwrap().to_string();
         assert_eq!(term["status"], "running");
         let kill: Value = serde_json::from_str(
-            &sup.invoke("terminal.kill".into(), json!({ "terminalId": tid }).to_string(), Some(1))
-                .await
-                .unwrap(),
+            &sup.invoke(
+                "terminal.kill".into(),
+                json!({ "terminalId": tid }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(kill["killed"], true);
@@ -959,9 +994,13 @@ mod tests {
         assert_eq!(created_sess["session"]["title"], "Pure Rust Chat");
 
         let health: Value = serde_json::from_str(
-            &sup.invoke("memory.getHealth".into(), json!({ "agentId": "deepchat" }).to_string(), Some(1))
-                .await
-                .unwrap(),
+            &sup.invoke(
+                "memory.getHealth".into(),
+                json!({ "agentId": "deepchat" }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(health["health"]["contentFree"], true);
@@ -1056,9 +1095,13 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         let started_node: Value = serde_json::from_str(
-            &sup.invoke("mcp.startServer".into(), json!({ "serverName": "ondemand-test" }).to_string(), Some(1))
-                .await
-                .unwrap(),
+            &sup.invoke(
+                "mcp.startServer".into(),
+                json!({ "serverName": "ondemand-test" }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(started_node["started"], true);
@@ -1081,13 +1124,20 @@ rl.on('line', (line) => {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(tool_res["rawData"]["content"][0]["text"], "pong-from-ondemand-node");
+        assert_eq!(
+            tool_res["rawData"]["content"][0]["text"],
+            "pong-from-ondemand-node"
+        );
 
         let teardown_start = std::time::Instant::now();
         let stopped_node: Value = serde_json::from_str(
-            &sup.invoke("mcp.stopServer".into(), json!({ "serverName": "ondemand-test" }).to_string(), Some(1))
-                .await
-                .unwrap(),
+            &sup.invoke(
+                "mcp.stopServer".into(),
+                json!({ "serverName": "ondemand-test" }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(stopped_node["stopped"], true);
@@ -1225,7 +1275,11 @@ rl.on('line', (line) => {
             "storage": "safeStorage",
             "wrapped": legacy_oauth
         });
-        std::fs::write(&oauth_path, serde_json::to_string_pretty(&oauth_doc).unwrap()).unwrap();
+        std::fs::write(
+            &oauth_path,
+            serde_json::to_string_pretty(&oauth_doc).unwrap(),
+        )
+        .unwrap();
         std::fs::write(
             tmp.path().join("database-security.json"),
             json!({ "metadata": { "enabled": false, "passwordStorage": "none" } }).to_string(),

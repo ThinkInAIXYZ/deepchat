@@ -781,9 +781,10 @@ impl DynPlugin for DeepChatPlugin {
                 "deepchat",
                 Arc::new(tools::DeepChatToolProvider::new(bridge.clone())),
             )?;
-            // Forward dynamic tool catalog changes (MCP connect/disconnect, plugin toggles)
-            // directly to Dim's ToolProviderChanged event on this session!
+            // Forward dynamic tool catalog changes (MCP connect/disconnect, plugin toggles,
+            // tool lister/policy updates) directly to Dim's ToolProviderChanged event!
             let mut changes = self.ports.tool_surface.subscribe_catalog_changes();
+            let mut mcp_changes = self.ports.tool_surface.subscribe_mcp_catalog_changes();
             let event_name = tool_provider_changes(ctx.instance());
             let notify_ctx = ctx.clone();
             let stop = ctx.cancellation_token();
@@ -793,12 +794,29 @@ impl DynPlugin for DeepChatPlugin {
                         biased;
                         _ = stop.cancelled() => break,
                         res = changes.recv() => {
-                            if res.is_err() && matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                            if matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                                 break;
                             }
                             let _ = notify_ctx.emit(ToolProviderChanged {
                                 name: event_name.clone(),
                             });
+                        }
+                        res = async {
+                            match mcp_changes.as_mut() {
+                                Some(rx) => rx.recv().await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            match res {
+                                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    let _ = notify_ctx.emit(ToolProviderChanged {
+                                        name: event_name.clone(),
+                                    });
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                    mcp_changes = None;
+                                }
+                            }
                         }
                     }
                 }
@@ -1195,6 +1213,14 @@ impl Runtime {
         }
         let _binding = self.bind(&id, binding);
         let result = async {
+            // Warm uncached plugin-managed MCP servers allowed by this session's McpToolScope
+            // asynchronously BEFORE Dim invokes sync `ToolProvider::sets()`.
+            let surface_ctx = binding.tool_surface_ctx();
+            binding
+                .ports
+                .tool_surface
+                .refresh_tool_catalog(&surface_ctx, binding.cancel.clone())
+                .await;
             let session = host.open(&id, binding).await?;
             let line = session
                 .line(types::ROOT_BRANCH_ID)

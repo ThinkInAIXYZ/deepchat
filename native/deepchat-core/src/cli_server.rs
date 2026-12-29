@@ -146,7 +146,8 @@ impl CliControlServer {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.control_dir, std::fs::Permissions::from_mode(0o700));
+            let _ =
+                std::fs::set_permissions(&self.control_dir, std::fs::Permissions::from_mode(0o700));
         }
 
         let endpoint = if cfg!(target_os = "windows") {
@@ -186,7 +187,10 @@ impl CliControlServer {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.descriptor_path, std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::set_permissions(
+                &self.descriptor_path,
+                std::fs::Permissions::from_mode(0o600),
+            );
         }
         self.descriptor_ready.store(true, Ordering::SeqCst);
         Ok(())
@@ -207,7 +211,8 @@ impl CliControlServer {
             .map_err(|e| format!("failed binding cli socket: {e}"))?;
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.socket_path, std::fs::Permissions::from_mode(0o600));
+            let _ =
+                std::fs::set_permissions(&self.socket_path, std::fs::Permissions::from_mode(0o600));
         }
         self.write_descriptor_file()?;
 
@@ -266,10 +271,10 @@ impl CliControlServer {
         self.shutting_down.store(true, Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
         self.descriptor_ready.store(false, Ordering::SeqCst);
-        if let Ok(mut g) = self.shutdown_tx.lock() {
-            if let Some(tx) = g.take() {
-                let _ = tx.send(());
-            }
+        if let Ok(mut g) = self.shutdown_tx.lock()
+            && let Some(tx) = g.take()
+        {
+            let _ = tx.send(());
         }
         let _ = std::fs::remove_file(&self.descriptor_path);
         #[cfg(unix)]
@@ -382,7 +387,9 @@ async fn handle_legacy_ndjson_connection(
             state.pending_requests.fetch_add(1, Ordering::SeqCst);
             let parsed: Result<Value, _> = serde_json::from_str(line.trim());
             let out = match parsed {
-                Err(_) => json!({ "ok": false, "code": "invalid_json", "error": "Malformed JSON frame" }),
+                Err(_) => {
+                    json!({ "ok": false, "code": "invalid_json", "error": "Malformed JSON frame" })
+                }
                 Ok(req) => {
                     let provided = req.get("auth").and_then(Value::as_str).unwrap_or("");
                     if !constant_time_eq(provided.as_bytes(), state.auth_token.as_bytes()) {
@@ -420,13 +427,18 @@ async fn handle_http1_connection(
         Ok(0) | Err(_) => return,
         Ok(_) => {}
     }
-    let parts: Vec<&str> = req_line.trim().split_whitespace().collect();
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 2 {
         let _ = write_http_json(
             &mut write_half,
             400,
             "Bad Request",
-            &rpc_error("unknown", "invalid_request", "Malformed HTTP request line", false),
+            &rpc_error(
+                "unknown",
+                "invalid_request",
+                "Malformed HTTP request line",
+                false,
+            ),
         )
         .await;
         return;
@@ -449,7 +461,12 @@ async fn handle_http1_connection(
                 &mut write_half,
                 431,
                 "Request Header Fields Too Large",
-                &rpc_error("unknown", "invalid_request", "Headers exceed size limit", false),
+                &rpc_error(
+                    "unknown",
+                    "invalid_request",
+                    "Headers exceed size limit",
+                    false,
+                ),
             )
             .await;
             return;
@@ -486,21 +503,34 @@ async fn handle_http1_connection(
             &mut write_half,
             503,
             "Service Unavailable",
-            &rpc_error("unknown", "unavailable", "CLI control plane is shutting down", true),
+            &rpc_error(
+                "unknown",
+                "unavailable",
+                "CLI control plane is shutting down",
+                true,
+            ),
         )
         .await;
         return;
     }
 
     // 5. Authenticate Bearer token (constant-time)
-    let auth_header = headers.get("authorization").map(String::as_str).unwrap_or("");
+    let auth_header = headers
+        .get("authorization")
+        .map(String::as_str)
+        .unwrap_or("");
     let bearer = auth_header.strip_prefix("Bearer ").unwrap_or("");
     if bearer.is_empty() || !constant_time_eq(bearer.as_bytes(), state.auth_token.as_bytes()) {
         let _ = write_http_json(
             &mut write_half,
             401,
             "Unauthorized",
-            &rpc_error("unknown", "authentication_failed", "Authentication failed", false),
+            &rpc_error(
+                "unknown",
+                "authentication_failed",
+                "Authentication failed",
+                false,
+            ),
         )
         .await;
         return;
@@ -520,18 +550,30 @@ async fn handle_http1_connection(
                     &mut write_half,
                     413,
                     "Payload Too Large",
-                    &rpc_error("unknown", "body_too_large", "RPC request body exceeds limit", false),
+                    &rpc_error(
+                        "unknown",
+                        "body_too_large",
+                        "RPC request body exceeds limit",
+                        false,
+                    ),
                 )
                 .await;
             } else {
                 let body = read_exact_body(&mut reader, content_length).await;
-                match body.and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())) {
+                match body
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()))
+                {
                     Err(e) => {
                         let _ = write_http_json(
                             &mut write_half,
                             400,
                             "Bad Request",
-                            &rpc_error("unknown", "invalid_request", &format!("Invalid JSON body: {e}"), false),
+                            &rpc_error(
+                                "unknown",
+                                "invalid_request",
+                                &format!("Invalid JSON body: {e}"),
+                                false,
+                            ),
                         )
                         .await;
                     }
@@ -594,18 +636,30 @@ async fn handle_http1_connection(
                     &mut write_half,
                     413,
                     "Payload Too Large",
-                    &rpc_error("unknown", "body_too_large", "Stream request body exceeds limit", false),
+                    &rpc_error(
+                        "unknown",
+                        "body_too_large",
+                        "Stream request body exceeds limit",
+                        false,
+                    ),
                 )
                 .await;
             } else {
                 let body = read_exact_body(&mut reader, content_length).await;
-                match body.and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())) {
+                match body
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()))
+                {
                     Err(e) => {
                         let _ = write_http_json(
                             &mut write_half,
                             400,
                             "Bad Request",
-                            &rpc_error("unknown", "invalid_request", &format!("Invalid JSON body: {e}"), false),
+                            &rpc_error(
+                                "unknown",
+                                "invalid_request",
+                                &format!("Invalid JSON body: {e}"),
+                                false,
+                            ),
                         )
                         .await;
                     }
@@ -639,14 +693,18 @@ async fn handle_http1_connection(
                                 "data": { "phase": "started", "method": method },
                             });
                             let _ = write_half
-                                .write_all(format!("event: progress\ndata: {started}\n\n").as_bytes())
+                                .write_all(
+                                    format!("event: progress\ndata: {started}\n\n").as_bytes(),
+                                )
                                 .await;
                             let terminal = match dispatch_cli_method(&state, method, params).await {
                                 Ok(result) => rpc_success(&req_id, result),
                                 Err((code, msg)) => rpc_error(&req_id, &code, &msg, false),
                             };
                             let _ = write_half
-                                .write_all(format!("event: result\ndata: {terminal}\n\n").as_bytes())
+                                .write_all(
+                                    format!("event: result\ndata: {terminal}\n\n").as_bytes(),
+                                )
                                 .await;
                         } else {
                             // Exact `application/x-ndjson; charset=utf-8` protocol expected by `src/cli/transport.ts`
@@ -661,12 +719,16 @@ async fn handle_http1_connection(
                                 "event": "progress",
                                 "data": { "phase": "started", "method": method },
                             });
-                            let _ = write_half.write_all(format!("{started}\n").as_bytes()).await;
+                            let _ = write_half
+                                .write_all(format!("{started}\n").as_bytes())
+                                .await;
                             let terminal = match dispatch_cli_method(&state, method, params).await {
                                 Ok(result) => rpc_success(&req_id, result),
                                 Err((code, msg)) => rpc_error(&req_id, &code, &msg, false),
                             };
-                            let _ = write_half.write_all(format!("{terminal}\n").as_bytes()).await;
+                            let _ = write_half
+                                .write_all(format!("{terminal}\n").as_bytes())
+                                .await;
                         }
                     }
                 }
@@ -678,7 +740,12 @@ async fn handle_http1_connection(
                     &mut write_half,
                     413,
                     "Payload Too Large",
-                    &rpc_error("unknown", "body_too_large", "Upload body empty or exceeds limit", false),
+                    &rpc_error(
+                        "unknown",
+                        "body_too_large",
+                        "Upload body empty or exceeds limit",
+                        false,
+                    ),
                 )
                 .await;
             } else {
@@ -706,7 +773,12 @@ async fn handle_http1_connection(
                             &mut write_half,
                             400,
                             "Bad Request",
-                            &rpc_error(&req_id, "invalid_request", &format!("Failed reading upload body: {e}"), false),
+                            &rpc_error(
+                                &req_id,
+                                "invalid_request",
+                                &format!("Failed reading upload body: {e}"),
+                                false,
+                            ),
                         )
                         .await;
                     }
@@ -718,18 +790,23 @@ async fn handle_http1_connection(
                         let declared_sha = upload_hdr
                             .as_ref()
                             .and_then(|u| u.pointer("/upload/sha256").and_then(Value::as_str));
-                        if let Some(expected) = declared_sha {
-                            if !constant_time_eq(actual_sha.as_bytes(), expected.as_bytes()) {
-                                let _ = write_http_json(
-                                    &mut write_half,
-                                    400,
-                                    "Bad Request",
-                                    &rpc_error(&req_id, "invalid_request", "Upload SHA-256 digest mismatch", false),
-                                )
-                                .await;
-                                state.pending_requests.fetch_sub(1, Ordering::SeqCst);
-                                return;
-                            }
+                        if let Some(expected) = declared_sha
+                            && !constant_time_eq(actual_sha.as_bytes(), expected.as_bytes())
+                        {
+                            let _ = write_http_json(
+                                &mut write_half,
+                                400,
+                                "Bad Request",
+                                &rpc_error(
+                                    &req_id,
+                                    "invalid_request",
+                                    "Upload SHA-256 digest mismatch",
+                                    false,
+                                ),
+                            )
+                            .await;
+                            state.pending_requests.fetch_sub(1, Ordering::SeqCst);
+                            return;
                         }
 
                         let artifact_id = format!("art-{}", uuid::Uuid::new_v4().simple());
@@ -750,12 +827,18 @@ async fn handle_http1_connection(
                                 &mut write_half,
                                 500,
                                 "Internal Server Error",
-                                &rpc_error(&req_id, "internal_error", &format!("Cannot create artifacts dir: {e}"), false),
+                                &rpc_error(
+                                    &req_id,
+                                    "internal_error",
+                                    &format!("Cannot create artifacts dir: {e}"),
+                                    false,
+                                ),
                             )
                             .await;
                         } else {
                             let bin_path = state.artifacts_dir.join(format!("{artifact_id}.bin"));
-                            let meta_path = state.artifacts_dir.join(format!("{artifact_id}.meta.json"));
+                            let meta_path =
+                                state.artifacts_dir.join(format!("{artifact_id}.meta.json"));
                             let created_at = now_ms();
                             let meta = json!({
                                 "id": artifact_id,
@@ -774,13 +857,24 @@ async fn handle_http1_connection(
                                     &mut write_half,
                                     500,
                                     "Internal Server Error",
-                                    &rpc_error(&req_id, "internal_error", &format!("Failed spooling upload: {e}"), false),
+                                    &rpc_error(
+                                        &req_id,
+                                        "internal_error",
+                                        &format!("Failed spooling upload: {e}"),
+                                        false,
+                                    ),
                                 )
                                 .await;
                             } else {
                                 use std::os::unix::fs::PermissionsExt;
-                                let _ = std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o600));
-                                let _ = std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o600));
+                                let _ = std::fs::set_permissions(
+                                    &bin_path,
+                                    std::fs::Permissions::from_mode(0o600),
+                                );
+                                let _ = std::fs::set_permissions(
+                                    &meta_path,
+                                    std::fs::Permissions::from_mode(0o600),
+                                );
 
                                 let method_opt = upload_hdr
                                     .as_ref()
@@ -792,7 +886,10 @@ async fn handle_http1_connection(
                                         .unwrap_or_else(|| json!({}));
                                     if let Some(obj) = params.as_object_mut() {
                                         obj.insert("artifactId".into(), json!(artifact_id));
-                                        obj.insert("uploadPath".into(), json!(bin_path.display().to_string()));
+                                        obj.insert(
+                                            "uploadPath".into(),
+                                            json!(bin_path.display().to_string()),
+                                        );
                                         obj.insert("uploadSize".into(), json!(bytes.len()));
                                         obj.insert("sha256".into(), json!(actual_sha));
                                     }
@@ -806,7 +903,13 @@ async fn handle_http1_connection(
                                 } else {
                                     (200, "OK", rpc_success(&req_id, meta))
                                 };
-                                let _ = write_http_json(&mut write_half, final_resp.0, final_resp.1, &final_resp.2).await;
+                                let _ = write_http_json(
+                                    &mut write_half,
+                                    final_resp.0,
+                                    final_resp.1,
+                                    &final_resp.2,
+                                )
+                                .await;
                             }
                         }
                     }
@@ -837,11 +940,14 @@ async fn handle_http1_connection(
                     Ok(md) if md.is_file() && !md.file_type().is_symlink() => {
                         match std::fs::read(&target_path) {
                             Ok(bytes) => {
-                                let meta_path = state.artifacts_dir.join(format!("{artifact_id}.meta.json"));
+                                let meta_path =
+                                    state.artifacts_dir.join(format!("{artifact_id}.meta.json"));
                                 let content_type = std::fs::read_to_string(&meta_path)
                                     .ok()
                                     .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                                    .and_then(|v| v.get("mimeType").and_then(Value::as_str).map(String::from))
+                                    .and_then(|v| {
+                                        v.get("mimeType").and_then(Value::as_str).map(String::from)
+                                    })
                                     .unwrap_or_else(|| "application/octet-stream".into());
                                 let hdr = format!(
                                     "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
@@ -855,7 +961,12 @@ async fn handle_http1_connection(
                                     &mut write_half,
                                     500,
                                     "Internal Server Error",
-                                    &rpc_error("unknown", "internal_error", &format!("Failed reading artifact: {e}"), false),
+                                    &rpc_error(
+                                        "unknown",
+                                        "internal_error",
+                                        &format!("Failed reading artifact: {e}"),
+                                        false,
+                                    ),
                                 )
                                 .await;
                             }
@@ -878,7 +989,12 @@ async fn handle_http1_connection(
                 &mut write_half,
                 404,
                 "Not Found",
-                &rpc_error("unknown", "not_found", "Local-control endpoint was not found", false),
+                &rpc_error(
+                    "unknown",
+                    "not_found",
+                    "Local-control endpoint was not found",
+                    false,
+                ),
             )
             .await;
         }
@@ -927,7 +1043,10 @@ async fn dispatch_cli_method(
         )),
         other => {
             let Some(dispatcher) = state.dispatcher.get() else {
-                return Err(("not_found".into(), format!("Unsupported CLI method: {other}")));
+                return Err((
+                    "not_found".into(),
+                    format!("Unsupported CLI method: {other}"),
+                ));
             };
             dispatcher(other.to_string(), params).await.map_err(|err| {
                 if err.starts_with("Unknown DeepChat route:") {
@@ -947,7 +1066,10 @@ async fn read_exact_body(
 ) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     if len > 0 {
-        reader.read_exact(&mut buf).await.map_err(|e| e.to_string())?;
+        reader
+            .read_exact(&mut buf)
+            .await
+            .map_err(|e| e.to_string())?;
     }
     Ok(buf)
 }
@@ -1149,6 +1271,7 @@ fn build_doctor_value(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cap(
     method: &str,
     effects: &[&str],
@@ -1179,52 +1302,471 @@ fn build_surface_v2_capabilities() -> Vec<Value> {
     const MAX_TIMEOUT: u64 = 30 * 60_000;
 
     let mut list = vec![
-        cap("artifacts.delete", &["local-maintenance"], &["human"], &["artifacts:manage"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("artifacts.describe", &["read"], &["human", "agent"], &["artifacts:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("artifacts.read", &["read"], &["human"], &["artifacts:read"], "download", "never", 1, MUT_TIMEOUT),
-        cap("audio.transcribeArtifact", &["compute"], &["human", "agent"], &["audio:transcribe", "artifacts:read"], "rpc", "never", DIAG_BODY, MAX_TIMEOUT),
-        cap("audio.transcribeUpload", &["compute"], &["human"], &["audio:transcribe"], "upload", "never", 25 * 1024 * 1024, MAX_TIMEOUT),
-        cap("cli.capabilities", &["read"], &["human", "agent"], &["system:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("cli.doctor", &["read"], &["human", "agent"], &["system:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("cli.status", &["read"], &["human", "agent"], &["system:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("cli.version", &["read"], &["human", "agent"], &["system:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("events.subscribe", &["read"], &["human"], &["runs:read"], "stream", "never", DIAG_BODY, MAX_TIMEOUT),
-        cap("images.generate", &["compute"], &["human", "agent"], &["media:generate"], "stream", "never", 512 * 1024, MAX_TIMEOUT),
-        cap("mcp.addPublic", &["security-config", "supply-chain", "credential"], &["human", "agent"], &["mcp:write"], "rpc", "policy", 128 * 1024, MUT_TIMEOUT),
-        cap("mcp.listPublic", &["read"], &["human", "agent"], &["mcp:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("mcp.removePublic", &["destructive"], &["human"], &["mcp:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("mcp.setPublicStatus", &["execution-config"], &["human"], &["mcp:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("mcp.startPublic", &["execution-config"], &["human"], &["mcp:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("mcp.stopPublic", &["execution-config"], &["human"], &["mcp:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("mcp.updatePublic", &["execution-config", "security-config", "supply-chain", "credential"], &["human"], &["mcp:write"], "rpc", "policy", 128 * 1024, MUT_TIMEOUT),
-        cap("models.getPublicConfig", &["read"], &["human", "agent"], &["models:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("models.invoke", &["compute"], &["human", "agent"], &["models:invoke"], "stream", "never", 5 * 1024 * 1024, MAX_TIMEOUT),
-        cap("models.listRuntime", &["read"], &["human", "agent"], &["models:read"], "rpc", "never", DIAG_BODY, MAX_TIMEOUT),
-        cap("models.resetConfig", &["execution-config"], &["human"], &["providers:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("models.setPublicConfig", &["execution-config"], &["human"], &["providers:write"], "rpc", "policy", 64 * 1024, MUT_TIMEOUT),
-        cap("models.setStatus", &["execution-config"], &["human"], &["providers:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("ocr.clearCache", &["local-maintenance"], &["human"], &["ocr:manage"], "rpc", "never", DIAG_BODY, MAX_TIMEOUT),
-        cap("ocr.extractArtifact", &["compute"], &["human", "agent"], &["ocr:extract", "artifacts:read"], "rpc", "never", DIAG_BODY, MAX_TIMEOUT),
-        cap("ocr.extractUpload", &["compute"], &["human"], &["ocr:extract"], "upload", "never", 50 * 1024 * 1024, MAX_TIMEOUT),
-        cap("ocr.getRuntimeStatus", &["read"], &["human", "agent"], &["ocr:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("providers.addPublic", &["execution-config"], &["human"], &["providers:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("providers.listPublic", &["read"], &["human", "agent"], &["providers:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("providers.remove", &["destructive"], &["human"], &["providers:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("providers.setCredential", &["credential"], &["human"], &["providers:credential"], "rpc", "policy", 128 * 1024, MUT_TIMEOUT),
-        cap("providers.testPublicConnection", &["compute"], &["human"], &["providers:read"], "rpc", "never", DIAG_BODY, MAX_TIMEOUT),
-        cap("providers.updatePublic", &["execution-config"], &["human"], &["providers:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("runs.cancel", &["local-maintenance"], &["human", "agent"], &["runs:cancel"], "rpc", "never", DIAG_BODY, 30_000),
-        cap("runs.get", &["read"], &["human", "agent"], &["runs:read"], "rpc", "never", DIAG_BODY, 30_000),
-        cap("sessions.runDetached", &["compute"], &["human"], &["sessions:run"], "rpc", "never", 5 * 1024 * 1024, MUT_TIMEOUT),
-        cap("settings.getPublic", &["read"], &["human", "agent"], &["settings:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("settings.updatePublic", &["preference-write", "execution-config", "security-config"], &["human", "agent"], &["settings:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("skills.installPublicUrl", &["supply-chain"], &["human", "agent"], &["skills:write"], "rpc", "policy", DIAG_BODY, MAX_TIMEOUT),
-        cap("skills.installUpload", &["supply-chain"], &["human"], &["skills:write"], "upload", "policy", 20 * 1024 * 1024, MAX_TIMEOUT),
-        cap("skills.listPublic", &["read"], &["human", "agent"], &["skills:read"], "rpc", "never", DIAG_BODY, DIAG_TIMEOUT),
-        cap("skills.setPublicStatus", &["execution-config"], &["human"], &["skills:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("skills.uninstallPublic", &["destructive"], &["human"], &["skills:write"], "rpc", "policy", DIAG_BODY, MUT_TIMEOUT),
-        cap("speech.generate", &["compute"], &["human", "agent"], &["media:generate"], "stream", "never", 512 * 1024, MAX_TIMEOUT),
-        cap("videos.generate", &["compute"], &["human", "agent"], &["media:generate"], "stream", "never", 512 * 1024, MAX_TIMEOUT),
+        cap(
+            "artifacts.delete",
+            &["local-maintenance"],
+            &["human"],
+            &["artifacts:manage"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "artifacts.describe",
+            &["read"],
+            &["human", "agent"],
+            &["artifacts:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "artifacts.read",
+            &["read"],
+            &["human"],
+            &["artifacts:read"],
+            "download",
+            "never",
+            1,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "audio.transcribeArtifact",
+            &["compute"],
+            &["human", "agent"],
+            &["audio:transcribe", "artifacts:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "audio.transcribeUpload",
+            &["compute"],
+            &["human"],
+            &["audio:transcribe"],
+            "upload",
+            "never",
+            25 * 1024 * 1024,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "cli.capabilities",
+            &["read"],
+            &["human", "agent"],
+            &["system:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "cli.doctor",
+            &["read"],
+            &["human", "agent"],
+            &["system:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "cli.status",
+            &["read"],
+            &["human", "agent"],
+            &["system:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "cli.version",
+            &["read"],
+            &["human", "agent"],
+            &["system:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "events.subscribe",
+            &["read"],
+            &["human"],
+            &["runs:read"],
+            "stream",
+            "never",
+            DIAG_BODY,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "images.generate",
+            &["compute"],
+            &["human", "agent"],
+            &["media:generate"],
+            "stream",
+            "never",
+            512 * 1024,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "mcp.addPublic",
+            &["security-config", "supply-chain", "credential"],
+            &["human", "agent"],
+            &["mcp:write"],
+            "rpc",
+            "policy",
+            128 * 1024,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "mcp.listPublic",
+            &["read"],
+            &["human", "agent"],
+            &["mcp:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "mcp.removePublic",
+            &["destructive"],
+            &["human"],
+            &["mcp:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "mcp.setPublicStatus",
+            &["execution-config"],
+            &["human"],
+            &["mcp:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "mcp.startPublic",
+            &["execution-config"],
+            &["human"],
+            &["mcp:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "mcp.stopPublic",
+            &["execution-config"],
+            &["human"],
+            &["mcp:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "mcp.updatePublic",
+            &[
+                "execution-config",
+                "security-config",
+                "supply-chain",
+                "credential",
+            ],
+            &["human"],
+            &["mcp:write"],
+            "rpc",
+            "policy",
+            128 * 1024,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "models.getPublicConfig",
+            &["read"],
+            &["human", "agent"],
+            &["models:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "models.invoke",
+            &["compute"],
+            &["human", "agent"],
+            &["models:invoke"],
+            "stream",
+            "never",
+            5 * 1024 * 1024,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "models.listRuntime",
+            &["read"],
+            &["human", "agent"],
+            &["models:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "models.resetConfig",
+            &["execution-config"],
+            &["human"],
+            &["providers:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "models.setPublicConfig",
+            &["execution-config"],
+            &["human"],
+            &["providers:write"],
+            "rpc",
+            "policy",
+            64 * 1024,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "models.setStatus",
+            &["execution-config"],
+            &["human"],
+            &["providers:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "ocr.clearCache",
+            &["local-maintenance"],
+            &["human"],
+            &["ocr:manage"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "ocr.extractArtifact",
+            &["compute"],
+            &["human", "agent"],
+            &["ocr:extract", "artifacts:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "ocr.extractUpload",
+            &["compute"],
+            &["human"],
+            &["ocr:extract"],
+            "upload",
+            "never",
+            50 * 1024 * 1024,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "ocr.getRuntimeStatus",
+            &["read"],
+            &["human", "agent"],
+            &["ocr:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "providers.addPublic",
+            &["execution-config"],
+            &["human"],
+            &["providers:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "providers.listPublic",
+            &["read"],
+            &["human", "agent"],
+            &["providers:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "providers.remove",
+            &["destructive"],
+            &["human"],
+            &["providers:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "providers.setCredential",
+            &["credential"],
+            &["human"],
+            &["providers:credential"],
+            "rpc",
+            "policy",
+            128 * 1024,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "providers.testPublicConnection",
+            &["compute"],
+            &["human"],
+            &["providers:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "providers.updatePublic",
+            &["execution-config"],
+            &["human"],
+            &["providers:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "runs.cancel",
+            &["local-maintenance"],
+            &["human", "agent"],
+            &["runs:cancel"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            30_000,
+        ),
+        cap(
+            "runs.get",
+            &["read"],
+            &["human", "agent"],
+            &["runs:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            30_000,
+        ),
+        cap(
+            "sessions.runDetached",
+            &["compute"],
+            &["human"],
+            &["sessions:run"],
+            "rpc",
+            "never",
+            5 * 1024 * 1024,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "settings.getPublic",
+            &["read"],
+            &["human", "agent"],
+            &["settings:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "settings.updatePublic",
+            &["preference-write", "execution-config", "security-config"],
+            &["human", "agent"],
+            &["settings:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "skills.installPublicUrl",
+            &["supply-chain"],
+            &["human", "agent"],
+            &["skills:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "skills.installUpload",
+            &["supply-chain"],
+            &["human"],
+            &["skills:write"],
+            "upload",
+            "policy",
+            20 * 1024 * 1024,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "skills.listPublic",
+            &["read"],
+            &["human", "agent"],
+            &["skills:read"],
+            "rpc",
+            "never",
+            DIAG_BODY,
+            DIAG_TIMEOUT,
+        ),
+        cap(
+            "skills.setPublicStatus",
+            &["execution-config"],
+            &["human"],
+            &["skills:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "skills.uninstallPublic",
+            &["destructive"],
+            &["human"],
+            &["skills:write"],
+            "rpc",
+            "policy",
+            DIAG_BODY,
+            MUT_TIMEOUT,
+        ),
+        cap(
+            "speech.generate",
+            &["compute"],
+            &["human", "agent"],
+            &["media:generate"],
+            "stream",
+            "never",
+            512 * 1024,
+            MAX_TIMEOUT,
+        ),
+        cap(
+            "videos.generate",
+            &["compute"],
+            &["human", "agent"],
+            &["media:generate"],
+            "stream",
+            "never",
+            512 * 1024,
+            MAX_TIMEOUT,
+        ),
     ];
     list.sort_by(|a, b| {
         a["method"]

@@ -8,7 +8,7 @@ mod supervisor;
 use crate::media_cache::{default_user_data_dir, resolve_media_uri};
 use crate::secret_store::{inspect_migration_status, run_atomic_migration};
 use crate::supervisor::{CoreStartOptions, CoreSupervisor};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use nsh_core::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -68,18 +68,18 @@ fn normalize_granted_write_path(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn record_granted_read_path(path: &Path) {
-    if let Ok(canon) = normalize_granted_read_path(path) {
-        if let Ok(mut guard) = granted_read_paths().lock() {
-            guard.insert(canon);
-        }
+    if let Ok(canon) = normalize_granted_read_path(path)
+        && let Ok(mut guard) = granted_read_paths().lock()
+    {
+        guard.insert(canon);
     }
 }
 
 fn record_granted_write_path(path: &Path) {
-    if let Ok(norm) = normalize_granted_write_path(path) {
-        if let Ok(mut guard) = granted_write_paths().lock() {
-            guard.insert(norm);
-        }
+    if let Ok(norm) = normalize_granted_write_path(path)
+        && let Ok(mut guard) = granted_write_paths().lock()
+    {
+        guard.insert(norm);
     }
 }
 
@@ -296,7 +296,11 @@ impl CoreBridge {
         };
         let val = background(async move {
             tokio::task::spawn_blocking(move || {
-                match host_callbacks::try_handle_native_host_callback("dialog.showOpenDialog", &params, None) {
+                match host_callbacks::try_handle_native_host_callback(
+                    "dialog.showOpenDialog",
+                    &params,
+                    None,
+                ) {
                     Some(res) => res,
                     None => Ok(serde_json::json!({ "canceled": true, "filePaths": [] })),
                 }
@@ -306,11 +310,14 @@ impl CoreBridge {
         })
         .await
         .map_err(|e| format!("background open dialog error: {e}"))??;
-        if !val.get("canceled").and_then(serde_json::Value::as_bool).unwrap_or(true) {
-            if let Some(paths) = val.get("filePaths").and_then(serde_json::Value::as_array) {
-                for p in paths.iter().filter_map(serde_json::Value::as_str) {
-                    record_granted_read_path(Path::new(p));
-                }
+        if !val
+            .get("canceled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true)
+            && let Some(paths) = val.get("filePaths").and_then(serde_json::Value::as_array)
+        {
+            for p in paths.iter().filter_map(serde_json::Value::as_str) {
+                record_granted_read_path(Path::new(p));
             }
         }
         serde_json::to_string(&val).map_err(|e| e.to_string())
@@ -326,7 +333,11 @@ impl CoreBridge {
         };
         let val = background(async move {
             tokio::task::spawn_blocking(move || {
-                match host_callbacks::try_handle_native_host_callback("dialog.showSaveDialog", &params, None) {
+                match host_callbacks::try_handle_native_host_callback(
+                    "dialog.showSaveDialog",
+                    &params,
+                    None,
+                ) {
                     Some(res) => res,
                     None => Ok(serde_json::json!({ "canceled": true })),
                 }
@@ -336,10 +347,13 @@ impl CoreBridge {
         })
         .await
         .map_err(|e| format!("background save dialog error: {e}"))??;
-        if !val.get("canceled").and_then(serde_json::Value::as_bool).unwrap_or(true) {
-            if let Some(path) = val.get("filePath").and_then(serde_json::Value::as_str) {
-                record_granted_write_path(Path::new(path));
-            }
+        if !val
+            .get("canceled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true)
+            && let Some(path) = val.get("filePath").and_then(serde_json::Value::as_str)
+        {
+            record_granted_write_path(Path::new(path));
         }
         serde_json::to_string(&val).map_err(|e| e.to_string())
     }
@@ -418,7 +432,9 @@ impl SandboxServer {
 
     /// Unregisters a previously registered sandbox view and revokes its access token.
     pub fn unregister_view(view_id: String) -> Result<(), String> {
-        shared_supervisor().ensure_sandbox()?.unregister_view(&view_id)
+        shared_supervisor()
+            .ensure_sandbox()?
+            .unregister_view(&view_id)
     }
 }
 
@@ -434,7 +450,10 @@ impl MediaBridge {
     }
 
     /// Safely resolves an `imgcache://` or `deepcdn://` URI into a verified local file path.
-    pub fn resolve_image_path(uri: String, user_data_path: Option<String>) -> Result<String, String> {
+    pub fn resolve_image_path(
+        uri: String,
+        user_data_path: Option<String>,
+    ) -> Result<String, String> {
         let root = user_data_path
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)

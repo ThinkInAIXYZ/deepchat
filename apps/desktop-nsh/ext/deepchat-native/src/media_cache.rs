@@ -105,7 +105,9 @@ pub fn resolve_media_uri(uri: &str, user_data: &Path) -> Result<PathBuf, String>
         return Err(format!("invalid media path in URI: {uri}"));
     }
     let decoded_bytes = decoded.as_bytes();
-    if decoded_bytes.len() >= 2 && decoded_bytes[0].is_ascii_alphabetic() && decoded_bytes[1] == b':'
+    if decoded_bytes.len() >= 2
+        && decoded_bytes[0].is_ascii_alphabetic()
+        && decoded_bytes[1] == b':'
     {
         return Err(format!("drive-qualified media path rejected: {uri}"));
     }
@@ -127,8 +129,8 @@ pub fn resolve_media_uri(uri: &str, user_data: &Path) -> Result<PathBuf, String>
     let canon_root = fs::canonicalize(&images_dir)
         .map_err(|e| format!("media cache directory unavailable: {e}"))?;
     let target = canon_root.join(&clean_rel);
-    let canon_target = fs::canonicalize(&target)
-        .map_err(|e| format!("media cache file not found: {e}"))?;
+    let canon_target =
+        fs::canonicalize(&target).map_err(|e| format!("media cache file not found: {e}"))?;
 
     if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
         return Err("media path escapes cache root".into());

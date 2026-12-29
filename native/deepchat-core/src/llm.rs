@@ -275,6 +275,7 @@ impl NativeLlmEngine {
             .flatten()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn stream_chat<F>(
         &self,
         provider_id: &str,
@@ -603,9 +604,10 @@ impl NativeLlmEngine {
         let wire_messages: Vec<Value> = messages
             .iter()
             .map(|m| {
+                let _ = text_only;
                 let mut obj = json!({
                     "role": m.role,
-                    "content": if text_only { json!(m.plain_text()) } else { json!(m.plain_text()) }
+                    "content": json!(m.plain_text())
                 });
                 if let Some(tc_id) = &m.tool_call_id {
                     obj["tool_call_id"] = json!(tc_id);

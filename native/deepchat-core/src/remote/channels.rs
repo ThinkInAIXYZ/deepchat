@@ -603,21 +603,21 @@ impl Transport {
                 let Some(uid) = update["update_id"].as_i64() else {
                     continue;
                 };
-                if let Some((m, callback)) = telegram_callback(update, uid) {
-                    if self.authorized(svc, &m) {
-                        self.accept(svc, m)?;
-                        let request = self
-                            .client
-                            .post(format!("{}/answerCallbackQuery", self.base))
-                            .json(&json!({"callback_query_id": callback}));
-                        let cancel = self.cancel.clone();
-                        tokio::spawn(async move {
-                            tokio::select! {
-                                _ = cancel.cancelled() => {}
-                                _ = request.send() => {}
-                            }
-                        });
-                    }
+                if let Some((m, callback)) = telegram_callback(update, uid)
+                    && self.authorized(svc, &m)
+                {
+                    self.accept(svc, m)?;
+                    let request = self
+                        .client
+                        .post(format!("{}/answerCallbackQuery", self.base))
+                        .json(&json!({"callback_query_id": callback}));
+                    let cancel = self.cancel.clone();
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            _ = cancel.cancelled() => {}
+                            _ = request.send() => {}
+                        }
+                    });
                 }
                 let m = &update["message"];
                 if let Some(user) = m["chat"]["id"]

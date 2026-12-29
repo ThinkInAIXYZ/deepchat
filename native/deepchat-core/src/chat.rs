@@ -258,6 +258,10 @@ pub(crate) struct DesktopTurn {
     pub(crate) started_at: i64,
 }
 
+type ResolvedChildApprovals = Arc<Mutex<HashMap<String, Vec<(String, String)>>>>;
+pub(crate) type WorkspaceRootsProvider =
+    Arc<dyn Fn(&str, &Path) -> Vec<std::path::PathBuf> + Send + Sync>;
+
 /// Desktop routing and presentation for embedded Dim and external ACP sessions.
 pub struct ChatService {
     tasks: TaskTracker,
@@ -268,8 +272,8 @@ pub struct ChatService {
     ctx: RwLock<Option<Arc<CoreRuntimeContext>>>,
     active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurn>>>>, // sessionId -> turn
     pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>, // interaction ID -> waiter
-    resolved_child_approvals: Arc<Mutex<HashMap<String, Vec<(String, String)>>>>, // sessionId -> [(toolCallId, permReqId)]
-    run_records: Arc<Mutex<HashMap<String, RunRecord>>>,                          // runId -> record
+    resolved_child_approvals: ResolvedChildApprovals, // sessionId -> [(toolCallId, permReqId)]
+    run_records: Arc<Mutex<HashMap<String, RunRecord>>>, // runId -> record
     acp_turn_runner: RwLock<Option<AcpTurnRunner>>,
 }
 
@@ -358,6 +362,10 @@ impl ChatService {
         self.dim.ports.tool_surface.set_lister(lister);
     }
 
+    pub(crate) fn set_mcp(&self, mcp: &Arc<crate::mcp::McpService>) {
+        self.dim.ports.tool_surface.set_mcp(Arc::clone(mcp));
+    }
+
     pub fn set_tool_policy_checker(&self, checker: ToolPolicy) {
         self.dim.ports.tool_surface.set_policy(checker);
     }
@@ -366,10 +374,7 @@ impl ChatService {
         self.dim.ports.tool_surface.set_workspace_checker(checker);
     }
 
-    pub(crate) fn set_workspace_roots_provider(
-        &self,
-        provider: Arc<dyn Fn(&str, &Path) -> Vec<std::path::PathBuf> + Send + Sync>,
-    ) {
+    pub(crate) fn set_workspace_roots_provider(&self, provider: WorkspaceRootsProvider) {
         self.dim
             .ports
             .tool_surface
@@ -964,11 +969,11 @@ impl ChatService {
                             .iter()
                             .find(|(_, v)| v.request_id == r)
                             .map(|(k, _)| k.clone());
-                        if let Some(k) = key {
-                            if let Some(t) = g.remove(&k) {
-                                t.cancel.cancel();
-                                stopped = true;
-                            }
+                        if let Some(k) = key
+                            && let Some(t) = g.remove(&k)
+                        {
+                            t.cancel.cancel();
+                            stopped = true;
                         }
                     }
                 }
@@ -980,18 +985,18 @@ impl ChatService {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let mut cancelled = false;
-                if !sub_id.is_empty() {
-                    if let Ok(mut g) = self.active_turns.lock() {
-                        let key = g
-                            .iter()
-                            .find(|(_, v)| v.cancellation_id.as_deref() == Some(sub_id))
-                            .map(|(k, _)| k.clone());
-                        if let Some(k) = key {
-                            if let Some(t) = g.remove(&k) {
-                                t.cancel.cancel();
-                                cancelled = true;
-                            }
-                        }
+                if !sub_id.is_empty()
+                    && let Ok(mut g) = self.active_turns.lock()
+                {
+                    let key = g
+                        .iter()
+                        .find(|(_, v)| v.cancellation_id.as_deref() == Some(sub_id))
+                        .map(|(k, _)| k.clone());
+                    if let Some(k) = key
+                        && let Some(t) = g.remove(&k)
+                    {
+                        t.cancel.cancel();
+                        cancelled = true;
                     }
                 }
                 Some(Ok(json!({ "cancelled": cancelled })))
@@ -1950,14 +1955,14 @@ impl DesktopTurn {
             let tasks = self.tasks.clone();
             self.tasks.spawn(async move {
                 tokio::task::yield_now().await;
-                if !tasks.is_closed() {
-                    if !matches!(
+                if !tasks.is_closed()
+                    && !matches!(
                         sessions_next.trigger_next_pending_queue_item(&sid_next),
                         Ok(true)
-                    ) {
-                        // A report can arrive after Dim became idle but before release.
-                        sessions_next.notify_reports(&sid_next);
-                    }
+                    )
+                {
+                    // A report can arrive after Dim became idle but before release.
+                    sessions_next.notify_reports(&sid_next);
                 }
             });
         }
@@ -2281,10 +2286,10 @@ fn summarize_tool_result_metadata(tool_name: &str, raw_output: &str) -> String {
         if let Some(cnt) = v.get("imageCount").and_then(Value::as_u64) {
             return format!("{tool_name} generated {cnt} image(s)");
         }
-        if tool_name == "exec" {
-            if let Some(code) = v.get("exitCode").and_then(Value::as_i64) {
-                return format!("{tool_name} exited with code {code}");
-            }
+        if tool_name == "exec"
+            && let Some(code) = v.get("exitCode").and_then(Value::as_i64)
+        {
+            return format!("{tool_name} exited with code {code}");
         }
     }
     format!("{tool_name} succeeded ({} bytes)", raw_output.len())
@@ -2318,12 +2323,11 @@ fn is_read_only_tool_call(name: &str, raw_args: &str) -> bool {
     ) {
         return true;
     }
-    if matches!(name, "schedule" | "wait" | "wakeup" | "agent" | "branch") {
-        if let Ok(v) = serde_json::from_str::<Value>(raw_args) {
-            if let Some(act) = v.get("action").and_then(Value::as_str) {
-                return matches!(act, "list" | "get" | "preview" | "inspect");
-            }
-        }
+    if matches!(name, "schedule" | "wait" | "wakeup" | "agent" | "branch")
+        && let Ok(v) = serde_json::from_str::<Value>(raw_args)
+        && let Some(act) = v.get("action").and_then(Value::as_str)
+    {
+        return matches!(act, "list" | "get" | "preview" | "inspect");
     }
     false
 }
@@ -2401,11 +2405,11 @@ fn extract_tool_result_images(
         for item in arr {
             match item.get("type").and_then(Value::as_str).unwrap_or("") {
                 "text" => {
-                    if let Some(t) = item.get("text").and_then(Value::as_str) {
-                        if !t.trim().is_empty() {
-                            has_body = true;
-                            texts.push(t.to_string());
-                        }
+                    if let Some(t) = item.get("text").and_then(Value::as_str)
+                        && !t.trim().is_empty()
+                    {
+                        has_body = true;
+                        texts.push(t.to_string());
                     }
                 }
                 "resource" => {
@@ -2557,18 +2561,18 @@ pub(crate) fn tool_approval_remember_key(tool_name: &str, tool_args: &str) -> St
 }
 
 fn extract_exec_approval_signature(tool_args: &str) -> String {
-    if let Ok(val) = serde_json::from_str::<Value>(tool_args) {
-        if let Some(cmd) = val.get("command").and_then(Value::as_str) {
-            let args: Vec<&str> = val
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            if args.is_empty() {
-                return cmd.trim().to_string();
-            }
-            return format!("{}\0{}", cmd.trim(), args.join("\0"));
+    if let Ok(val) = serde_json::from_str::<Value>(tool_args)
+        && let Some(cmd) = val.get("command").and_then(Value::as_str)
+    {
+        let args: Vec<&str> = val
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if args.is_empty() {
+            return cmd.trim().to_string();
         }
+        return format!("{}\0{}", cmd.trim(), args.join("\0"));
     }
     tool_args.trim().to_string()
 }

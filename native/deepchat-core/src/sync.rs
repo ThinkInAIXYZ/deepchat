@@ -339,24 +339,24 @@ impl SyncService {
                     .storage
                     .user_data_dir
                     .join(format!("recovery_staging_{}", now_ms()));
-                if extract_backup_archive(&backup_path, &restore_dir).is_ok() {
-                    if let Some((_kind, extracted_db)) = locate_extracted_db(&restore_dir) {
-                        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                            let _ = import_sqlite_tables_incremental(
-                                &extracted_db,
-                                active_pwd.as_deref(),
-                                conn,
-                                true,
-                            );
-                            restore_configs_from_extracted(
-                                &restore_dir,
-                                &self.storage.user_data_dir,
-                                conn,
-                                true,
-                            );
-                            Ok(())
-                        });
-                    }
+                if extract_backup_archive(&backup_path, &restore_dir).is_ok()
+                    && let Some((_kind, extracted_db)) = locate_extracted_db(&restore_dir)
+                {
+                    let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let _ = import_sqlite_tables_incremental(
+                            &extracted_db,
+                            active_pwd.as_deref(),
+                            conn,
+                            true,
+                        );
+                        restore_configs_from_extracted(
+                            &restore_dir,
+                            &self.storage.user_data_dir,
+                            conn,
+                            true,
+                        );
+                        Ok(())
+                    });
                 }
                 let _ = std::fs::remove_dir_all(&restore_dir);
             } else {
@@ -666,22 +666,21 @@ impl SyncService {
     }
 
     fn stop_tunnel_process(&self) {
-        if let Ok(mut proc_slot) = self.tunnel_process.lock() {
-            if let Some(mut child) = proc_slot.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if let Ok(mut proc_slot) = self.tunnel_process.lock()
+            && let Some(mut child) = proc_slot.take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
     pub fn stop_host(&self) {
         self.stop_tunnel_process();
-        if let Ok(mut rt) = self.host_runtime.lock() {
-            if let Some(mut running) = rt.take() {
-                if let Some(tx) = running.shutdown_tx.take() {
-                    let _ = tx.send(());
-                }
-            }
+        if let Ok(mut rt) = self.host_runtime.lock()
+            && let Some(mut running) = rt.take()
+            && let Some(tx) = running.shutdown_tx.take()
+        {
+            let _ = tx.send(());
         }
         if let Ok(mut p) = self.pairing.lock() {
             *p = None;
@@ -695,10 +694,7 @@ impl SyncService {
     pub fn create_pairing_code(&self) -> Value {
         let mut raw = [0u8; 4];
         rand::thread_rng().fill_bytes(&mut raw);
-        let code = format!(
-            "{:02X}{:02X}-{:02X}{:02X}",
-            raw[0], raw[1], raw[2], raw[3]
-        );
+        let code = format!("{:02X}{:02X}-{:02X}{:02X}", raw[0], raw[1], raw[2], raw[3]);
         let expires_at = now_ms() + 5 * 60 * 1000;
         if let Ok(mut p) = self.pairing.lock() {
             *p = Some(ActivePairingCode {
@@ -722,7 +718,11 @@ impl SyncService {
             .and_then(|g| g.as_ref().map(|r| (true, Some(r.port))))
             .unwrap_or((false, None));
         let allow_writes = self.allow_writes.lock().map(|g| *g).unwrap_or(false);
-        let has_snap = self.last_snapshot.lock().map(|g| g.is_some()).unwrap_or(false);
+        let has_snap = self
+            .last_snapshot
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
         let pub_at = self.published_at.lock().ok().and_then(|g| *g);
         let tcfg = self
             .tunnel_config
@@ -771,8 +771,12 @@ impl SyncService {
 
     fn backup_dir(&self) -> PathBuf {
         let configured = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            Ok(get_app_setting(conn, "syncFolderPath")
-                .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)))
+            Ok(get_app_setting(conn, "syncFolderPath").and_then(|v| {
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            }))
         })
         .ok()
         .flatten();
@@ -811,7 +815,7 @@ impl SyncService {
                 }
             }
         }
-        out.sort_by(|a, b| b.2.cmp(&a.2));
+        out.sort_by_key(|a| std::cmp::Reverse(a.2));
         out
     }
 
@@ -849,7 +853,10 @@ impl SyncService {
         let dir = self.backup_dir();
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.is_backing_up.store(false, Ordering::SeqCst);
-            self.emit("sync.backup.error", json!({ "error": e.to_string(), "version": now_ms() }));
+            self.emit(
+                "sync.backup.error",
+                json!({ "error": e.to_string(), "version": now_ms() }),
+            );
             self.emit_backup_status("idle", None, Some(true), Some(&e.to_string()));
             return Err(e.to_string());
         }
@@ -887,7 +894,10 @@ impl SyncService {
                 Ok((file_name, out_path, ts, size))
             }
             Err(e) => {
-                self.emit("sync.backup.error", json!({ "error": e, "version": now_ms() }));
+                self.emit(
+                    "sync.backup.error",
+                    json!({ "error": e, "version": now_ms() }),
+                );
                 self.emit_backup_status("idle", None, Some(true), Some(&e));
                 Err(e)
             }
@@ -916,8 +926,8 @@ impl SyncService {
         let outcome: Result<(usize, &'static str, usize), String> = (|| {
             extract_backup_archive(zip_path, &staging)?;
             let manifest = read_backup_manifest(zip_path);
-            let (db_type, extracted_db) =
-                locate_extracted_db(&staging).ok_or_else(|| "sync.error.noValidBackup".to_string())?;
+            let (db_type, extracted_db) = locate_extracted_db(&staging)
+                .ok_or_else(|| "sync.error.noValidBackup".to_string())?;
 
             let active_pwd = self.active_db_password();
             let manifest_encrypted = manifest
@@ -1046,11 +1056,16 @@ impl SyncService {
                         "size": size,
                     }
                 })),
-                Err(e) if e == "sync.error.backupInProgress" => Ok(json!({ "backup": Value::Null })),
+                Err(e) if e == "sync.error.backupInProgress" => {
+                    Ok(json!({ "backup": Value::Null }))
+                }
                 Err(e) => Err(e),
             }),
             "sync.import" => {
-                let file = input.get("backupFile").and_then(Value::as_str).unwrap_or("");
+                let file = input
+                    .get("backupFile")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let mode = input
                     .get("mode")
                     .and_then(Value::as_str)
@@ -1063,7 +1078,7 @@ impl SyncService {
                     Err(e) => Ok(json!({ "result": { "success": false, "message": e } })),
                 })
             }
-            "sync.openFolder" => Some((|| {
+            "sync.openFolder" => Some({
                 let dir = self.backup_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 let dir_str = dir.display().to_string();
@@ -1073,7 +1088,7 @@ impl SyncService {
                     let _ = open_os_target(&dir_str);
                 }
                 Ok(json!({ "opened": true }))
-            })()),
+            }),
             "sync.getCloudConfig" => Some(self.get_cloud_config_view()),
             "sync.setCloudConfig" | "sync.updateCloudConfig" => {
                 let cfg = input.get("config").cloned().unwrap_or_else(|| json!({}));
@@ -1159,33 +1174,35 @@ impl SyncService {
                     Some(Ok(json!({ "pairing": Value::Null })))
                 }
             }
-            "syncHost.listDevices" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let allow_writes = self.allow_writes.lock().map(|g| *g).unwrap_or(false);
-                let mut stmt = conn
+            "syncHost.listDevices" => {
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let allow_writes = self.allow_writes.lock().map(|g| *g).unwrap_or(false);
+                    let mut stmt = conn
                     .prepare(
                         "SELECT device_id, name, created_at, expires_at, last_seen_at, revoked, writable, requested_write
                          FROM sync_host_devices ORDER BY created_at DESC",
                     )
                     .map_err(|e| e.to_string())?;
-                let devices: Vec<Value> = stmt
-                    .query_map([], |r| {
-                        let writable = allow_writes && r.get::<_, i64>(6)? != 0;
-                        Ok(json!({
-                            "deviceId": r.get::<_, String>(0)?,
-                            "name": r.get::<_, String>(1)?,
-                            "createdAt": r.get::<_, i64>(2)?.max(0),
-                            "expiresAt": r.get::<_, Option<i64>>(3)?.map(|v| v.max(0)),
-                            "lastSeenAt": r.get::<_, Option<i64>>(4)?.map(|v| v.max(0)),
-                            "revoked": r.get::<_, i64>(5)? != 0,
-                            "writable": writable,
-                            "requestedWrite": r.get::<_, i64>(7)? != 0,
-                        }))
-                    })
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect();
-                Ok(json!({ "devices": devices }))
-            })),
+                    let devices: Vec<Value> = stmt
+                        .query_map([], |r| {
+                            let writable = allow_writes && r.get::<_, i64>(6)? != 0;
+                            Ok(json!({
+                                "deviceId": r.get::<_, String>(0)?,
+                                "name": r.get::<_, String>(1)?,
+                                "createdAt": r.get::<_, i64>(2)?.max(0),
+                                "expiresAt": r.get::<_, Option<i64>>(3)?.map(|v| v.max(0)),
+                                "lastSeenAt": r.get::<_, Option<i64>>(4)?.map(|v| v.max(0)),
+                                "revoked": r.get::<_, i64>(5)? != 0,
+                                "writable": writable,
+                                "requestedWrite": r.get::<_, i64>(7)? != 0,
+                            }))
+                        })
+                        .map_err(|e| e.to_string())?
+                        .flatten()
+                        .collect();
+                    Ok(json!({ "devices": devices }))
+                }))
+            }
             "syncHost.revokeDevice" => {
                 let did = input.get("deviceId").and_then(Value::as_str).unwrap_or("");
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -1236,27 +1253,35 @@ impl SyncService {
                     Ok(json!({ "changed": changes > 0 }))
                 }))
             }
-            "syncHost.getAudit" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT device_id, action, status, detail, created_at
+            "syncHost.getAudit" => {
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT device_id, action, status, detail, created_at
                          FROM sync_host_audit ORDER BY created_at DESC LIMIT 500",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let entries: Vec<Value> = stmt
-                    .query_map([], |r| {
-                        let device_id: Option<String> = r.get(0)?;
-                        let action: String = r.get(1)?;
-                        let raw_status: String = r.get(2)?;
-                        let detail: Option<String> = r.get(3)?;
-                        let created_at: i64 = r.get(4)?;
-                        Ok(format_audit_entry(device_id, &action, &raw_status, detail.as_deref(), created_at))
-                    })
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect();
-                Ok(json!({ "entries": entries }))
-            })),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let entries: Vec<Value> = stmt
+                        .query_map([], |r| {
+                            let device_id: Option<String> = r.get(0)?;
+                            let action: String = r.get(1)?;
+                            let raw_status: String = r.get(2)?;
+                            let detail: Option<String> = r.get(3)?;
+                            let created_at: i64 = r.get(4)?;
+                            Ok(format_audit_entry(
+                                device_id,
+                                &action,
+                                &raw_status,
+                                detail.as_deref(),
+                                created_at,
+                            ))
+                        })
+                        .map_err(|e| e.to_string())?
+                        .flatten()
+                        .collect();
+                    Ok(json!({ "entries": entries }))
+                }))
+            }
             "syncHost.publish" => Some((|| {
                 let bundle = self.build_replica_bundle()?;
                 let ts = now_ms();
@@ -1284,10 +1309,7 @@ impl SyncService {
             "syncPeer.syncNow" => Some(self.peer_sync_now().await),
             "syncPeer.cancel" => {
                 let status = {
-                    let mut g = self
-                        .peer_status
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                    let mut g = self.peer_status.lock().unwrap_or_else(|e| e.into_inner());
                     g["phase"] = json!("cancelled");
                     g.clone()
                 };
@@ -1314,10 +1336,7 @@ impl SyncService {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let status = {
-                    let mut g = self
-                        .peer_status
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                    let mut g = self.peer_status.lock().unwrap_or_else(|e| e.into_inner());
                     let last_ok = g
                         .pointer("/automatic/lastSuccessAt")
                         .or_else(|| g.get("lastSuccessAt"))
@@ -1521,7 +1540,10 @@ impl SyncService {
                 .map_err(|e| format!("peer push failed: {e}"))?;
         }
         if !resp.status().is_success() {
-            return Err(format!("Peer push rejected: HTTP {}", resp.status().as_u16()));
+            return Err(format!(
+                "Peer push rejected: HTTP {}",
+                resp.status().as_u16()
+            ));
         }
         let now = now_ms();
         let status = {
@@ -1801,7 +1823,8 @@ fn ensure_sync_aux_columns(conn: &Connection) {
     let cols = table_columns(conn, "sync_host_devices");
     if !cols.is_empty() {
         if !cols.contains("expires_at") {
-            let _ = conn.execute_batch("ALTER TABLE sync_host_devices ADD COLUMN expires_at INTEGER;");
+            let _ =
+                conn.execute_batch("ALTER TABLE sync_host_devices ADD COLUMN expires_at INTEGER;");
         }
         if !cols.contains("requested_write") {
             let _ = conn.execute_batch(
@@ -1887,7 +1910,13 @@ fn normalize_peer_status(mut val: Value) -> Value {
         .unwrap_or(if auto_enabled { "idle" } else { "off" });
     let auto_phase = match raw_auto_phase {
         "off" | "idle" | "waiting" | "syncing" | "busy" | "offline" | "failed" => raw_auto_phase,
-        _ => if auto_enabled { "idle" } else { "off" },
+        _ => {
+            if auto_enabled {
+                "idle"
+            } else {
+                "off"
+            }
+        }
     };
     let auto_last_ok = auto_obj
         .and_then(|a| a.get("lastSuccessAt"))
@@ -1970,13 +1999,13 @@ fn spawn_cloudflared_log_reader<R: std::io::Read + Send + 'static>(
             let mut changed = false;
             if let Ok(mut st) = tunnel_status.lock() {
                 if is_quick {
-                    if let Some(re) = &url_re {
-                        if let Some(m) = re.find(trimmed) {
-                            let found = m.as_str().to_string();
-                            if st.public_url != found {
-                                st.public_url = found;
-                                changed = true;
-                            }
+                    if let Some(re) = &url_re
+                        && let Some(m) = re.find(trimmed)
+                    {
+                        let found = m.as_str().to_string();
+                        if st.public_url != found {
+                            st.public_url = found;
+                            changed = true;
                         }
                     }
                 } else if st.public_url.is_empty() && !configured_url.is_empty() {
@@ -1996,10 +2025,8 @@ fn spawn_cloudflared_log_reader<R: std::io::Read + Send + 'static>(
                     changed = true;
                 }
             }
-            if changed {
-                if let Some(c) = ctx.get() {
-                    c.emit("sync.device.changed", json!({ "version": now_ms() }));
-                }
+            if changed && let Some(c) = ctx.get() {
+                c.emit("sync.device.changed", json!({ "version": now_ms() }));
             }
             line.clear();
         }
@@ -2046,8 +2073,8 @@ fn build_replica_bundle_from_storage(
         // 2. Portable provider metadata (NEVER includes `api_key`!)
         if let Ok(mut p_stmt) = conn.prepare(
             "SELECT id, name, api_type, base_url, enabled, custom, capability_provider_id, sort_order, provider_json, created_at, updated_at FROM providers",
-        ) {
-            if let Ok(rows) = p_stmt.query_map([], |r| {
+        )
+            && let Ok(rows) = p_stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -2090,7 +2117,6 @@ fn build_replica_bundle_from_storage(
                     });
                 }
             }
-        }
 
         // 3. Sessions (new_sessions + deepchat_sessions metadata)
         let mut sess_stmt = conn
@@ -2185,8 +2211,8 @@ fn build_replica_bundle_from_storage(
         // 5. Assistant blocks
         if let Ok(mut b_stmt) = conn.prepare(
             "SELECT message_id, block_index, block_type, status, text_content, tool_call_id, tool_name, tool_params, tool_response, action_type, image_mime_type, reasoning_start_at, reasoning_end_at, extra_json, updated_at FROM deepchat_assistant_blocks",
-        ) {
-            if let Ok(rows) = b_stmt.query_map([], |r| {
+        )
+            && let Ok(rows) = b_stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
@@ -2232,14 +2258,13 @@ fn build_replica_bundle_from_storage(
                     });
                 }
             }
-        }
 
         // 6. Agent memories (non-working; vector embeddings stay local!)
         if let Ok(mut m_stmt) = conn.prepare(
             "SELECT id, agent_id, scope_type, scope_id, kind, category, content, importance, status, lifecycle_state, source_session, is_anchor, provenance_key, created_at
              FROM agent_memory WHERE kind != 'working'",
-        ) {
-            if let Ok(rows) = m_stmt.query_map([], |r| {
+        )
+            && let Ok(rows) = m_stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -2283,37 +2308,34 @@ fn build_replica_bundle_from_storage(
                     });
                 }
             }
-        }
 
         // 7. MCP servers
-        if let Ok(mut mcp_stmt) =
-            conn.prepare("SELECT name, config_json, sort_order, created_at, updated_at FROM mcp_servers")
-        {
-            if let Ok(rows) = mcp_stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            }) {
-                for r in rows.flatten() {
-                    units.push(SyncReplicaUnit {
-                        entity_type: "mcp_server".into(),
-                        entity_id: r.0.clone(),
-                        updated_at: r.4,
-                        device_id: device_id.clone(),
-                        deleted: false,
-                        payload: json!({
-                            "name": r.0,
-                            "configJson": r.1,
-                            "sortOrder": r.2,
-                            "createdAt": r.3,
-                            "updatedAt": r.4,
-                        }),
-                    });
-                }
+        if let Ok(mut mcp_stmt) = conn.prepare(
+            "SELECT name, config_json, sort_order, created_at, updated_at FROM mcp_servers",
+        ) && let Ok(rows) = mcp_stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        }) {
+            for r in rows.flatten() {
+                units.push(SyncReplicaUnit {
+                    entity_type: "mcp_server".into(),
+                    entity_id: r.0.clone(),
+                    updated_at: r.4,
+                    device_id: device_id.clone(),
+                    deleted: false,
+                    payload: json!({
+                        "name": r.0,
+                        "configJson": r.1,
+                        "sortOrder": r.2,
+                        "createdAt": r.3,
+                        "updatedAt": r.4,
+                    }),
+                });
             }
         }
 
@@ -2392,20 +2414,44 @@ fn apply_bundle_to_conn(
                 );
                 match unit.entity_type.as_str() {
                     "session" => {
-                        let _ = tx.execute("DELETE FROM new_sessions WHERE id = ?1", params![unit.entity_id]);
-                        let _ = tx.execute("DELETE FROM deepchat_sessions WHERE id = ?1", params![unit.entity_id]);
-                        let _ = tx.execute("DELETE FROM deepchat_messages WHERE session_id = ?1", params![unit.entity_id]);
+                        let _ = tx.execute(
+                            "DELETE FROM new_sessions WHERE id = ?1",
+                            params![unit.entity_id],
+                        );
+                        let _ = tx.execute(
+                            "DELETE FROM deepchat_sessions WHERE id = ?1",
+                            params![unit.entity_id],
+                        );
+                        let _ = tx.execute(
+                            "DELETE FROM deepchat_messages WHERE session_id = ?1",
+                            params![unit.entity_id],
+                        );
                     }
                     "message" => {
-                        let _ = tx.execute("DELETE FROM deepchat_messages WHERE id = ?1", params![unit.entity_id]);
-                        let _ = tx.execute("DELETE FROM deepchat_assistant_blocks WHERE message_id = ?1", params![unit.entity_id]);
+                        let _ = tx.execute(
+                            "DELETE FROM deepchat_messages WHERE id = ?1",
+                            params![unit.entity_id],
+                        );
+                        let _ = tx.execute(
+                            "DELETE FROM deepchat_assistant_blocks WHERE message_id = ?1",
+                            params![unit.entity_id],
+                        );
                     }
                     "memory" => {
-                        let _ = tx.execute("DELETE FROM agent_memory WHERE id = ?1", params![unit.entity_id]);
-                        let _ = tx.execute("DELETE FROM agent_memory_fts WHERE memory_id = ?1", params![unit.entity_id]);
+                        let _ = tx.execute(
+                            "DELETE FROM agent_memory WHERE id = ?1",
+                            params![unit.entity_id],
+                        );
+                        let _ = tx.execute(
+                            "DELETE FROM agent_memory_fts WHERE memory_id = ?1",
+                            params![unit.entity_id],
+                        );
                     }
                     "mcp_server" => {
-                        let _ = tx.execute("DELETE FROM mcp_servers WHERE name = ?1", params![unit.entity_id]);
+                        let _ = tx.execute(
+                            "DELETE FROM mcp_servers WHERE name = ?1",
+                            params![unit.entity_id],
+                        );
                     }
                     _ => {}
                 }
@@ -2423,7 +2469,9 @@ fn apply_bundle_to_conn(
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        if tomb_ts.is_some_and(|t| !SyncService::lww_wins(unit.updated_at, &unit.device_id, t, local_device)) {
+        if tomb_ts.is_some_and(|t| {
+            !SyncService::lww_wins(unit.updated_at, &unit.device_id, t, local_device)
+        }) {
             continue;
         }
 
@@ -2433,10 +2481,16 @@ fn apply_bundle_to_conn(
                     continue;
                 }
                 let local_ts: Option<i64> = tx
-                    .query_row("SELECT updated_at FROM app_settings WHERE key = ?1", params![unit.entity_id], |r| r.get(0))
+                    .query_row(
+                        "SELECT updated_at FROM app_settings WHERE key = ?1",
+                        params![unit.entity_id],
+                        |r| r.get(0),
+                    )
                     .optional()
                     .map_err(|e| e.to_string())?;
-                if local_ts.is_none_or(|lt| SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)) {
+                if local_ts.is_none_or(|lt| {
+                    SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)
+                }) {
                     let _ = tx.execute(
                         "INSERT INTO app_settings (key, value_json, sensitive, updated_at) VALUES (?1, ?2, 0, ?3)
                          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
@@ -2447,10 +2501,16 @@ fn apply_bundle_to_conn(
             }
             "provider" => {
                 let local_ts: Option<i64> = tx
-                    .query_row("SELECT updated_at FROM providers WHERE id = ?1", params![unit.entity_id], |r| r.get(0))
+                    .query_row(
+                        "SELECT updated_at FROM providers WHERE id = ?1",
+                        params![unit.entity_id],
+                        |r| r.get(0),
+                    )
                     .optional()
                     .map_err(|e| e.to_string())?;
-                if local_ts.is_none_or(|lt| SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)) {
+                if local_ts.is_none_or(|lt| {
+                    SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)
+                }) {
                     let p = &unit.payload;
                     let _ = tx.execute(
                         "INSERT INTO providers (id, name, api_type, api_key, base_url, enabled, custom, capability_provider_id, sort_order, provider_json, created_at, updated_at)
@@ -2480,10 +2540,16 @@ fn apply_bundle_to_conn(
             }
             "session" => {
                 let local_ts: Option<i64> = tx
-                    .query_row("SELECT updated_at FROM new_sessions WHERE id = ?1", params![unit.entity_id], |r| r.get(0))
+                    .query_row(
+                        "SELECT updated_at FROM new_sessions WHERE id = ?1",
+                        params![unit.entity_id],
+                        |r| r.get(0),
+                    )
                     .optional()
                     .map_err(|e| e.to_string())?;
-                if local_ts.is_none_or(|lt| SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)) {
+                if local_ts.is_none_or(|lt| {
+                    SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)
+                }) {
                     let p = &unit.payload;
                     let _ = tx.execute(
                         "INSERT INTO new_sessions (id, agent_id, title, project_dir, is_pinned, is_draft, created_at, updated_at)
@@ -2520,10 +2586,16 @@ fn apply_bundle_to_conn(
             }
             "message" => {
                 let local_ts: Option<i64> = tx
-                    .query_row("SELECT updated_at FROM deepchat_messages WHERE id = ?1", params![unit.entity_id], |r| r.get(0))
+                    .query_row(
+                        "SELECT updated_at FROM deepchat_messages WHERE id = ?1",
+                        params![unit.entity_id],
+                        |r| r.get(0),
+                    )
                     .optional()
                     .map_err(|e| e.to_string())?;
-                if local_ts.is_none_or(|lt| SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)) {
+                if local_ts.is_none_or(|lt| {
+                    SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)
+                }) {
                     let p = &unit.payload;
                     let _ = tx.execute(
                         "INSERT INTO deepchat_messages (id, session_id, order_seq, role, content, status, metadata, created_at, updated_at)
@@ -2557,7 +2629,9 @@ fn apply_bundle_to_conn(
                         )
                         .optional()
                         .map_err(|e| e.to_string())?;
-                    if local_ts.is_none_or(|lt| SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)) {
+                    if local_ts.is_none_or(|lt| {
+                        SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)
+                    }) {
                         let _ = tx.execute(
                             "INSERT OR REPLACE INTO deepchat_assistant_blocks (
                                 message_id, block_index, block_type, status, text_content,
@@ -2588,15 +2662,29 @@ fn apply_bundle_to_conn(
             }
             "memory" => {
                 let local_ts: Option<i64> = tx
-                    .query_row("SELECT created_at FROM agent_memory WHERE id = ?1", params![unit.entity_id], |r| r.get(0))
+                    .query_row(
+                        "SELECT created_at FROM agent_memory WHERE id = ?1",
+                        params![unit.entity_id],
+                        |r| r.get(0),
+                    )
                     .optional()
                     .map_err(|e| e.to_string())?;
                 if local_ts.is_none() {
                     let p = &unit.payload;
                     let content = p.get("content").and_then(Value::as_str).unwrap_or("");
-                    let aid = p.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
-                    let lc = p.get("lifecycleState").and_then(Value::as_str).unwrap_or("active");
-                    let st = if lc == "archived" { "archived" } else { "pending_embedding" };
+                    let aid = p
+                        .get("agentId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("deepchat");
+                    let lc = p
+                        .get("lifecycleState")
+                        .and_then(Value::as_str)
+                        .unwrap_or("active");
+                    let st = if lc == "archived" {
+                        "archived"
+                    } else {
+                        "pending_embedding"
+                    };
                     let _ = tx.execute(
                         "INSERT OR IGNORE INTO agent_memory (
                             id, agent_id, scope_type, scope_id, kind, category, content, importance,
@@ -2631,10 +2719,16 @@ fn apply_bundle_to_conn(
             }
             "mcp_server" => {
                 let local_ts: Option<i64> = tx
-                    .query_row("SELECT updated_at FROM mcp_servers WHERE name = ?1", params![unit.entity_id], |r| r.get(0))
+                    .query_row(
+                        "SELECT updated_at FROM mcp_servers WHERE name = ?1",
+                        params![unit.entity_id],
+                        |r| r.get(0),
+                    )
                     .optional()
                     .map_err(|e| e.to_string())?;
-                if local_ts.is_none_or(|lt| SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)) {
+                if local_ts.is_none_or(|lt| {
+                    SyncService::lww_wins(unit.updated_at, &unit.device_id, lt, local_device)
+                }) {
                     let p = &unit.payload;
                     let _ = tx.execute(
                         "INSERT INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
@@ -2658,6 +2752,7 @@ fn apply_bundle_to_conn(
     Ok(applied)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_host_audit(
     storage: &Arc<StorageRuntime>,
     main_db_handle: &str,
@@ -2701,21 +2796,22 @@ fn format_audit_entry(
     detail: Option<&str>,
     created_at: i64,
 ) -> Value {
-    if let Some(raw_detail) = detail {
-        if let Ok(parsed) = serde_json::from_str::<Value>(raw_detail) {
-            if parsed.is_object() && parsed.get("method").is_some() && parsed.get("path").is_some() {
-                return json!({
-                    "at": created_at.max(0),
-                    "method": parsed.get("method").and_then(Value::as_str).unwrap_or("GET"),
-                    "path": parsed.get("path").and_then(Value::as_str).unwrap_or("/sync/v1/status"),
-                    "status": parsed.get("status").and_then(Value::as_i64).unwrap_or(200),
-                    "bytes": parsed.get("bytes").and_then(Value::as_i64).unwrap_or(0).max(0),
-                    "deviceId": device_id,
-                    "clientIp": parsed.get("clientIp").and_then(Value::as_str),
-                    "suppressed": parsed.get("suppressed").and_then(Value::as_i64).unwrap_or(0).max(0),
-                });
-            }
-        }
+    if let Some(raw_detail) = detail
+        && let Ok(parsed) = serde_json::from_str::<Value>(raw_detail)
+        && parsed.is_object()
+        && parsed.get("method").is_some()
+        && parsed.get("path").is_some()
+    {
+        return json!({
+            "at": created_at.max(0),
+            "method": parsed.get("method").and_then(Value::as_str).unwrap_or("GET"),
+            "path": parsed.get("path").and_then(Value::as_str).unwrap_or("/sync/v1/status"),
+            "status": parsed.get("status").and_then(Value::as_i64).unwrap_or(200),
+            "bytes": parsed.get("bytes").and_then(Value::as_i64).unwrap_or(0).max(0),
+            "deviceId": device_id,
+            "clientIp": parsed.get("clientIp").and_then(Value::as_str),
+            "suppressed": parsed.get("suppressed").and_then(Value::as_i64).unwrap_or(0).max(0),
+        });
     }
     let status_int = raw_status.parse::<i64>().unwrap_or_else(|_| {
         if raw_status.eq_ignore_ascii_case("ok") {
@@ -2753,10 +2849,7 @@ fn extract_client_ip(headers: &HeaderMap) -> Option<String> {
         .map(String::from)
 }
 
-fn authenticate_device(
-    state: &SyncHostAppState,
-    headers: &HeaderMap,
-) -> Option<(String, bool)> {
+fn authenticate_device(state: &SyncHostAppState, headers: &HeaderMap) -> Option<(String, bool)> {
     let bearer = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -2825,7 +2918,12 @@ async fn sync_host_http_status(
         .lock()
         .ok()
         .and_then(|g| g.as_ref().and_then(|b| serde_json::to_vec(b).ok()));
-    let pub_at = state.published_at.lock().ok().and_then(|g| *g).unwrap_or_else(now_ms);
+    let pub_at = state
+        .published_at
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or_else(now_ms);
     let snapshot_info = snap_bytes.map(|bytes| {
         let sha = Sha256::digest(&bytes)
             .iter()
@@ -2988,8 +3086,9 @@ async fn sync_host_http_prepare(
         );
         return Err(StatusCode::UNAUTHORIZED);
     };
-    let bundle = build_replica_bundle_from_storage(&state.storage, &state.main_db_handle, &state.host_id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let bundle =
+        build_replica_bundle_from_storage(&state.storage, &state.main_db_handle, &state.host_id)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if let Ok(mut snap) = state.last_snapshot.lock() {
         *snap = Some(bundle);
     }
