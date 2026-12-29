@@ -2544,16 +2544,24 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (String, bool) {
 }
 
 /// Computes a session approval key for a tool call.
-/// For shell execution tools (`exec` / `exec_command`), binds session approval strictly to the
-/// SHA-256 hash of the exact command (never bare `"exec"`), preventing one remembered command
-/// from auto-approving unrelated shell commands (#2760).
+/// For shell execution tools (`exec` / `exec_command` / `execute`), binds session approval
+/// strictly to the SHA-256 hash of the exact command (never bare `"exec"` / `"execute"`),
+/// preventing one remembered command from auto-approving unrelated shell commands (#2760).
 pub(crate) fn tool_approval_remember_key(tool_name: &str, tool_args: &str) -> String {
-    if matches!(tool_name, "exec" | "exec_command") {
+    if matches!(tool_name, "exec" | "exec_command" | "execute") {
         let canonical = extract_exec_approval_signature(tool_args);
         let digest = sha256_hex(canonical.trim());
-        return format!("exec:{digest}");
+        let prefix = if tool_name == "execute" {
+            "execute"
+        } else {
+            "exec"
+        };
+        return format!("{prefix}:{digest}");
     }
-    if matches!(tool_name, "schedule" | "wait" | "wakeup" | "image_generate") {
+    if matches!(
+        tool_name,
+        "schedule" | "wait" | "wakeup" | "image_generate" | "video_generate"
+    ) {
         let digest = sha256_hex(tool_args.trim());
         return format!("{tool_name}:{digest}");
     }
@@ -2673,6 +2681,24 @@ mod tests {
             tool_approval_remember_key("image_generate", r#"{"prompt":"cat"}"#)
                 .starts_with("image_generate:")
         );
+        assert!(
+            tool_approval_remember_key("video_generate", r#"{"prompt":"sunset"}"#)
+                .starts_with("video_generate:")
+        );
+
+        // Dim's persistent shell tool (`execute`) must also hash the exact command and never
+        // collapse to bare `"execute"` or share a remember key across distinct commands.
+        let e1 = tool_approval_remember_key("execute", r#"{"command":"ls -la","title":"List"}"#);
+        let e1_trimmed =
+            tool_approval_remember_key("execute", r#"{"command":"  ls -la  ","title":"Other"}"#);
+        let e2 =
+            tool_approval_remember_key("execute", r#"{"command":"rm -rf /tmp/foo","title":"Rm"}"#);
+        assert!(e1.starts_with("execute:"));
+        assert_ne!(e1, "execute");
+        assert_eq!(e1.len(), "execute:".len() + 64);
+        assert_eq!(e1, e1_trimmed);
+        assert_ne!(e1, e2);
+        assert_ne!(e1, k1);
     }
 
     #[test]

@@ -525,6 +525,154 @@ impl DesktopToolSurface {
     }
 }
 
+fn resolve_user_home() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(std::env::home_dir)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .filter(|p| p.is_absolute())
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(std::env::home_dir)
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .filter(|p| p.is_absolute())
+    }
+}
+
+/// Expands tilde prefixes (`~`, `~/...`, `~\...`) and, on Windows, normalizes verbatim / MSYS /
+/// Cygwin drive forms (`\\?\...`, `/cygdrive/<d>/...`, `/<d>:/...`, `/<d>/...`) to match Dim's
+/// `host_platform::path` and `exec::resolve_cwd` BEFORE joining against `project_dir`.
+pub(super) fn preprocess_workspace_target(
+    target: &Path,
+    home: Option<&Path>,
+    windows: bool,
+) -> Result<PathBuf, String> {
+    let raw = target.to_string_lossy();
+    if raw == "~" {
+        let Some(home_dir) = home.filter(|p| !p.as_os_str().is_empty()) else {
+            return Err("Access denied: cannot resolve home directory for '~' path".into());
+        };
+        return Ok(home_dir.to_path_buf());
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        let Some(home_dir) = home.filter(|p| !p.as_os_str().is_empty()) else {
+            return Err(format!(
+                "Access denied: cannot resolve home directory for '{}'",
+                target.display()
+            ));
+        };
+        let rest = if windows {
+            rest.replace('/', "\\")
+        } else {
+            rest.to_owned()
+        };
+        return Ok(home_dir.join(rest));
+    }
+    if windows {
+        return normalize_windows_workspace_target(&raw);
+    }
+    Ok(target.to_path_buf())
+}
+
+fn normalize_windows_workspace_target(input: &str) -> Result<PathBuf, String> {
+    if let Some(rest) = input.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest
+            .strip_prefix(r"UNC\")
+            .or_else(|| rest.strip_prefix("UNC/"))
+        {
+            return Ok(PathBuf::from(format!(
+                r"\\?\UNC\{}",
+                unc.replace('/', "\\")
+            )));
+        }
+        if let [drive, b':', b'\\' | b'/', ..] = rest.as_bytes()
+            && drive.is_ascii_alphabetic()
+        {
+            return Ok(PathBuf::from(format!(
+                "{}:\\{}",
+                (*drive as char).to_ascii_uppercase(),
+                rest[3..].replace('/', "\\")
+            )));
+        }
+        return Err(format!(
+            "Access denied: unsupported Windows verbatim path '{input}'"
+        ));
+    }
+    if input.starts_with(r"\\.\") || input.starts_with("//./") {
+        return Err(format!(
+            "Access denied: unsupported Windows device path '{input}'"
+        ));
+    }
+    if let Some(rest) = input.strip_prefix("/cygdrive/")
+        && let Some(drive) = rest.chars().next().filter(char::is_ascii_alphabetic)
+        && (rest.len() == 1 || matches!(rest.as_bytes()[1], b'/' | b'\\'))
+    {
+        let tail = rest.get(2..).unwrap_or("");
+        return Ok(PathBuf::from(format!(
+            "{}:\\{}",
+            drive.to_ascii_uppercase(),
+            tail.replace('/', "\\")
+        )));
+    }
+    let bytes = input.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        if bytes.len() == 3 || !matches!(bytes[3], b'/' | b'\\') {
+            return Err(format!(
+                "Access denied: drive-relative path is not supported: '{input}'"
+            ));
+        }
+        return Ok(PathBuf::from(format!(
+            "{}:\\{}",
+            (bytes[1] as char).to_ascii_uppercase(),
+            input[4..].replace('/', "\\")
+        )));
+    }
+    if bytes.len() >= 2
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && (bytes.len() == 2 || matches!(bytes[2], b'/' | b'\\'))
+    {
+        let tail = input.get(3..).unwrap_or("");
+        return Ok(PathBuf::from(format!(
+            "{}:\\{}",
+            (bytes[1] as char).to_ascii_uppercase(),
+            tail.replace('/', "\\")
+        )));
+    }
+    if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || !matches!(bytes[2], b'\\' | b'/'))
+    {
+        return Err(format!(
+            "Access denied: drive-relative path is not supported: '{input}'"
+        ));
+    }
+    if (input.starts_with('/') && !input.starts_with("//"))
+        || (input.starts_with('\\') && !input.starts_with(r"\\"))
+    {
+        return Err(format!(
+            "Access denied: drive-less root-relative path is not supported on Windows: '{input}'"
+        ));
+    }
+    Ok(PathBuf::from(input))
+}
+
 impl DimToolSurface for DesktopToolSurface {
     fn product_tools(&self, ctx: &ToolSurfaceContext) -> Vec<ToolDefinition> {
         let mut disabled = HashSet::new();
@@ -654,15 +802,23 @@ impl DimToolSurface for DesktopToolSurface {
         project_dir: Option<&str>,
         target: &Path,
     ) -> Result<PathBuf, String> {
-        let resolved = if target.is_absolute() {
-            target.to_path_buf()
-        } else if let Some(dir) = project_dir.filter(|s| !s.trim().is_empty()) {
-            Path::new(dir).join(target)
+        let home = resolve_user_home();
+        let preprocessed = preprocess_workspace_target(target, home.as_deref(), cfg!(windows))?;
+        let active_project_dir = project_dir
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && Path::new(s).is_absolute());
+        let resolved = if preprocessed.is_absolute() {
+            preprocessed
+        } else if let Some(dir) = active_project_dir {
+            Path::new(dir).join(&preprocessed)
         } else {
-            target.to_path_buf()
+            return Err(format!(
+                "Access denied: relative path '{}' requires an active workspace directory",
+                target.display()
+            ));
         };
         let normalized = crate::tools::normalize_path_for_boundary(&resolved)?;
-        if let Some(dir) = project_dir.filter(|s| !s.trim().is_empty())
+        if let Some(dir) = active_project_dir
             && let Ok(ws) = std::fs::canonicalize(dir)
             && normalized.starts_with(&ws)
         {
@@ -673,7 +829,10 @@ impl DimToolSurface for DesktopToolSurface {
         {
             return checker(&normalized);
         }
-        Ok(normalized)
+        Err(format!(
+            "Access denied: path '{}' is outside registered workspaces",
+            target.display()
+        ))
     }
 
     fn workspace_roots(&self, session_id: &str, cwd: &Path) -> Vec<PathBuf> {
@@ -780,35 +939,99 @@ impl DimPermissionHost for DesktopPermissionHost {
         }
         // Enforce DeepChat workspace boundary for Dim's native file & search tools!
         if matches!(
+            name.as_str(),
+            "read" | "write" | "edit" | "glob" | "grep" | "read_file" | "write_file" | "edit_text"
+        ) || matches!(
             call.name.as_str(),
             "read" | "write" | "edit" | "glob" | "grep" | "read_file" | "write_file" | "edit_text"
-        ) && let Some(path_str) = call
-            .input
-            .get("path")
-            .or_else(|| call.input.get("file_path"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            && let Err(reason) = self.tools.check_workspace_path(
-                &ctx.session_id,
-                ctx.project_dir.as_deref(),
-                Path::new(path_str),
-            )
-        {
-            return PermissionVerdict::Deny { reason };
-        }
-        if matches!(call.name.as_str(), "exec" | "execute")
-            && let Some(cwd_str) = call
+        ) {
+            if let Some(path_str) = call
                 .input
-                .get("cwd")
+                .get("path")
+                .or_else(|| call.input.get("file_path"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-            && let Err(reason) = self.tools.check_workspace_path(
-                &ctx.session_id,
-                ctx.project_dir.as_deref(),
-                Path::new(cwd_str),
-            )
+            {
+                if let Err(reason) = self.tools.check_workspace_path(
+                    &ctx.session_id,
+                    ctx.project_dir.as_deref(),
+                    Path::new(path_str),
+                ) {
+                    return PermissionVerdict::Deny { reason };
+                }
+            } else {
+                // Omitting `path` (e.g. `glob`/`grep` defaulting to session cwd) must fail closed
+                // when no session workspace directory is configured, and otherwise validate the
+                // effective workspace directory instead of falling back to host launch CWD `.`.
+                let Some(dir) = ctx
+                    .project_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return PermissionVerdict::Deny {
+                        reason: format!(
+                            "Access denied: tool '{}' requires a session workspace directory or an explicit path inside a registered workspace",
+                            call.name
+                        ),
+                    };
+                };
+                if let Err(reason) =
+                    self.tools
+                        .check_workspace_path(&ctx.session_id, Some(dir), Path::new(dir))
+                {
+                    return PermissionVerdict::Deny { reason };
+                }
+            }
+        }
+        if matches!(name.as_str(), "exec" | "execute")
+            || matches!(call.name.as_str(), "exec" | "execute")
         {
-            return PermissionVerdict::Deny { reason };
+            // Dim's persistent shell `execute` does not accept a `cwd` parameter and always runs
+            // in the session's `cwd`; never let an ignored `cwd` field bypass the workspace check.
+            let is_persistent_execute = call.name == "execute" || name == "execute";
+            let requested_cwd = if is_persistent_execute {
+                None
+            } else {
+                call.input
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            };
+            if let Some(cwd_str) = requested_cwd {
+                if let Err(reason) = self.tools.check_workspace_path(
+                    &ctx.session_id,
+                    ctx.project_dir.as_deref(),
+                    Path::new(cwd_str),
+                ) {
+                    return PermissionVerdict::Deny { reason };
+                }
+            } else {
+                let Some(dir) = ctx
+                    .project_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return PermissionVerdict::Deny {
+                        reason: format!(
+                            "Access denied: shell tool '{}' requires a session workspace directory{}",
+                            call.name,
+                            if is_persistent_execute {
+                                ""
+                            } else {
+                                " or an explicit cwd inside a registered workspace"
+                            }
+                        ),
+                    };
+                };
+                if let Err(reason) =
+                    self.tools
+                        .check_workspace_path(&ctx.session_id, Some(dir), Path::new(dir))
+                {
+                    return PermissionVerdict::Deny { reason };
+                }
+            }
         }
         let policy = self.tools.tool_policy(&name);
         if policy.as_deref() == Some("deny") {

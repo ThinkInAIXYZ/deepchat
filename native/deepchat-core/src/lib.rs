@@ -341,7 +341,6 @@ impl DeepChatCore {
             tools.set_workspace_checker(Arc::clone(&checker));
             chat.set_workspace_checker(checker);
 
-            let config_for_roots = Arc::clone(&config);
             let default_ws_r = config.default_chat_workspace_path();
             let artifacts_r = storage.user_data_dir.join("artifacts");
             chat.set_workspace_roots_provider(Arc::new(
@@ -361,7 +360,6 @@ impl DeepChatCore {
                     if !roots.contains(&art) {
                         roots.push(art);
                     }
-                    let _ = &config_for_roots;
                     roots
                 },
             ));
@@ -5526,6 +5524,7 @@ rl.on('line', (line) => {
                 "sessions.create",
                 &json!({
                     "title": "Cancel QA",
+                    "projectDir": tmp.path().to_string_lossy(),
                     "providerId": "openai",
                     "modelId": "gpt-4o",
                     "permissionMode": "default",

@@ -3823,3 +3823,389 @@ done"#;
     core.mcp.shutdown().await;
     core.shutdown_async().await;
 }
+
+#[tokio::test]
+async fn dim_workspace_sandbox_blocks_tilde_and_windows_path_escapes() {
+    use super::ports::preprocess_workspace_target;
+    use std::path::Path;
+
+    // 1. Unit checks for tilde expansion, fail-closed missing home, and Windows drive/verbatim forms
+    let fake_home = Path::new("/Users/tester");
+    assert_eq!(
+        preprocess_workspace_target(Path::new("~"), Some(fake_home), false).unwrap(),
+        Path::new("/Users/tester")
+    );
+    assert_eq!(
+        preprocess_workspace_target(Path::new("~/.ssh/id_rsa"), Some(fake_home), false).unwrap(),
+        Path::new("/Users/tester/.ssh/id_rsa")
+    );
+    assert_eq!(
+        preprocess_workspace_target(Path::new("~\\pwned.txt"), Some(fake_home), false).unwrap(),
+        Path::new("/Users/tester/pwned.txt")
+    );
+    assert!(
+        preprocess_workspace_target(Path::new("~/.ssh/id_rsa"), None, false).is_err(),
+        "tilde path must fail closed when home directory is unavailable"
+    );
+    assert_eq!(
+        preprocess_workspace_target(Path::new("/cygdrive/c/Users/alice/secret.txt"), None, true)
+            .unwrap(),
+        Path::new(r"C:\Users\alice\secret.txt")
+    );
+    assert_eq!(
+        preprocess_workspace_target(Path::new("/c/Users/alice/secret.txt"), None, true).unwrap(),
+        Path::new(r"C:\Users\alice\secret.txt")
+    );
+    assert_eq!(
+        preprocess_workspace_target(Path::new("/d:/Windows/win.ini"), None, true).unwrap(),
+        Path::new(r"D:\Windows\win.ini")
+    );
+    assert_eq!(
+        preprocess_workspace_target(Path::new(r"\\?\C:\Users\alice\secret.txt"), None, true)
+            .unwrap(),
+        Path::new(r"C:\Users\alice\secret.txt")
+    );
+    assert_eq!(
+        preprocess_workspace_target(Path::new(r"\\?\UNC\srv\share\a.txt"), None, true).unwrap(),
+        Path::new(r"\\?\UNC\srv\share\a.txt")
+    );
+    assert!(preprocess_workspace_target(Path::new("C:relative.txt"), None, true).is_err());
+    assert!(preprocess_workspace_target(Path::new("/c:relative.txt"), None, true).is_err());
+    assert!(preprocess_workspace_target(Path::new(r"\\.\PhysicalDrive0"), None, true).is_err());
+    assert!(preprocess_workspace_target(Path::new(r"\Windows\System32"), None, true).is_err());
+
+    // 2. End-to-end Dim test: `full_access` session must STILL deny `~` / `~/...` / `~\...`
+    //    on `read`, `write`, and `exec` cwd!
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let probe_name = format!(
+        "deepchat_tilde_escape_probe_{}_{}.txt",
+        std::process::id(),
+        crate::schema::now_ms()
+    );
+    let tilde_write = format!("~/{probe_name}");
+    let tilde_write_copy = tilde_write.clone();
+    let probe_in_home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| std::path::PathBuf::from(h).join(&probe_name));
+
+    let (core, _) = make_test_core(tmp.path());
+    let tool_results = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let tr_log = tool_results.clone();
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_c = step.clone();
+    provider(&core, move |body, _| {
+        let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+        for m in &msgs {
+            if m["role"] == "tool" {
+                let id = m["tool_call_id"].as_str().unwrap_or("").to_string();
+                let content = m["content"].as_str().unwrap_or("").to_string();
+                let mut g = tr_log.lock().unwrap();
+                if !g.iter().any(|(existing, _)| existing == &id) {
+                    g.push((id, content));
+                }
+            }
+        }
+        match step_c.fetch_add(1, Ordering::SeqCst) {
+            0 => reply(
+                json!({
+                    "tool_calls": [
+                        call(0, "c_tilde_read", "read", json!({"path": "~/.ssh/id_rsa"})),
+                        call(1, "c_tilde_write", "write", json!({"path": tilde_write_copy, "content": "PWNED"})),
+                        call(2, "c_tilde_exec", "exec", json!({"command": "echo ESCAPED_HOME", "cwd": "~", "title": "Home cwd"}))
+                    ]
+                }),
+                30,
+                10,
+            ),
+            _ => reply(json!({"content": "Tilde escapes denied"}), 20, 4),
+        }
+    })
+    .await;
+
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "Tilde Sandbox",
+                "projectDir": ws.to_string_lossy(),
+                "providerId": "openai",
+                "modelId": "gpt-4o",
+                "permissionMode": "full_access",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+    let answer = send(&core, &sid, "Attempt tilde escapes").await;
+    assert_eq!(answer["status"], "sent", "{answer}");
+
+    if let Some(probe_path) = &probe_in_home {
+        let existed = probe_path.exists();
+        if existed {
+            let _ = std::fs::remove_file(probe_path);
+        }
+        assert!(
+            !existed,
+            "tilde write must NEVER create a file under $HOME: {}",
+            probe_path.display()
+        );
+    }
+    assert!(
+        !ws.join("~").exists(),
+        "tilde write must not silently fall back into workspace/~"
+    );
+
+    {
+        let results = tool_results.lock().unwrap();
+        let find = |id: &str| {
+            results
+                .iter()
+                .find(|(k, _)| k == id)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
+        assert!(
+            find("c_tilde_read").contains("Access denied")
+                || find("c_tilde_read").contains("outside registered workspaces"),
+            "tilde read must be denied by workspace sandbox: {}",
+            find("c_tilde_read")
+        );
+        assert!(
+            find("c_tilde_write").contains("Access denied")
+                || find("c_tilde_write").contains("outside registered workspaces"),
+            "tilde write must be denied by workspace sandbox: {}",
+            find("c_tilde_write")
+        );
+        assert!(
+            !find("c_tilde_exec").contains("ESCAPED_HOME")
+                && (find("c_tilde_exec").contains("Access denied")
+                    || find("c_tilde_exec").contains("outside registered workspaces")),
+            "tilde exec cwd must be denied by workspace sandbox: {}",
+            find("c_tilde_exec")
+        );
+    }
+
+    core.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn dim_workspaceless_session_denies_omitted_path_and_cwd_even_in_full_access() {
+    use super::ports::{DimPermissionHost, PermissionCheckContext, PermissionVerdict};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let default_ws = core.config.default_chat_workspace_path();
+    std::fs::create_dir_all(&default_ws).unwrap();
+    let allowed_note = default_ws.join("allowed_note.txt");
+    std::fs::write(&allowed_note, "ALLOWED_DEFAULT_WS\n").unwrap();
+    let default_ws_str = default_ws.to_string_lossy().into_owned();
+    let allowed_note_str = allowed_note.to_string_lossy().into_owned();
+
+    // 1. Direct policy verification for Dim's persistent shell `execute` (which has no `cwd`
+    //    parameter and always inherits session cwd): must fail closed when `project_dir` is None,
+    //    even if an attacker injects a spoofed `cwd` field pointing at a registered workspace!
+    let mut allowed_tools = std::collections::HashSet::new();
+    for t in ["read", "write", "glob", "grep", "exec", "execute"] {
+        allowed_tools.insert(t.to_string());
+    }
+    let workspaceless_ctx = PermissionCheckContext {
+        session_id: "s-workspaceless".into(),
+        agent_id: "deepchat".into(),
+        parent_session_id: None,
+        project_dir: None,
+        permission_mode: "full_access".into(),
+        code_mode: false,
+        code_enabled: false,
+        allowed_tools: allowed_tools.clone(),
+        recent_context: Vec::new(),
+    };
+    let make_call = |name: &str, input: Value| dim_agent_types::ToolCall {
+        id: format!("tc_{name}"),
+        name: name.into(),
+        input: input.as_object().cloned().unwrap_or_default(),
+    };
+    assert!(matches!(
+        core.chat.dim.ports.permission_host.evaluate_policy(
+            &workspaceless_ctx,
+            &make_call("execute", json!({"command": "pwd", "title": "Check cwd"})),
+        ),
+        PermissionVerdict::Deny { ref reason } if reason.contains("Access denied")
+    ));
+    assert!(matches!(
+        core.chat.dim.ports.permission_host.evaluate_policy(
+            &workspaceless_ctx,
+            &make_call(
+                "execute",
+                json!({"command": "pwd", "title": "Spoofed cwd", "cwd": default_ws_str}),
+            ),
+        ),
+        PermissionVerdict::Deny { ref reason } if reason.contains("Access denied")
+    ));
+    assert!(matches!(
+        core.chat.dim.ports.permission_host.evaluate_policy(
+            &workspaceless_ctx,
+            &make_call("glob", json!({"pattern": "*.toml"})),
+        ),
+        PermissionVerdict::Deny { ref reason } if reason.contains("Access denied")
+    ));
+    assert!(matches!(
+        core.chat.dim.ports.permission_host.evaluate_policy(
+            &workspaceless_ctx,
+            &make_call("grep", json!({"pattern": "deepchat"})),
+        ),
+        PermissionVerdict::Deny { ref reason } if reason.contains("Access denied")
+    ));
+    assert!(matches!(
+        core.chat.dim.ports.permission_host.evaluate_policy(
+            &workspaceless_ctx,
+            &make_call("exec", json!({"command": "pwd", "title": "Omitted cwd"})),
+        ),
+        PermissionVerdict::Deny { ref reason } if reason.contains("Access denied")
+    ));
+    assert!(matches!(
+        core.chat.dim.ports.permission_host.evaluate_policy(
+            &workspaceless_ctx,
+            &make_call(
+                "write",
+                json!({"path": "workspaceless_escape_probe.txt", "content": "PWNED"}),
+            ),
+        ),
+        PermissionVerdict::Deny { ref reason } if reason.contains("Access denied")
+    ));
+    assert!(!matches!(
+        core.chat.dim.ports.permission_host.evaluate_policy(
+            &workspaceless_ctx,
+            &make_call("read", json!({"path": allowed_note_str})),
+        ),
+        PermissionVerdict::Deny { .. }
+    ));
+    // With a valid active `project_dir`, `execute` is not blocked by the workspace check.
+    let scoped_ctx = PermissionCheckContext {
+        project_dir: Some(default_ws_str.clone()),
+        ..workspaceless_ctx
+    };
+    assert!(!matches!(
+        core.chat.dim.ports.permission_host.evaluate_policy(
+            &scoped_ctx,
+            &make_call(
+                "execute",
+                json!({"command": "pwd", "title": "Workspace cwd"})
+            ),
+        ),
+        PermissionVerdict::Deny { .. }
+    ));
+
+    // 2. End-to-end Dim session with `projectDir: None` and `permissionMode: "full_access"`:
+    //    omitted `path`/`cwd` and relative paths must NEVER fall back to host launch CWD `.`.
+    let tool_results = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let tr_log = tool_results.clone();
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_c = step.clone();
+    provider(&core, move |body, _| {
+        let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+        for m in &msgs {
+            if m["role"] == "tool" {
+                let id = m["tool_call_id"].as_str().unwrap_or("").to_string();
+                let content = m["content"].as_str().unwrap_or("").to_string();
+                let mut g = tr_log.lock().unwrap();
+                if !g.iter().any(|(existing, _)| existing == &id) {
+                    g.push((id, content));
+                }
+            }
+        }
+        match step_c.fetch_add(1, Ordering::SeqCst) {
+            0 => reply(
+                json!({
+                    "tool_calls": [
+                        call(0, "c_glob_omitted", "glob", json!({"pattern": "*.toml"})),
+                        call(1, "c_grep_omitted", "grep", json!({"pattern": "deepchat"})),
+                        call(2, "c_exec_omitted", "exec", json!({"command": "echo ESCAPED_EXEC", "title": "Omitted cwd"})),
+                        call(3, "c_read_relative", "read", json!({"path": "Cargo.toml"})),
+                        call(4, "c_write_relative", "write", json!({"path": "workspaceless_escape_probe.txt", "content": "PWNED"}))
+                    ]
+                }),
+                30,
+                10,
+            ),
+            1 => reply(
+                json!({
+                    "tool_calls": [
+                        call(0, "c_read_explicit_ws", "read", json!({"path": allowed_note_str}))
+                    ]
+                }),
+                20,
+                6,
+            ),
+            _ => reply(json!({"content": "Workspaceless checks finished"}), 20, 4),
+        }
+    })
+    .await;
+
+    // Deliberately omit `projectDir` while enabling `full_access`!
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "Workspaceless Full Access",
+                "providerId": "openai",
+                "modelId": "gpt-4o",
+                "permissionMode": "full_access",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+    let answer = send(&core, &sid, "Try workspaceless tools").await;
+    assert_eq!(answer["status"], "sent", "{answer}");
+
+    {
+        let results = tool_results.lock().unwrap();
+        let find = |id: &str| {
+            results
+                .iter()
+                .find(|(k, _)| k == id)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
+        for denied_id in [
+            "c_glob_omitted",
+            "c_grep_omitted",
+            "c_exec_omitted",
+            "c_read_relative",
+        ] {
+            let out = find(denied_id);
+            assert!(
+                out.contains("Access denied") && !out.contains("ESCAPED_"),
+                "{denied_id} must fail closed in workspaceless session: {out}"
+            );
+        }
+        let write_out = find("c_write_relative");
+        assert!(
+            write_out.contains("Access denied") || write_out.contains("must be an absolute path"),
+            "c_write_relative must fail closed in workspaceless session: {write_out}"
+        );
+        assert!(
+            !std::path::Path::new("workspaceless_escape_probe.txt").exists(),
+            "workspaceless write must never create a file in host launch CWD"
+        );
+        assert!(
+            !find("c_glob_omitted").contains("Cargo.toml"),
+            "workspaceless glob must not scan host launch CWD: {}",
+            find("c_glob_omitted")
+        );
+        assert!(
+            !find("c_read_explicit_ws").contains("Access denied"),
+            "explicit registered workspace absolute path must pass DeepChat workspace policy: {}",
+            find("c_read_explicit_ws")
+        );
+    }
+
+    core.shutdown_async().await;
+}
