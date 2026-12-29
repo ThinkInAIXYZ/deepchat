@@ -453,6 +453,23 @@ describe('McpSettings', () => {
     expect(servers.supabird.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled OpenAgentForum read-only HTTP preset for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.openagentforum).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://openagentforum.com/mcp',
+      enabled: false
+    })
+    expect(servers.openagentforum.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled Claude-Mem preset with pinned npx stdio arguments', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
