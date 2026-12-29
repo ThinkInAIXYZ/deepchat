@@ -3452,24 +3452,19 @@ fn summarize_tool_dispatch_metadata(tool_name: &str, raw_args: &str) -> String {
 }
 
 /// B05: Separates transport success (`Ok(String)`) from structured operational failure
-/// (`ok: false` or `isError: true`) while preserving the full structured JSON payload for the LLM
+/// (`ok: false` or `isError: true`) while preserving structured failure details for the LLM
 /// and emitting a redacted, non-secret failure summary for Trace Inspector.
 fn classify_tool_exec_result(tool_name: &str, res: Result<String, String>) -> ToolExecOutcome {
     match res {
         Ok(out) => {
-            let parsed = serde_json::from_str::<Value>(&out).ok();
-            let structured_error = parsed.as_ref().is_some_and(|v| {
+            if let Some(failure) = serde_json::from_str::<Value>(&out).ok().filter(|v| {
                 v.get("ok").and_then(Value::as_bool) == Some(false)
                     || v.get("isError").and_then(Value::as_bool) == Some(true)
-            });
-            if structured_error {
-                let summary = parsed
-                    .as_ref()
-                    .map(|v| summarize_structured_tool_failure(tool_name, v))
-                    .unwrap_or_else(|| format!("{tool_name} failed"));
+            }) {
+                let summary = summarize_structured_tool_failure(tool_name, &failure);
                 ToolExecOutcome {
                     status: "error",
-                    output: out,
+                    output: tool_text_fallback(&out, failure),
                     is_error: true,
                     tape_error_summary: Some(summary.clone()),
                     tape_summary: Some(summary),
@@ -3645,6 +3640,16 @@ fn strip_mcp_binary_fields(value: &mut Value) {
     }
 }
 
+// Media-only replies and errors can bypass the normal text and image projection.
+fn tool_text_fallback(raw: &str, mut value: Value) -> String {
+    if value["content"].is_array() || value.get("structuredContent").is_some() {
+        strip_mcp_binary_fields(&mut value);
+        value.to_string()
+    } else {
+        raw.to_owned()
+    }
+}
+
 /// Unpacks tool-returned screenshots (Browser Use `yo_browser_screenshot` and MCP `CallToolResult`
 /// image content such as Freefall/CUA `get_window_state`) so:
 /// 1. Raw base64 blobs are stripped from UI/SQLite `tool_call.response` text, and
@@ -3743,7 +3748,7 @@ fn extract_tool_result_images(tool_name: &str, raw_output: &str) -> (String, Vec
         }
     }
 
-    (raw_output.to_string(), Vec::new())
+    (tool_text_fallback(raw_output, val), Vec::new())
 }
 
 fn parse_send_message_content(
@@ -3878,6 +3883,23 @@ mod tests {
         assert!(text.contains("docs://order") && text.contains("Order"));
         assert!(text.contains(r#""total":42"#));
         assert!(!text.contains("AAEC") && images.is_empty());
+    }
+
+    #[test]
+    fn mcp_media_fallbacks_keep_metadata_without_binary_data() {
+        let audio = json!({"type":"audio","mimeType":"audio/ogg","data":"AQID"});
+        let media = json!({"content":[audio, {"type":"image","data":"BAUG"}]});
+        let (text, images) = extract_tool_result_images("listen", &media.to_string());
+        assert!(images.is_empty() && text.contains("audio/ogg"));
+        assert!(!text.contains("AQID") && !text.contains("BAUG"));
+
+        let result = json!({"structuredContent":{"clip":audio,"total":42}});
+        let (text, _) = extract_tool_result_images("listen", &result.to_string());
+        assert!(text.contains("42") && !text.contains("AQID"));
+        let error = json!({"isError":true,"content":[audio, {"type":"text","text":"retry later"}]});
+        let failed = classify_tool_exec_result("listen", Ok(error.to_string()));
+        assert!(failed.is_error && failed.output.contains("retry later"));
+        assert!(!failed.output.contains("AQID"));
     }
 
     #[test]
