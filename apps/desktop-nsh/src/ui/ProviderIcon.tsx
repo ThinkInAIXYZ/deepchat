@@ -46,6 +46,7 @@ import doubaoColorIcon from '../../assets/llm-icons/doubao-color.svg'
 import voightIcon from '../../assets/llm-icons/voight.svg'
 import oaklmIcon from '../../assets/llm-icons/oaklm.svg'
 import haryaiIcon from '../../assets/llm-icons/haryai.svg'
+import spicyapiIcon from '../../assets/llm-icons/spicyapi.svg'
 import sidehopIcon from '../../assets/llm-icons/sidehop.svg'
 import droprouterIcon from '../../assets/llm-icons/droprouter.svg'
 import fireworksColorIcon from '../../assets/llm-icons/fireworks-color.svg'
@@ -360,6 +361,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   scenepond: { src: scenepondIcon, mono: true },
   oaklm: { src: oaklmIcon, mono: true },
   haryai: { src: haryaiIcon },
+  spicyapi: { src: spicyapiIcon, mono: true },
   sidehop: { src: sidehopIcon },
   voight: { src: voightIcon, mono: true },
   droprouter: { src: droprouterIcon, mono: true }
@@ -374,6 +376,7 @@ const STRICT_PREFIX_ICON_KEYS = new Set([
   'scenepond',
   'droprouter',
   'voight',
+  'spicyapi',
   'oaklm'
 ])
 
@@ -383,23 +386,18 @@ function resolveIconForSource(source?: string | null): ProviderIconEntry | undef
     return undefined
   }
 
-  if (Object.hasOwn(ICON_BY_KEY, normalizedSource)) {
-    return ICON_BY_KEY[normalizedSource]
-  }
-
-  if (normalizedSource.startsWith('ainestra/')) {
-    const remainder = normalizedSource.slice('ainestra/'.length)
-    return remainder && !remainder.startsWith('ainestra/')
-      ? (resolveIconForSource(remainder) ?? ICON_BY_KEY.ainestra)
-      : ICON_BY_KEY.ainestra
+  const route = normalizedSource.match(/^(ainestra|spicyapi)\//)?.[1]
+  const model = route ? normalizedSource.slice(route.length + 1) : normalizedSource
+  if (route && model.startsWith(`${route}/`)) return ICON_BY_KEY[route]
+  if (Object.hasOwn(ICON_BY_KEY, model)) {
+    return ICON_BY_KEY[model]
   }
 
   const matchedKey = ICON_CANDIDATE_KEYS.find((key) =>
-    STRICT_PREFIX_ICON_KEYS.has(key)
-      ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)
-      : normalizedSource.includes(key)
+    STRICT_PREFIX_ICON_KEYS.has(key) ? model.startsWith(`${key}/`) : model.includes(key)
   )
-  return matchedKey ? ICON_BY_KEY[matchedKey] : undefined
+  if (matchedKey) return ICON_BY_KEY[matchedKey]
+  return route ? ICON_BY_KEY[route] : undefined
 }
 
 export function resolveProviderIcon(

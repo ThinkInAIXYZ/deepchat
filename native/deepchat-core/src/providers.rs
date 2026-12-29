@@ -109,6 +109,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "voight",
     "oaklm",
     "haryai",
+    "spicyapi",
     "sidehop",
     "cysuo",
     "assetfeed",
@@ -226,6 +227,7 @@ const DEFAULT_BASE_URL_FALLBACKS: &[(&str, &str)] = &[
     ("voight", "https://gateway.voight.xyz/v1"),
     ("oaklm", "https://api.oaklm.com/v1"),
     ("haryai", "https://api.haryai.com/v1"),
+    ("spicyapi", "https://api.spicyapi.ai/v1"),
     ("sidehop", "https://api.sidehop.com/v1"),
     ("assetfeed", "https://api.assetfeed.com/api/v1/models"),
     ("tokenflux", TOKENFLUX_DEFAULT_BASE_URL),
@@ -512,6 +514,7 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
     preset("droprouter", "DropRouter", "openai-completions", "https://droprouter.com/v1", "https://droprouter.com", "https://droprouter.com/#api-keys", "https://droprouter.com/docs", "https://droprouter.com/models", "https://droprouter.com/v1"),
     preset("voight", "Voight", "openai-completions", "https://gateway.voight.xyz/v1", "https://voight.xyz", "https://dashboard.voight.xyz/keys", "https://docs.voight.xyz/gateway/quickstart", "https://voight.xyz/models", "https://gateway.voight.xyz/v1"),
     preset("oaklm", "OakLM", "openai-completions", "https://api.oaklm.com/v1", "https://oaklm.com", "https://oaklm.com/#keys", "https://oaklm.com/docs", "https://oaklm.com/models", "https://api.oaklm.com/v1"),
+    preset("spicyapi", "SpicyAPI", "openai-completions", "https://api.spicyapi.ai/v1", "https://spicyapi.ai", "https://spicyapi.ai/console/keys", "https://docs.spicyapi.ai/docs/migrate-from-openai", "https://spicyapi.ai/models", "https://api.spicyapi.ai/v1"),
     preset("haryai", "HaryAI", "openai-completions", "https://api.haryai.com/v1", "https://haryai.com/en", "https://haryai.com/en/dashboard", "https://haryai.com/en/docs/api", "https://haryai.com/en/pricing", "https://api.haryai.com/v1"),
     preset("sidehop", "Sidehop", "openai-completions", "https://api.sidehop.com/v1", "https://sidehop.com", "https://sidehop.com/dashboard/keys/", "https://sidehop.com/docs/", "https://sidehop.com/models/", "https://api.sidehop.com/v1"),
     preset("cysuo", "Cysuo", "openai-completions", "https://api.cysuo.com/v1", "https://cysuo.com", "https://cysuo.com/docs/userguide/apikey", "https://cysuo.com/docs/api-reference/guide", "https://cysuo.com/model-market", "https://api.cysuo.com/v1"),
@@ -4393,6 +4396,17 @@ impl ProviderCatalogService {
 
             if pid_lower == "droprouter" && item.get("type").and_then(Value::as_str) != Some("chat") {
                 continue;
+            }
+
+            if pid_lower == "spicyapi" {
+                // A declared task takes precedence over the modality and ID.
+                let chat = match item["task"].as_str() {
+                    Some(task) => task == "chat",
+                    None => item["modality"] == "text" || model_id.ends_with("/chat"),
+                };
+                if !chat {
+                    continue;
+                }
             }
 
             if pid_lower == "hopscotch" {
@@ -11029,7 +11043,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 142);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 143);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -11048,6 +11062,7 @@ mod tests {
             "scrokroad",
             "bullmodel",
             "oaklm",
+            "spicyapi",
             "droprouter",
             "rapid-mlx",
             "openllm",
@@ -11114,11 +11129,11 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 88);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 89);
         assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 68);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
-        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 25);
+        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 26);
     }
 
     #[test]
@@ -11297,7 +11312,7 @@ mod tests {
                 {
                     (
                         StatusCode::OK,
-                        r#"{"data":[{"id":"a","model_type":"text"}]}"#,
+                        r#"{"data":[{"id":"a","model_type":"text","task":"chat"}]}"#,
                     )
                 } else {
                     (
@@ -11312,11 +11327,17 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
         let preset = |id: &str| providers.iter().find(|p| p.id == id).unwrap();
-        for id in ["haryai", "oaklm", "bullmodel"] {
+        for (id, domain) in [
+            ("haryai", "haryai.com"),
+            ("oaklm", "oaklm.com"),
+            ("bullmodel", "bullmodel.com"),
+            ("spicyapi", "spicyapi.ai"),
+        ] {
             let mut provider = preset(id).clone();
             assert!(!provider.enable);
+            assert!(provider.api_key.is_empty());
             assert_eq!(provider.api_type, "openai-completions");
-            assert_eq!(provider.base_url, format!("https://api.{id}.com/v1"));
+            assert_eq!(provider.base_url, format!("https://api.{domain}/v1"));
             provider.base_url = format!("http://{addr}/v1/");
             for (key, ok) in [("test-key", true), ("invalid", false)] {
                 provider.api_key = key.into();
@@ -11345,6 +11366,23 @@ mod tests {
         assert_eq!(model["functionCall"], true);
         assert_eq!(model["reasoning"], true);
         assert_eq!(model["vision"], false);
+
+        let models = svc
+            .discover_models_from_payload(
+                preset("spicyapi"),
+                &json!({"data":[
+                    {"id":"deepseek/v4.1-flash/chat","modality":"text","task":"chat"},
+                    {"id":"seedream/text-to-image","modality":"image","task":"text-to-image"},
+                    {"id":"speech/chat","modality":"text","task":"audio"},
+                    {"id":"legacy","modality":"text"},
+                    {"id":"legacy/chat"},
+                    {"id":"unknown"}
+                ]}),
+            )
+            .unwrap();
+        let ids: Vec<_> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["deepseek/v4.1-flash/chat", "legacy", "legacy/chat"]);
+        assert!(models.iter().all(|m| m["providerId"] == "spicyapi"));
 
         let provider = preset("haryai");
         let models = svc.discover_models_from_payload(provider, &json!({"data":[
