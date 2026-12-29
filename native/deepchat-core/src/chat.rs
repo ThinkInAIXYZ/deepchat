@@ -3,16 +3,11 @@ use crate::acp::{
     AcpPromptStatus, AcpSessionEvent, AcpSessionPromptRequest, compose_acp_error_summary,
     format_concise_acp_error,
 };
-use crate::files::{detect_mime_type, extract_document};
-use crate::llm::{
-    ChatMessageInput, LlmStreamChunk, NativeLlmEngine, ToolCallPayload, ToolDefinition,
-    encode_multimodal_content,
-};
+use crate::llm::{NativeLlmEngine, TokenUsage, ToolDefinition};
 use crate::providers::ProviderCatalogService;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::now_ms;
 use crate::sessions::{CoreEventSink, SessionService};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -22,13 +17,14 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod dim;
+pub(crate) use dim::recovery;
 
 const RUN_MESSAGE_MAX_TEXT_BYTES: usize = 128 * 1024;
 
-/// Hook callback allowing Wave 4/5 tools & MCP servers to execute directly inside Rust chat turns.
+/// Execute one authorized desktop or MCP tool on behalf of Dim.
 pub type ToolExecutorCallback = Arc<
     dyn Fn(String, String, String, Value) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
         + Send
@@ -85,17 +81,29 @@ struct ToolExecOutcome {
     is_error: bool,
     tape_error_summary: Option<String>,
     tape_summary: Option<String>,
-    cancelled: bool,
 }
 
 struct PendingInteractionEntry {
     session_id: String,
     tool_call_id: String,
-    kind: String, // "permission" | "question"
-    question: Option<(String, Vec<Value>)>, // assistant message and normalized questions
-    remember_key: String,
+    message_id: String,
+    target: InteractionTarget,
+    acp: bool,
     permission_request_id: String,
-    tx: oneshot::Sender<ToolInteractionDecision>,
+}
+
+enum InteractionTarget {
+    Permission(oneshot::Sender<ToolInteractionDecision>),
+    Question(Arc<dim::Question>),
+}
+
+impl PendingInteractionEntry {
+    fn question(&self) -> Option<&Arc<dim::Question>> {
+        match &self.target {
+            InteractionTarget::Question(question) => Some(question),
+            InteractionTarget::Permission(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +111,11 @@ struct SteeredInputEntry {
     content: Value,
     message_id: String,
     pending_input_id: Option<String>,
+}
+
+enum SteerCommand {
+    Submit(SteeredInputEntry),
+    Flush(oneshot::Sender<()>),
 }
 
 #[derive(Default)]
@@ -117,7 +130,7 @@ struct ActiveTurn {
     first_assistant: String,
     submission_id: Option<String>,
     cancel: CancellationToken,
-    steered_inputs: Mutex<Option<Vec<SteeredInputEntry>>>,
+    steered_inputs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<SteerCommand>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -128,14 +141,27 @@ struct RunRecord {
     cursor_seq: u64,
 }
 
-/// Unified Rust Chat & Agent Run Engine.
-/// Guarantees causal persistence before UI projection, single-process streaming via `NativeLlmEngine`,
-/// Dim agent execution with product permission gates, multimodal input, and Zod-strict
-/// stream/session/run events.
+// Shared output destination. Execution state belongs to Dim or the ACP peer.
+struct DesktopTurn {
+    tasks: TaskTracker,
+    sessions: Arc<SessionService>,
+    events: CoreEventSink,
+    active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurn>>>>,
+    run_records: Arc<Mutex<HashMap<String, RunRecord>>>,
+    turn: Arc<ActiveTurn>,
+    sid: String,
+    provider_id: String,
+    model_id: String,
+    revision: Arc<AtomicU64>,
+    started_at: i64,
+}
+
+/// Desktop routing and presentation for embedded Dim and external ACP sessions.
 pub struct ChatService {
+    tasks: TaskTracker,
+    dim: Arc<dim::Runtime>,
     sessions: Arc<SessionService>,
     providers: Arc<ProviderCatalogService>,
-    llm: Arc<NativeLlmEngine>,
     events: CoreEventSink,
     ctx: RwLock<Option<Arc<CoreRuntimeContext>>>,
     turn_start: Mutex<()>,
@@ -160,10 +186,12 @@ impl ChatService {
         llm: Arc<NativeLlmEngine>,
         events: CoreEventSink,
     ) -> Self {
+        let tasks = TaskTracker::new();
         Self {
+            dim: dim::Runtime::new(sessions.clone(), providers.clone(), llm, tasks.clone()),
+            tasks,
             sessions,
             providers,
-            llm,
             events,
             ctx: RwLock::new(None),
             turn_start: Mutex::new(()),
@@ -180,6 +208,25 @@ impl ChatService {
             ocr_extractor: RwLock::new(None),
             acp_turn_runner: RwLock::new(None),
         }
+    }
+
+    pub(crate) fn start(&self) {
+        self.dim.start();
+    }
+
+    pub(crate) fn stop(&self) {
+        let _guard = self.turn_start.lock().unwrap();
+        self.tasks.close();
+        self.dim.stop();
+        for turn in self.active_turns.lock().unwrap().values() {
+            turn.cancel.cancel();
+        }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        self.stop();
+        self.tasks.wait().await;
+        self.dim.shutdown().await;
     }
 
     pub fn set_ctx(&self, ctx: Arc<CoreRuntimeContext>) {
@@ -290,68 +337,126 @@ impl ChatService {
         )
     }
 
+    fn dim_product(
+        &self,
+        session: &Value,
+        turn: Arc<ActiveTurn>,
+        revision: Arc<AtomicU64>,
+        user_text: String,
+        input_order: i64,
+        options: TurnOptions,
+    ) -> Arc<dim::Product> {
+        let sid = session["id"].as_str().unwrap_or_default();
+        let agent_id = session["agentId"].as_str().unwrap_or("deepchat");
+        let provider = session["providerId"].as_str().unwrap_or_default();
+        let model = session["modelId"].as_str().unwrap_or_default();
+        let settings = &session["generationSettings"];
+        let system_prompt_builder = self.system_prompt_builder.read().unwrap().clone();
+        let skills = system_prompt_builder
+            .as_ref()
+            .map(|builder| builder(sid, agent_id))
+            .unwrap_or_default();
+        let state = dim::Projection::new(turn.first_assistant.clone(), user_text, skills);
+        Arc::new(dim::Product {
+            tasks: self.tasks.clone(),
+            notifications: self.notifications(session, &turn),
+            sessions: self.sessions.clone(),
+            events: self.events.clone(),
+            turn,
+            revision,
+            sid: sid.into(),
+            provider_id: provider.into(),
+            model_id: model.into(),
+            agent_id: agent_id.into(),
+            child: session["parentSessionId"].is_string(),
+            project_dir: session["projectDir"].as_str().map(String::from),
+            permission_mode: session["permissionMode"]
+                .as_str()
+                .unwrap_or("full_access")
+                .into(),
+            pending_interactions: self.pending_interactions.clone(),
+            remembered_tools: self.remembered_tools_by_session.clone(),
+            tool_executor: self.tool_executor.read().unwrap().clone(),
+            tool_lister: self.tool_lister.read().unwrap().clone(),
+            tool_policy_checker: self.tool_policy_checker.read().unwrap().clone(),
+            code_mode: self.sessions.resolve_effective_tool_mode(sid).0 == "code",
+            provided_tools: options.tools,
+            // The public run contract permits up to 100 provider rounds.
+            max_rounds: options.max_rounds.unwrap_or(100),
+            effective_params: self
+                .providers
+                .resolve_effective_generation_params(provider, model, settings),
+            caps: self.providers.resolve_model_capabilities(provider, model),
+            memory_recall: self.memory_recall.read().unwrap().clone(),
+            session_system_prompt: settings["systemPrompt"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            system_prompt_builder,
+            ocr_extractor: self.ocr_extractor.read().unwrap().clone(),
+            input_order,
+            state: Mutex::new(state),
+            line: Default::default(),
+            fatal: Default::default(),
+            title_ready: tokio::sync::watch::channel(None).0,
+        })
+    }
+
     fn start_turn(
         &self,
         start_guard: std::sync::MutexGuard<'_, ()>,
         session_id: &str,
         raw_content: &Value,
-        options: TurnOptions,
+        mut options: TurnOptions,
         retry: Option<&Value>,
     ) -> Result<Value, String> {
-        let TurnOptions {
-            tools: provided_tools,
-            submission_id,
-            max_rounds,
-        } = options;
+        if self.tasks.is_closed() {
+            return Err("Chat service is shutting down".into());
+        }
+        let max_rounds = options.max_rounds;
         let (user_text, files, inline_items, search_flag, active_skills) =
             parse_send_message_content(raw_content);
-        if user_text.trim().is_empty()
-            && files.is_empty()
-            && inline_items.is_empty()
-        {
+        if user_text.trim().is_empty() && files.is_empty() && inline_items.is_empty() {
             return Err("message content cannot be empty".into());
         }
 
-        // Persist skills activated via turn payload or composer `/`/`$` inlineItems BEFORE
-        // assembling the system prompt so `get_active_skills_prompt` injects their SKILL.md!
         let mut turn_skills = active_skills.clone();
         for item in &inline_items {
-            if item.get("type").and_then(Value::as_str) == Some("skill") {
-                if let Some(name) = item
+            if item["type"] == "skill"
+                && let Some(name) = item
                     .get("skillName")
                     .or_else(|| item.get("name"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                {
-                    if !turn_skills.iter().any(|existing| existing == name) {
-                        turn_skills.push(name.to_string());
-                    }
-                }
+                && !turn_skills.iter().any(|existing| existing == name)
+            {
+                turn_skills.push(name.to_owned());
             }
         }
         if !turn_skills.is_empty() {
-            let _ = self.sessions.activate_skills(session_id, &turn_skills);
+            self.sessions.activate_skills(session_id, &turn_skills)?;
         }
 
         let session = self
             .sessions
             .get_session(session_id)?
             .ok_or_else(|| format!("Session not found: {session_id}"))?;
-        let agent_id = session["agentId"].as_str().unwrap_or("deepchat").to_string();
-        let session_title = session["title"].as_str().unwrap_or("New Chat").to_string();
         let provider_id = session["providerId"].as_str().unwrap_or("").to_string();
         let model_id = session["modelId"].as_str().unwrap_or("").to_string();
-        let permission_mode = session["permissionMode"]
-            .as_str()
-            .unwrap_or("full_access")
-            .to_string();
-        let project_dir = session
-            .get("projectDir")
-            .and_then(Value::as_str)
-            .map(String::from);
-        let gen_settings = session["generationSettings"].clone();
-        // Step 1: Causal persistence BEFORE any UI projection!
+        let acp_runner = if provider_id == "acp" {
+            Some(
+                self.acp_turn_runner
+                    .read()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .ok_or("External ACP runtime is unavailable")?,
+            )
+        } else {
+            None
+        };
+        // Acknowledge the input only after the outbox transaction commits.
         let mut user_payload = json!({
             "text": user_text,
             "files": files,
@@ -367,13 +472,16 @@ impl ChatService {
         }
 
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
-        let assistant_meta = json!({
+        let mut assistant_meta = json!({
             "providerId": provider_id,
             "modelId": model_id,
             "provider": provider_id,
             "model": model_id,
             "requestId": request_id,
         });
+        if provider_id != "acp" {
+            assistant_meta["dimRunId"] = json!(request_id);
+        }
         let prepared =
             self.sessions
                 .prepare_turn(session_id, retry, &user_payload, &assistant_meta)?;
@@ -381,7 +489,7 @@ impl ChatService {
             .as_str()
             .unwrap()
             .to_owned();
-        let history = prepared.history;
+        let input_order = prepared.input_order;
 
         // Register active run BEFORE broadcasting `sessions.messages.changed` so concurrent
         // `sessions.listMessagesPage` / `sessions.restore` calls never treat this live pending
@@ -399,434 +507,65 @@ impl ChatService {
             }),
         );
 
-        let tool_lister = self.tool_lister.read().ok().and_then(|g| g.clone());
-
-        let effective_params = self.providers.resolve_effective_generation_params(
-            &provider_id,
-            &model_id,
-            &gen_settings,
-        );
-        let caps = self
-            .providers
-            .resolve_model_capabilities(&provider_id, &model_id);
-        let ocr_extractor = self.ocr_extractor.read().ok().and_then(|g| g.clone());
-
-        // Build clean conversation history from SQLite (NEVER polluting with reasoning or error blocks!)
-        let is_first_turn = retry.is_none() && prepared.messages[0]["orderSeq"] == 1;
-        let session_system_prompt = gen_settings
-            .get("systemPrompt")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        let system_prompt_builder = self
-            .system_prompt_builder
-            .read()
-            .ok()
-            .and_then(|g| g.clone());
-        let memory_recall = self.memory_recall.read().ok().and_then(|g| g.clone());
-
         let cancel = CancellationToken::new();
+        let (steer_tx, mut steers) = tokio::sync::mpsc::unbounded_channel();
         let turn = Arc::new(ActiveTurn {
             request_id: request_id.clone(),
             first_assistant: assistant_msg_id.clone(),
-            submission_id,
+            submission_id: options.submission_id.take().or_else(|| {
+                let user = retry.unwrap_or_else(|| &prepared.messages[0]);
+                user["id"].as_str().map(String::from)
+            }),
             cancel: cancel.clone(),
-            steered_inputs: Mutex::new(Some(Vec::new())),
+            steered_inputs: Mutex::new((provider_id != "acp").then_some(steer_tx)),
         });
-        if let Ok(mut g) = self.active_turns.lock() {
-            if let Some(prev) = g.insert(session_id.to_string(), Arc::clone(&turn)) {
-                prev.cancel.cancel();
-            }
+        if let Some(prev) = self
+            .active_turns
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), Arc::clone(&turn))
+        {
+            prev.cancel.cancel();
         }
 
-        // Release only after publication, so a wakeup cannot replace a user turn
-        // inserted while its history was being prepared.
-        drop(start_guard);
-
-        // Emit Zod-valid initial snapshot (`chat.stream.updated` + `chat.stream.activity`)
-        let revision = Arc::new(AtomicU64::new(0));
-        emit_stream_snapshot(
-            &self.events,
-            &request_id,
-            session_id,
-            &assistant_msg_id,
-            &provider_id,
-            &model_id,
-            &revision,
-            Vec::new(),
-        );
-
-        let sessions = Arc::clone(&self.sessions);
-        let llm = Arc::clone(&self.llm);
-        let events = Arc::clone(&self.events);
-        let active_turns = Arc::clone(&self.active_turns);
-        let pending_interactions = Arc::clone(&self.pending_interactions);
-        let remembered_tools = Arc::clone(&self.remembered_tools_by_session);
-        let run_records = Arc::clone(&self.run_records);
-        let tool_executor = self.tool_executor.read().ok().and_then(|g| g.clone());
-        let tool_policy_checker = self.tool_policy_checker.read().ok().and_then(|g| g.clone());
-        let acp_runner = self.acp_turn_runner.read().ok().and_then(|g| g.clone());
-        let sid = session_id.to_string();
-        let req_id_clone = request_id.clone();
-        let msg_id_clone = assistant_msg_id.clone();
-        let raw_content_owned = raw_content.clone();
-        let prompt_for_title = user_text.clone();
-
-        tokio::spawn(async move {
-            let turn_started_ms = now_ms();
-            let completed_blocks: Vec<Value>;
-            let final_status;
-            let failure_error;
-            let total_in = 0u64;
-            let total_out = 0u64;
-            let total_cached = 0u64;
-            let total_cache_write = 0u64;
-            let total_tool_calls;
-            let provider_rounds;
-
-            // Optional ACP turn delegation path (A01–A04)
-            if provider_id == "acp" {
-                if let Some(runner) = acp_runner {
-                    provider_rounds = 1;
-                    let acp_agent_id = resolve_acp_agent_id(&agent_id, &model_id);
-                    let acp_workdir = project_dir.clone().unwrap_or_default();
-                    let stream_state = Arc::new(Mutex::new(AcpStreamState::new()));
-
-                    let mut req = AcpSessionPromptRequest::new(
-                        sid.clone(),
-                        acp_agent_id,
-                        acp_workdir,
-                        prompt_for_title.clone(),
-                    );
-                    req.raw_content = Some(raw_content_owned);
-                    req.cancel = Some(cancel.clone());
-                    req.require_local_session_exists = true;
-
-                    // A09: Rich ACP session/update event callback -> live `chat.stream.updated`
-                    // snapshots + persisted reasoning/plan/tool_call blocks + Trace Inspector entries!
-                    {
-                        let state_cb = Arc::clone(&stream_state);
-                        let sessions_cb = Arc::clone(&sessions);
-                        let events_cb = Arc::clone(&events);
-                        let req_id_cb = req_id_clone.clone();
-                        let sid_cb = sid.clone();
-                        let mid_cb = msg_id_clone.clone();
-                        let pid_cb = provider_id.clone();
-                        let mod_cb = model_id.clone();
-                        let rev_cb = Arc::clone(&revision);
-                        req.on_event = Some(Arc::new(move |ev: AcpSessionEvent| {
-                            let (snapshot, tape_entries) = {
-                                let Ok(mut st) = state_cb.lock() else {
-                                    return;
-                                };
-                                st.apply_event(&mid_cb, ev)
-                            };
-                            for tape in tape_entries {
-                                let _ = sessions_cb.record_tool_tape_entry(
-                                    &sid_cb,
-                                    tape.kind,
-                                    &req_id_cb,
-                                    &mid_cb,
-                                    &tape.tool_call_id,
-                                    &tape.tool_name,
-                                    tape.status,
-                                    tape.duration_ms,
-                                    tape.error_summary.as_deref(),
-                                    tape.summary.as_deref(),
-                                );
-                            }
-                            if let Some(blocks) = snapshot {
-                                emit_stream_snapshot(
-                                    &events_cb,
-                                    &req_id_cb,
-                                    &sid_cb,
-                                    &mid_cb,
-                                    &pid_cb,
-                                    &mod_cb,
-                                    &rev_cb,
-                                    blocks,
-                                );
-                            }
-                        }));
-                    }
-
-                    // Bidirectional `session/request_permission` bridge via `pending_interactions`
-                    {
-                        let pending_cb = Arc::clone(&pending_interactions);
-                        let sessions_cb = Arc::clone(&sessions);
-                        let state_cb = Arc::clone(&stream_state);
-                        let events_cb = Arc::clone(&events);
-                        let req_id_cb = req_id_clone.clone();
-                        let sid_cb = sid.clone();
-                        let mid_cb = msg_id_clone.clone();
-                        let pid_cb = provider_id.clone();
-                        let mod_cb = model_id.clone();
-                        let rev_cb = Arc::clone(&revision);
-                        let cancel_cb = cancel.clone();
-                        req.on_permission_request =
-                            Some(Arc::new(move |prompt: AcpPermissionPrompt| {
-                                let pending = Arc::clone(&pending_cb);
-                                let sessions = Arc::clone(&sessions_cb);
-                                let state = Arc::clone(&state_cb);
-                                let events = Arc::clone(&events_cb);
-                                let req_id = req_id_cb.clone();
-                                let sid = sid_cb.clone();
-                                let mid = mid_cb.clone();
-                                let pid = pid_cb.clone();
-                                let model = mod_cb.clone();
-                                let rev = Arc::clone(&rev_cb);
-                                let cancel = cancel_cb.clone();
-                                Box::pin(async move {
-                                    await_acp_permission_decision(
-                                        &pending, &state, &sessions, &events, &req_id, &sid, &mid,
-                                        &pid, &model, &rev, prompt, &cancel,
-                                    )
-                                    .await
-                                })
-                            }));
-                    }
-
-                    let mut acp_extra_meta: Option<serde_json::Map<String, Value>> = None;
-                    match runner(req).await {
-                        Ok(outcome) => {
-                            let dangling_tapes = stream_state
-                                .lock()
-                                .ok()
-                                .map(|mut st| st.finalize_open_tool_calls(outcome.status))
-                                .unwrap_or_default();
-                            for tape in dangling_tapes {
-                                let _ = sessions.record_tool_tape_entry(
-                                    &sid,
-                                    tape.kind,
-                                    &req_id_clone,
-                                    &msg_id_clone,
-                                    &tape.tool_call_id,
-                                    &tape.tool_name,
-                                    tape.status,
-                                    tape.duration_ms,
-                                    tape.error_summary.as_deref(),
-                                    tape.summary.as_deref(),
-                                );
-                            }
-                            total_tool_calls = stream_state
-                                .lock()
-                                .map(|st| st.tool_call_count())
-                                .unwrap_or(0);
-                            let (blocks, status, err) = finalize_acp_outcome_blocks(
-                                &stream_state,
-                                &msg_id_clone,
-                                turn_started_ms,
-                                &outcome,
-                            );
-                            completed_blocks = blocks;
-                            final_status = status;
-                            failure_error = err;
-                            let mut meta_map = serde_json::Map::new();
-                            if !outcome.stop_reason.trim().is_empty() {
-                                meta_map.insert("stopReason".into(), json!(outcome.stop_reason));
-                            }
-                            if outcome.status == AcpPromptStatus::Completed
-                                && final_status == "sent"
-                                && matches!(
-                                    outcome.stop_reason.as_str(),
-                                    "max_tokens" | "max_turn_requests"
-                                )
-                            {
-                                meta_map.insert("truncated".into(), json!(true));
-                            } else if outcome.status == AcpPromptStatus::Cancelled {
-                                meta_map.insert("runOutcome".into(), json!("cancelled"));
-                            }
-                            if !meta_map.is_empty() {
-                                acp_extra_meta = Some(meta_map);
-                            }
-                            emit_stream_snapshot(
-                                &events,
-                                &req_id_clone,
-                                &sid,
-                                &msg_id_clone,
-                                &provider_id,
-                                &model_id,
-                                &revision,
-                                completed_blocks.clone(),
-                            );
-                        }
-                        Err(err) => {
-                            let dangling_tapes = stream_state
-                                .lock()
-                                .ok()
-                                .map(|mut st| st.finalize_open_tool_calls(AcpPromptStatus::Error))
-                                .unwrap_or_default();
-                            for tape in dangling_tapes {
-                                let _ = sessions.record_tool_tape_entry(
-                                    &sid,
-                                    tape.kind,
-                                    &req_id_clone,
-                                    &msg_id_clone,
-                                    &tape.tool_call_id,
-                                    &tape.tool_name,
-                                    tape.status,
-                                    tape.duration_ms,
-                                    tape.error_summary.as_deref(),
-                                    tape.summary.as_deref(),
-                                );
-                            }
-                            total_tool_calls = stream_state
-                                .lock()
-                                .map(|st| st.tool_call_count())
-                                .unwrap_or(0);
-                            let mut blocks = stream_state
-                                .lock()
-                                .ok()
-                                .map(|mut st| {
-                                    st.finish_content_blocks();
-                                    st.blocks.clone()
-                                })
-                                .unwrap_or_default();
-                            let (concise_err, diagnostic_detail) = format_concise_acp_error(&err);
-                            let display_err = if concise_err.is_empty() {
-                                err.clone()
-                            } else {
-                                concise_err
-                            };
-                            final_status = "error".into();
-                            failure_error = Some(display_err.clone());
-                            let mut err_blk = json!({
-                                "id": format!("{msg_id_clone}-err"),
-                                "type": "error",
-                                "content": display_err,
-                                "status": "error",
-                                "timestamp": now_ms(),
-                            });
-                            if let Some(detail) = diagnostic_detail {
-                                err_blk["extra"] = json!({
-                                    "diagnosticDetail": detail,
-                                });
-                            }
-                            blocks.push(err_blk);
-                            completed_blocks = blocks;
-                            emit_stream_snapshot(
-                                &events,
-                                &req_id_clone,
-                                &sid,
-                                &msg_id_clone,
-                                &provider_id,
-                                &model_id,
-                                &revision,
-                                completed_blocks.clone(),
-                            );
-                        }
-                    }
-                    finalize_turn(
-                        &sessions,
-                        &events,
-                        &active_turns,
-                        &run_records,
-                        &sid,
-                        &msg_id_clone,
-                        &req_id_clone,
-                        &provider_id,
-                        &model_id,
-                        &session_title,
-                        &prompt_for_title,
-                        is_first_turn,
-                        completed_blocks,
-                        &final_status,
-                        failure_error.as_deref(),
-                        turn_started_ms,
-                        total_in,
-                        total_out,
-                        total_cached,
-                        total_cache_write,
-                        provider_rounds,
-                        total_tool_calls,
-                        acp_extra_meta.as_ref(),
-                    );
-                    return;
-                }
-            }
-
-            let product = Arc::new(dim::Product {
-                code_mode: sessions.resolve_effective_tool_mode(&sid).0 == "code",
-                sessions: sessions.clone(),
-                events: events.clone(),
-                llm,
-                turn,
-                revision,
-                sid: sid.clone(),
-                provider_id: provider_id.clone(),
-                model_id: model_id.clone(),
-                agent_id,
-                project_dir,
-                permission_mode,
-                pending_interactions,
-                remembered_tools,
-                tool_executor,
-                tool_lister,
-                tool_policy_checker,
-                provided_tools,
-                max_rounds,
-                effective_params,
-                caps,
-                memory_recall,
-                session_system_prompt,
-                system_prompt_builder,
-                ocr_extractor,
-                history: tokio::sync::Mutex::new(dim::History::new(history)),
-                state: Mutex::new(dim::Projection::new(msg_id_clone)),
-                line: Default::default(),
-                fatal: Default::default(),
-            });
-            let result = product.run(user_payload).await;
-            let mut projection = std::mem::take(&mut *product.state.lock().unwrap());
-            let mut extra = serde_json::Map::new();
-            extra.insert("dimTimeline".into(), Value::Array(projection.facts));
-            if let Some(limit) = max_rounds {
-                extra.insert("maxProviderRounds".into(), json!(limit));
-            }
-            let failure = match result {
-                Ok(dim_agent_types::TurnOutcome::Cancelled { .. }) => {
-                    extra.insert("runOutcome".into(), json!("cancelled"));
-                    None
-                }
-                Ok(dim_agent_types::TurnOutcome::Failed { error }) | Err(error) => Some(error),
-                Ok(dim_agent_types::TurnOutcome::Completed { .. }) => None,
-            };
-            if let Some(error) = &failure {
-                projection.blocks.push(json!({
-                    "id": format!("{}-err", projection.message_id),
-                    "type": "error",
-                    "content": error,
-                    "status": "error",
-                    "timestamp": now_ms(),
-                }));
-            }
-            finalize_turn(
-                &sessions,
-                &events,
-                &active_turns,
-                &run_records,
-                &sid,
-                &projection.message_id,
-                &req_id_clone,
-                &provider_id,
-                &model_id,
-                &session_title,
-                &prompt_for_title,
-                is_first_turn,
-                projection.blocks,
-                if failure.is_some() { "error" } else { "sent" },
-                failure.as_deref(),
-                turn_started_ms,
-                projection.usage.prompt_tokens,
-                projection.usage.completion_tokens,
-                projection.usage.cached_tokens.unwrap_or(0),
-                projection.usage.cache_write_tokens.unwrap_or(0),
-                projection.rounds,
-                projection.calls,
-                Some(&extra),
-            );
+        let output = Arc::new(DesktopTurn {
+            tasks: self.tasks.clone(),
+            sessions: self.sessions.clone(),
+            events: self.events.clone(),
+            active_turns: self.active_turns.clone(),
+            run_records: self.run_records.clone(),
+            sid: session_id.to_owned(),
+            turn: turn.clone(),
+            provider_id,
+            model_id,
+            revision: Arc::new(AtomicU64::new(0)),
+            started_at: now_ms(),
         });
+        output.snapshot(Vec::new());
+        if let Some(runner) = acp_runner {
+            let first = retry.is_none() && input_order == 1;
+            let pending = self.pending_interactions.clone();
+            let content = raw_content.clone();
+            self.tasks
+                .spawn(output.run_acp(runner, pending, session, content, user_text, first));
+        } else {
+            let product = self.dim_product(
+                &session,
+                turn,
+                output.revision.clone(),
+                user_text,
+                input_order,
+                options,
+            );
+            let dim = self.dim.clone();
+            self.tasks.spawn(async move {
+                let _guard = dim.lock(&output.sid).await;
+                let result = dim.run(&product, user_payload, &mut steers).await;
+                output.finish_dim(&product, result, max_rounds, steers);
+            });
+        }
+        // Shutdown cannot pass a turn that is published but not yet tracked.
+        drop(start_guard);
 
         Ok(json!({
             "accepted": true,
@@ -835,9 +574,7 @@ impl ChatService {
         }))
     }
 
-    /// Steers an active turn by appending the user message immediately with an unread receipt
-    /// (`inputReceipt: { mode: "steer", readAt: null }`) and queueing it into the running loop.
-    /// When the loop drains the entry before the next LLM round, `readAt` is stamped and broadcast.
+    /// Persist an unread steer. Dim reports when it has consumed the input.
     pub fn steer_active_turn(
         &self,
         session_id: &str,
@@ -871,32 +608,24 @@ impl ChatService {
         if !inline_items.is_empty() {
             user_payload["inlineItems"] = Value::Array(inline_items);
         }
-        let meta = json!({
-            "inputReceipt": {
-                "mode": "steer",
-                "readAt": Value::Null,
-            }
-        });
         // Serialize admission with Dim's final drain. A late steer must not
         // create an unread user message that no agent can consume.
         let mut queue = t.steered_inputs.lock().map_err(|e| e.to_string())?;
         let Some(inputs) = queue.as_mut().filter(|_| !t.cancel.is_cancelled()) else {
             return Ok(json!({ "accepted": false, "message": Value::Null }));
         };
-        let msg = self.sessions.append_message(
-            session_id,
-            "user",
-            &user_payload.to_string(),
-            "sent",
-            &meta,
-        )?;
+        let msg = self
+            .sessions
+            .append_steer(session_id, &user_payload, pending_input_id)?;
         let message_id = msg["id"].as_str().unwrap_or("").to_string();
 
-        inputs.push(SteeredInputEntry {
-            content: user_payload,
-            message_id,
-            pending_input_id: pending_input_id.map(String::from),
-        });
+        inputs
+            .send(SteerCommand::Submit(SteeredInputEntry {
+                content: user_payload,
+                message_id,
+                pending_input_id: pending_input_id.map(String::from),
+            }))
+            .map_err(|_| "Dim session stopped")?;
         drop(queue);
 
         (self.events)(
@@ -936,6 +665,14 @@ impl ChatService {
 
     pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
         match route {
+            "sessions.compact" | "sessions.getContextOccupancy" => {
+                let sid = input["sessionId"].as_str().unwrap_or_default();
+                Some(
+                    self.dim
+                        .context(self, sid, route == "sessions.compact")
+                        .await,
+                )
+            }
             "chat.sendMessage" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let content = input.get("content").unwrap_or(&Value::Null);
@@ -1003,15 +740,8 @@ impl ChatService {
                 Some(Ok(json!({ "cancelled": cancelled })))
             }
             "chat.respondToolInteraction" => {
-                let req_sid = input
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let tc_id = input.get("toolCallId").and_then(Value::as_str).unwrap_or("");
                 let resp = input.get("response").cloned().unwrap_or_else(|| json!({}));
                 let kind = resp.get("kind").and_then(Value::as_str).unwrap_or("");
-                let perm_req_id = resp.get("permissionRequestId").and_then(Value::as_str);
 
                 let (approved, remember, response_text, answers, waiting_for_user, cancelled) =
                     match kind {
@@ -1022,7 +752,10 @@ impl ChatService {
                                 .or_else(|| resp.get("allow"))
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false);
-                            let rem = resp.get("remember").and_then(Value::as_bool).unwrap_or(false);
+                            let rem = resp
+                                .get("remember")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
                             let option_id = resp
                                 .get("optionId")
                                 .and_then(Value::as_str)
@@ -1053,121 +786,22 @@ impl ChatService {
                         "question_other" => (false, false, None, None, true, true),
                         "question_skip" => (false, false, None, None, false, true),
                         _ => {
-                            let granted = resp
-                                .get("granted")
-                                .or_else(|| resp.get("approved"))
-                                .or_else(|| resp.get("allow"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(kind == "approve");
-                            let rem = resp.get("remember").and_then(Value::as_bool).unwrap_or(false);
-                            let txt = resp.get("text").and_then(Value::as_str).map(String::from);
-                            let ans = resp.get("answers").cloned();
-                            (granted, rem, txt, ans, false, !granted)
+                            return Some(Ok(
+                                json!({"accepted":true,"resumed":false,"handledInline":false}),
+                            ));
                         }
                     };
 
-                // Enforce session ownership BEFORE consuming the single-use pending entry!
-                let lookup_res: Result<Option<PendingInteractionEntry>, String> = self
-                    .pending_interactions
-                    .lock()
-                    .map_err(|_| "pending interactions lock poisoned".to_string())
-                    .and_then(|mut g| {
-                        let target_key = perm_req_id
-                            .filter(|pid| !pid.is_empty())
-                            .and_then(|pid| {
-                                g.iter()
-                                    .find(|(_, e)| e.permission_request_id == pid)
-                                    .map(|(k, _)| k.clone())
-                            })
-                            .or_else(|| {
-                                if !tc_id.is_empty() {
-                                    if let Some(want_sid) = req_sid {
-                                        return g
-                                            .iter()
-                                            .find(|(k, e)| {
-                                                e.session_id == want_sid
-                                                    && (k.as_str() == tc_id
-                                                        || e.tool_call_id == tc_id)
-                                            })
-                                            .map(|(k, _)| k.clone());
-                                    }
-                                }
-                                None
-                            })
-                            .or_else(|| {
-                                if tc_id.is_empty() {
-                                    None
-                                } else if g.contains_key(tc_id) {
-                                    Some(tc_id.to_string())
-                                } else {
-                                    g.iter()
-                                        .find(|(_, e)| e.tool_call_id == tc_id)
-                                        .map(|(k, _)| k.clone())
-                                }
-                            });
-                        let Some(key) = target_key else {
-                            return Ok(None);
-                        };
-                        if let Some(entry) = g.get(&key) {
-                            let acp = entry.remember_key.starts_with("acp:");
-                            if (acp && kind != "permission")
-                                || (resp.get("optionId").is_some()
-                                    && (!acp
-                                        || perm_req_id
-                                            != Some(entry.permission_request_id.as_str())))
-                                || perm_req_id.is_some_and(|id| id != entry.permission_request_id)
-                                || (!tc_id.is_empty()
-                                    && entry.tool_call_id != tc_id
-                                    && key != tc_id)
-                            {
-                                return Ok(None);
-                            }
-                        }
-                        if let Some(want_sid) = req_sid {
-                            if let Some(entry) = g.get(&key) {
-                                if entry.session_id != want_sid {
-                                    return Err(
-                                        "Native interaction does not belong to this session".into(),
-                                    );
-                                }
-                            }
-                        }
-                        Ok(g.remove(&key))
-                    });
-
-                let entry_opt = match lookup_res {
-                    Ok(opt) => opt,
-                    Err(e) => return Some(Err(e)),
+                let decision = ToolInteractionDecision {
+                    approved: approved && !cancelled,
+                    remember_for_session: remember,
+                    response_text,
+                    answers,
+                    cancelled,
                 };
-
-                let resumed = if let Some(entry) = entry_opt {
-                    if entry.kind == "permission" {
-                        self.record_resolved_child_approval(
-                            &entry.session_id,
-                            &entry.tool_call_id,
-                            &entry.permission_request_id,
-                        );
-                    }
-                    if approved && remember && !cancelled && !entry.remember_key.starts_with("acp:")
-                    {
-                        if let Ok(mut g) = self.remembered_tools_by_session.lock() {
-                            g.entry(entry.session_id)
-                                .or_default()
-                                .insert(entry.remember_key);
-                        }
-                    }
-                    entry
-                        .tx
-                        .send(ToolInteractionDecision {
-                            approved: approved && !cancelled,
-                            remember_for_session: remember,
-                            response_text,
-                            answers,
-                            cancelled,
-                        })
-                        .is_ok()
-                } else {
-                    false
+                let resumed = match self.resolve_interaction(input, Some(&resp), decision).await {
+                    Ok(ok) => ok,
+                    Err(error) => return Some(Err(error)),
                 };
 
                 let mut out = json!({
@@ -1181,80 +815,18 @@ impl ChatService {
                 Some(Ok(out))
             }
             "chat.dismissToolInteraction" => {
-                let req_sid = input
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let tc_id = input.get("toolCallId").and_then(Value::as_str).unwrap_or("");
-                let lookup_res: Result<Option<PendingInteractionEntry>, String> =
-                    self.pending_interactions
-                        .lock()
-                        .map_err(|_| "pending interactions lock poisoned".to_string())
-                        .and_then(|mut g| {
-                            let target_key = if !tc_id.is_empty() {
-                                if let Some(want_sid) = req_sid {
-                                    g.iter()
-                                        .find(|(k, e)| {
-                                            e.session_id == want_sid
-                                                && (k.as_str() == tc_id
-                                                    || e.tool_call_id == tc_id)
-                                        })
-                                        .map(|(k, _)| k.clone())
-                                } else {
-                                    None
-                                }
-                                .or_else(|| {
-                                    if g.contains_key(tc_id) {
-                                        Some(tc_id.to_string())
-                                    } else {
-                                        g.iter()
-                                            .find(|(_, e)| e.tool_call_id == tc_id)
-                                            .map(|(k, _)| k.clone())
-                                    }
-                                })
-                            } else {
-                                None
-                            };
-                            let Some(key) = target_key else {
-                                return Ok(None);
-                            };
-                            if let Some(want_sid) = req_sid {
-                                if let Some(entry) = g.get(&key) {
-                                    if entry.session_id != want_sid {
-                                        return Err(
-                                            "Native interaction does not belong to this session"
-                                                .into(),
-                                        );
-                                    }
-                                }
-                            }
-                            Ok(g.remove(&key))
-                        });
-                let entry_opt = match lookup_res {
-                    Ok(opt) => opt,
-                    Err(e) => return Some(Err(e)),
+                let decision = ToolInteractionDecision {
+                    approved: false,
+                    remember_for_session: false,
+                    response_text: None,
+                    answers: None,
+                    cancelled: true,
                 };
-                let dismissed = entry_opt
-                    .map(|entry| {
-                        if entry.kind == "permission" {
-                            self.record_resolved_child_approval(
-                                &entry.session_id,
-                                &entry.tool_call_id,
-                                &entry.permission_request_id,
-                            );
-                        }
-                        let _ = entry.tx.send(ToolInteractionDecision {
-                            approved: false,
-                            remember_for_session: false,
-                            response_text: None,
-                            answers: None,
-                            cancelled: true,
-                        });
-                        true
-                    })
-                    .unwrap_or(false);
-                Some(Ok(json!({ "dismissed": dismissed })))
+                Some(
+                    self.resolve_interaction(input, None, decision)
+                        .await
+                        .map(|dismissed| json!({ "dismissed": dismissed })),
+                )
             }
             "sessions.runDetached" => Some(self.handle_sessions_run_detached(input)),
             "runs.cancel" => Some(self.handle_runs_cancel(input)),
@@ -1262,6 +834,98 @@ impl ChatService {
             "runs.list" => Some(self.handle_runs_list()),
             "events.subscribe" => Some(self.handle_events_subscribe(input)),
             _ => None,
+        }
+    }
+
+    async fn resolve_interaction(
+        &self,
+        input: &Value,
+        response: Option<&Value>,
+        decision: ToolInteractionDecision,
+    ) -> Result<bool, String> {
+        let Some((key, target)) = self.interaction_target(input, response)? else {
+            return Ok(false);
+        };
+        match target {
+            InteractionTarget::Permission(tx) => Ok(tx.send(decision).is_ok()),
+            InteractionTarget::Question(question) => {
+                question
+                    .respond(&self.pending_interactions, &key, decision)
+                    .await
+            }
+        }
+    }
+
+    // Providers can reuse call IDs. Only take the corresponding permission.
+    // Dim owns each question until it accepts an answer or cancels the request.
+    fn interaction_target(
+        &self,
+        input: &Value,
+        response: Option<&Value>,
+    ) -> Result<Option<(String, InteractionTarget)>, String> {
+        let sid = input["sessionId"].as_str().unwrap_or_default();
+        let message = input["messageId"].as_str().unwrap_or_default();
+        let call = input["toolCallId"].as_str().unwrap_or_default();
+        let approval = response.and_then(|r| r["permissionRequestId"].as_str());
+        if sid.is_empty() || message.is_empty() || call.is_empty() {
+            return Ok(None);
+        }
+        let mut pending = self
+            .pending_interactions
+            .lock()
+            .map_err(|_| "Interaction queue unavailable")?;
+        let mut target = None;
+        let mut different_session = false;
+        for (key, entry) in pending.iter() {
+            if entry.tool_call_id != call
+                || approval.is_some_and(|id| id != entry.permission_request_id)
+            {
+                continue;
+            }
+            if entry.session_id != sid {
+                different_session = true;
+                continue;
+            }
+            if message != entry.message_id {
+                continue;
+            }
+            if let Some(reply) = response {
+                let kind = reply["kind"].as_str().unwrap_or_default();
+                let valid = if entry.question().is_some() {
+                    matches!(
+                        kind,
+                        "question_option" | "question_custom" | "question_other" | "question_skip"
+                    )
+                } else {
+                    kind == "permission"
+                        && (reply.get("optionId").is_none() || (entry.acp && approval.is_some()))
+                };
+                if !valid {
+                    return Ok(None);
+                }
+            }
+            if target.replace(key.clone()).is_some() {
+                return Ok(None);
+            }
+        }
+        match target {
+            Some(key) => {
+                if let Some(question) = pending[&key].question() {
+                    return Ok(Some((key, InteractionTarget::Question(question.clone()))));
+                }
+                let entry = pending.remove(&key).unwrap();
+                drop(pending);
+                self.record_resolved_child_approval(
+                    &entry.session_id,
+                    &entry.tool_call_id,
+                    &entry.permission_request_id,
+                );
+                Ok(Some((key, entry.target)))
+            }
+            None if different_session => {
+                Err("Native interaction does not belong to this session".into())
+            }
+            None => Ok(None),
         }
     }
 
@@ -1541,35 +1205,39 @@ impl ChatService {
             .ok()?
             .iter()
             .find_map(|(key, entry)| {
-                let (id, questions) = entry.question.as_ref()?;
-                (entry.session_id == sid && id == assistant)
+                let questions = &entry.question()?.batch;
+                (entry.session_id == sid && entry.message_id == assistant)
                     .then(|| (key.clone(), questions.clone()))
             })
     }
 
     // Consume only the question we actually showed, even if the provider reuses tool call IDs.
     pub(crate) fn answer_remote_question(&self, sid: &str, key: &str, answers: Vec<Value>) -> bool {
-        let Ok(mut pending) = self.pending_interactions.lock() else {
+        let question = self.pending_interactions.lock().ok().and_then(|pending| {
+            pending
+                .get(key)
+                .filter(|entry| entry.session_id == sid)?
+                .question()
+                .cloned()
+        });
+        let Some(question) = question else {
             return false;
         };
-        if !pending
-            .get(key)
-            .is_some_and(|e| e.session_id == sid && e.question.is_some())
-        {
-            return false;
-        }
-        pending.remove(key).is_some_and(|entry| {
-            entry
-                .tx
-                .send(ToolInteractionDecision {
-                    approved: true,
-                    remember_for_session: false,
-                    response_text: None,
-                    answers: Some(Value::Array(answers)),
-                    cancelled: false,
-                })
-                .is_ok()
-        })
+        // Channel admission is synchronous. Dispatch the already parsed answer
+        // without blocking the transport's inbound queue on Dim.
+        let pending = self.pending_interactions.clone();
+        let key = key.to_owned();
+        self.tasks.spawn(async move {
+            let decision = ToolInteractionDecision {
+                approved: true,
+                remember_for_session: false,
+                response_text: None,
+                answers: Some(Value::Array(answers)),
+                cancelled: false,
+            };
+            let _ = question.respond(&pending, &key, decision).await;
+        });
+        true
     }
 
     pub fn cancel_session_stream(&self, session_id: &str) -> bool {
@@ -1599,7 +1267,10 @@ impl ChatService {
             .unwrap_or_default();
         let unblocked = !pending_entries.is_empty();
         for entry in pending_entries {
-            let _ = entry.tx.send(ToolInteractionDecision {
+            let InteractionTarget::Permission(tx) = entry.target else {
+                continue;
+            };
+            let _ = tx.send(ToolInteractionDecision {
                 approved: false,
                 remember_for_session: false,
                 response_text: None,
@@ -1673,12 +1344,12 @@ impl ChatService {
             .map(|mut g| {
                 let has_any = g
                     .values()
-                    .any(|e| e.session_id == child_session_id && e.kind == "permission");
+                    .any(|e| e.session_id == child_session_id && e.question().is_none());
                 let key = if want_tid.is_some() || want_pid.is_some() {
                     g.iter()
                         .find(|(k, e)| {
                             e.session_id == child_session_id
-                                && e.kind == "permission"
+                                && e.question().is_none()
                                 && want_tid
                                     .is_none_or(|tid| k.as_str() == tid || e.tool_call_id == tid)
                                 && want_pid.is_none_or(|pid| e.permission_request_id == pid)
@@ -1686,17 +1357,19 @@ impl ChatService {
                         .map(|(k, _)| k.clone())
                 } else {
                     g.iter()
-                        .find(|(_, e)| e.session_id == child_session_id && e.kind == "permission")
+                        .find(|(_, e)| e.session_id == child_session_id && e.question().is_none())
                         .map(|(k, _)| k.clone())
                 };
                 (key.and_then(|k| g.remove(&k)), has_any)
             })
             .unwrap_or((None, false));
 
-        if let Some(entry) = entry_opt {
+        if let Some(entry) = entry_opt
+            && let InteractionTarget::Permission(tx) = entry.target
+        {
             let resolved_tid = entry.tool_call_id.clone();
             let resolved_pid = entry.permission_request_id.clone();
-            let send_res = entry.tx.send(ToolInteractionDecision {
+            let send_res = tx.send(ToolInteractionDecision {
                 approved,
                 remember_for_session: remember,
                 response_text: None,
@@ -1704,13 +1377,6 @@ impl ChatService {
                 cancelled: !approved,
             });
             if send_res.is_ok() {
-                if approved && remember && !entry.remember_key.starts_with("acp:") {
-                    if let Ok(mut g) = self.remembered_tools_by_session.lock() {
-                        g.entry(entry.session_id)
-                            .or_default()
-                            .insert(entry.remember_key);
-                    }
-                }
                 self.record_resolved_child_approval(child_session_id, &resolved_tid, &resolved_pid);
                 ChildApprovalOutcome::Resolved {
                     tool_call_id: resolved_tid,
@@ -1793,143 +1459,312 @@ fn emit_stream_snapshot(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn finalize_turn(
-    sessions: &Arc<SessionService>,
-    events: &CoreEventSink,
-    active_turns: &Arc<Mutex<HashMap<String, Arc<ActiveTurn>>>>,
-    run_records: &Arc<Mutex<HashMap<String, RunRecord>>>,
-    sid: &str,
-    msg_id: &str,
-    req_id: &str,
-    provider_id: &str,
-    model_id: &str,
-    session_title: &str,
-    prompt_for_title: &str,
-    is_first_turn: bool,
-    final_blocks: Vec<Value>,
-    final_status: &str,
-    failure_error: Option<&str>,
-    turn_started_ms: i64,
-    total_in: u64,
-    total_out: u64,
-    total_cached: u64,
-    total_cache_write: u64,
-    provider_rounds: usize,
-    total_tool_calls: usize,
-    extra_meta: Option<&serde_json::Map<String, Value>>,
-) {
-    let completed_at = now_ms();
-    let content_serialized = serde_json::to_string(&final_blocks).unwrap_or_else(|_| "[]".into());
-    let mut final_meta = json!({
-        "provider": provider_id,
-        "model": model_id,
-        "providerId": provider_id,
-        "modelId": model_id,
-        "requestId": req_id,
-        "inputTokens": total_in,
-        "outputTokens": total_out,
-        "totalTokens": total_in + total_out,
-        "cachedInputTokens": total_cached,
-        "cacheWriteInputTokens": total_cache_write,
-        "providerRounds": provider_rounds,
-        "toolCalls": total_tool_calls,
-        "generationTime": (completed_at - turn_started_ms).max(0),
-        "runOutcome": if failure_error.is_some() { "error" } else { "completed" },
-    });
-    if let (Some(dst), Some(extra)) = (final_meta.as_object_mut(), extra_meta) {
-        for (k, v) in extra {
-            dst.insert(k.clone(), v.clone());
-        }
-    }
-    let _ = sessions.update_message_content(msg_id, &content_serialized, final_status, Some(&final_meta));
-    if total_in > 0 || total_out > 0 {
-        sessions.record_usage(msg_id, sid, provider_id, model_id, total_in, total_out, total_cached);
-    }
+fn write_usage(meta: &mut Value, usage: &TokenUsage, rounds: usize, calls: usize) {
+    meta["inputTokens"] = json!(usage.prompt_tokens);
+    meta["outputTokens"] = json!(usage.completion_tokens);
+    meta["totalTokens"] = json!(usage.prompt_tokens + usage.completion_tokens);
+    meta["cachedInputTokens"] = json!(usage.cached_tokens.unwrap_or_default());
+    meta["cacheWriteInputTokens"] = json!(usage.cache_write_tokens.unwrap_or_default());
+    meta["providerRounds"] = json!(rounds);
+    meta["toolCalls"] = json!(calls);
+}
 
-    if let Ok(Some(updated_msg)) = sessions.get_message(msg_id) {
-        (events)(
-            "sessions.messages.changed".into(),
-            json!({
-                "sessionId": sid,
-                "messages": [updated_msg],
-                "version": completed_at,
-            }),
+impl DesktopTurn {
+    fn snapshot(&self, blocks: Vec<Value>) {
+        emit_stream_snapshot(
+            &self.events,
+            &self.turn.request_id,
+            &self.sid,
+            &self.turn.first_assistant,
+            &self.provider_id,
+            &self.model_id,
+            &self.revision,
+            blocks,
         );
     }
 
-    // Auto-title after first successful turn if title is still placeholder
-    if is_first_turn
-        && failure_error.is_none()
-        && matches!(session_title, "" | "New Chat" | "Untitled" | "Detached Run")
-    {
-        let auto_title = build_concise_title(prompt_for_title);
-        if !auto_title.is_empty() && auto_title != session_title {
-            let _ = sessions.update_session_title(sid, &auto_title);
-        }
-    }
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
+        &self,
+        msg_id: &str,
+        final_blocks: Vec<Value>,
+        final_status: &str,
+        failure_error: Option<&str>,
+        usage: TokenUsage,
+        provider_rounds: usize,
+        total_tool_calls: usize,
+        extra_meta: serde_json::Map<String, Value>,
+        acp_title: Option<&str>,
+    ) {
+        let sessions = &self.sessions;
+        let events = &self.events;
+        let sid = self.sid.as_str();
+        let req_id = self.turn.request_id.as_str();
+        let provider_id = &self.provider_id;
+        let model_id = &self.model_id;
+        let completed_at = now_ms();
+        let content_serialized =
+            serde_json::to_string(&final_blocks).unwrap_or_else(|_| "[]".into());
+        let mut final_meta = json!({
+            "provider": provider_id,
+            "model": model_id,
+            "providerId": provider_id,
+            "modelId": model_id,
+            "requestId": req_id,
+            "generationTime": (completed_at - self.started_at).max(0),
+            "runOutcome": if failure_error.is_some() { "error" } else { "completed" },
+        });
+        write_usage(&mut final_meta, &usage, provider_rounds, total_tool_calls);
+        final_meta.as_object_mut().unwrap().extend(extra_meta);
+        let write_error = sessions
+            .update_message_content(msg_id, &content_serialized, final_status, Some(&final_meta))
+            .err();
+        let failure_error = write_error.as_deref().or(failure_error);
 
-    if let Ok(mut g) = run_records.lock() {
-        if let Some(rec) = g.get_mut(req_id) {
-            rec.cursor_seq += 1;
-        }
-    }
-
-    if let Some(err_msg) = failure_error {
-        sessions.set_session_status(sid, "error");
-        (events)(
-            "chat.stream.failed".into(),
-            json!({
-                "requestId": req_id,
-                "sessionId": sid,
-                "messageId": msg_id,
-                "failedAt": completed_at,
-                "error": err_msg,
-            }),
-        );
-        if run_records.lock().map(|g| g.contains_key(req_id)).unwrap_or(false) {
+        if let Ok(Some(updated_msg)) = sessions.get_message(msg_id) {
             (events)(
-                "runs.turn.failed".into(),
+                "sessions.messages.changed".into(),
                 json!({
-                    "runId": req_id,
                     "sessionId": sid,
-                    "failedAt": completed_at,
-                    "error": err_msg.chars().take(4096).collect::<String>(),
+                    "messages": [updated_msg],
+                    "version": completed_at,
                 }),
             );
         }
-    } else {
-        (events)(
-            "chat.stream.completed".into(),
-            json!({
-                "requestId": req_id,
-                "sessionId": sid,
-                "messageId": msg_id,
-                "completedAt": completed_at,
-            }),
-        );
-    }
 
-    sessions.finish_active_run(req_id);
-    if let Ok(mut g) = active_turns.lock() {
-        if g.get(sid).is_some_and(|t| t.request_id == req_id) {
+        if failure_error.is_none()
+            && let Some(title) = acp_title
+        {
+            let _ = sessions.update_session_title(sid, title);
+        }
+
+        if let Ok(mut g) = self.run_records.lock()
+            && let Some(rec) = g.get_mut(req_id)
+        {
+            rec.cursor_seq += 1;
+        }
+
+        if let Some(err_msg) = failure_error {
+            sessions.set_session_status(sid, "error");
+            (events)(
+                "chat.stream.failed".into(),
+                json!({
+                    "requestId": req_id,
+                    "sessionId": sid,
+                    "messageId": msg_id,
+                    "failedAt": completed_at,
+                    "error": err_msg,
+                }),
+            );
+            if self
+                .run_records
+                .lock()
+                .map(|g| g.contains_key(req_id))
+                .unwrap_or(false)
+            {
+                (events)(
+                    "runs.turn.failed".into(),
+                    json!({
+                        "runId": req_id,
+                        "sessionId": sid,
+                        "failedAt": completed_at,
+                        "error": err_msg.chars().take(4096).collect::<String>(),
+                    }),
+                );
+            }
+        } else {
+            (events)(
+                "chat.stream.completed".into(),
+                json!({
+                    "requestId": req_id,
+                    "sessionId": sid,
+                    "messageId": msg_id,
+                    "completedAt": completed_at,
+                }),
+            );
+        }
+
+        sessions.finish_active_run(req_id);
+        if let Ok(mut g) = self.active_turns.lock()
+            && g.get(sid).is_some_and(|t| t.request_id == req_id)
+        {
             g.remove(sid);
         }
+
+        // Automatically drain the next queued pending input on a fresh task tick once this turn
+        // settles cleanly, guaranteeing Turn 1 completion events flush cleanly before Turn 2 starts.
+        if failure_error.is_none()
+            && final_status != "cancelled"
+            && final_meta["runOutcome"] != "cancelled"
+        {
+            let sessions_next = Arc::clone(sessions);
+            let sid_next = sid.to_string();
+            let tasks = self.tasks.clone();
+            self.tasks.spawn(async move {
+                tokio::task::yield_now().await;
+                if !tasks.is_closed() {
+                    let _ = sessions_next.trigger_next_pending_queue_item(&sid_next);
+                }
+            });
+        }
+    }
+}
+
+impl DesktopTurn {
+    fn acp_tape(&self, entries: Vec<AcpTapeRecord>) {
+        for tape in entries {
+            let _ = self.sessions.record_tool_tape_entry(
+                &self.sid,
+                tape.kind,
+                &self.turn.request_id,
+                &self.turn.first_assistant,
+                &tape.tool_call_id,
+                &tape.tool_name,
+                tape.status,
+                tape.duration_ms,
+                tape.error_summary.as_deref(),
+                tape.summary.as_deref(),
+            );
+        }
     }
 
-    // Automatically drain the next queued pending input on a fresh task tick once this turn
-    // settles cleanly, guaranteeing Turn 1 completion events flush cleanly before Turn 2 starts.
-    if failure_error.is_none() && final_status != "cancelled" {
-        let sessions_next = Arc::clone(sessions);
-        let sid_next = sid.to_string();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                let _ = sessions_next.trigger_next_pending_queue_item(&sid_next);
-            });
-        } else {
-            let _ = sessions.trigger_next_pending_queue_item(sid);
-        }
+    async fn run_acp(
+        self: Arc<Self>,
+        runner: AcpTurnRunner,
+        pending: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
+        session: Value,
+        content: Value,
+        prompt: String,
+        first: bool,
+    ) {
+        let message_id = &self.turn.first_assistant;
+        let state = Arc::new(Mutex::new(AcpStreamState::new()));
+        let mut request = AcpSessionPromptRequest::new(
+            self.sid.clone(),
+            resolve_acp_agent_id(
+                session["agentId"].as_str().unwrap_or("deepchat"),
+                &self.model_id,
+            ),
+            session["projectDir"].as_str().unwrap_or_default(),
+            prompt.clone(),
+        );
+        request.raw_content = Some(content);
+        request.cancel = Some(self.turn.cancel.clone());
+        request.require_local_session_exists = true;
+        let dest = self.clone();
+        let stream = state.clone();
+        request.on_event = Some(Arc::new(move |event: AcpSessionEvent| {
+            let (snapshot, tapes) = {
+                let Ok(mut view) = stream.lock() else { return };
+                view.apply_event(&dest.turn.first_assistant, event)
+            };
+            dest.acp_tape(tapes);
+            if let Some(blocks) = snapshot {
+                dest.snapshot(blocks)
+            }
+        }));
+        let dest = self.clone();
+        let stream = state.clone();
+        request.on_permission_request = Some(Arc::new(move |prompt: AcpPermissionPrompt| {
+            let (dest, stream, pending) = (dest.clone(), stream.clone(), pending.clone());
+            Box::pin(async move {
+                await_acp_permission_decision(
+                    &pending,
+                    &stream,
+                    &dest.sessions,
+                    &dest.events,
+                    &dest.turn.request_id,
+                    &dest.sid,
+                    &dest.turn.first_assistant,
+                    &dest.provider_id,
+                    &dest.model_id,
+                    &dest.revision,
+                    prompt,
+                    &dest.turn.cancel,
+                )
+                .await
+            })
+        }));
+
+        let result = runner(request).await;
+        let status = result
+            .as_ref()
+            .map_or(AcpPromptStatus::Error, |outcome| outcome.status);
+        let (tapes, calls) = state
+            .lock()
+            .map(|mut view| {
+                (
+                    view.finalize_open_tool_calls(status),
+                    view.tool_call_count(),
+                )
+            })
+            .unwrap_or_default();
+        self.acp_tape(tapes);
+        let mut extra = serde_json::Map::new();
+        let (blocks, status, error) = match result {
+            Ok(outcome) => {
+                let reply =
+                    finalize_acp_outcome_blocks(&state, message_id, self.started_at, &outcome);
+                if !outcome.stop_reason.trim().is_empty() {
+                    extra.insert("stopReason".into(), json!(outcome.stop_reason));
+                }
+                if outcome.status == AcpPromptStatus::Completed
+                    && reply.1 == "sent"
+                    && matches!(
+                        outcome.stop_reason.as_str(),
+                        "max_tokens" | "max_turn_requests"
+                    )
+                {
+                    extra.insert("truncated".into(), json!(true));
+                } else if outcome.status == AcpPromptStatus::Cancelled {
+                    extra.insert("runOutcome".into(), json!("cancelled"));
+                }
+                reply
+            }
+            Err(error) => {
+                let mut blocks = state
+                    .lock()
+                    .map(|mut view| {
+                        view.finish_content_blocks();
+                        std::mem::take(&mut view.blocks)
+                    })
+                    .unwrap_or_default();
+                let (summary, detail) = format_concise_acp_error(&error);
+                let error = if summary.is_empty() { error } else { summary };
+                let mut block = json!({"id":format!("{message_id}-err"),"type":"error",
+                    "content":error,"status":"error","timestamp":now_ms()});
+                if let Some(detail) = detail {
+                    block["extra"] = json!({"diagnosticDetail":detail})
+                }
+                blocks.push(block);
+                (blocks, "error".into(), Some(error))
+            }
+        };
+        self.snapshot(blocks.clone());
+        let title = session["title"].as_str().unwrap_or("New Chat");
+        let auto_title = (first && matches!(title, "" | "New Chat" | "Untitled" | "Detached Run"))
+            .then(|| {
+                prompt
+                    .lines()
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default()
+                    .chars()
+                    .take(48)
+                    .collect::<String>()
+            })
+            .filter(|new| !new.is_empty() && new != title);
+        self.finish(
+            message_id,
+            blocks,
+            &status,
+            error.as_deref(),
+            TokenUsage::default(),
+            1,
+            calls,
+            extra,
+            auto_title.as_deref(),
+        );
     }
 }
 
@@ -2944,11 +2779,10 @@ async fn await_acp_permission_decision(
             PendingInteractionEntry {
                 session_id: session_id.to_string(),
                 tool_call_id: prompt.tool_call_id.clone(),
-                kind: "permission".into(),
-                question: None,
-                remember_key: format!("acp:{}:{}", prompt.agent_id, prompt.tool_call_id),
+                message_id: message_id.into(),
+                target: InteractionTarget::Permission(tx),
+                acp: true,
                 permission_request_id: perm_req_id.clone(),
-                tx,
             },
         );
     }
@@ -3137,247 +2971,6 @@ async fn await_acp_permission_decision(
     acp_decision
 }
 
-// Dim can drop a child future independently of the enclosing desktop run.
-// Remove only this waiter, including on failed persistence or a dropped future.
-struct InteractionGuard<'a> {
-    pending: &'a Mutex<HashMap<String, PendingInteractionEntry>>,
-    key: &'a str,
-}
-
-impl Drop for InteractionGuard<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.remove(self.key);
-        }
-    }
-}
-
-async fn wait_for_interaction(
-    rx: oneshot::Receiver<ToolInteractionDecision>,
-    turn: &CancellationToken,
-    call: &CancellationToken,
-) -> ToolInteractionDecision {
-    tokio::select! {
-        biased;
-        _ = turn.cancelled() => None,
-        _ = call.cancelled() => None,
-        response = rx => response.ok(),
-    }
-    .unwrap_or(ToolInteractionDecision {
-        approved: false,
-        remember_for_session: false,
-        response_text: None,
-        answers: None,
-        cancelled: true,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn request_tool_approval(
-    pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
-    sessions: &Arc<SessionService>,
-    events: &CoreEventSink,
-    request_id: &str,
-    session_id: &str,
-    message_id: &str,
-    provider_id: &str,
-    model_id: &str,
-    project_dir: Option<&str>,
-    revision: &Arc<AtomicU64>,
-    prior_blocks: &[Value],
-    tc: &ToolCallPayload,
-    cancel: &CancellationToken,
-    call_cancel: &CancellationToken,
-) -> Result<ToolInteractionDecision, String> {
-    let (tx, rx) = oneshot::channel();
-    let perm_req_id = format!("perm_{}", uuid::Uuid::new_v4().simple());
-    let _guard = InteractionGuard {
-        pending,
-        key: &perm_req_id,
-    };
-    {
-        let mut g = pending.lock().map_err(|e| e.to_string())?;
-        g.insert(
-            perm_req_id.clone(),
-            PendingInteractionEntry {
-                session_id: session_id.to_string(),
-                tool_call_id: tc.id.clone(),
-                kind: "permission".into(),
-                question: None,
-                remember_key: tool_approval_remember_key(&tc.name, &tc.arguments),
-                permission_request_id: perm_req_id.clone(),
-                tx,
-            },
-        );
-    }
-
-    let (perm_description, perm_request_meta) =
-        build_permission_confirmation_context(&tc.name, &tc.arguments, project_dir);
-
-    let mut live_blocks = prior_blocks.to_vec();
-    live_blocks.push(json!({
-        "id": format!("{message_id}-perm-{}", tc.id),
-        "type": "action",
-        "action_type": "tool_call_permission",
-        "status": "pending",
-        "timestamp": now_ms(),
-        "content": perm_description,
-        "tool_call": {
-            "id": tc.id,
-            "name": tc.name,
-            "params": tc.arguments,
-        },
-        "extra": {
-            "toolCallId": tc.id,
-            "runId": request_id,
-            "interactionStatus": "pending",
-            "needsUserAction": true,
-            "permissionRequestId": perm_req_id,
-            "permissionRequest": perm_request_meta.to_string(),
-            "toolName": tc.name,
-            "toolSource": "agent",
-            "permissionType": if tc.name == "exec" { "command" } else { "write" },
-            "rememberable": !matches!(tc.name.as_str(), "schedule" | "wait" | "wakeup" | "image_generate"),
-        }
-    }));
-    // T13: Persist pending permission prompt durably before awaiting user input.
-    let persisted_json = serde_json::to_string(&live_blocks).unwrap_or_else(|_| "[]".into());
-    sessions.update_message_content(message_id, &persisted_json, "pending", None)?;
-    emit_stream_snapshot(
-        events,
-        request_id,
-        session_id,
-        message_id,
-        provider_id,
-        model_id,
-        revision,
-        live_blocks,
-    );
-
-    Ok(wait_for_interaction(rx, cancel, call_cancel).await)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn request_ask_user_interaction(
-    pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
-    sessions: &Arc<SessionService>,
-    events: &CoreEventSink,
-    request_id: &str,
-    session_id: &str,
-    message_id: &str,
-    provider_id: &str,
-    model_id: &str,
-    revision: &Arc<AtomicU64>,
-    prior_blocks: &[Value],
-    tool_block_id: &str,
-    tc: &ToolCallPayload,
-    questions: &[Value],
-    cancel: &CancellationToken,
-    call_cancel: &CancellationToken,
-) -> Result<ToolInteractionDecision, String> {
-    let (tx, rx) = oneshot::channel();
-    let req_key = format!("q_{}", uuid::Uuid::new_v4().simple());
-    let _guard = InteractionGuard {
-        pending,
-        key: &req_key,
-    };
-    {
-        let mut g = pending.lock().map_err(|e| e.to_string())?;
-        g.insert(
-            req_key.clone(),
-            PendingInteractionEntry {
-                session_id: session_id.to_string(),
-                tool_call_id: tc.id.clone(),
-                kind: "question".into(),
-                question: Some((message_id.into(), questions.to_vec())),
-                remember_key: String::new(),
-                permission_request_id: req_key.clone(),
-                tx,
-            },
-        );
-    }
-
-    let q_texts = questions
-        .iter()
-        .filter_map(|q| q.get("question").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let q_json = serde_json::to_string(questions).unwrap_or_else(|_| "[]".into());
-    let first_q = questions.first();
-    let first_multi = first_q
-        .and_then(|q| q.get("multiSelect"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let first_custom = first_q
-        .and_then(|q| q.get("allowCustom"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let first_opts = first_q
-        .and_then(|q| q.get("options"))
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-
-    let mut live_blocks = prior_blocks.to_vec();
-    live_blocks.push(json!({
-        "id": tool_block_id,
-        "type": "tool_call",
-        "status": "loading",
-        "timestamp": now_ms(),
-        "tool_call": {
-            "id": tc.id,
-            "name": tc.name,
-            "params": tc.arguments,
-        }
-    }));
-    live_blocks.push(json!({
-        "id": format!("{message_id}-q-{}", tc.id),
-        "type": "action",
-        "action_type": "question_request",
-        "status": "pending",
-        "timestamp": now_ms(),
-        "content": q_texts,
-        "tool_call": {
-            "id": tc.id,
-            "name": "ask_user",
-            "params": tc.arguments,
-        },
-        "extra": {
-            "toolCallId": tc.id,
-            "runId": request_id,
-            "interactionStatus": "pending",
-            "needsUserAction": true,
-            "questionResolution": "asked",
-            "dimRequestId": request_id,
-            "dimQuestions": q_json,
-            "questions": questions,
-            "questionHeader": first_q.and_then(|q| q.get("header")).cloned().unwrap_or(Value::Null),
-            "question": q_texts,
-            "questionText": q_texts,
-            "options": first_opts,
-            "questionOptions": first_opts,
-            "multiSelect": first_multi,
-            "questionMultiple": first_multi,
-            "allowOther": first_custom,
-            "questionCustom": first_custom,
-        }
-    }));
-    // T13: Persist structured pending ask_user snapshot durably to SQLite BEFORE waiting for input!
-    let persisted_json = serde_json::to_string(&live_blocks).unwrap_or_else(|_| "[]".into());
-    sessions.update_message_content(message_id, &persisted_json, "pending", None)?;
-    emit_stream_snapshot(
-        events,
-        request_id,
-        session_id,
-        message_id,
-        provider_id,
-        model_id,
-        revision,
-        live_blocks,
-    );
-
-    Ok(wait_for_interaction(rx, cancel, call_cancel).await)
-}
-
 pub(crate) fn parse_ask_user_questions(raw_args: &str) -> Result<Vec<Value>, String> {
     let val: Value =
         serde_json::from_str(raw_args).map_err(|e| format!("arguments must be valid JSON: {e}"))?;
@@ -3403,10 +2996,11 @@ pub(crate) fn parse_ask_user_questions(raw_args: &str) -> Result<Vec<Value>, Str
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("question #{idx} requires non-empty `question` text"))?;
+        // IDs and option labels are compared verbatim by Dim, including
+        // questions submitted directly from a Code Mode child call.
         let id = obj
             .get("id")
             .and_then(Value::as_str)
-            .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
             .unwrap_or_else(|| (idx + 1).to_string());
@@ -3426,8 +3020,7 @@ pub(crate) fn parse_ask_user_questions(raw_args: &str) -> Result<Vec<Value>, Str
                 let label = o
                     .get("label")
                     .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.trim().is_empty())
                     .ok_or_else(|| format!("question `{id}` option requires non-empty label"))?;
                 let mut opt_json = json!({ "label": label });
                 if let Some(desc) = o
@@ -3469,113 +3062,6 @@ pub(crate) fn parse_ask_user_questions(raw_args: &str) -> Result<Vec<Value>, Str
         normalized.push(q_out);
     }
     Ok(normalized)
-}
-
-fn format_ask_user_answer(
-    questions: &[Value],
-    decision: &ToolInteractionDecision,
-) -> (String, String) {
-    let mut structured_answers: Vec<Value> = Vec::new();
-    let mut summary_lines: Vec<String> = Vec::new();
-
-    if let Some(Value::Array(ans_arr)) = &decision.answers {
-        for ans in ans_arr {
-            let qid = ans
-                .get("questionId")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let q_text = questions
-                .iter()
-                .find(|q| q.get("id").and_then(Value::as_str) == Some(qid.as_str()))
-                .and_then(|q| q.get("question").and_then(Value::as_str))
-                .unwrap_or("");
-            let selected: Vec<String> = ans
-                .get("selected")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
-                .unwrap_or_default();
-            let custom = ans
-                .get("custom")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
-            let mut parts = selected.clone();
-            if let Some(ref c) = custom {
-                parts.push(c.clone());
-            }
-            if !parts.is_empty() {
-                summary_lines.push(parts.join(", "));
-            }
-            let mut item = json!({
-                "questionId": qid,
-                "question": q_text,
-                "selected": selected,
-            });
-            if let Some(c) = custom {
-                item["custom"] = json!(c);
-            }
-            structured_answers.push(item);
-        }
-    } else if let Some(ref txt) = decision.response_text {
-        let trimmed = txt.trim();
-        if let Some(first) = questions.first() {
-            let qid = first.get("id").and_then(Value::as_str).unwrap_or("1");
-            let q_text = first.get("question").and_then(Value::as_str).unwrap_or("");
-            let is_multi = first
-                .get("multiSelect")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let opt_labels: HashSet<&str> = first
-                .get("options")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|o| o.get("label").and_then(Value::as_str))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let selected: Vec<String> = if is_multi {
-                trimmed
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && opt_labels.contains(*s))
-                    .map(String::from)
-                    .collect()
-            } else if opt_labels.contains(trimmed) {
-                vec![trimmed.to_string()]
-            } else {
-                Vec::new()
-            };
-            let custom = if selected.is_empty() && !trimmed.is_empty() {
-                Some(trimmed.to_string())
-            } else {
-                None
-            };
-            let mut item = json!({
-                "questionId": qid,
-                "question": q_text,
-                "selected": selected,
-            });
-            if let Some(c) = custom {
-                item["custom"] = json!(c);
-            }
-            structured_answers.push(item);
-        }
-        if !trimmed.is_empty() {
-            summary_lines.push(trimmed.to_string());
-        }
-    }
-
-    let summary = summary_lines.join("\n");
-    let response_json = json!({
-        "status": "answered",
-        "answers": structured_answers,
-        "summary": summary,
-    })
-    .to_string();
-    (summary, response_json)
 }
 
 fn build_permission_confirmation_context(
@@ -3715,7 +3201,6 @@ fn classify_tool_exec_result(tool_name: &str, res: Result<String, String>) -> To
                     is_error: true,
                     tape_error_summary: Some(summary.clone()),
                     tape_summary: Some(summary),
-                    cancelled: false,
                 }
             } else {
                 let summary = summarize_tool_result_metadata(tool_name, &out);
@@ -3725,7 +3210,6 @@ fn classify_tool_exec_result(tool_name: &str, res: Result<String, String>) -> To
                     is_error: false,
                     tape_error_summary: None,
                     tape_summary: Some(summary),
-                    cancelled: false,
                 }
             }
         }
@@ -3738,7 +3222,6 @@ fn classify_tool_exec_result(tool_name: &str, res: Result<String, String>) -> To
                 is_error: true,
                 tape_error_summary: Some(summary.clone()),
                 tape_summary: Some(summary),
-                cancelled: false,
             }
         }
     }
@@ -3970,322 +3453,6 @@ fn parse_send_message_content(
     (text, files, inline_items, search, active_skills)
 }
 
-pub(crate) fn estimate_request(messages: &[ChatMessageInput], tools: &[ToolDefinition]) -> usize {
-    use crate::files::estimate_tokens;
-    messages
-        .iter()
-        .map(|m| {
-            4 + estimate_tokens(&m.content)
-                + m.tool_calls
-                    .iter()
-                    .map(|tc| estimate_tokens(&tc.arguments) + estimate_tokens(&tc.name))
-                    .sum::<usize>()
-        })
-        .sum::<usize>()
-        + tools
-            .iter()
-            .map(|t| {
-                estimate_tokens(&t.name)
-                    + estimate_tokens(&t.description)
-                    + estimate_tokens(&t.parameters.to_string())
-            })
-            .sum::<usize>()
-}
-
-impl crate::sessions::ConversationHistory {
-    pub(crate) fn messages(
-        &self,
-        vision: bool,
-        ocr_extractor: Option<&OcrExtractorCallback>,
-    ) -> Vec<ChatMessageInput> {
-        let mut llm_messages = Vec::new();
-        if let Some(summary) = &self.summary {
-            llm_messages.push(ChatMessageInput::text(
-                "user",
-                "Recall the summary of the earlier conversation.",
-            ));
-            llm_messages.push(ChatMessageInput::text("assistant", summary));
-        }
-        for row in &self.rows {
-            let role = row["role"].as_str().unwrap_or("user");
-            if role == "user" {
-                if let Some(msg) = build_user_history_message(row, vision, ocr_extractor) {
-                    llm_messages.push(msg);
-                }
-            } else {
-                append_assistant_history_messages(row, &mut llm_messages);
-            }
-        }
-
-        llm_messages
-    }
-}
-
-fn build_user_history_message(
-    row: &Value,
-    supports_vision: bool,
-    ocr_extractor: Option<&OcrExtractorCallback>,
-) -> Option<ChatMessageInput> {
-    let raw_str = row.get("content").and_then(Value::as_str).unwrap_or("");
-    let parsed: Value = serde_json::from_str(raw_str).unwrap_or_else(|_| json!({ "text": raw_str }));
-    let text = parsed
-        .get("text")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let mut parts: Vec<Value> = Vec::new();
-
-    if let Some(files) = parsed.get("files").and_then(Value::as_array) {
-        for f in files {
-            let name = f.get("name").and_then(Value::as_str).unwrap_or("attachment");
-            let path_str = f.get("path").and_then(Value::as_str).unwrap_or("");
-            let mime = f
-                .get("mimeType")
-                .or_else(|| f.get("type"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or_else(|| detect_mime_type(Path::new(path_str)));
-            let inline_content = f.get("content").and_then(Value::as_str).unwrap_or("");
-
-            if mime.starts_with("image/") {
-                if supports_vision {
-                    if inline_content.starts_with("data:image/") {
-                        parts.push(json!({
-                            "type": "image",
-                            "mimeType": mime,
-                            "data": inline_content,
-                        }));
-                    } else if !path_str.is_empty() {
-                        if let Ok(bytes) = std::fs::read(path_str) {
-                            if bytes.len() <= 20 * 1024 * 1024 {
-                                parts.push(json!({
-                                    "type": "image",
-                                    "mimeType": mime,
-                                    "data": BASE64.encode(bytes),
-                                }));
-                            }
-                        }
-                    }
-                } else if let Some(ocr) = ocr_extractor {
-                    if !path_str.is_empty() {
-                        if let Ok(ocr_text) = ocr(Path::new(path_str)) {
-                            if !ocr_text.trim().is_empty() {
-                                parts.push(json!({
-                                    "type": "document",
-                                    "name": format!("{name} (OCR)"),
-                                    "mimeType": "text/plain",
-                                    "text": ocr_text,
-                                }));
-                            }
-                        }
-                    }
-                } else {
-                    parts.push(json!({
-                        "type": "document",
-                        "name": name,
-                        "mimeType": mime,
-                        "text": format!("[Image attached: {name}]"),
-                    }));
-                }
-            } else if !inline_content.trim().is_empty() {
-                parts.push(json!({
-                    "type": "document",
-                    "name": name,
-                    "mimeType": mime,
-                    "text": inline_content,
-                }));
-            } else if !path_str.is_empty() {
-                if let Ok(doc) = extract_document(Path::new(path_str)) {
-                    if !doc.text.trim().is_empty() {
-                        parts.push(json!({
-                            "type": "document",
-                            "name": name,
-                            "mimeType": doc.mime_type,
-                            "text": doc.text,
-                        }));
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some(inlines) = parsed.get("inlineItems").and_then(Value::as_array) {
-        for item in inlines {
-            match item.get("type").and_then(Value::as_str).unwrap_or("") {
-                "file" | "file-reference" => {
-                    let fp = item.get("filePath").and_then(Value::as_str).unwrap_or("");
-                    let name = item
-                        .get("relativePath")
-                        .or_else(|| item.get("fileName"))
-                        .and_then(Value::as_str)
-                        .unwrap_or(fp);
-                    if !fp.is_empty() {
-                        if let Ok(doc) = extract_document(Path::new(fp)) {
-                            if !doc.text.trim().is_empty() {
-                                parts.push(json!({
-                                    "type": "document",
-                                    "name": name,
-                                    "mimeType": doc.mime_type,
-                                    "text": doc.text.chars().take(32_000).collect::<String>(),
-                                }));
-                            }
-                        }
-                    }
-                }
-                "session" => {
-                    let title = item.get("title").and_then(Value::as_str).unwrap_or("Session");
-                    let sid = item.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                    if !sid.is_empty() {
-                        parts.push(json!({
-                            "type": "text",
-                            "text": format!("[Referenced Session: {title} ({sid})]"),
-                        }));
-                    }
-                }
-                "skill" => {
-                    let skill_name = item
-                        .get("skillName")
-                        .or_else(|| item.get("name"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    if !skill_name.is_empty() {
-                        parts.push(json!({
-                            "type": "text",
-                            "text": format!("[Activated Skill: {skill_name}]"),
-                        }));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if text.trim().is_empty() && parts.is_empty() {
-        return None;
-    }
-    Some(ChatMessageInput {
-        role: "user".into(),
-        content: encode_multimodal_content(&text, &parts),
-        tool_call_id: None,
-        tool_calls: Vec::new(),
-    })
-}
-
-/// Reconstructs assistant history cleanly from persisted blocks:
-/// - Extracts ONLY `"content"` / `"text"` blocks (NEVER injects `reasoning_content` or `error`!)
-/// - Reconstructs prior `"tool_call"` blocks as proper assistant `tool_calls` + `tool` result messages
-fn append_assistant_history_messages(row: &Value, out: &mut Vec<ChatMessageInput>) {
-    let raw_str = row.get("content").and_then(Value::as_str).unwrap_or("");
-    let Ok(Value::Array(blocks)) = serde_json::from_str::<Value>(raw_str) else {
-        if !raw_str.trim().is_empty() {
-            out.push(ChatMessageInput::text("assistant", raw_str));
-        }
-        return;
-    };
-
-    let mut pending_text = String::new();
-    let mut pending_tcs: Vec<(ToolCallPayload, String)> = Vec::new();
-
-    for blk in &blocks {
-        let btype = blk.get("type").and_then(Value::as_str).unwrap_or("");
-        match btype {
-            "content" | "text" => {
-                if !pending_tcs.is_empty() {
-                    flush_assistant_tool_group(&mut pending_text, &mut pending_tcs, out);
-                }
-                if let Some(c) = blk.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    if !pending_text.is_empty() {
-                        pending_text.push_str("\n\n");
-                    }
-                    pending_text.push_str(c);
-                }
-            }
-            "tool_call" => {
-                if let Some(tc) = blk.get("tool_call") {
-                    // Dim's delegated results are visible to the user. Only
-                    // the outer program belongs in the provider transcript.
-                    if tc["parentCallId"].is_string() {
-                        continue;
-                    }
-                    let id = tc
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(String::from)
-                        .unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4()));
-                    let name = tc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                    let params = tc
-                        .get("params")
-                        .and_then(Value::as_str)
-                        .unwrap_or("{}")
-                        .to_string();
-                    let resp = tc
-                        .get("response")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if !name.is_empty() {
-                        pending_tcs.push((
-                            ToolCallPayload {
-                                id,
-                                name,
-                                arguments: params,
-                            },
-                            resp,
-                        ));
-                    }
-                }
-            }
-            // Deliberately skip `reasoning_content`, `error`, `action` from model history!
-            _ => {}
-        }
-    }
-
-    if !pending_tcs.is_empty() {
-        flush_assistant_tool_group(&mut pending_text, &mut pending_tcs, out);
-    } else if !pending_text.trim().is_empty() {
-        out.push(ChatMessageInput::text("assistant", pending_text));
-    }
-}
-
-fn flush_assistant_tool_group(
-    pending_text: &mut String,
-    pending_tcs: &mut Vec<(ToolCallPayload, String)>,
-    out: &mut Vec<ChatMessageInput>,
-) {
-    let text = std::mem::take(pending_text);
-    let pairs = std::mem::take(pending_tcs);
-    let tcs: Vec<ToolCallPayload> = pairs.iter().map(|(tc, _)| tc.clone()).collect();
-    out.push(ChatMessageInput {
-        role: "assistant".into(),
-        content: text,
-        tool_call_id: None,
-        tool_calls: tcs,
-    });
-    for (tc, resp) in pairs {
-        out.push(ChatMessageInput {
-            role: "tool".into(),
-            content: resp,
-            tool_call_id: Some(tc.id),
-            tool_calls: Vec::new(),
-        });
-    }
-}
-
-fn build_concise_title(prompt: &str) -> String {
-    let first_line = prompt
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
-    if first_line.is_empty() {
-        return String::new();
-    }
-    let trimmed: String = first_line.chars().take(48).collect();
-    trimmed.trim().to_string()
-}
-
 fn sanitize_cursor_prefix(run_id: &str) -> String {
     let cleaned: String = run_id
         .chars()
@@ -4356,160 +3523,9 @@ fn sha256_hex(input: &str) -> String {
     out
 }
 
-/// Selects the latest consumed user question from the conversation messages sent to the model
-/// (#2817). Ignores system, assistant, tool, and empty/non-text user messages so tool follow-ups
-/// keep recalling with the last consumed user question until a new user input (e.g. a consumed
-/// steer message) arrives.
-pub(crate) fn select_latest_consumed_user_question(messages: &[ChatMessageInput]) -> Option<String> {
-    for msg in messages.iter().rev() {
-        if msg.role != "user" {
-            continue;
-        }
-        let (text, _parts) = crate::llm::decode_multimodal_content(&msg.content);
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    None
-}
-
-/// Assembles the full outbound message list for a single model request, combining the session
-/// system prompt, active skills prompt, and per-request recalled memories into a single leading
-/// system message without mutating the underlying conversation history.
-pub(crate) fn assemble_request_messages(
-    session_system_prompt: Option<&str>,
-    system_prompt_builder: Option<&SystemPromptBuilder>,
-    session_id: &str,
-    agent_id: &str,
-    recalled_memory: Option<&str>,
-    conversation_messages: &[ChatMessageInput],
-) -> Vec<ChatMessageInput> {
-    let mut system_parts = Vec::new();
-    if let Some(sp) = session_system_prompt
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        system_parts.push(sp.to_string());
-    }
-    if let Some(builder) = system_prompt_builder {
-        let built = builder(session_id, agent_id);
-        if !built.trim().is_empty() {
-            system_parts.push(built);
-        }
-    }
-    if let Some(mem) = recalled_memory.map(str::trim).filter(|s| !s.is_empty()) {
-        system_parts.push(mem.to_string());
-    }
-
-    let mut out = Vec::with_capacity(
-        conversation_messages.len() + usize::from(!system_parts.is_empty()),
-    );
-    if !system_parts.is_empty() {
-        out.push(ChatMessageInput::text("system", system_parts.join("\n\n")));
-    }
-    out.extend(conversation_messages.iter().cloned());
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn select_latest_consumed_user_question_preserves_question_across_tools_and_updates_on_steer() {
-        // 1. Initial user prompt
-        let mut msgs = vec![ChatMessageInput::text(
-            "user",
-            "Which database port does staging use?",
-        )];
-        assert_eq!(
-            select_latest_consumed_user_question(&msgs).as_deref(),
-            Some("Which database port does staging use?")
-        );
-
-        // 2. Assistant tool call + tool result follow-up MUST keep the same last consumed question
-        msgs.push(ChatMessageInput {
-            role: "assistant".into(),
-            content: String::new(),
-            tool_call_id: None,
-            tool_calls: vec![ToolCallPayload {
-                id: "tc_1".into(),
-                name: "read_file".into(),
-                arguments: r#"{"path":"README.md"}"#.into(),
-            }],
-        });
-        msgs.push(ChatMessageInput {
-            role: "tool".into(),
-            content: "Unrelated tool output mentioning jasmine tea".into(),
-            tool_call_id: Some("tc_1".into()),
-            tool_calls: Vec::new(),
-        });
-        assert_eq!(
-            select_latest_consumed_user_question(&msgs).as_deref(),
-            Some("Which database port does staging use?")
-        );
-
-        // 3. Empty/attachment-only user message falls back to prior non-empty user question
-        msgs.push(ChatMessageInput::text(
-            "user",
-            encode_multimodal_content(
-                "   ",
-                &[json!({ "type": "image", "mimeType": "image/png", "data": "abc" })],
-            ),
-        ));
-        assert_eq!(
-            select_latest_consumed_user_question(&msgs).as_deref(),
-            Some("Which database port does staging use?")
-        );
-
-        // 4. Once a new steered user message with text is consumed, recall switches to it
-        msgs.push(ChatMessageInput::text(
-            "user",
-            encode_multimodal_content(
-                "Actually check my preferred tea instead",
-                &[json!({ "type": "text", "text": "[Activated Skill: tea]" })],
-            ),
-        ));
-        assert_eq!(
-            select_latest_consumed_user_question(&msgs).as_deref(),
-            Some("Actually check my preferred tea instead")
-        );
-    }
-
-    #[test]
-    fn assemble_request_messages_injects_recalled_memory_cleanly_per_step() {
-        let skill_builder: SystemPromptBuilder =
-            Arc::new(|_sid: &str, _aid: &str| "## Active Skills\n- deploy".to_string());
-        let conv = vec![ChatMessageInput::text("user", "What port?")];
-
-        let with_recall = assemble_request_messages(
-            Some("You are helpful."),
-            Some(&skill_builder),
-            "sess-1",
-            "deepchat",
-            Some("## Relevant Memories\n- Port 5433"),
-            &conv,
-        );
-        assert_eq!(with_recall.len(), 2);
-        assert_eq!(with_recall[0].role, "system");
-        assert!(with_recall[0].content.contains("You are helpful."));
-        assert!(with_recall[0].content.contains("## Active Skills"));
-        assert!(with_recall[0].content.contains("## Relevant Memories\n- Port 5433"));
-        assert_eq!(with_recall[1].role, "user");
-
-        // When recall is disabled/None, no memory section leaks
-        let without_recall = assemble_request_messages(
-            Some("You are helpful."),
-            Some(&skill_builder),
-            "sess-1",
-            "deepchat",
-            None,
-            &conv,
-        );
-        assert_eq!(without_recall.len(), 2);
-        assert!(!without_recall[0].content.contains("Port 5433"));
-    }
 
     #[test]
     fn exec_remember_key_hashes_exact_command_and_never_uses_bare_exec() {

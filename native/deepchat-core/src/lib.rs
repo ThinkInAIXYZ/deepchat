@@ -218,6 +218,7 @@ impl DeepChatCore {
             main_db_handle.clone(),
         ));
         plugins.set_ctx(Arc::clone(&ctx));
+        chat.set_plugins(&plugins);
 
         let acp = Arc::new(AcpService::new(
             Arc::clone(&storage),
@@ -740,7 +741,7 @@ impl DeepChatCore {
 
         // T13: Reconcile any orphaned pending assistant turns / ask_user prompts left behind
         // by a previous process exit before serving UI restore or message list requests.
-        let _ = sessions.reconcile_interrupted_pending_messages(None);
+        sessions.reconcile_interrupted_pending_messages(None)?;
 
         Ok(Self {
             storage,
@@ -772,6 +773,7 @@ impl DeepChatCore {
 
     /// Starts background daemons (Cron scheduler tick loop + Unix-socket CLI control server wired to full route dispatch).
     pub fn start_background_services(self: &Arc<Self>) {
+        self.chat.start();
         self.remote.start_enabled();
         self.scheduler.start_background_loop();
         let weak_core = Arc::downgrade(self);
@@ -788,6 +790,7 @@ impl DeepChatCore {
     }
 
     pub fn shutdown(&self) {
+        self.chat.stop();
         self.cli.shutdown();
         self.scheduler.shutdown();
         self.remote.shutdown();
@@ -798,7 +801,9 @@ impl DeepChatCore {
     }
 
     pub async fn shutdown_async(&self) {
-        self.acp.shutdown().await;
+        // ACP may be blocked reading a silent peer. Close it while the chat
+        // facade drains active requests, before dropping shared services.
+        tokio::join!(self.chat.shutdown(), self.acp.shutdown());
         self.mcp.shutdown().await;
         self.shutdown();
     }
@@ -1409,6 +1414,37 @@ mod tests {
         assert_eq!(status["status"]["state"], "authenticated");
         assert_eq!(status["status"]["email"], "dev@deepchat.ai");
         assert_eq!(status["status"]["storage"], "safeStorage");
+
+        // If the initiating request is stopped, a waiting turn can still
+        // refresh. A sign-out during that refresh must never be undone.
+        let mut leader = Box::pin(
+            core.oauth
+                .single_flight_refresh("chatgpt", std::future::pending),
+        );
+        assert!(futures_util::poll!(&mut leader).is_pending());
+        let mut rotated = core.oauth.load_tokens("chatgpt").unwrap();
+        rotated.access_token = "next-token".into();
+        let mut next = Box::pin(
+            core.oauth
+                .single_flight_refresh("chatgpt", || async { Ok(rotated) }),
+        );
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(leader);
+        let next = tokio::time::timeout(std::time::Duration::from_secs(1), next)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next, "next-token");
+        let stale = core.oauth.load_tokens("chatgpt").unwrap();
+        let result = core
+            .oauth
+            .single_flight_refresh("chatgpt", || async {
+                core.oauth.clear_tokens("chatgpt")?;
+                Ok(stale)
+            })
+            .await;
+        assert!(result.is_err());
+        assert!(core.oauth.load_tokens("chatgpt").is_none());
     }
 
     #[tokio::test]
@@ -2366,7 +2402,15 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         assert_eq!(send["accepted"], true);
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        // A steer submitted before the first request is prepared may be
+        // coalesced by Dim. This test exercises an in-flight request.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while round.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
 
         // Enqueue pending input while generating, then click Steer!
         let queued = core
@@ -2617,8 +2661,8 @@ rl.on('line', (line) => {
         // request may fail, but the host must never execute or retry the call.
         schema::with_main_db(&core.storage, &core.main_db_handle, |db| {
             db.execute_batch(
-                "CREATE TRIGGER reject_dispatch BEFORE UPDATE OF metadata ON deepchat_messages
-                 WHEN NEW.status = 'pending' AND NEW.metadata LIKE '%step/tool-call%'
+                "CREATE TRIGGER reject_dispatch BEFORE INSERT ON deepchat_dim_events
+                 WHEN json_extract(CAST(NEW.record AS TEXT), '$.event.name') = 'tool-call'
                  BEGIN SELECT RAISE(ABORT, 'dispatch receipt unavailable'); END;",
             )
             .map_err(|e| e.to_string())
@@ -2717,11 +2761,11 @@ rl.on('line', (line) => {
                 async move {
                     use axum::response::IntoResponse;
                     let mut log = calls.lock().unwrap();
-                    let summary = body.contains("Transcript fragment:");
+                    let summary = body.contains("<transcript>");
                     let filter = summary
                         && !log
                             .iter()
-                            .any(|b: &String| b.contains("Transcript fragment:"));
+                            .any(|b: &String| b.contains("<transcript>"));
                     let first = !log.iter().any(|b: &String| b.contains("OVERLIMIT"));
                     let overflow = body.contains("OVERLIMIT") && first;
                     let truncated = serde_json::from_str::<Value>(&body).unwrap()["messages"]
@@ -2821,7 +2865,8 @@ rl.on('line', (line) => {
             .handle_route("sessions.compact", &json!({"sessionId":sid}), 1)
             .await
             .unwrap();
-        assert_eq!(compact["state"]["cursorOrderSeq"], 204);
+        // Dim keeps the most recent turn on a manual compaction.
+        assert_eq!(compact["state"]["cursorOrderSeq"], 202);
         for i in 100..105 {
             pair(i);
         }
@@ -2887,6 +2932,19 @@ rl.on('line', (line) => {
         )
         .await
         .unwrap();
+        // Exceed Dim's native transcript budget with several complete entries.
+        // Keep the previous user and assistant together across the cut.
+        schema::with_main_db(&core.storage, &core.main_db_handle, |db| {
+            db.execute(
+                "UPDATE deepchat_messages SET content = ?1 WHERE session_id = ?2 AND order_seq IN (5,7,9)",
+                rusqlite::params![json!({"text": "history ".repeat(3500)}).to_string(), sid],
+            ).unwrap();
+            db.execute(
+                "UPDATE deepchat_messages SET content = ?1 WHERE session_id = ?2 AND content='full response'",
+                rusqlite::params!["full response ".repeat(1400), sid],
+            ).unwrap();
+            Ok(())
+        }).unwrap();
         send("ENABLED").await;
         let log = requests.lock().unwrap();
         let chunks = &log[before + 1..log.len() - 1];
@@ -2894,7 +2952,7 @@ rl.on('line', (line) => {
         assert!(
             chunks
                 .iter()
-                .all(|body| body.contains("Transcript fragment:"))
+                .all(|body| body.contains("<transcript>"))
         );
         assert!(
             chunks
@@ -4409,7 +4467,7 @@ rl.on('line', (line) => {
                                             "multiSelect": false
                                         },
                                         {
-                                            "id": "opts",
+                                            "id": "env ",
                                             "question": "Choose extras",
                                             "options": [{ "label": "Metrics" }, { "label": "Logs" }],
                                             "multiSelect": true
@@ -4575,6 +4633,28 @@ rl.on('line', (line) => {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        for (message, response) in [
+            ("previous-turn", json!({"kind":"permission","granted":true})),
+            (
+                msg_id.as_str(),
+                json!({"kind":"question_option","optionLabel":"Yes"}),
+            ),
+        ] {
+            let stale = core
+                .handle_route(
+                    "chat.respondToolInteraction",
+                    &json!({
+                        "sessionId": sid,
+                        "messageId": message,
+                        "toolCallId": "tc_write_deny",
+                        "response": response,
+                    }),
+                    1,
+                )
+                .await
+                .unwrap();
+            assert_eq!(stale["resumed"], false);
+        }
         let deny_res = core
             .handle_route(
                 "chat.respondToolInteraction",
@@ -4629,6 +4709,25 @@ rl.on('line', (line) => {
             .await;
         assert!(wrong_sess_err.is_err());
 
+        // An incomplete reply must leave Dim waiting for the same two exact IDs.
+        let incomplete = core
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId": sid,
+                    "messageId": msg_id,
+                    "toolCallId": "tc_ask_1",
+                    "response": {
+                        "kind": "question_option",
+                        "optionLabel": "Staging",
+                        "answers": [{ "questionId": "env", "selected": ["Staging"] }]
+                    }
+                }),
+                1,
+            )
+            .await;
+        assert!(incomplete.is_err());
+
         // Submit structured 2-question answer -> consumed strictly once!
         let answer_res = core
             .handle_route(
@@ -4642,7 +4741,7 @@ rl.on('line', (line) => {
                         "optionLabel": "Staging\nMetrics, Logs",
                         "answers": [
                             { "questionId": "env", "selected": ["Staging"] },
-                            { "questionId": "opts", "selected": ["Metrics", "Logs"] }
+                            { "questionId": "env ", "selected": ["Metrics", "Logs"] }
                         ]
                     }
                 }),
@@ -4692,15 +4791,34 @@ rl.on('line', (line) => {
 
         let message = core.sessions.get_message(&msg_id).unwrap().unwrap();
         let metadata: Value = serde_json::from_str(message["metadata"].as_str().unwrap()).unwrap();
-        let facts = metadata["dimTimeline"].as_array().unwrap();
-        assert!(facts.windows(2).all(|pair| {
-            pair[0]["sequence"].as_u64().unwrap() < pair[1]["sequence"].as_u64().unwrap()
-        }));
-        let keys: Vec<_> = facts
-            .iter()
-            .map(|fact| fact["event"].as_str().unwrap())
-            .collect();
-        assert_eq!(keys.first(), Some(&"deepchat/input-representation"));
+        let run_id = metadata["dimRunId"].as_str().unwrap();
+        let facts =
+            core.sessions
+                .database(|db| {
+                    let mut stmt = db.prepare(
+                "SELECT record FROM deepchat_dim_events WHERE run_id=?1 ORDER BY sequence",
+            ).unwrap();
+                    let events = stmt
+                        .query_map([run_id], |row| {
+                            let bytes: Vec<u8> = row.get(0)?;
+                            Ok(
+                                serde_json::from_slice::<dim_agent_runtime::StoredEvent>(&bytes)
+                                    .unwrap(),
+                            )
+                        })
+                        .unwrap()
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap();
+                    Ok(events)
+                })
+                .unwrap();
+        assert!(
+            facts
+                .windows(2)
+                .all(|pair| pair[0].event.sequence + 1 == pair[1].event.sequence)
+        );
+        let keys: Vec<_> = facts.iter().map(|fact| fact.event.kind.key()).collect();
+        assert!(keys.contains(&"input/consumed"));
         assert_eq!(keys.last(), Some(&"turn/end"));
         assert_eq!(keys.iter().filter(|key| **key == "model/call").count(), 3);
         let tool = keys
@@ -4712,7 +4830,8 @@ rl.on('line', (line) => {
             .position(|key| *key == "step/tool-result")
             .unwrap();
         assert!(tool < result && keys[result + 1..].contains(&"model/call"));
-        assert!(!metadata["dimTimeline"].to_string().contains("Staging"));
+        assert!(metadata.get("dimTimeline").is_none());
+        assert!(!metadata.to_string().contains("Staging"));
 
         // T04: Verify mcp.apps.prepareHtmlRender & readHtmlRenderSections return shell + appended section!
         let html_block_id = format!("{msg_id}-tc-0-1");
@@ -4925,13 +5044,14 @@ rl.on('line', (line) => {
             .unwrap();
         let sid = created["session"]["id"].as_str().unwrap().to_string();
 
-        core.handle_route(
-            "chat.sendMessage",
-            &json!({ "sessionId": sid, "content": "Ask then run" }),
-            1,
-        )
-        .await
-        .unwrap();
+        let sent = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "Ask then run" }),
+                1,
+            )
+            .await
+            .unwrap();
 
         // Wait for ask_user, then dismiss it!
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -4953,12 +5073,15 @@ rl.on('line', (line) => {
             assert!(std::time::Instant::now() < deadline);
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        let mut target = json!({ "sessionId": sid, "toolCallId": "tc_ask_dismiss" });
+        let incomplete = core
+            .handle_route("chat.dismissToolInteraction", &target, 1)
+            .await
+            .unwrap();
+        assert_eq!(incomplete["dismissed"], false);
+        target["messageId"] = sent["messageId"].clone();
         let dismissed = core
-            .handle_route(
-                "chat.dismissToolInteraction",
-                &json!({ "sessionId": sid, "toolCallId": "tc_ask_dismiss" }),
-                1,
-            )
+            .handle_route("chat.dismissToolInteraction", &target, 1)
             .await
             .unwrap();
         assert_eq!(dismissed["dismissed"], true);
@@ -5522,7 +5645,7 @@ rl.on('line', (line) => {
                 .any(|b| b["extra"]["permissionRequestId"] == perm_req_id_71)
         );
         let stale = core.handle_route("chat.respondToolInteraction", &json!({
-            "sessionId": sid, "toolCallId": "acp_tc_allow",
+            "sessionId": sid, "messageId": allow_msg_id, "toolCallId": "acp_tc_allow",
             "response": {"kind":"permission", "granted":true, "permissionRequestId":"expired"}
         }), 1).await.unwrap();
         assert_eq!(stale["resumed"], false);
@@ -7576,7 +7699,7 @@ rl.on('line', (line) => {
             let tool_msgs = extract_tool_messages(reqs.last().unwrap());
             assert_eq!(tool_msgs.len(), 3);
             for (_, v) in &tool_msgs {
-                assert_eq!(v["ok"], json!(false));
+                assert_eq!(v["ok"], json!(false), "{tool_msgs:?}");
                 assert_eq!(v["isError"], json!(true));
                 assert_eq!(v["reason"], json!("tool_disabled_or_unavailable"));
                 let serialized = v.to_string();
@@ -7718,6 +7841,21 @@ rl.on('line', (line) => {
         )
         .await
         .unwrap();
+        // Re-enabling a delegated tool must not make it callable directly.
+        let direct = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": s_code, "content": "SCENARIO_CODE_DISABLED" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let direct_id = direct["messageId"].as_str().unwrap();
+        assert_eq!(
+            wait_for_chat_terminal(&events, direct_id).await.0,
+            "chat.stream.completed"
+        );
+        assert!(exec_calls.lock().unwrap().is_empty());
         let r4 = core
             .handle_route(
                 "chat.sendMessage",

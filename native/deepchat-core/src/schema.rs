@@ -348,13 +348,28 @@ pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> 
         "summary_verified",
         "INTEGER NOT NULL DEFAULT 0",
     );
+    ensure_column(conn, "deepchat_dim_events", "request_base", "TEXT");
+    conn.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS delete_dim_history AFTER DELETE ON deepchat_sessions
+         BEGIN
+            DELETE FROM deepchat_dim_events WHERE dim_id =
+                (SELECT dim_id FROM deepchat_dim_sessions WHERE session_id = OLD.id);
+            DELETE FROM deepchat_dim_sessions WHERE session_id = OLD.id;
+         END;",
+    )
+    .map_err(|e| e.to_string())?;
     for (name, operation, row) in [
         ("delete", "DELETE", "OLD"),
         ("edit", "UPDATE OF content, role, order_seq, status", "OLD"),
         ("insert", "INSERT", "NEW"),
     ] {
         conn.execute_batch(&format!(
-            "CREATE TRIGGER IF NOT EXISTS invalidate_summary_{name} AFTER {operation} ON deepchat_messages
+            "CREATE TRIGGER IF NOT EXISTS invalidate_dim_{name} AFTER {operation} ON deepchat_messages
+             BEGIN
+                UPDATE deepchat_dim_sessions SET invalidated = 1
+                WHERE session_id = {row}.session_id AND through_order >= {row}.order_seq;
+             END;
+             CREATE TRIGGER IF NOT EXISTS invalidate_summary_{name} AFTER {operation} ON deepchat_messages
              BEGIN
                 UPDATE deepchat_sessions SET summary_verified = 0, summary_text = NULL,
                     summary_cursor_order_seq = 1, summary_updated_at = NULL
@@ -1077,6 +1092,28 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_deepchat_messages_session ON deepchat_messages(session_id, order_seq);
 
+        CREATE TABLE IF NOT EXISTS deepchat_dim_sessions (
+            session_id TEXT PRIMARY KEY,
+            dim_id TEXT NOT NULL UNIQUE,
+            config TEXT NOT NULL,
+            through_order INTEGER NOT NULL DEFAULT 0,
+            head INTEGER NOT NULL DEFAULT 0,
+            invalidated INTEGER NOT NULL DEFAULT 0,
+            open_run TEXT
+        );
+        CREATE TABLE IF NOT EXISTS deepchat_dim_events (
+            dim_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            event_id TEXT NOT NULL,
+            run_id TEXT,
+            input_order INTEGER,
+            request_base TEXT,
+            record BLOB NOT NULL,
+            PRIMARY KEY(dim_id, branch, sequence),
+            UNIQUE(dim_id, branch, event_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_dim_run ON deepchat_dim_events(dim_id, run_id);
         CREATE TABLE IF NOT EXISTS deepchat_assistant_blocks (
             message_id TEXT NOT NULL,
             block_index INTEGER NOT NULL,

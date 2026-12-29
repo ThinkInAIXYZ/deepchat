@@ -251,6 +251,66 @@ impl PluginSupervisor {
             .unwrap_or_default()
     }
 
+    /// Only explicitly selected hooks from enabled, intact packages can
+    /// contribute to a Dim session. Do not discover commands in a workspace.
+    pub(crate) fn hook_sources(&self) -> Vec<(String, PathBuf, Vec<Value>)> {
+        let mut candidates = Vec::new();
+        if let (Ok(records), Ok(meta)) = (self.plugins.lock(), self.plugin_meta.lock()) {
+            for rec in records.values() {
+                if !rec.enabled
+                    || rec.quarantined
+                    || rec.official
+                    || rec.integrity_digests.is_empty()
+                {
+                    continue;
+                }
+                let Some(details) = meta.get(&rec.id).and_then(|m| m.user_plugin.as_ref()) else {
+                    continue;
+                };
+                if details["selection"]["hooks"] != true {
+                    continue;
+                }
+                let Some(hooks) = details["package"]["hooks"]
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                else {
+                    continue;
+                };
+                candidates.push((rec.clone(), hooks.clone()));
+            }
+        }
+        candidates.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        candidates
+            .into_iter()
+            .filter_map(|(record, hooks)| {
+                let root = PathBuf::from(record.root_dir?);
+                if !valid_plugin_id(&record.id)
+                    || root != self.storage.user_data_dir.join("plugins").join(&record.id)
+                    || root.is_symlink()
+                    || compute_dir_digests(&root).ok()?.0 != record.integrity_digests
+                    || !self
+                        .plugins
+                        .lock()
+                        .ok()?
+                        .get(&record.id)
+                        .is_some_and(|live| {
+                            live.enabled
+                                && !live.quarantined
+                                && live.integrity_digests == record.integrity_digests
+                        })
+                {
+                    return None;
+                }
+                // The serialized metadata drives the settings screen. Execute only
+                // the commands declared by the verified package itself.
+                let manifest = plugin_manifest(&root);
+                let verified =
+                    parse_plugin_hooks(&root, manifest.get("hooks"), &mut Vec::new()).ok()?;
+                (verified == hooks).then_some((record.id, root, verified))
+            })
+            .collect()
+    }
+
     fn notify_plugins_changed(&self) {
         if let Some(cb) = self.on_plugins_changed.get() {
             cb();
@@ -522,11 +582,7 @@ impl PluginSupervisor {
                     load_plugin_tool_catalog(Path::new(root), rel, target_plat, arch)
                 })
                 .unwrap_or_default();
-            let policies = meta
-                .tool_policies
-                .get(server_id)
-                .cloned()
-                .unwrap_or_default();
+            let policies = meta.tool_policies.get(server_id).cloned();
             let extra_vars = self.load_user_plugin_mcp_vars(plugin_id, server_id);
 
             if transport == "http" || transport == "sse" {
@@ -1139,7 +1195,7 @@ impl PluginSupervisor {
         }
         if let Some(dir) = removed_dir {
             let p = PathBuf::from(dir);
-            if p.starts_with(self.storage.user_data_dir.join("plugins")) {
+            if valid_plugin_id(plugin_id) && p == self.storage.user_data_dir.join("plugins").join(plugin_id) {
                 let _ = std::fs::remove_dir_all(&p);
             }
         }
@@ -1348,8 +1404,8 @@ impl PluginSupervisor {
                 if !src.is_dir() {
                     Err(format!("Plugin directory does not exist: {raw_path}"))
                 } else {
-                    copy_dir_recursive(&src, &staging_dir)?;
-                    resolve_subdir(&staging_dir, sub)
+                    copy_dir_recursive(&src, &staging_dir)
+                        .and_then(|()| resolve_subdir(&staging_dir, sub))
                 }
             }
             "zip" => {
@@ -1359,8 +1415,8 @@ impl PluginSupervisor {
                     .ok_or_else(|| "ZIP source missing path".to_string())?;
                 let bytes =
                     std::fs::read(raw_path).map_err(|e| format!("Failed reading plugin zip: {e}"))?;
-                extract_zip_safely(&bytes, &staging_dir)?;
-                resolve_subdir(&staging_dir, sub)
+                extract_zip_safely(&bytes, &staging_dir)
+                    .and_then(|()| resolve_subdir(&staging_dir, sub))
             }
             "git" => {
                 let url = source
@@ -1473,13 +1529,20 @@ impl PluginSupervisor {
             .map(String::from)
             .unwrap_or_else(|| format!("user.{}", sanitize_plugin_id(pkg_name)));
 
-        let install_dir = self
-            .storage
-            .user_data_dir
-            .join("plugins")
-            .join(&plugin_id);
+        let install_dir = self.storage.user_data_dir.join("plugins").join(&plugin_id);
+        let replaceable = {
+            let records = self.plugins.lock().map_err(|_| "plugins lock poisoned")?;
+            let record = records.get(&plugin_id);
+            if !valid_plugin_id(&plugin_id) || record.is_some_and(|r| r.official) {
+                return Err("Invalid or reserved user plugin ID".into());
+            }
+            record.is_some_and(|r| r.root_dir.as_deref().map(Path::new) == Some(&install_dir))
+        };
+        if install_dir.is_symlink() || (install_dir.exists() && !replaceable) {
+            return Err("User plugin destination is already in use".into());
+        }
         if install_dir.exists() {
-            let _ = std::fs::remove_dir_all(&install_dir);
+            std::fs::remove_dir_all(&install_dir).map_err(|e| e.to_string())?;
         }
         copy_dir_recursive(&entry.staging_dir, &install_dir)?;
         let _ = std::fs::remove_dir_all(&entry.staging_dir);
@@ -1499,10 +1562,25 @@ impl PluginSupervisor {
         self.register_user_plugin(rec)?;
 
         let mut caps = Vec::new();
-        if selection.get("skills").and_then(Value::as_bool).unwrap_or(false) {
+        if selection
+            .get("skills")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             caps.push("skills.register".to_string());
         }
-        if selection.get("mcp").and_then(Value::as_bool).unwrap_or(false) {
+        if selection["hooks"] == true
+            && entry.package["hooks"]
+                .as_array()
+                .is_some_and(|h| !h.is_empty())
+        {
+            caps.push("hooks.register".into());
+        }
+        if selection
+            .get("mcp")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             caps.push("mcp.register".to_string());
         }
         let mcp_servers = entry
@@ -2985,6 +3063,15 @@ async fn probe_stdio_mcp_tool(
     }
 }
 
+fn valid_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('.')
+        && !id.ends_with('.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 fn sanitize_plugin_id(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
@@ -3012,7 +3099,19 @@ fn resolve_subdir(root: &Path, sub: Option<&str>) -> Result<PathBuf, String> {
     if rel.contains("..") || Path::new(rel).is_absolute() {
         return Err(format!("Unsafe plugin subdirectory: {rel}"));
     }
-    let joined = root.join(rel);
+    let mut joined = root.to_path_buf();
+    for part in Path::new(rel).components() {
+        if !matches!(
+            part,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        ) {
+            return Err("Unsafe plugin subdirectory".into());
+        }
+        joined.push(part);
+        if joined.is_symlink() {
+            return Err("Symbolic links are not supported in plugin packages".into());
+        }
+    }
     if !joined.is_dir() {
         return Err(format!("Plugin subdirectory not found: {rel}"));
     }
@@ -3021,17 +3120,24 @@ fn resolve_subdir(root: &Path, sub: Option<&str>) -> Result<PathBuf, String> {
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+    if src.is_symlink() {
+        return Err("Symbolic links are not supported in plugin packages".into());
+    }
+    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name();
         if name == ".git" {
             continue;
         }
         let s_path = entry.path();
         let d_path = dst.join(name);
-        if s_path.is_dir() {
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
             copy_dir_recursive(&s_path, &d_path)?;
-        } else if s_path.is_file() {
+        } else if kind.is_file() {
             std::fs::copy(&s_path, &d_path).map_err(|e| e.to_string())?;
+        } else {
+            return Err("Only regular plugin files and directories are supported".into());
         }
     }
     Ok(())
@@ -3043,6 +3149,9 @@ fn extract_zip_safely(bytes: &[u8], dst: &Path) -> Result<(), String> {
         zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid plugin ZIP archive: {e}"))?;
     for i in 0..archive.len() {
         let mut f = archive.by_index(i).map_err(|e| e.to_string())?;
+        if f.is_symlink() {
+            return Err("Symbolic links are not supported in plugin packages".into());
+        }
         let Some(enclosed) = f.enclosed_name() else {
             continue;
         };
@@ -3061,12 +3170,23 @@ fn extract_zip_safely(bytes: &[u8], dst: &Path) -> Result<(), String> {
 }
 
 fn compute_dir_digests(root: &Path) -> Result<(HashMap<String, String>, String), String> {
+    if root.is_symlink() {
+        return Err("Symbolic links are not supported in plugin packages".into());
+    }
     let mut files: BTreeMap<String, String> = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            // Git metadata is excluded by the installer as well.
+            if entry.file_name() == ".git" {
+                continue;
+            }
             let p = entry.path();
+            if p.is_symlink() {
+                return Err("Symbolic links are not supported in plugin packages".into());
+            }
             if p.is_dir() {
                 stack.push(p);
             } else if p.is_file() {
@@ -3080,7 +3200,11 @@ fn compute_dir_digests(root: &Path) -> Result<(HashMap<String, String>, String),
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect();
-                files.insert(rel, hex);
+                if files.insert(rel, hex).is_some() {
+                    return Err("Duplicate plugin file path".into());
+                }
+            } else {
+                return Err("Only regular plugin files and directories are supported".into());
             }
         }
     }
@@ -3099,15 +3223,144 @@ fn compute_dir_digests(root: &Path) -> Result<(HashMap<String, String>, String),
     Ok((files.into_iter().collect(), tree_digest))
 }
 
-fn parse_user_plugin_package(root: &Path) -> Result<(Value, String), String> {
-    let manifest = [".codex-plugin/plugin.json", "plugin.json"]
-        .iter()
-        .map(|rel| root.join(rel))
-        .find(|p| p.is_file())
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .unwrap_or_else(|| json!({}));
+// Match the shared UserPluginPackage contract. Display the same commands
+// that will be eligible for execution after install and explicit activation.
+fn parse_plugin_hooks(
+    root: &Path,
+    declared: Option<&Value>,
+    findings: &mut Vec<String>,
+) -> Result<Vec<Value>, String> {
+    let config = match declared {
+        Some(v) if v.is_object() => v.clone(),
+        None if !root.join("hooks/hooks.json").is_file() => return Ok(vec![]),
+        _ => {
+            let path = match declared {
+                Some(v) => v.as_str().ok_or("Invalid plugin hooks configuration")?,
+                None => "hooks/hooks.json",
+            };
+            let path = path.strip_prefix("./").unwrap_or(path);
+            if path.contains(['\\', ':']) || path.split('/').any(|s| matches!(s, "" | "." | "..")) {
+                return Err("Invalid plugin hooks path".into());
+            }
+            let file = root.join(path);
+            let real = file.canonicalize().map_err(|e| e.to_string())?;
+            if !real.starts_with(root.canonicalize().map_err(|e| e.to_string())?)
+                || !real.is_file()
+                || real.metadata().map_err(|e| e.to_string())?.len() > 1024 * 1024
+            {
+                return Err("Invalid plugin hooks file".into());
+            }
+            serde_json::from_slice(&std::fs::read(real).map_err(|e| e.to_string())?)
+                .map_err(|_| "Invalid plugin hooks JSON")?
+        }
+    };
+    let mut out = Vec::new();
+    let events = config
+        .get("hooks")
+        .unwrap_or(&config)
+        .as_object()
+        .ok_or("Invalid hook groups")?;
+    for (event, groups) in events {
+        if !matches!(
+            event.as_str(),
+            "SessionStart" | "UserPromptSubmit" | "SubagentStart"
+        ) {
+            findings.push(format!("Unsupported hook event: {event}"));
+            continue;
+        }
+        for (group_index, group) in groups
+            .as_array()
+            .ok_or("Invalid hook groups")?
+            .iter()
+            .enumerate()
+        {
+            let fields = group.as_object().ok_or("Invalid hook group")?;
+            if fields
+                .keys()
+                .any(|k| !matches!(k.as_str(), "matcher" | "hooks"))
+                || (event == "UserPromptSubmit" && fields.contains_key("matcher"))
+            {
+                findings.push(format!("Unsupported {event} hook group"));
+                continue;
+            }
+            if let Some(matcher) = fields.get("matcher") {
+                let pattern = matcher.as_str().ok_or("Invalid hook matcher")?;
+                if pattern.trim().is_empty()
+                    || pattern.len() > 256
+                    || regex::Regex::new(pattern).is_err()
+                {
+                    return Err("Invalid hook matcher".into());
+                }
+            }
+            for (index, handler) in group["hooks"]
+                .as_array()
+                .ok_or("Invalid hook list")?
+                .iter()
+                .enumerate()
+            {
+                let fields = handler.as_object().ok_or("Invalid hook handler")?;
+                if handler["type"] != "command"
+                    || fields.keys().any(|k| {
+                        !matches!(
+                            k.as_str(),
+                            "type" | "command" | "commandWindows" | "timeout" | "statusMessage"
+                        )
+                    })
+                {
+                    findings.push(format!("Unsupported {event} hook handler"));
+                    continue;
+                }
+                for field in ["command", "commandWindows", "statusMessage"] {
+                    if (field == "command" || fields.contains_key(field))
+                        && handler[field].as_str().is_none_or(|v| {
+                            v.trim().is_empty() || v.contains('\0') || v.len() > 32768
+                        })
+                    {
+                        return Err(format!("Invalid {event} hook {field}"));
+                    }
+                }
+                let timeout = match fields.get("timeout") {
+                    Some(n) => n
+                        .as_f64()
+                        .filter(|n| *n > 0.0 && *n <= 30.0)
+                        .ok_or("Invalid hook timeout")?,
+                    None => 5.0,
+                };
+                let mut item = handler.clone();
+                item.as_object_mut().unwrap().remove("type");
+                item["event"] = json!(event);
+                item["id"] = json!(format!("{event}:{group_index}:{index}"));
+                item["timeout"] = json!(timeout);
+                if let Some(matcher) = group.get("matcher") {
+                    item["matcher"] = matcher.clone();
+                }
+                out.push(item);
+                if out.len() > 64 {
+                    return Err("Too many plugin command hooks".into());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
 
+fn plugin_manifest(root: &Path) -> Value {
+    [
+        ".codex-plugin/plugin.json",
+        ".claude-plugin/plugin.json",
+        "plugin.json",
+    ]
+    .iter()
+    .map(|rel| root.join(rel))
+    .find(|p| p.is_file())
+    .and_then(|p| std::fs::read_to_string(p).ok())
+    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    .unwrap_or_else(|| json!({}))
+}
+
+fn parse_user_plugin_package(root: &Path) -> Result<(Value, String), String> {
+    let (_, digest) = compute_dir_digests(root)?;
+    let manifest = plugin_manifest(root);
     let fallback_name = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -3225,16 +3478,17 @@ fn parse_user_plugin_package(root: &Path) -> Result<(Value, String), String> {
         }
     }
 
-    let (_, digest) = compute_dir_digests(root)?;
+    let mut findings = Vec::new();
+    let hooks = parse_plugin_hooks(root, manifest.get("hooks"), &mut findings)?;
     let package = json!({
         "name": name,
         "version": version,
         "publisher": publisher,
         "description": description,
         "skills": skills,
-        "hooks": [],
+        "hooks": hooks,
         "mcpServers": mcp_servers,
-        "findings": [],
+        "findings": findings,
     });
     Ok((package, digest))
 }

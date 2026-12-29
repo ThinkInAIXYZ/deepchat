@@ -2953,7 +2953,7 @@ fn dirs_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn normalize_platform() -> &'static str {
+pub(crate) fn normalize_platform() -> &'static str {
     match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",

@@ -1,12 +1,15 @@
-//! One physical Dim session per desktop run. Logical history, credentials and
-//! product capabilities stay in DeepChat. Never replay an interrupted run.
+//! One Rutis root and Dim agent per desktop database. Only the desktop binding
+//! changes between turns. Session history and execution belong to Dim.
 use super::*;
+use crate::llm::ToolCallPayload;
 use crate::providers::{EffectiveGenerationParams, ModelCapabilities};
-use crate::sessions::ConversationHistory;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use capabilities::{
+    agent_loop::input_queue::{SubmitCheckError, SubmitCheckRequest, SubmitChecks, SubmitEntry},
     defaults::{self, adapters::DefaultPrepareModelPlugin},
     history::HistoryRenderer,
     host::*,
+    methods::{RpcError, SessionMethods},
     model_provider::ModelProviderPlugin,
     permission::PermissionRules,
 };
@@ -17,191 +20,210 @@ use dim_codemode::RUN_JS_TOOL;
 use runtime::{Agent, AgentBuilder, AgentConfig, Feature, SessionConfig, TimelineStoreBinding};
 use rutis::{
     Ctx,
-    host::{BoxFuture, CtxHost, DynPlugin, Effect},
+    host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey},
 };
 use rutis_loader::{Layer, LoaderOptions, LoaderPlugin};
+use std::sync::Weak;
+use tokio::sync::{OnceCell, mpsc};
 use types::{EventKind, InputMessageData, InputMode, TurnOutcome};
 
+mod context;
+mod history;
+mod hooks;
 mod model;
+mod projection;
+mod provider;
+pub(crate) mod recovery;
 mod timeline;
+mod title;
 mod tools;
 
-pub(super) struct Product {
-    pub sessions: Arc<SessionService>,
-    pub events: CoreEventSink,
-    pub llm: Arc<NativeLlmEngine>,
-    pub turn: Arc<ActiveTurn>,
-    pub revision: Arc<AtomicU64>,
-    pub sid: String,
-    pub provider_id: String,
-    pub model_id: String,
-    pub agent_id: String,
-    pub project_dir: Option<String>,
-    pub permission_mode: String,
-    pub pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
-    pub remembered_tools: Arc<Mutex<HashMap<String, HashSet<String>>>>,
-    pub tool_executor: Option<ToolExecutorCallback>,
-    pub tool_lister: Option<ToolListerCallback>,
-    pub tool_policy_checker: Option<ToolPolicy>,
-    pub code_mode: bool,
-    pub provided_tools: Vec<ToolDefinition>,
-    pub effective_params: EffectiveGenerationParams,
-    pub caps: ModelCapabilities,
-    pub memory_recall: Option<MemoryRecallCallback>,
-    pub session_system_prompt: Option<String>,
-    pub system_prompt_builder: Option<SystemPromptBuilder>,
-    pub ocr_extractor: Option<OcrExtractorCallback>,
-    pub max_rounds: Option<u64>,
-    pub history: tokio::sync::Mutex<History>,
-    pub state: Mutex<Projection>,
-    pub fatal: std::sync::OnceLock<String>,
-    pub line: std::sync::OnceLock<std::sync::Weak<runtime::Line>>,
-}
+#[cfg(test)]
+mod tests;
 
-pub(super) struct History {
-    source: ConversationHistory,
-    resolved: Option<Vec<ChatMessageInput>>,
-}
+pub(super) use projection::Question;
 
-impl History {
-    pub fn new(source: ConversationHistory) -> Self {
-        Self {
-            source,
-            resolved: None,
-        }
-    }
-
-    fn messages(&mut self, product: &Product) -> &[ChatMessageInput] {
-        self.resolved.get_or_insert_with(|| {
-            self.source
-                .messages(product.caps.vision, product.ocr_extractor.as_ref())
-        })
-    }
+async fn session_method(
+    methods: &SessionMethods,
+    name: &str,
+    params: Value,
+    cancel: CancellationToken,
+) -> Result<Value, RpcError> {
+    let call = SessionMethods::call(methods, name.into(), params, None, cancel, |_| {})?;
+    call.reply.await.map_err(|_| RpcError::interrupted())?
 }
 
 #[derive(Default)]
-pub(super) struct Projection {
-    pub message_id: String,
-    pub blocks: Vec<Value>,
-    pub usage: crate::llm::TokenUsage,
-    pub rounds: usize,
-    pub calls: usize,
-    pub facts: Vec<Value>,
-    steers: Vec<ChatMessageInput>,
-    rejections: HashMap<String, String>,
-    outcome: Option<TurnOutcome>,
-    allowed: HashSet<String>,
-    pending: HashMap<String, PendingCall>,
-    call_index: usize,
-    step: usize,
-    seen_calls: HashSet<String>,
+struct Registry {
+    plugins: std::sync::OnceLock<Weak<crate::plugins::PluginSupervisor>>,
+    active: Mutex<HashMap<String, Weak<Product>>>,
+    idle: Mutex<HashMap<String, std::time::Instant>>,
+    gates: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
 }
 
-struct PendingCall {
-    index: usize,
-    call: types::ToolCall,
-    parent: Option<String>,
-}
+impl Registry {
+    fn current(&self, id: &str) -> Result<Arc<Product>, String> {
+        self.active
+            .lock()
+            .unwrap()
+            .get(id)
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| "Dim session has no active desktop request".into())
+    }
 
-impl Projection {
-    pub fn new(message_id: String) -> Self {
-        Self {
-            message_id,
-            ..Default::default()
+    fn gate(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.gates.lock().unwrap();
+        gates.retain(|_, g| g.strong_count() != 0);
+        if let Some(g) = gates.get(id).and_then(Weak::upgrade) {
+            return g;
         }
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        gates.insert(id.into(), Arc::downgrade(&gate));
+        gate
     }
 }
 
-impl Product {
-    fn snapshot(&self, message_id: &str, blocks: Vec<Value>) {
-        emit_stream_snapshot(
-            &self.events,
-            &self.turn.request_id,
-            &self.sid,
-            message_id,
-            &self.provider_id,
-            &self.model_id,
-            &self.revision,
-            blocks,
-        );
+struct Binding<'a> {
+    registry: &'a Registry,
+    id: &'a str,
+}
+
+impl Drop for Binding<'_> {
+    fn drop(&mut self) {
+        self.registry.active.lock().unwrap().remove(self.id);
+        self.registry
+            .idle
+            .lock()
+            .unwrap()
+            .insert(self.id.to_owned(), std::time::Instant::now());
+    }
+}
+
+struct Host {
+    platform: Arc<capabilities::host_platform::HostPlatform>,
+    root: Ctx,
+    agent: Agent,
+    store: Arc<timeline::Store>,
+}
+
+pub(super) struct Runtime {
+    providers: Arc<ProviderCatalogService>,
+    llm: Arc<NativeLlmEngine>,
+    sessions: Arc<SessionService>,
+    registry: Arc<Registry>,
+    host: OnceCell<Host>,
+    stopping: CancellationToken,
+    tasks: TaskTracker,
+}
+
+impl Runtime {
+    pub fn new(
+        sessions: Arc<SessionService>,
+        providers: Arc<ProviderCatalogService>,
+        llm: Arc<NativeLlmEngine>,
+        tasks: TaskTracker,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            providers,
+            llm,
+            sessions,
+            registry: Default::default(),
+            host: OnceCell::new(),
+            stopping: CancellationToken::new(),
+            tasks,
+        })
     }
 
-    fn fail(&self, error: String) -> HostError {
-        self.fatal.get_or_init(|| error.clone());
-        self.turn.cancel.cancel();
-        HostError::failed(error)
-    }
-
-    pub async fn run(self: &Arc<Self>, input: Value) -> Result<TurnOutcome, String> {
-        let root = Ctx::root_with_sink(
-            tokio::runtime::Handle::current(),
-            Arc::new(|_| {
-                eprintln!("[deepchat-core] Dim runtime reported a plugin error");
-            }),
-        );
-        let result = match self.assemble(&root).await {
-            Ok(agent) => {
-                let result = self.submit(&agent, input).await;
-                let closed = agent.close().await.map_err(|e| e.to_string());
-                result.and_then(|outcome| closed.map(|()| outcome))
+    pub fn start(self: &Arc<Self>) {
+        let runtime = self.clone();
+        self.tasks.spawn(async move {
+            if let Err(e) = runtime.host().await {
+                eprintln!("[deepchat-core] Could not start Dim: {e}");
             }
-            Err(error) => Err(error),
-        };
-        let shutdown = root.shutdown().await.map_err(|e| e.to_string());
-        if let Some(error) = self.fatal.get() {
-            return Err(error.clone());
-        }
-        if self.turn.cancel.is_cancelled() {
-            return Ok(TurnOutcome::Cancelled {
-                reason: "Stopped".into(),
-            });
-        }
-        result.and_then(|outcome| shutdown.map(|()| outcome))
+        });
     }
 
-    async fn assemble(self: &Arc<Self>, root: &Ctx) -> Result<Agent, String> {
+    pub fn stop(&self) {
+        self.stopping.cancel();
+    }
+
+    pub async fn shutdown(&self) {
+        if let Some(host) = self.host.get() {
+            let _ = host.agent.close().await;
+            let _ = host.root.shutdown().await;
+        }
+    }
+
+    async fn host(&self) -> Result<&Host, String> {
+        if self.stopping.is_cancelled() {
+            return Err("Dim runtime is closing".into());
+        }
+        self.host
+            .get_or_try_init(|| async {
+                let root = Ctx::root_with_sink(
+                    tokio::runtime::Handle::current(),
+                    Arc::new(|_| eprintln!("[deepchat-core] Dim runtime reported a plugin error")),
+                );
+                let store = Arc::new(timeline::Store::new(
+                    self.sessions.clone(),
+                    self.registry.clone(),
+                ));
+                match self.assemble(&root, store.clone()).await {
+                    Ok((agent, platform)) => {
+                        self.reap_sessions(agent.clone());
+                        Ok(Host {
+                            root,
+                            agent,
+                            store,
+                            platform,
+                        })
+                    }
+                    Err(error) => {
+                        let _ = root.shutdown().await;
+                        Err(error)
+                    }
+                }
+            })
+            .await
+    }
+
+    async fn assemble(
+        &self,
+        root: &Ctx,
+        store: Arc<timeline::Store>,
+    ) -> Result<(Agent, Arc<capabilities::host_platform::HostPlatform>), String> {
         let mut builder = AgentBuilder::new(AgentConfig {
-            name: self.agent_id.clone(),
-            model: types::ModelId {
-                provider_id: self.provider_id.clone(),
-                model_id: self.model_id.clone(),
-            },
-            system_prompt: self.session_system_prompt.clone().unwrap_or_default(),
+            name: "deepchat".into(),
+            ..Default::default()
         });
         capabilities::register_names(&mut builder);
+        title::install(&mut builder, root, self).await?;
+        let catalog = provider::install(&mut builder, root, self).await?;
         builder
-            .timeline_store(TimelineStoreBinding::new(Arc::new(timeline::Store::new(
-                self.clone(),
-            ))))
+            .timeline_store(TimelineStoreBinding::new(store))
             .session_value(Arc::new(HistoryRenderer::default()))
-            .process_value(Arc::new(ModelHost(Arc::new(model::Transport(
-                self.clone(),
-            )))))
-            .session_value(Arc::new(PrepareContextHost(self.clone())))
-            .session_value(Arc::new(ContextModelHost(None)))
-            .session_value(Arc::new(CompactionStrategyHost(None)))
             .session_value(Arc::new(PermissionRules::empty()))
             .require_feature(
                 Feature::new("PrepareModelHost").session("PrepareModelHost", |names| {
                     Ok(Box::new(DefaultPrepareModelPlugin::new(names)?))
                 }),
             );
-        defaults::tool_host(&mut builder, self.clone());
+        DeepChatPlugin::install(&mut builder, catalog);
         capabilities::prompt::sources::install_fixed(&mut builder, Arc::new(EmptyPrompt), None);
-        defaults::install_with_prompt_capability_no_branch(&mut builder, ModelProviderPlugin::new);
-
-        if self.code_mode && self.code_enabled() {
-            // Product tools share a transcript and a single approval surface.
-            // Queue concurrent JS child calls in Dim before product dispatch.
-            dim_codemode::install_required_with_config(
-                &mut builder,
-                dim_codemode::CodeModeConfig {
-                    max_parallel_calls: 1,
-                    ..Default::default()
-                },
-            );
-        }
-
+        defaults::install_with_prompt_capability_no_branch(
+            &mut builder,
+            ModelProviderPlugin::process,
+        );
+        context::install(&mut builder, self.registry.clone());
+        let platform = hooks::install(&mut builder).await?;
+        dim_agent_questions::install(&mut builder);
+        dim_codemode::install_required_with_config(
+            &mut builder,
+            dim_codemode::CodeModeConfig {
+                max_parallel_calls: 1,
+                ..Default::default()
+            },
+        );
         // Load only in-process Rust parts. No external module resolver or shell tools.
         let mut modules = runtime::Modules::new();
         let anchor = Arc::new(std::sync::OnceLock::new());
@@ -215,10 +237,24 @@ impl Product {
             .await
             .map_err(|e| e.to_string())?
             .rows;
-        let session = builder
+        // Dim registers providerService as a language bridge. Its Rust
+        // service has a different key and must be scoped alongside it.
+        builder
+            .catalog_mut()
+            .register::<capabilities::model_provider::service::ProviderService>(
+                "desktopTitleProvider",
+            );
+        let mut session = builder
             .install(&mut modules, [])
             .await
             .map_err(|e| e.to_string())?;
+        // ProviderService is looked up directly by Dim's session-title part.
+        // Rutis isolates that service per session, including concurrent titles.
+        let scope = session["config"]
+            .as_array_mut()
+            .and_then(|rows| rows.iter_mut().find(|row| row["name"] == "SessionScope"))
+            .ok_or("Missing Dim session scope")?;
+        scope["isolate"] = json!({"providerService":true,"desktopTitleProvider":true});
         rows.push(builder.agent_row([json!({"id":name,"name":name}), session]));
         let plugin = LoaderPlugin::new(
             modules,
@@ -244,88 +280,10 @@ impl Product {
             .create_instance(root, runtime::AGENT_GROUP)
             .await
             .map_err(|e| e.to_string())?;
-        Ok(builder.build(loader, anchor.get().ok_or("Dim agent did not load")?))
-    }
-
-    async fn submit(&self, agent: &Agent, input: Value) -> Result<TurnOutcome, String> {
-        let mut config = SessionConfig {
-            tools: None,
-            cwd: self.project_dir.clone().unwrap_or_else(|| ".".into()),
-            ..Default::default()
-        };
-        config.model.provider_id = self.provider_id.clone();
-        config.model.model_id = self.model_id.clone();
-        // Only product tools are mounted. Product permission checks must run
-        // against live session state, even when consent was previously granted.
-        config.permission_policy.allowed_tools =
-            self.definitions().into_iter().map(|d| d.name).collect();
-        if self.code_mode {
-            config.tool_mode = types::ToolMode::Codemode;
-            config
-                .permission_policy
-                .allowed_tools
-                .push(RUN_JS_TOOL.into());
-        }
-        let session = agent
-            .create_session(
-                config,
-                runtime::CreateSessionOptions::default().id(&self.turn.request_id),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        let line = Arc::new(
-            session
-                .line(types::ROOT_BRANCH_ID)
-                .map_err(|e| e.to_string())?,
-        );
-        self.line
-            .set(Arc::downgrade(&line))
-            .map_err(|_| "Dim line already mounted")?;
-        let context = line.context();
-        let mut limit = self.max_rounds;
-        let mut content = input;
-        let mut submission = self
-            .turn
-            .submission_id
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| self.turn.request_id.clone());
-        loop {
-            if self.turn.cancel.is_cancelled() {
-                return Ok(TurnOutcome::Cancelled {
-                    reason: "Stopped".into(),
-                });
-            }
-            submit_input(&line, submission, content, InputMode::Queue, limit.take()).await?;
-            let head = tokio::select! {
-                result = context.idle() => result,
-                _ = self.turn.cancel.cancelled() => {
-                    context.stop("Stopped".into()).await.map_err(|e| e.to_string())?;
-                    context.idle().await
-                }
-            }
-            .map_err(|e| e.to_string())?;
-            context
-                .wait_published(head)
-                .await
-                .map_err(|e| e.to_string())?;
-            let outcome = self
-                .state
-                .lock()
-                .unwrap()
-                .outcome
-                .take()
-                .ok_or("Dim stopped without a turn outcome")?;
-            if !matches!(outcome, TurnOutcome::Completed { .. }) || self.turn.cancel.is_cancelled()
-            {
-                return Ok(outcome);
-            }
-            let Some((id, next)) = self.take_steer(true)? else {
-                return Ok(outcome);
-            };
-            submission = id;
-            content = next;
-        }
+        Ok((
+            builder.build(loader, anchor.get().ok_or("Dim agent did not load")?),
+            platform,
+        ))
     }
 }
 
@@ -344,142 +302,478 @@ impl DynPlugin for Anchor {
     }
 }
 
-impl Product {
-    fn take_steer(&self, idle: bool) -> Result<Option<(String, Value)>, String> {
-        let mut pending = self.turn.steered_inputs.lock().unwrap();
-        let Some(steered) = pending.as_mut().map(std::mem::take) else {
-            return Ok(None);
-        };
-        if steered.is_empty() {
-            if idle {
-                *pending = None;
-            }
-            return Ok(None);
+pub(super) struct Product {
+    pub tasks: TaskTracker,
+    pub notifications: Option<mpsc::UnboundedSender<Value>>,
+    pub sessions: Arc<SessionService>,
+    pub events: CoreEventSink,
+    pub turn: Arc<ActiveTurn>,
+    pub revision: Arc<AtomicU64>,
+    pub sid: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub agent_id: String,
+    pub child: bool,
+    pub project_dir: Option<String>,
+    pub permission_mode: String,
+    pub pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
+    pub remembered_tools: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+    pub tool_executor: Option<ToolExecutorCallback>,
+    pub tool_lister: Option<ToolListerCallback>,
+    pub tool_policy_checker: Option<ToolPolicy>,
+    pub code_mode: bool,
+    pub provided_tools: Vec<ToolDefinition>,
+    pub effective_params: EffectiveGenerationParams,
+    pub caps: ModelCapabilities,
+    pub memory_recall: Option<MemoryRecallCallback>,
+    pub session_system_prompt: Option<String>,
+    pub system_prompt_builder: Option<SystemPromptBuilder>,
+    pub ocr_extractor: Option<OcrExtractorCallback>,
+    pub max_rounds: u64,
+    pub input_order: i64,
+    pub state: Mutex<Projection>,
+    pub line: std::sync::OnceLock<runtime::Line>,
+    pub fatal: std::sync::OnceLock<String>,
+    pub title_ready: tokio::sync::watch::Sender<Option<bool>>,
+}
+
+#[derive(Default)]
+pub(super) struct Projection {
+    pub message_id: String,
+    pub blocks: Vec<Value>,
+    pub usage: crate::llm::TokenUsage,
+    pub rounds: usize,
+    pub calls: usize,
+    steers: HashMap<String, SteeredInputEntry>,
+    inputs: HashMap<String, String>,
+    last_snapshot: Option<std::time::Instant>,
+    operator_text: String,
+    skills: String,
+    outcome: Option<TurnOutcome>,
+    allowed: HashSet<String>,
+    pending: HashMap<String, PendingCall>,
+    call_index: usize,
+    step: usize,
+    prepared_through: Option<u64>,
+    request_seq: usize,
+    attempts: Vec<(usize, usize)>,
+    seen_calls: HashSet<String>,
+    summary_boundaries: HashMap<String, i64>,
+}
+
+struct PendingCall {
+    block_id: String,
+    display: Value,
+    call: types::ToolCall,
+    parent: Option<String>,
+}
+
+impl Projection {
+    pub fn new(message_id: String, operator_text: String, skills: String) -> Self {
+        Self {
+            message_id,
+            operator_text,
+            skills,
+            ..Default::default()
         }
-        drop(pending);
-        let mut state = self.state.lock().unwrap();
-        let mut updated = Vec::new();
-        let mut meta = json!({"provider":self.provider_id, "model":self.model_id,
-            "providerId":self.provider_id,"modelId":self.model_id,"requestId":self.turn.request_id});
-        meta["dimTimeline"] = Value::Array(std::mem::take(&mut state.facts));
-        self.sessions.update_message_content(
-            &state.message_id,
-            &json!(state.blocks).to_string(),
-            "sent",
-            Some(&meta),
-        )?;
-        if let Some(settled) = self.sessions.get_message(&state.message_id)? {
-            updated.push(settled);
-        }
-        let mut text = Vec::new();
-        let mut files = Vec::new();
-        let mut inline_items = Vec::new();
-        let mut skills = Vec::new();
-        let mut search = false;
-        let id = steered[0].message_id.clone();
-        for entry in steered {
-            let (message, attachments, items, use_search, active) =
-                parse_send_message_content(&entry.content);
-            text.push(message);
-            files.extend(attachments);
-            skills.extend(active);
-            skills.extend(
-                items
-                    .iter()
-                    .filter(|item| item["type"] == "skill")
-                    .filter_map(|item| {
-                        item.get("skillName")
-                            .or_else(|| item.get("name"))
-                            .and_then(Value::as_str)
-                            .map(String::from)
-                    }),
-            );
-            inline_items.extend(items);
-            search |= use_search;
-            if let Some(msg) = self.sessions.update_message_metadata(
-                &entry.message_id,
-                &json!({"inputReceipt":{"mode":"steer","readAt":now_ms()}}),
-            )? {
-                updated.push(msg);
-            }
-            if let Some(item) = entry.pending_input_id {
-                self.sessions.mark_pending_input_consumed(
-                    &self.sid,
-                    &item,
-                    Some(&entry.message_id),
-                );
-            }
-        }
-        if !skills.is_empty() {
-            self.sessions.activate_skills(&self.sid, &skills)?;
-        }
-        let content = json!({"text":text.join("\n"),"files":files,"inlineItems":inline_items,
-            "activeSkills":skills, "links":[], "search":search, "think":false});
-        let row = json!({"content":content.to_string()});
-        if let Some(input) =
-            build_user_history_message(&row, self.caps.vision, self.ocr_extractor.as_ref())
-        {
-            state.steers.push(input);
-        }
-        meta["dimTimeline"] = json!([]);
-        let assistant =
-            self.sessions
-                .append_message(&self.sid, "assistant", "[]", "pending", &meta)?;
-        state.message_id = assistant["id"]
-            .as_str()
-            .ok_or("Missing steer assistant ID")?
-            .to_string();
-        state.blocks.clear();
-        updated.push(assistant);
-        let message_id = state.message_id.clone();
-        drop(state);
-        (self.events)(
-            "sessions.messages.changed".into(),
-            json!({
-                "sessionId":self.sid,"messages":updated,"version":now_ms()
-            }),
-        );
-        self.snapshot(&message_id, Vec::new());
-        Ok(Some((id, content)))
     }
 }
 
-async fn submit_input(
-    line: &runtime::Line,
-    submission: String,
-    content: Value,
-    mode: InputMode,
-    max_rounds: Option<u64>,
-) -> Result<(), String> {
-    let representation = types::ExtensionEvent::new(
-        "deepchat",
-        "input-representation",
-        json!({"submissionId":submission, "content":content}),
-    )
-    .map_err(|e| e.to_string())?;
-    line.timeline()
-        .append(EventKind::Extension(representation).into())
-        .map_err(|e| e.to_string())?;
-    if let Some(limit) = max_rounds {
-        let fact = types::ExtensionEvent::new(
-            "deepchat",
-            "provider-round-limit",
-            json!({"submissionId":submission,"limit":limit}),
-        )
-        .map_err(|e| e.to_string())?;
-        line.timeline()
-            .append(EventKind::Extension(fact).into())
-            .map_err(|e| e.to_string())?;
+impl Product {
+    fn record(&self, name: &str, data: Value) -> Result<(), HostError> {
+        let extension =
+            types::ExtensionEvent::new("deepchat", name, data).map_err(HostError::failed)?;
+        self.line
+            .get()
+            .ok_or_else(|| HostError::failed("Dim session is closed"))?
+            .timeline()
+            .append(EventKind::Extension(extension).into())
+            .map_err(|e| self.fail(e.to_string()))?;
+        Ok(())
     }
-    let text = content["text"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("[Attachment]");
-    let mut data = InputMessageData::text(text, Some(mode));
-    data.submission_id = Some(submission);
-    line.context()
-        .input(data)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+
+    fn snapshot(&self, message_id: &str, blocks: Vec<Value>) {
+        emit_stream_snapshot(
+            &self.events,
+            &self.turn.request_id,
+            &self.sid,
+            message_id,
+            &self.provider_id,
+            &self.model_id,
+            &self.revision,
+            blocks,
+        );
+    }
+
+    fn fail(&self, error: String) -> HostError {
+        self.fatal.get_or_init(|| error.clone());
+        self.turn.cancel.cancel();
+        HostError::failed(error)
+    }
+}
+
+struct DeepChatPlugin {
+    catalog: Arc<provider::Catalog>,
+    scope: Key<runtime::SessionScope>,
+    tools: Key<ToolHost>,
+    hooks: Key<capabilities::hooks::HookSources>,
+    context: Key<PrepareContextHost>,
+    strategy: Key<CompactionStrategyHost>,
+    driver: Key<ModelHost>,
+    resolver: Key<ProviderConnectionResolver>,
+    guide: Key<capabilities::prompt::guide::GuideEntries>,
+}
+
+impl DeepChatPlugin {
+    fn install(builder: &mut AgentBuilder, catalog: Arc<provider::Catalog>) {
+        let events = catalog.registry.clone();
+        builder.require_feature(
+            Feature::new("DeepChat")
+                .session("DeepChatPlugin", move |names| {
+                    Ok(Box::new(Self {
+                        catalog: catalog.clone(),
+                        scope: names.key()?,
+                        tools: names.key()?,
+                        hooks: names.key()?,
+                        context: names.key()?,
+                        strategy: names.key()?,
+                        driver: names.key()?,
+                        resolver: names.key()?,
+                        guide: names.key()?,
+                    }))
+                })
+                .branch("DeepChatProjection", move |names| {
+                    Ok(Box::new(projection::Subscriber {
+                        registry: events.clone(),
+                        dispatcher: names.key()?,
+                        lifecycle: names.key()?,
+                        permission: names.key()?,
+                        approval: names.key()?,
+                        methods: names.key()?,
+                    }))
+                }),
+        );
+    }
+}
+
+impl DynPlugin for DeepChatPlugin {
+    fn name(&self) -> &str {
+        "DeepChatPlugin"
+    }
+    fn injects(&self) -> Vec<TypeKey> {
+        vec![
+            self.scope.erase(),
+            self.guide.erase(),
+            self.driver.erase(),
+            self.resolver.erase(),
+        ]
+    }
+    fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
+        Box::pin(async move {
+            let bridge = Arc::new(Bridge {
+                id: ctx.require_at(&self.scope)?.session_id(),
+                registry: self.catalog.registry.clone(),
+            });
+            let product = bridge
+                .current()
+                .map_err(|e| rutis::Error::msg(e.to_string()))?;
+            ctx.provide(self.catalog.session(&product))?;
+            self.provide_compaction(ctx, bridge.clone())?;
+            ctx.provide_at(
+                self.hooks.clone(),
+                Arc::new(capabilities::hooks::HookSources::new(bridge.clone())),
+            )?;
+            ctx.provide_at(self.tools.clone(), Arc::new(ToolHost::new(bridge.clone())))?;
+            ctx.provide_at(self.context.clone(), Arc::new(PrepareContextHost(bridge)))?;
+            Ok(Effect::Done)
+        })
+    }
+}
+
+struct Bridge {
+    id: String,
+    registry: Arc<Registry>,
+}
+
+impl Bridge {
+    fn current(&self) -> Result<Arc<Product>, HostError> {
+        self.registry
+            .current(&self.id)
+            .map_err(HostError::Cancelled)
+    }
+}
+
+impl Product {
+    fn config(&self, id: &str) -> SessionConfig {
+        let mut config = SessionConfig {
+            tools: None,
+            cwd: self.project_dir.clone().unwrap_or_else(|| ".".into()),
+            ..Default::default()
+        };
+        config.model = provider::selection(
+            &self.provider_id,
+            &self.model_id,
+            &self.caps,
+            &self.effective_params,
+        );
+        config.model.metadata = Some(types::RequestMetadata {
+            session_id: Some(id.into()),
+            ..Default::default()
+        });
+        config.permission_policy.allowed_tools =
+            self.definitions().into_iter().map(|d| d.name).collect();
+        if self.live_tools().iter().any(|t| t.name == "ask_user") {
+            config
+                .permission_policy
+                .allowed_tools
+                .push("ask_user".into());
+        } else {
+            config.excluded_tools.push("ask_user".into());
+        }
+        config.permission_policy.allowed_tools.sort();
+        if self.code_mode && self.code_enabled() {
+            config.tool_mode = types::ToolMode::Codemode;
+            config
+                .permission_policy
+                .allowed_tools
+                .push(RUN_JS_TOOL.into());
+        } else {
+            config.excluded_tools.push(RUN_JS_TOOL.into());
+        }
+        config
+    }
+
+    async fn checked_input(
+        &self,
+        checks: &SubmitChecks,
+        payload: &Value,
+        mode: InputMode,
+        submission: String,
+    ) -> Result<InputMessageData, SubmitCheckError> {
+        let mut input = self.input(payload, mode);
+        let answer = checks
+            .check(
+                SubmitCheckRequest {
+                    entry: if mode == InputMode::Steer {
+                        SubmitEntry::Steer
+                    } else {
+                        SubmitEntry::Submit
+                    },
+                    branch_id: types::ROOT_BRANCH_ID.into(),
+                    user: input.user.take(),
+                    mode,
+                    references: std::mem::take(&mut input.references),
+                },
+                capabilities::host::cancelled_on(&self.turn.cancel),
+            )
+            .await?;
+        input.user = answer.user;
+        input.references = answer.references;
+        input.submission_id = Some(submission);
+        Ok(input)
+    }
+
+    async fn submit(
+        &self,
+        line: &runtime::Line,
+        checks: &SubmitChecks,
+        input: Value,
+        steers: &mut mpsc::UnboundedReceiver<SteerCommand>,
+    ) -> Result<TurnOutcome, String> {
+        let context = line.context();
+        self.line
+            .set(line.clone())
+            .map_err(|_| "Dim session already bound")?;
+        let submission = self
+            .turn
+            .submission_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.turn.request_id.clone());
+        let data = self
+            .checked_input(checks, &input, InputMode::Queue, submission)
+            .await
+            .map_err(|e| e.to_string())?;
+        context.input(data).await.map_err(|e| e.to_string())?;
+        // The mailbox only bridges the synchronous desktop API. Dim chooses
+        // when a steer is applied and consumed, including during run_js.
+        loop {
+            let entry = tokio::select! {
+                biased;
+                _ = self.turn.cancel.cancelled() => {
+                    context.stop("Stopped".into()).await.map_err(|e| e.to_string())?;
+                    let head = context.idle().await.map_err(|e| e.to_string())?;
+                    context.wait_dispatched(head).await.map_err(|e| e.to_string())?;
+                    break;
+                }
+                Some(entry) = steers.recv() => entry,
+                head = context.idle() => {
+                    let head = head.map_err(|e| e.to_string())?;
+                    context.wait_dispatched(head).await.map_err(|e| e.to_string())?;
+                    let mut sender = self.turn.steered_inputs.lock().unwrap();
+                    match steers.try_recv() {
+                        Ok(entry) => entry,
+                        Err(_) => {
+                            *sender = None;
+                            break;
+                        }
+                    }
+                }
+            };
+            let entry = match entry {
+                SteerCommand::Submit(entry) => entry,
+                SteerCommand::Flush(done) => {
+                    let _ = done.send(());
+                    continue;
+                }
+            };
+            let data = match self
+                .checked_input(
+                    checks,
+                    &entry.content,
+                    InputMode::Steer,
+                    entry.message_id.clone(),
+                )
+                .await
+            {
+                Ok(data) => data,
+                Err(error) => {
+                    self.reject_steer(&entry)?;
+                    match error {
+                        SubmitCheckError::Blocked { .. } => continue,
+                        _ if self.turn.cancel.is_cancelled() => continue,
+                        _ => return Err(error.to_string()),
+                    }
+                }
+            };
+            self.state
+                .lock()
+                .unwrap()
+                .steers
+                .insert(entry.message_id.clone(), entry);
+            context.input(data).await.map_err(|e| e.to_string())?;
+        }
+        if let Some(error) = self.fatal.get() {
+            return Err(error.clone());
+        }
+        if self.turn.cancel.is_cancelled() {
+            return Ok(TurnOutcome::Cancelled {
+                reason: "Stopped".into(),
+            });
+        }
+        self.state
+            .lock()
+            .unwrap()
+            .outcome
+            .take()
+            .ok_or_else(|| "Dim stopped without a turn outcome".into())
+    }
+}
+
+impl Runtime {
+    fn bind<'a>(&'a self, id: &'a str, product: &Arc<Product>) -> Binding<'a> {
+        self.registry.idle.lock().unwrap().remove(id);
+        self.registry
+            .active
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), Arc::downgrade(product));
+        Binding {
+            registry: &self.registry,
+            id,
+        }
+    }
+
+    fn reap_sessions(&self, agent: Agent) {
+        let registry = self.registry.clone();
+        let stopping = self.stopping.clone();
+        self.tasks.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stopping.cancelled() => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                }
+                let ids: Vec<_> = registry
+                    .idle
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, last)| last.elapsed().as_secs() >= 600)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in ids {
+                    let gate = registry.gate(&id);
+                    let Ok(_guard) = gate.try_lock() else {
+                        continue;
+                    };
+                    if !registry
+                        .idle
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .is_some_and(|last| last.elapsed().as_secs() >= 600)
+                    {
+                        continue;
+                    }
+                    if let Some(session) = agent.get_session(&id)
+                        && !matches!(session.unload_if_idle().await, Ok(true))
+                    {
+                        continue;
+                    }
+                    registry.idle.lock().unwrap().remove(&id);
+                }
+            }
+        });
+    }
+
+    pub async fn run(
+        self: &Arc<Self>,
+        product: &Arc<Product>,
+        input: Value,
+        steers: &mut mpsc::UnboundedReceiver<SteerCommand>,
+    ) -> Result<TurnOutcome, String> {
+        let host = self.host().await?;
+        let id = sha256_hex(&product.sid);
+        if product.turn.cancel.is_cancelled() || self.stopping.is_cancelled() {
+            return Ok(TurnOutcome::Cancelled {
+                reason: "Stopped".into(),
+            });
+        }
+        let _binding = self.bind(&id, product);
+        let result = async {
+            let session = host.open(&id, product).await?;
+            let line = session
+                .line(types::ROOT_BRANCH_ID)
+                .map_err(|e| e.to_string())?;
+            let checks = session
+                .session_service::<SubmitChecks>()
+                .map_err(|e| e.to_string())?;
+            product.submit(&line, &checks, input, steers).await
+        }
+        .await;
+        product
+            .title_ready
+            .send_replace(Some(matches!(&result, Ok(TurnOutcome::Completed { .. }))));
+        product
+            .pending_interactions
+            .lock()
+            .unwrap()
+            .retain(|_, p| p.session_id != product.sid || p.acp);
+        if result.is_err()
+            && let Some(session) = host.agent.get_session(&id)
+        {
+            let _ = session.close().await;
+        }
+        result
+    }
+
+    pub async fn lock(&self, sid: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        self.registry.gate(&sha256_hex(sid)).lock_owned().await
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }

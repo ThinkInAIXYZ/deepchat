@@ -278,7 +278,7 @@ impl NativeLlmEngine {
         tools: &[ToolDefinition],
         params: &EffectiveGenerationParams,
         cancel: CancellationToken,
-        mut on_chunk: F,
+        on_chunk: F,
     ) -> Result<LlmCompletionResult, String>
     where
         F: FnMut(LlmStreamChunk),
@@ -287,11 +287,29 @@ impl NativeLlmEngine {
             .providers
             .get_provider(provider_id)?
             .ok_or_else(|| format!("Provider not found: {provider_id}"))?;
-        let secret = self
-            .providers
-            .resolve_outbound_bearer(&provider)
-            .await
-            .unwrap_or_else(|_| self.providers.resolve_provider_secret(&provider));
+        let secret = self.providers.resolve_outbound_bearer(&provider).await?;
+        self.stream_resolved(
+            provider, secret, model_id, messages, tools, params, cancel, on_chunk,
+        )
+        .await
+    }
+
+    // Dim has already resolved and authorized this credential for the
+    // current attempt. Never look it up again after a potential account change.
+    pub(crate) async fn stream_resolved<F>(
+        &self,
+        provider: ProviderRecord,
+        secret: String,
+        model_id: &str,
+        messages: &[ChatMessageInput],
+        tools: &[ToolDefinition],
+        params: &EffectiveGenerationParams,
+        cancel: CancellationToken,
+        mut on_chunk: F,
+    ) -> Result<LlmCompletionResult, String>
+    where
+        F: FnMut(LlmStreamChunk),
+    {
         let started = Instant::now();
 
         if is_zenmux_anthropic_route(&provider.id, model_id) {

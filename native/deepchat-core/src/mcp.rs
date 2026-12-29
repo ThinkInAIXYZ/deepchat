@@ -508,8 +508,21 @@ pub struct ManagedPluginMcpServer {
     pub tool_prefix: Option<String>,
     pub config: Value,
     pub catalog_tools: Vec<Value>,
-    pub tool_policies: HashMap<String, String>,
+    // No declared policy uses the ordinary session rules. A declared
+    // policy is a closed list, including when the list is empty.
+    pub tool_policies: Option<HashMap<String, String>>,
     pub start_mode: String,
+}
+
+impl ManagedPluginMcpServer {
+    fn tool_policy(&self, name: &str) -> Option<&'static str> {
+        let rules = self.tool_policies.as_ref()?;
+        Some(match rules.get(name).map(String::as_str) {
+            Some("allow") => "allow",
+            Some("ask") => "ask",
+            _ => "deny",
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -3780,22 +3793,9 @@ impl McpService {
 
     /// Resolves plugin tool policy (`"allow" | "ask" | "deny"`) for an exposed chat tool name.
     pub fn get_plugin_tool_policy(&self, exposed_tool_name: &str) -> Option<String> {
+        let (sid, name) = self.find_managed_tool_route(None, exposed_tool_name)?;
         let managed = self.managed_plugin_servers.lock().ok()?;
-        for spec in managed.values() {
-            let orig_opt = match &spec.tool_prefix {
-                Some(prefix) => exposed_tool_name.strip_prefix(prefix.as_str()),
-                None => spec
-                    .tool_policies
-                    .contains_key(exposed_tool_name)
-                    .then_some(exposed_tool_name),
-            };
-            if let Some(orig) = orig_opt {
-                if let Some(decision) = spec.tool_policies.get(orig) {
-                    return Some(decision.clone());
-                }
-            }
-        }
-        None
+        managed.get(&sid)?.tool_policy(&name).map(String::from)
     }
 
     /// Lazily spawns a plugin-managed `onDemand` MCP server if not already running.
@@ -4191,31 +4191,30 @@ impl McpService {
         let policy = self
             .managed_plugin_servers
             .lock()
-            .ok()
-            .and_then(|g| {
-                g.get(server_id)
-                    .and_then(|s| s.tool_policies.get(original_tool_name).cloned())
-            });
-        if policy.as_deref() == Some("deny") {
+            .map_err(|_| "Plugin tool catalog unavailable")?
+            .get(server_id)
+            .ok_or("Plugin MCP server is no longer registered")?
+            .tool_policy(original_tool_name);
+        if policy == Some("deny") {
             return Err(format!(
                 "Tool `{original_tool_name}` on `{server_id}` is denied by plugin policy"
             ));
         }
 
         self.ensure_managed_server_started(server_id).await?;
-        match self.call_tool(server_id, original_tool_name, args.clone()).await {
-            Ok(v) => Ok(v),
+        match self.call_tool(server_id, original_tool_name, args).await {
             Err(err)
-                if err.contains("closed stdout")
-                    || err.contains("stdio write failed")
-                    || err.contains("stdio read failed") =>
+                if err.starts_with("mcp stdio server closed stdout")
+                    || err.starts_with("mcp stdio write failed")
+                    || err.starts_with("mcp stdio flush failed")
+                    || err.starts_with("mcp stdio read failed") =>
             {
-                // Stale helper process exited; cleanly respawn once and retry.
-                let _ = self.stop_server(server_id).await;
-                self.ensure_managed_server_started(server_id).await?;
-                self.call_tool(server_id, original_tool_name, args).await
+                // A lost reply does not prove the action failed. Retire the
+                // helper, but never resend a click, keystroke or other call.
+                self.stop_server(server_id).await;
+                Err("Plugin connection lost. Check the effect before retrying.".into())
             }
-            Err(err) => Err(err),
+            result => result,
         }
     }
 
@@ -4356,11 +4355,7 @@ impl McpService {
                 if orig_name.is_empty() {
                     continue;
                 }
-                if spec
-                    .tool_policies
-                    .get(orig_name)
-                    .is_some_and(|p| p == "deny")
-                {
+                if spec.tool_policy(orig_name) == Some("deny") {
                     continue;
                 }
                 let exposed_name = match &spec.tool_prefix {
@@ -4393,11 +4388,7 @@ impl McpService {
         tool_name: &str,
     ) -> Option<(String, String)> {
         let managed = self.managed_plugin_servers.lock().ok()?;
-        let discovered = self
-            .discovered_plugin_tools
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+        let discovered = self.discovered_plugin_tools.lock().ok()?;
         if let Some(sname) = server_name.filter(|s| !s.is_empty()) {
             if let Some(spec) = managed.get(sname) {
                 let orig = spec
@@ -4459,22 +4450,17 @@ impl McpService {
             s.to_string()
         } else {
             let running = self.running.lock().await;
+            // A managed server was already considered by its exposed name.
+            // Its private wire names cannot be called through the generic route.
             running
                 .iter()
-                .find(|(_, st)| {
-                    st.is_model_callable()
-                        && st
-                            .tools
-                            .iter()
-                            .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
+                .filter(|(_, st)| !st.identity.server_id.starts_with("plugin:"))
+                .filter(|(_, st)| {
+                    st.tools
+                        .iter()
+                        .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
                 })
-                .or_else(|| {
-                    running.iter().find(|(_, st)| {
-                        st.tools
-                            .iter()
-                            .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
-                    })
-                })
+                .max_by_key(|(_, st)| st.is_model_callable())
                 .map(|(sname, _)| sname.clone())
                 .ok_or_else(|| format!("No running MCP server exposes tool `{tool_name}`"))?
         };
@@ -9552,7 +9538,7 @@ mod tests {
             tool_prefix: Some("deepchat_mcp_freefall_".into()),
             config: json!({ "type": "stdio", "command": "/bin/true" }),
             catalog_tools: Vec::new(),
-            tool_policies: HashMap::new(),
+            tool_policies: None,
             start_mode: "onDemand".into(),
         });
 
@@ -10578,7 +10564,7 @@ mod tests {
                 "source": "plugin",
             }),
             catalog_tools: Vec::new(),
-            tool_policies: HashMap::new(),
+            tool_policies: None,
             start_mode: "onDemand".into(),
         };
 
@@ -10659,7 +10645,7 @@ done
                 "source": "plugin",
             }),
             catalog_tools: Vec::new(),
-            tool_policies: HashMap::new(),
+            tool_policies: None,
             start_mode: "onDemand".into(),
         });
 

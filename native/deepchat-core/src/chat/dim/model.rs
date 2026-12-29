@@ -1,103 +1,330 @@
 use super::*;
+use crate::llm::{ChatMessageInput, LlmStreamChunk, encode_multimodal_content};
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use types::{MessageContent, MessagePart, ModelRequest, Role, ToolContent};
 
-pub(super) struct Transport(pub Arc<Product>);
+use super::provider::Catalog;
 
-impl PrepareContext for Product {
+impl Registry {
+    fn request(&self, request: &ModelRequest) -> Result<Arc<Product>, HostError> {
+        let id = request
+            .metadata
+            .as_ref()
+            .and_then(|m| m.session_id.as_deref())
+            .ok_or_else(|| HostError::failed("Missing Dim session binding"))?;
+        self.current(id).map_err(HostError::Cancelled)
+    }
+}
+
+impl ResolveContextModel for Registry {
+    fn resolve(
+        &self,
+        request: Arc<ModelRequest>,
+        _: CancellationToken,
+    ) -> HostFuture<'_, Arc<dyn ContextModel>> {
+        Box::pin(async move {
+            let p = self.request(&request)?;
+            let params = &p.effective_params;
+            let base = capabilities::context::model::window_facts(
+                params.context_length,
+                params.max_tokens as f64,
+                &request,
+            );
+            let threshold = match p.sessions.compaction_policy(&p.agent_id) {
+                Some(policy) if policy.threshold != 80.0 => base
+                    .threshold_tokens()
+                    .min(base.compaction_budget() * policy.threshold / 100.0),
+                Some(_) => base.threshold_tokens(),
+                None => f64::MAX,
+            };
+            Ok(Arc::new(Window { base, threshold }) as Arc<dyn ContextModel>)
+        })
+    }
+}
+
+struct Window {
+    base: Arc<dyn ContextModel>,
+    threshold: f64,
+}
+
+impl ContextModel for Window {
+    fn context_window(&self) -> f64 {
+        self.base.context_window()
+    }
+    fn output_tokens(&self) -> f64 {
+        self.base.output_tokens()
+    }
+    fn threshold_tokens(&self) -> f64 {
+        self.threshold
+    }
+    fn compaction_budget(&self) -> f64 {
+        self.base.compaction_budget()
+    }
+    fn count_tokens(&self, request: &ModelRequest) -> f64 {
+        self.base.count_tokens(request)
+    }
+    fn contribution_counter(&self) -> Option<&dyn ContextCounter> {
+        self.base.contribution_counter()
+    }
+}
+
+impl PrepareContext for Bridge {
     fn prepare(
         &self,
         mut request: Arc<ModelRequest>,
-        _: ContextSource,
+        source: ContextSource,
         cancel: CancellationToken,
     ) -> HostFuture<'_, Arc<ModelRequest>> {
         Box::pin(async move {
-            if cancel.is_cancelled() || self.turn.cancel.is_cancelled() {
+            let p = self.current()?;
+            if cancel.is_cancelled() || p.turn.cancel.is_cancelled() {
                 return Err(HostError::Cancelled("Stopped".into()));
             }
-            if let Some(limit) = self.max_rounds
-                && self.state.lock().unwrap().step as u64 >= limit
+            // Dim reuses the source boundary for a context recovery attempt.
+            // It must not spend another logical round or repeat a tool.
             {
-                return Err(HostError::classified(
-                    HostErrorKind::InvalidRequest,
-                    format!("Maximum agent turns exceeded ({limit})."),
-                ));
-            }
-            if self.code_mode {
-                let enabled = self.code_enabled();
-                if let Some(tools) = &mut Arc::make_mut(&mut request).tools {
-                    Arc::make_mut(tools).retain(|tool| enabled && tool.name == RUN_JS_TOOL);
+                let mut state = p.state.lock().unwrap();
+                if state.prepared_through != Some(source.through) {
+                    if state.step as u64 >= p.max_rounds {
+                        return Err(HostError::classified(
+                            HostErrorKind::InvalidRequest,
+                            format!("Maximum agent turns exceeded ({}).", p.max_rounds),
+                        ));
+                    }
+                    state.prepared_through = Some(source.through);
+                    state.step += 1;
                 }
             }
-            let recall = if let Some(callback) = &self.memory_recall {
-                let query = {
-                    let mut history = self.history.lock().await;
-                    let state = self.state.lock().unwrap();
-                    select_latest_consumed_user_question(&state.steers)
-                        .or_else(|| select_latest_consumed_user_question(history.messages(self)))
-                        .unwrap_or_default()
-                };
+            let live = p.live_tools();
+            let req = Arc::make_mut(&mut request);
+            let enabled = p.code_mode && p.code_enabled();
+            if let Some(tools) = &mut req.tools {
+                Arc::make_mut(tools).retain(|t| {
+                    if p.code_mode {
+                        enabled && t.name == RUN_JS_TOOL
+                    } else {
+                        live.iter().any(|d| d.name == t.name)
+                    }
+                });
+            }
+            let mut allowed: HashSet<_> = live
+                .iter()
+                .flat_map(|t| {
+                    [
+                        t.name.clone(),
+                        crate::tools::canonicalize_tool_name(&t.name),
+                    ]
+                })
+                .collect();
+            if enabled {
+                allowed.insert(RUN_JS_TOOL.into());
+            }
+            p.state.lock().unwrap().allowed = allowed;
+            let recall = if let Some(callback) = &p.memory_recall {
+                let query = p.state.lock().unwrap().operator_text.clone();
                 tokio::select! {
                     _ = cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
-                    _ = self.turn.cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
-                    result = callback(self.agent_id.clone(), self.sid.clone(), query) => result.ok().flatten(),
+                    _ = p.turn.cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
+                    result = callback(p.agent_id.clone(), p.sid.clone(), query) => result.ok().flatten()
                 }
             } else {
                 None
             };
-            let system = assemble_request_messages(
-                self.session_system_prompt.as_deref(),
-                self.system_prompt_builder.as_ref(),
-                &self.sid,
-                &self.agent_id,
+            let mut prompt = system_text(req);
+            let skills = p.state.lock().unwrap().skills.clone();
+            for text in [
+                p.session_system_prompt.as_deref(),
+                Some(skills.as_str()),
                 recall.as_deref(),
-                &[],
-            );
-            if let Some(prompt) = system.into_iter().next() {
-                Arc::make_mut(&mut request).system =
-                    Some(Arc::new(types::SystemPrompt::Text(prompt.content)));
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            {
+                if !prompt.is_empty() {
+                    prompt.push_str("\n\n")
+                }
+                prompt.push_str(text);
+            }
+            if !prompt.is_empty() {
+                req.system = Some(Arc::new(types::SystemPrompt::Text(prompt)))
             }
             Ok(request)
         })
     }
 }
 
-impl ModelDriver for Transport {
+fn system_text(request: &ModelRequest) -> String {
+    match request.system.as_deref() {
+        None => String::new(),
+        Some(types::SystemPrompt::Text(text)) => text.clone(),
+        Some(types::SystemPrompt::Parts(parts)) => parts
+            .iter()
+            .map(|types::SystemPromptPart::Text { text, .. }| text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    }
+}
+
+impl ModelDriver for Catalog {
     fn invoke(
         &self,
         request: Arc<ModelRequest>,
-        _: ModelConnection,
+        connection: ModelConnection,
         cancel: CancellationToken,
     ) -> HostFuture<'_, ModelStream> {
-        let product = self.0.clone();
         Box::pin(async move {
-            // Poll the HTTP producer inside Dim's stream. Dropping the consumer
-            // drops the provider request as well, including while awaiting headers.
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let producer = async move {
-                if let Err(error) = product.stream(&request, &tx, cancel).await {
-                    let _ = tx.send(Err(error));
-                }
+            let product = match request
+                .metadata
+                .as_ref()
+                .and_then(|m| m.session_id.as_ref())
+            {
+                Some(id) => Some(self.registry.current(id).map_err(HostError::Cancelled)?),
+                None => None,
             };
-            let output = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
-            let drive =
-                futures_util::stream::once(producer).filter_map(|()| std::future::ready(None));
-            Ok(Box::pin(futures_util::stream::select(output, drive)) as ModelStream)
+            let mut request = request;
+            if let Some(p) = &product {
+                encode_tool_errors(&mut request, p);
+                // Only conversation calls have turn input. Summary and title
+                // requests must not appear as attempts of the active step.
+                if request
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|m| m.turn_input.is_some())
+                {
+                    p.state.lock().unwrap().attempts.push((
+                        request.messages.len(),
+                        request.tools.as_ref().map_or(0, |tools| tools.len()),
+                    ));
+                }
+            }
+            let stream = if let ModelConnection::Http(http) = &connection
+                && let Some(api_type) = http
+                    .preset
+                    .as_deref()
+                    .and_then(|v| v.strip_prefix(provider::DESKTOP_PRESET))
+            {
+                let provider = self
+                    .providers
+                    .get_provider(&request.provider_id)
+                    .map_err(|_| HostError::failed("Cannot load provider"))?
+                    .filter(|p| {
+                        p.enable
+                            && p.base_url == http.base_url
+                            && p.api_type == api_type
+                            && p.custom_headers == http.headers
+                    })
+                    .ok_or_else(|| HostError::failed("The model endpoint changed"))?;
+                let llm = self.llm.clone();
+                let params = if let Some(p) = &product {
+                    p.effective_params.clone()
+                } else {
+                    let mut params = self.providers.resolve_effective_generation_params(
+                        &request.provider_id,
+                        &request.model_id,
+                        &Value::Null,
+                    );
+                    params.max_tokens = request
+                        .config
+                        .as_ref()
+                        .and_then(|c| c.max_tokens)
+                        .map(|n| n as u64)
+                        .unwrap_or(params.max_tokens);
+                    params.thinking_budget = None;
+                    params
+                };
+                Wire {
+                    llm,
+                    provider,
+                    secret: http.bearer.clone().unwrap_or_default(),
+                    params,
+                    product: product.clone(),
+                }
+                .stream_response(request, cancel)
+            } else {
+                self.aimux
+                    .0
+                    .invoke(request, connection, cancel)
+                    .await
+                    .map_err(safe_failure)?
+            };
+            let stream: ModelStream = Box::pin(stream.map(move |chunk| {
+                let mut chunk = chunk.map_err(safe_failure)?;
+                if let ModelChunk::ToolStart { id, .. } = &chunk
+                    && let Some(p) = product.as_ref()
+                    && (id.is_empty() || p.state.lock().unwrap().seen_calls.contains(id))
+                {
+                    return Err(HostError::failed("Missing or duplicate tool call ID"));
+                }
+                if let ModelChunk::ToolUse(call) = &mut chunk {
+                    let p = product
+                        .as_ref()
+                        .ok_or_else(|| HostError::failed("Unexpected auxiliary tool call"))?;
+                    let mut state = p.state.lock().unwrap();
+                    if call.id.is_empty() || !state.seen_calls.insert(call.id.clone()) {
+                        return Err(HostError::failed("Missing or duplicate tool call ID"));
+                    }
+                    if !state.allowed.contains(&call.name) {
+                        let canonical = crate::tools::canonicalize_tool_name(&call.name);
+                        if state.allowed.contains(&canonical) {
+                            call.name = canonical;
+                        }
+                    }
+                    if call.name == "ask_user"
+                        && let Ok(questions) =
+                            parse_ask_user_questions(&json!(call.input).to_string())
+                    {
+                        call.input = serde_json::from_value(json!({"questions":questions}))
+                            .map_err(|_| HostError::failed("Invalid questions"))?;
+                    }
+                }
+                Ok(chunk)
+            }));
+            Ok(stream)
         })
+    }
+}
+
+struct Wire {
+    llm: Arc<NativeLlmEngine>,
+    provider: crate::providers::ProviderRecord,
+    secret: String,
+    params: EffectiveGenerationParams,
+    product: Option<Arc<Product>>,
+}
+
+impl Wire {
+    fn stream_response(self, request: Arc<ModelRequest>, cancel: CancellationToken) -> ModelStream {
+        // Poll the HTTP producer inside Dim's stream. Dropping the consumer
+        // drops the provider request as well, including while awaiting headers.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let producer = async move {
+            if let Err(error) = self.stream(&request, &tx, cancel).await {
+                let _ = tx.send(Err(error));
+            }
+        };
+        let output = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
+        let drive = futures_util::stream::once(producer).filter_map(|()| std::future::ready(None));
+        Box::pin(futures_util::stream::select(output, drive))
     }
 }
 
 type StreamSink = mpsc::UnboundedSender<Result<ModelChunk, HostError>>;
 
-impl Product {
+impl Wire {
     async fn stream(
-        &self,
+        self,
         request: &ModelRequest,
         tx: &StreamSink,
         cancel: CancellationToken,
     ) -> Result<(), HostError> {
-        let step = self.state.lock().unwrap().step;
+        let stop = self
+            .product
+            .as_ref()
+            .map(|p| p.turn.cancel.clone())
+            .unwrap_or_else(|| cancel.clone());
         let send = |chunk| {
             let _ = tx.send(Ok(chunk));
         };
@@ -144,9 +371,9 @@ impl Product {
         };
         let completion = tokio::select! {
             biased;
-            _ = self.turn.cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
+            _ = stop.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
             _ = cancel.cancelled() => return Err(HostError::Cancelled("Stopped".into())),
-            result = self.request(request, step, &mut chunk) => result.map_err(HostError::failed)?,
+            result = self.request(request, cancel.clone(), &mut chunk) => result.map_err(classify)?,
         };
         start();
         if thinking_open {
@@ -167,6 +394,11 @@ impl Product {
             send(ModelChunk::Text(completion.text));
             send(ModelChunk::TextEnd);
         }
+        if completion.finish_reason == "content_filter" {
+            return Err(HostError::failed(
+                "Provider rejected the response by content filter",
+            ));
+        }
         let reason = if !completion.tool_calls.is_empty() {
             ModelStopReason::ToolUse
         } else if matches!(completion.finish_reason.as_str(), "length" | "max_tokens") {
@@ -174,17 +406,7 @@ impl Product {
         } else {
             ModelStopReason::EndTurn
         };
-        let mut state = self.state.lock().unwrap();
-        for mut call in completion.tool_calls {
-            if !state.allowed.contains(&call.name) {
-                let canonical = crate::tools::canonicalize_tool_name(&call.name);
-                if state.allowed.contains(&canonical) {
-                    call.name = canonical;
-                }
-            }
-            if call.id.is_empty() || !state.seen_calls.insert(call.id.clone()) {
-                return Err(HostError::failed("Missing or duplicate tool call ID"));
-            }
+        for call in completion.tool_calls {
             let input = serde_json::from_str(&call.arguments)
                 .map_err(|_| HostError::failed(format!("Invalid arguments for {}", call.name)))?;
             send(ModelChunk::ToolStart {
@@ -213,168 +435,178 @@ impl Product {
     }
 
     async fn request(
-        &self,
+        self,
         request: &ModelRequest,
-        step: usize,
-        mut on_chunk: impl FnMut(LlmStreamChunk),
+        cancel: CancellationToken,
+        on_chunk: impl FnMut(LlmStreamChunk),
     ) -> Result<crate::llm::LlmCompletionResult, String> {
-        let mut history = self.history.lock().await;
-        let mut current = history.messages(self).to_vec();
-        let mut policy = (step == 1)
-            .then(|| self.sessions.compaction_policy(&self.agent_id))
-            .flatten();
-        // Never advertise a tool without a handler pinned by Dim for this request.
-        let mounted = request
+        let messages = wire_messages(request);
+        let tools: Vec<_> = request
             .tools
-            .as_deref()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let mut delegated = self.live_tools();
-        let entry = if self.code_mode {
-            mounted
-                .iter()
-                .find(|tool| tool.name == RUN_JS_TOOL && self.code_enabled())
+            .iter()
+            .flat_map(|tools| tools.iter())
+            .map(|t| ToolDefinition {
+                name: t.name.clone(),
+                description: t.description.clone(),
+                parameters: json!(t.input_schema),
+            })
+            .collect();
+        self.llm
+            .stream_resolved(
+                self.provider,
+                self.secret,
+                &request.model_id,
+                &messages,
+                &tools,
+                &self.params,
+                cancel,
+                on_chunk,
+            )
+            .await
+    }
+}
+
+// Remote error bodies and request URLs can contain credentials. Preserve
+// Dim's typed retry facts without copying arbitrary text into durable events.
+fn safe_failure(mut error: HostError) -> HostError {
+    if let HostError::Failed {
+        message,
+        model: Some(facts),
+        presentation,
+        kind,
+        ..
+    } = &mut error
+    {
+        *presentation = None;
+        facts.cause.clear();
+        facts.request_id = None;
+        facts.reason = None;
+        if !matches!(
+            facts.provider_code.as_deref(),
+            Some("context_length_exceeded" | "model_context_window_exceeded")
+        ) {
+            facts.provider_code = None;
+        }
+        if let HostErrorKind::Http { code, .. } = kind {
+            *code = facts.provider_code.clone();
+        }
+        *message = if facts.kind == types::ModelFailureKind::MalformedResponse {
+            "Provider stream failed validation or ended without a terminal event".to_owned()
+        } else if let Some(status) = facts.status {
+            format!(
+                "Provider HTTP {status} ({})",
+                facts
+                    .provider_code
+                    .as_deref()
+                    .unwrap_or(facts.kind.keyword())
+            )
         } else {
-            delegated.retain(|tool| mounted.iter().any(|t| t.name == tool.name));
-            None
+            format!("Provider request failed ({})", facts.kind.keyword())
         };
-        let id = {
-            let mut state = self.state.lock().unwrap();
-            state.allowed = delegated
-                .iter()
-                .flat_map(|t| {
-                    [
-                        t.name.clone(),
-                        crate::tools::canonicalize_tool_name(&t.name),
-                    ]
-                })
-                .collect();
-            if entry.is_some() {
-                state.allowed.insert(RUN_JS_TOOL.into());
+    }
+    error
+}
+
+fn classify(error: String) -> HostError {
+    use types::ModelFailureKind as Failure;
+    let http = error
+        .split_once(": ")
+        .and_then(|(prefix, _)| prefix.rsplit_once(" HTTP "))
+        .and_then(|(_, code)| code.parse::<u16>().ok());
+    let mut facts = ModelFailureFacts::unknown(None);
+    facts.status = http;
+    facts.http_rejection = http.is_some();
+    facts.kind = match http {
+        Some(400 | 422) if crate::llm::context_overflow(&error) => {
+            facts.provider_code = Some("context_length_exceeded".into());
+            Failure::ContextTooLong
+        }
+        Some(401 | 403) => Failure::AuthRejected,
+        Some(429) => Failure::RateLimited,
+        Some(500..=599) => Failure::ServerError,
+        Some(408) => Failure::Network,
+        Some(404) => Failure::NotFound,
+        Some(_) => Failure::InvalidRequest,
+        None if error.contains("HTTP request failed") || error.contains("stream read") => {
+            Failure::Network
+        }
+        None if error.contains("terminal event") => Failure::MalformedResponse,
+        _ => Failure::Unknown,
+    };
+    let kind = match http {
+        Some(_) => HostErrorKind::Http {
+            status: http,
+            code: facts.provider_code.clone(),
+        },
+        None if facts.kind == Failure::Network => HostErrorKind::Transport,
+        _ => HostErrorKind::Other,
+    };
+    let message = format!("Provider request failed ({})", facts.kind.keyword());
+    HostError::Failed {
+        message,
+        kind,
+        model: Some(Box::new(facts)),
+        budget: None,
+        presentation: None,
+    }
+}
+
+// Keep the product's structured refusal format on both transports. Only
+// adapt the wire copy. The original tool error stays on the Dim timeline.
+fn encode_tool_errors(request: &mut Arc<ModelRequest>, product: &Product) {
+    for index in 0..request.messages.len() {
+        let message = &request.messages[index];
+        if message.role != Role::ToolResult {
+            continue;
+        }
+        let MessageContent::Parts(parts) = &message.content else {
+            continue;
+        };
+        let mut replacements = Vec::new();
+        for (part_index, part) in parts.iter().enumerate() {
+            if let MessagePart::ToolResult {
+                is_error: Some(true),
+                content: ToolContent::Text(text),
+                ..
+            } = part
+                && let Some(name) = text
+                    .strip_prefix("Unknown tool: ")
+                    .and_then(|s| s.split(". ").next())
+            {
+                replacements.push((part_index, product.unavailable(name)));
             }
-            append_dim_messages(&mut current, request, &state);
-            state.message_id.clone()
-        };
-        let tools = if self.code_mode {
-            entry
-                .into_iter()
-                .map(|tool| ToolDefinition {
-                    name: tool.name.clone(),
-                    description: tool.description.clone(),
-                    parameters: json!(tool.input_schema),
-                })
-                .collect()
-        } else {
-            delegated
-        };
-        let budget = self
-            .effective_params
-            .context_length
-            .saturating_sub(self.effective_params.max_tokens);
-        let mut overflow = None;
-        loop {
-            let mut messages = current;
-            if let Some(types::SystemPrompt::Text(system)) = request.system.as_deref() {
-                messages.insert(0, ChatMessageInput::text("system", system));
-            }
-            if let Some(rule) = &policy {
-                let used = estimate_request(&messages, &tools);
-                if overflow.is_some() || rule.should_compact(used, budget) {
-                    let retain = rule.retain;
-                    policy = None;
-                    match self
-                        .sessions
-                        .compact_history(
-                            &self.sid,
-                            &mut history.source,
-                            retain,
-                            self.turn.cancel.clone(),
-                        )
-                        .await
-                    {
-                        Ok(true) => {
-                            history.resolved = None;
-                            current = history.messages(self).to_vec();
-                            continue;
-                        }
-                        Ok(false) => {
-                            if let Some(err) = overflow.take() {
-                                return Err(format!(
-                                    "{err} (no compactable history, estimated input {used}/{budget})"
-                                ));
-                            }
-                        }
-                        Err(err) => {
-                            return Err(format!(
-                                "Compaction failed (estimated input {used}/{budget}): {err}"
-                            ));
-                        }
+        }
+        if !replacements.is_empty() {
+            let msg = Arc::make_mut(&mut Arc::make_mut(request).messages[index]);
+            if let MessageContent::Parts(parts) = &mut msg.content {
+                for (part_index, text) in replacements {
+                    if let MessagePart::ToolResult { content, .. } = &mut parts[part_index] {
+                        *content = ToolContent::Text(text);
                     }
                 }
             }
-            let round = {
-                let mut state = self.state.lock().unwrap();
-                state.rounds += 1;
-                state.rounds
-            };
-            let mut visible = false;
-            let result = self.llm.stream_chat(
-                &request.provider_id, &request.model_id, &messages, &tools, &self.effective_params,
-                self.turn.cancel.clone(), |c| {
-                    visible |= matches!(
-                        &c,
-                        LlmStreamChunk::TextDelta(s) | LlmStreamChunk::ReasoningDelta(s) if !s.is_empty()
-                    );
-                    on_chunk(c);
-                },
-            ).await;
-            let retry = policy.is_some()
-                && !visible
-                && result
-                    .as_ref()
-                    .is_err_and(|e| crate::llm::context_overflow(e));
-            let trace = if retry {
-                json!({"error":"context_length_exceeded","step":step})
-            } else {
-                json!({"model":request.model_id, "messageCount":messages.len(), "toolCount":tools.len(),"step":step})
-            };
-            self.sessions.record_message_trace(
-                &id,
-                &self.sid,
-                &self.provider_id,
-                &self.model_id,
-                round as i64,
-                &format!("provider://{}/{}", self.provider_id, self.model_id),
-                "{}",
-                &trace.to_string(),
-            );
-            if !retry {
-                return result;
-            }
-            overflow = result.err();
-            current = history.messages(self).to_vec();
         }
     }
 }
 
-// The desktop prefix includes the original user input with its resolved OCR,
-// inline resources and images. Only append the new history generated by Dim.
-fn append_dim_messages(
-    out: &mut Vec<ChatMessageInput>,
-    request: &ModelRequest,
-    state: &Projection,
-) {
-    let mut steers = state.steers.iter();
-    let mut assistant_seen = false;
+// Encode only the request rendered by Dim, including its own context blocks.
+fn wire_messages(request: &ModelRequest) -> Vec<ChatMessageInput> {
+    let mut out = Vec::new();
+    let system = system_text(request);
+    if !system.is_empty() {
+        out.push(ChatMessageInput::text("system", system))
+    }
     for message in &request.messages {
         let mut text = String::new();
         let mut calls = Vec::new();
+        let mut images = Vec::new();
         match &message.content {
             MessageContent::Text(value) => text.push_str(value),
             MessageContent::Parts(parts) => {
                 for part in parts {
                     match part {
                         MessagePart::Text { text: value, .. } => text.push_str(value),
+                        MessagePart::Image { source } => images.extend(image(source)),
                         MessagePart::ToolUse {
                             id, name, input, ..
                         } => calls.push(ToolCallPayload {
@@ -387,25 +619,20 @@ fn append_dim_messages(
                             content,
                             ..
                         } => {
-                            let text = tool_text(content);
-                            let content = match content {
-                                ToolContent::Text(_) => text,
-                                ToolContent::Blocks(parts) => {
-                                    let images: Vec<_> = parts.iter().filter_map(|part| {
-                                        let types::ToolContentBlock::Image { source } = part else { return None };
-                                        let data = source.data.as_ref()?;
-                                        Some(json!({"type":"image","mimeType":source.media_type,"data":data}))
-                                    }).collect();
-                                    crate::llm::encode_multimodal_content(&text, &images)
-                                }
-                            };
+                            let mut text = tool_text(content);
+                            if let ToolContent::Blocks(parts) = content {
+                                let parts: Vec<_> = parts
+                                    .iter()
+                                    .filter_map(|p| match p {
+                                        types::ToolContentBlock::Image { source } => image(source),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                text = encode_multimodal_content(&text, &parts);
+                            }
                             out.push(ChatMessageInput {
                                 role: "tool".into(),
-                                content: state
-                                    .rejections
-                                    .get(tool_use_id)
-                                    .cloned()
-                                    .unwrap_or(content),
+                                content: text,
                                 tool_call_id: Some(tool_use_id.clone()),
                                 tool_calls: Vec::new(),
                             });
@@ -416,27 +643,24 @@ fn append_dim_messages(
             }
         }
         match message.role {
-            Role::Assistant => {
-                assistant_seen = true;
-                if !text.is_empty() || !calls.is_empty() {
-                    out.push(ChatMessageInput {
-                        role: "assistant".into(),
-                        content: text,
-                        tool_call_id: None,
-                        tool_calls: calls,
-                    });
-                }
+            Role::Assistant if !text.is_empty() || !calls.is_empty() => {
+                out.push(ChatMessageInput {
+                    role: "assistant".into(),
+                    content: text,
+                    tool_call_id: None,
+                    tool_calls: calls,
+                })
             }
-            Role::User
-                if assistant_seen && !capabilities::context::block::is_state_or_rule(&text) =>
-            {
-                if let Some(input) = steers.next() {
-                    out.push(input.clone());
-                }
-            }
+            Role::User => out.push(ChatMessageInput::with_parts("user", &text, &images)),
             _ => {}
         }
     }
+    out
+}
+
+fn image(source: &types::ImageSource) -> Option<Value> {
+    let data = source.data.as_ref().or(source.url.as_ref())?;
+    Some(json!({"type":"image","mimeType":source.media_type,"data":data}))
 }
 
 pub(super) fn tool_text(content: &ToolContent) -> String {

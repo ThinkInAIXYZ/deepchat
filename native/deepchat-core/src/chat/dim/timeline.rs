@@ -1,24 +1,355 @@
+//! TimelineStore backed by the desktop's single SQLCipher writer. Only committed
+//! batches enter the read cache. The cache is dropped when Dim releases a session.
 use super::*;
 use runtime::{
-    AgentError, BoxFuture, MemoryTimelineStore, PublishCallback, QueryPage, QueryResult, QuerySpec,
-    Result, StoredBranch, StoredEvent, TimelineKey, TimelineReadScope, TimelineStore,
-    TimelineTrace,
+    AgentError, BoxFuture, PublishCallback, QueryPage, QueryResult, QuerySpec, Result,
+    StoredBranch, StoredEvent, TimelineKey, TimelineReadScope, TimelineStore, TimelineTrace,
 };
+use rusqlite::{Connection, OptionalExtension, params};
 
-// The interpreter needs its complete live stream. Persist only causal receipts
-// and the desktop projections, never full requests, credentials or binary inputs.
 pub(super) struct Store {
-    memory: MemoryTimelineStore,
-    product: Arc<Product>,
+    sessions: Arc<SessionService>,
+    registry: Arc<Registry>,
+    cache: Mutex<HashMap<String, Vec<StoredEvent>>>,
+}
+
+fn storage(error: impl std::fmt::Display) -> AgentError {
+    AgentError::Storage(error.to_string())
+}
+
+fn error(error: impl std::fmt::Display) -> String {
+    error.to_string()
 }
 
 impl Store {
-    pub fn new(product: Arc<Product>) -> Self {
+    pub fn new(sessions: Arc<SessionService>, registry: Arc<Registry>) -> Self {
         Self {
-            memory: MemoryTimelineStore::default(),
-            product,
+            sessions,
+            registry,
+            cache: Mutex::new(HashMap::new()),
         }
     }
+
+    // A desktop fork has its own session identity. This profile does not install
+    // the model-facing branch tool. Never alias an unknown branch to main.
+    fn main(key: &TimelineKey) -> Result<()> {
+        if key.branch_id != types::ROOT_BRANCH_ID {
+            return Err(storage("Unknown desktop branch"));
+        }
+        Ok(())
+    }
+
+    fn records<'a>(
+        &self,
+        cache: &'a mut HashMap<String, Vec<StoredEvent>>,
+        id: &str,
+    ) -> Result<&'a mut Vec<StoredEvent>> {
+        if !cache.contains_key(id) {
+            let records = self
+                .sessions
+                .database(|db| read_events(db, id))
+                .map_err(storage)?
+                .ok_or_else(|| storage("Corrupt Dim timeline"))?;
+            cache.insert(id.to_owned(), records);
+        }
+        Ok(cache.get_mut(id).unwrap())
+    }
+
+    fn read<T>(&self, id: &str, f: impl FnOnce(&[StoredEvent]) -> Result<T>) -> Result<T> {
+        let mut cache = self.cache.lock().unwrap();
+        f(self.records(&mut cache, id)?)
+    }
+
+    pub fn forget(&self, id: &str) {
+        self.cache.lock().unwrap().remove(id);
+    }
+
+    fn commit(&self, key: &TimelineKey, records: Vec<StoredEvent>) -> Result<()> {
+        Self::main(key)?;
+        let mut cache = self.cache.lock().unwrap();
+        let id = &key.session_id;
+        let product = self.registry.current(id).ok();
+        // Dim finalizes context usage after idle and writes a stop marker on
+        // unload. These session facts do not require an active desktop turn.
+        let maintenance = records.iter().all(|r| match &r.event.kind {
+            EventKind::StopInterrupt(_) => true,
+            EventKind::Extension(e) => e.key().starts_with("context-usage/"),
+            _ => false,
+        });
+        let rows = self.records(&mut cache, id)?;
+        self.sessions
+            .database(|db| {
+                let tx = db.unchecked_transaction().map_err(error)?;
+                let run: Option<String> = tx
+                    .query_row(
+                        "SELECT open_run FROM deepchat_dim_sessions
+                         WHERE dim_id = ?1 AND invalidated = 0",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| "Dim session was changed or removed")?;
+                if !maintenance
+                    && product
+                        .as_ref()
+                        .is_none_or(|p| run.as_deref() != Some(&p.turn.request_id))
+                {
+                    return Err("Dim run was superseded".into());
+                }
+                write_batch(&tx, id, run.as_deref(), rows, &records)?;
+                tx.commit().map_err(error)
+            })
+            .map_err(storage)?;
+        let head = rows.len() as u64;
+        rows.extend(records.into_iter().filter(|r| r.event.sequence > head));
+        Ok(())
+    }
+}
+
+// Context preparation and model calls both contain the full request. Store
+// their shared prefix once, including large images and stable tool catalogs.
+// The TimelineStore always exposes complete, immutable Dim events.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RequestBase {
+    sequence: u64,
+    messages: usize,
+    tools: bool,
+    system: bool,
+}
+
+fn request(row: &StoredEvent) -> Option<&types::ModelRequest> {
+    match &row.event.kind {
+        EventKind::ContextPrepare(d) => Some(&d.request),
+        EventKind::ModelCall(d) => Some(&d.request),
+        _ => None,
+    }
+}
+
+fn request_mut(row: &mut StoredEvent) -> Option<&mut types::ModelRequest> {
+    let request = match &mut Arc::make_mut(&mut row.event).kind {
+        EventKind::ContextPrepare(d) => &mut d.request,
+        EventKind::ModelCall(d) => &mut d.request,
+        _ => return None,
+    };
+    Some(Arc::make_mut(request))
+}
+
+impl RequestBase {
+    fn split(row: &mut StoredEvent, previous: &StoredEvent) -> Option<Self> {
+        let base = request(previous)?;
+        let data = request_mut(row)?;
+        let messages = base
+            .messages
+            .iter()
+            .zip(&data.messages)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let tools = data.tools.is_some() && base.tools == data.tools;
+        let system = data.system.is_some() && base.system == data.system;
+        if messages == 0 && !tools && !system {
+            return None;
+        }
+        data.messages.drain(..messages);
+        if tools {
+            data.tools = None;
+        }
+        if system {
+            data.system = None;
+        }
+        Some(Self {
+            sequence: previous.event.sequence,
+            messages,
+            tools,
+            system,
+        })
+    }
+
+    fn restore(self, row: &mut StoredEvent, history: &[StoredEvent]) -> Option<()> {
+        let index = usize::try_from(self.sequence.checked_sub(1)?).ok()?;
+        let base = request(history.get(index)?)?;
+        let data = request_mut(row)?;
+        data.messages
+            .splice(0..0, base.messages.get(..self.messages)?.iter().cloned());
+        if self.tools {
+            data.tools = Some(base.tools.clone()?);
+        }
+        if self.system {
+            data.system = Some(base.system.clone()?);
+        }
+        Some(())
+    }
+}
+
+// Missing or malformed facts are quarantinable. A database I/O error must
+// propagate instead of reclassifying otherwise intact records as corrupt.
+pub(super) fn read_events(
+    db: &Connection,
+    id: &str,
+) -> std::result::Result<Option<Vec<StoredEvent>>, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT sequence, event_id, record, request_base FROM deepchat_dim_events
+         WHERE dim_id = ?1 AND branch = ?2 ORDER BY sequence",
+        )
+        .map_err(error)?;
+    let mut rows = stmt
+        .query(params![id, types::ROOT_BRANCH_ID])
+        .map_err(error)?;
+    let mut events = Vec::new();
+    let mut end = 0;
+    while let Some(row) = rows.next().map_err(error)? {
+        let Ok(data) = row.get_ref(2).map_err(error)?.as_blob() else {
+            return Ok(None);
+        };
+        let Ok(mut record) = serde_json::from_slice::<StoredEvent>(data) else {
+            return Ok(None);
+        };
+        match row.get_ref(3).map_err(error)? {
+            rusqlite::types::ValueRef::Null => {}
+            rusqlite::types::ValueRef::Text(bytes) => {
+                if serde_json::from_slice::<RequestBase>(bytes)
+                    .ok()
+                    .and_then(|base| base.restore(&mut record, &events))
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+            }
+            _ => return Ok(None),
+        }
+        let seq = events.len() as u64 + 1;
+        if record.event.sequence != seq
+            || row.get_ref(0).map_err(error)?.as_i64().ok() != Some(seq as i64)
+            || row.get_ref(1).map_err(error)?.as_str().ok() != Some(record.event.id.as_str())
+            || record.batch_end < seq
+            || (seq <= end && end != record.batch_end)
+        {
+            return Ok(None);
+        }
+        end = record.batch_end;
+        events.push(record);
+    }
+    let head = db
+        .query_row(
+            "SELECT head FROM deepchat_dim_sessions WHERE dim_id=?1",
+            [id],
+            |r| Ok(r.get_ref(0)?.as_i64().ok()),
+        )
+        .map_err(error)?;
+    if end != events.len() as u64 || Some(end as i64) != head {
+        return Ok(None);
+    }
+    Ok(Some(events))
+}
+
+pub(super) fn write_batch(
+    db: &Connection,
+    id: &str,
+    run: Option<&str>,
+    history: &[StoredEvent],
+    records: &[StoredEvent],
+) -> std::result::Result<(), String> {
+    let mut head: i64 = db.query_row(
+        "SELECT COALESCE(MAX(sequence), 0) FROM deepchat_dim_events WHERE dim_id = ?1 AND branch = ?2",
+        params![id, types::ROOT_BRANCH_ID], |r| r.get(0)
+    ).map_err(error)?;
+    let (known, through, sid): (i64, i64, String) = db
+        .query_row(
+            "SELECT head,through_order,session_id FROM deepchat_dim_sessions WHERE dim_id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(error)?;
+    if known != head || head != history.len() as i64 {
+        return Err("Incomplete Dim timeline".into());
+    }
+    let mut insert = db
+        .prepare_cached(
+            "INSERT INTO deepchat_dim_events(dim_id, branch, sequence, event_id, run_id, record, input_order, request_base)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )
+        .map_err(error)?;
+    for (i, record) in records.iter().enumerate() {
+        let sequence = record.event.sequence;
+        if sequence as i64 <= head {
+            let prior = sequence
+                .checked_sub(1)
+                .and_then(|pos| history.get(pos as usize))
+                .ok_or("Invalid Dim timeline sequence")?;
+            if serde_json::to_vec(prior).map_err(error)?
+                != serde_json::to_vec(record).map_err(error)?
+            {
+                return Err("Conflicting Dim event identity".into());
+            }
+            continue;
+        }
+        let mut stored = record.clone();
+        let base = if request(record).is_some() {
+            history
+                .iter()
+                .chain(&records[..i])
+                .rev()
+                .find(|r| request(r).is_some())
+                .and_then(|r| RequestBase::split(&mut stored, r))
+                .map(|b| serde_json::to_string(&b))
+                .transpose()
+                .map_err(error)?
+        } else {
+            None
+        };
+        let bytes = serde_json::to_vec(&stored).map_err(error)?;
+        if sequence as i64 != head + 1
+            || record.batch_end < sequence
+            || record.batch_end > records.last().unwrap().event.sequence
+        {
+            return Err("Invalid Dim timeline batch".into());
+        }
+        let input_order = match &record.event.kind {
+            EventKind::InputMessage(data) if data.user.is_some() => {
+                match data.mode {
+                    Some(InputMode::Queue) if run.is_some() => {
+                        // A retry references an existing message. Preserve its
+                        // metadata unless it was still awaiting admission.
+                        db.execute(
+                            "UPDATE deepchat_messages SET metadata = json_remove(metadata,'$.dimInputPending')
+                             WHERE session_id=?1 AND order_seq=?2 AND role='user'
+                               AND json_valid(metadata) AND json_extract(metadata,'$.dimInputPending')=1",
+                            params![sid, through + 1],
+                        ).map_err(error)?;
+                        Some(through + 1)
+                    }
+                    _ => db
+                        .query_row(
+                            "SELECT order_seq FROM deepchat_messages
+                         WHERE session_id=?1 AND id=?2 AND role='user'",
+                            params![sid, data.submission_id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(error)?,
+                }
+            }
+            _ => None,
+        };
+        insert
+            .execute(params![
+                id,
+                types::ROOT_BRANCH_ID,
+                sequence as i64,
+                record.event.id,
+                run,
+                bytes,
+                input_order,
+                base
+            ])
+            .map_err(error)?;
+        head = sequence as i64;
+    }
+    db.execute(
+        "UPDATE deepchat_dim_sessions SET head=?1 WHERE dim_id=?2",
+        params![head, id],
+    )
+    .map_err(error)?;
+    Ok(())
 }
 
 impl TimelineStore for Store {
@@ -28,46 +359,151 @@ impl TimelineStore for Store {
         query: &'a QuerySpec,
         page: Option<&'a QueryPage>,
     ) -> BoxFuture<'a, Result<QueryResult>> {
-        self.memory.query(scope, query, page)
+        Box::pin(async move {
+            Self::main(&scope.key)?;
+            self.read(&scope.key.session_id, |events| {
+                for segment in &scope.segments {
+                    if segment.branch_id != types::ROOT_BRANCH_ID
+                        || segment.stored_through.min(segment.through) > events.len() as u64
+                    {
+                        return Err(storage("Invalid Dim timeline read"));
+                    }
+                }
+                runtime::evaluate_timeline_query(
+                    &vec![events; scope.segments.len()],
+                    scope,
+                    query,
+                    page,
+                )
+            })
+        })
     }
     fn create_session<'a>(
         &'a self,
         id: &'a str,
         config: &'a SessionConfig,
     ) -> BoxFuture<'a, Result<()>> {
-        self.memory.create_session(id, config)
+        Box::pin(async move {
+            let p = self.registry.current(id).map_err(storage)?;
+            self.sessions
+                .database(|db| {
+                    db.execute(
+                        "INSERT INTO deepchat_dim_sessions(session_id, dim_id, config, open_run)
+                     VALUES (?1, ?2, ?3, ?4)",
+                        params![
+                            p.sid,
+                            id,
+                            serde_json::to_string(config).map_err(error)?,
+                            p.turn.request_id
+                        ],
+                    )
+                    .map_err(error)?;
+                    Ok(())
+                })
+                .map_err(storage)
+        })
     }
     fn rollback_session<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<()>> {
-        self.memory.rollback_session(id)
+        Box::pin(async move {
+            self.forget(id);
+            self.sessions
+                .database(|db| {
+                    let tx = db.unchecked_transaction().map_err(error)?;
+                    tx.execute("DELETE FROM deepchat_dim_events WHERE dim_id=?1", [id])
+                        .map_err(error)?;
+                    tx.execute("DELETE FROM deepchat_dim_sessions WHERE dim_id=?1", [id])
+                        .map_err(error)?;
+                    tx.commit().map_err(error)
+                })
+                .map_err(storage)
+        })
     }
     fn release_session<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<()>> {
-        self.memory.release_session(id)
+        Box::pin(async move {
+            self.forget(id);
+            Ok(())
+        })
     }
     fn session_config<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<SessionConfig>>> {
-        self.memory.session_config(id)
+        Box::pin(async move {
+            self.sessions
+                .database(|db| {
+                    let config: Option<String> = db
+                        .query_row(
+                            "SELECT config FROM deepchat_dim_sessions WHERE dim_id=?1",
+                            [id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(error)?;
+                    config
+                        .map(|s| serde_json::from_str(&s).map_err(error))
+                        .transpose()
+                })
+                .map_err(storage)
+        })
     }
     fn branches<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Vec<StoredBranch>>> {
-        self.memory.branches(id)
+        Box::pin(async move {
+            self.read(id, |rows| {
+                Ok(vec![StoredBranch {
+                    info: runtime::BranchRecord {
+                        id: types::ROOT_BRANCH_ID.into(),
+                        parent: None,
+                        branch_point: None,
+                        create_anchor: None,
+                        title: None,
+                    },
+                    sequence: rows.len() as u64,
+                }])
+            })
+        })
     }
     fn head<'a>(&'a self, key: &'a TimelineKey) -> BoxFuture<'a, Result<u64>> {
-        self.memory.head(key)
+        Box::pin(async move {
+            Self::main(key)?;
+            self.read(&key.session_id, |rows| Ok(rows.len() as u64))
+        })
     }
     fn batch_end<'a>(&'a self, key: &'a TimelineKey, sequence: u64) -> BoxFuture<'a, Result<()>> {
-        self.memory.batch_end(key, sequence)
+        Box::pin(async move {
+            if self.batch_end_at(key, sequence).await? != sequence {
+                return Err(AgentError::InvalidInput("Cannot split a Dim batch".into()));
+            }
+            Ok(())
+        })
     }
     fn batch_end_at<'a>(
         &'a self,
         key: &'a TimelineKey,
         sequence: u64,
     ) -> BoxFuture<'a, Result<u64>> {
-        self.memory.batch_end_at(key, sequence)
+        Box::pin(async move {
+            Self::main(key)?;
+            if sequence == 0 {
+                return Ok(0);
+            }
+            self.read(&key.session_id, |rows| {
+                rows.get((sequence - 1) as usize)
+                    .map(|r| r.batch_end)
+                    .ok_or_else(|| storage("Missing Dim batch"))
+            })
+        })
     }
     fn trace<'a>(
         &'a self,
         key: &'a TimelineKey,
         sequence: u64,
     ) -> BoxFuture<'a, Result<Option<TimelineTrace>>> {
-        self.memory.trace(key, sequence)
+        Box::pin(async move {
+            Self::main(key)?;
+            self.read(&key.session_id, |rows| {
+                Ok(sequence
+                    .checked_sub(1)
+                    .and_then(|i| rows.get(i as usize))
+                    .and_then(|r| r.trace.clone()))
+            })
+        })
     }
     fn append(
         &self,
@@ -75,219 +511,8 @@ impl TimelineStore for Store {
         records: Vec<StoredEvent>,
         publish: PublishCallback,
     ) -> Result<()> {
-        let events: Vec<_> = records.iter().map(|record| record.event.clone()).collect();
-        let product = self.product.clone();
-        self.memory.append(
-            key,
-            records,
-            Box::new(move |result| {
-                publish(result.and_then(|()| {
-                    product.project(&events).map_err(|error| {
-                        product.fail(error.clone());
-                        AgentError::Storage(error)
-                    })
-                }));
-            }),
-        )
-    }
-}
-
-impl Product {
-    fn project(&self, events: &[Arc<types::AgentEvent>]) -> std::result::Result<(), String> {
-        let mut state = self.state.lock().unwrap();
-        let previous = state.facts.len();
-        let mut changed = false;
-        for event in events {
-            let kind = &event.kind;
-            match kind {
-                EventKind::ModelCall(_) => {
-                    state.step += 1;
-                    state.call_index = 0;
-                }
-                EventKind::Text(d) | EventKind::Thinking(d) => {
-                    state.delta(&d.delta, matches!(kind, EventKind::Thinking(_)));
-                    changed = true;
-                    continue;
-                }
-                EventKind::ModelOutputEnd(_) => {
-                    state.close_delta();
-                    changed = true;
-                }
-                EventKind::ModelUsage(data) => {
-                    state.usage.prompt_tokens += data.usage.prompt_tokens as u64;
-                    state.usage.completion_tokens += data.usage.completion_tokens as u64;
-                    *state.usage.cached_tokens.get_or_insert(0) +=
-                        data.usage.cache_read_tokens.unwrap_or_default() as u64;
-                    *state.usage.cache_write_tokens.get_or_insert(0) +=
-                        data.usage.cache_write_tokens.unwrap_or_default() as u64;
-                }
-                EventKind::ToolCall(data) => {
-                    for call in &data.calls {
-                        let tc = tools::payload(call);
-                        self.sessions.record_tool_tape_entry(
-                            &self.sid,
-                            "tool_call",
-                            &self.turn.request_id,
-                            &state.message_id,
-                            &call.id,
-                            &call.name,
-                            "dispatched",
-                            None,
-                            None,
-                            Some(&summarize_tool_dispatch_metadata(&call.name, &tc.arguments)),
-                        )?;
-                        let index = state.call_index;
-                        state.call_index += 1;
-                        state.pending.insert(
-                            call.id.clone(),
-                            PendingCall {
-                                index,
-                                call: call.clone(),
-                                parent: event.parent_call_id.clone(),
-                            },
-                        );
-                        state.calls += 1;
-                    }
-                }
-                EventKind::ToolResult(data) => {
-                    for result in &data.results {
-                        // Dim executes run_js itself and can reject other
-                        // calls during binding, before entering the host.
-                        if let Some(PendingCall {
-                            index,
-                            call,
-                            parent,
-                        }) = state.pending.remove(&result.call_id)
-                        {
-                            let tc = tools::payload(&call);
-                            let unavailable =
-                                (self.code_mode && parent.is_none() && call.name != RUN_JS_TOOL)
-                                    || !state.allowed.contains(
-                                        &crate::tools::canonicalize_tool_name(&call.name),
-                                    );
-                            let response = if unavailable {
-                                let rejection = self.unavailable(&call.name);
-                                state.rejections.insert(call.id.clone(), rejection.clone());
-                                rejection
-                            } else {
-                                model::tool_text(&result.result.content)
-                            };
-                            let status = if self.turn.cancel.is_cancelled() {
-                                "cancelled"
-                            } else if unavailable || result.result.is_error == Some(true) {
-                                "error"
-                            } else {
-                                "success"
-                            };
-                            self.sessions.record_tool_tape_entry(
-                                &self.sid,
-                                "tool_result",
-                                &self.turn.request_id,
-                                &state.message_id,
-                                &tc.id,
-                                &tc.name,
-                                status,
-                                None,
-                                (status == "error").then_some("Dim tool failed"),
-                                (status == "success").then_some("Dim tool completed"),
-                            )?;
-                            let id = format!(
-                                "{}-tc-{}-{}",
-                                state.message_id,
-                                state.step.saturating_sub(1),
-                                index
-                            );
-                            let mut payload = json!({"id":tc.id,"name":tc.name,"params":tc.arguments,"response":response});
-                            if let Some(parent) = parent {
-                                payload["parentCallId"] = json!(parent);
-                            }
-                            state.blocks.push(json!({"id":id,"type":"tool_call","timestamp":now_ms(),"status":status,
-                                "tool_call":payload}));
-                            changed = true;
-                        }
-                    }
-                }
-                EventKind::TurnEnd(end) => {
-                    state.close_delta();
-                    state.outcome = Some(end.outcome.clone());
-                }
-                EventKind::InputMessage(_)
-                | EventKind::InputConsumed(_)
-                | EventKind::TurnStart(_)
-                | EventKind::ToolStart(_)
-                | EventKind::ToolCompleted(_) => {}
-                EventKind::StopInterrupt(_) if self.turn.cancel.is_cancelled() => {}
-                EventKind::Extension(e)
-                    if matches!(
-                        e.key(),
-                        "deepchat/input-representation" | "deepchat/provider-round-limit"
-                    ) => {}
-                _ => continue,
-            }
-            state
-                .facts
-                .push(json!({"sequence":event.sequence,"event":kind.key(),"id":event.id}));
-        }
-        if previous != state.facts.len() {
-            self.sessions.record_dim_progress(
-                &state.message_id,
-                &self.turn.request_id,
-                &state.facts,
-            )?;
-        }
-        if changed {
-            let id = state.message_id.clone();
-            let blocks = state.blocks.clone();
-            drop(state);
-            self.snapshot(&id, blocks);
-        }
+        self.commit(&key, records)?;
+        publish(Ok(()));
         Ok(())
-    }
-}
-
-impl Projection {
-    fn close_delta(&mut self) {
-        if let Some(block) = self.blocks.last_mut()
-            && block["status"] == "loading"
-        {
-            block["status"] = json!("success");
-        }
-    }
-
-    fn delta(&mut self, text: &str, reasoning: bool) {
-        if text.is_empty() {
-            return;
-        }
-        let now = now_ms();
-        let kind = if reasoning {
-            "reasoning_content"
-        } else {
-            "content"
-        };
-        if let Some(block) = self.blocks.last_mut()
-            && block["type"] == kind
-            && block["status"] == "loading"
-        {
-            if let Value::String(s) = &mut block["content"] {
-                s.push_str(text);
-            }
-            if reasoning {
-                block["reasoning_time"]["end"] = json!(now);
-            }
-            return;
-        }
-        self.close_delta();
-        let id = format!(
-            "{}-{kind}-{}-{}",
-            self.message_id,
-            self.step,
-            self.blocks.len()
-        );
-        let mut block =
-            json!({"id":id,"type":kind,"status":"loading","content":text,"timestamp":now});
-        if reasoning {
-            block["reasoning_time"] = json!({"start":now,"end":now});
-        }
-        self.blocks.push(block);
     }
 }

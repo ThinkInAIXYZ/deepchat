@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{OnceCell, oneshot};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -67,7 +67,18 @@ pub struct PendingOAuthFlow {
     pub started_at: i64,
 }
 
+async fn xai_discovery(client: &reqwest::Client) -> Result<Value, String> {
+    client.get(XAI_GROK_OAUTH_DISCOVERY_URL)
+        .header("User-Agent", "DeepChat/xai-grok-oauth")
+        .send().await.map_err(|_| "xAI OIDC discovery failed")?
+        .error_for_status().map_err(|_| "xAI OIDC discovery rejected")?
+        .json().await.map_err(|_| "Invalid xAI OIDC discovery JSON".into())
+}
+
+type RefreshFlight = OnceCell<Result<String, String>>;
+
 struct CachedCopilotSession {
+    source: [u8; 32],
     token: String,
     expires_at_ms: i64,
 }
@@ -80,7 +91,8 @@ pub struct OAuthManager {
     ctx: Arc<CoreRuntimeContext>,
     pending_flows: Arc<Mutex<HashMap<String, PendingOAuthFlow>>>,
     cancel_senders: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
-    in_flight_refresh: Mutex<HashMap<String, broadcast::Sender<Result<String, String>>>>,
+    in_flight_refresh: Mutex<HashMap<String, Weak<RefreshFlight>>>,
+    copilot_exchange: tokio::sync::Mutex<()>,
     copilot_session_cache: Mutex<Option<CachedCopilotSession>>,
 }
 
@@ -98,22 +110,31 @@ impl OAuthManager {
             cancel_senders: Arc::new(Mutex::new(HashMap::new())),
             in_flight_refresh: Mutex::new(HashMap::new()),
             copilot_session_cache: Mutex::new(None),
+            copilot_exchange: tokio::sync::Mutex::new(()),
         }
     }
 
-    pub fn load_tokens(&self, provider_id: &str) -> Option<StoredOAuthTokens> {
-        let encrypted: Option<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            conn.query_row(
-                "SELECT encrypted_tokens FROM oauth_sessions WHERE provider_id = ?1",
-                params![provider_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())
+    fn token_record(
+        conn: &rusqlite::Connection,
+        provider_id: &str,
+    ) -> Result<Option<String>, String> {
+        conn.query_row(
+            "SELECT encrypted_tokens FROM oauth_sessions WHERE provider_id = ?1",
+            params![provider_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    fn encrypted_tokens(&self, provider_id: &str) -> Result<Option<String>, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            Self::token_record(conn, provider_id)
         })
-        .ok()
-        .flatten();
-        let enc = encrypted.filter(|s| !s.is_empty())?;
+    }
+
+    pub fn load_tokens(&self, provider_id: &str) -> Option<StoredOAuthTokens> {
+        let enc = self.encrypted_tokens(provider_id).ok()??;
         let plain = decrypt_secret(self.ctx.master_key.as_ref(), &enc);
         serde_json::from_str(&plain).ok()
     }
@@ -124,9 +145,25 @@ impl OAuthManager {
         state: &str,
         tokens: &StoredOAuthTokens,
     ) -> Result<(), String> {
+        self.store_tokens(provider_id, state, tokens, None)
+    }
+
+    fn store_tokens(
+        &self,
+        provider_id: &str,
+        state: &str,
+        tokens: &StoredOAuthTokens,
+        expected: Option<&Option<String>>,
+    ) -> Result<(), String> {
         let plain = serde_json::to_string(tokens).map_err(|e| e.to_string())?;
         let encrypted = encrypt_secret(self.ctx.master_key.as_ref(), &plain);
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            // Compare and publish under the same database writer as login and logout.
+            if let Some(previous) = expected
+                && &Self::token_record(conn, provider_id)? != previous
+            {
+                return Err("OAuth account changed during refresh".into());
+            }
             conn.execute(
                 "INSERT INTO oauth_sessions (provider_id, state, encrypted_tokens, metadata_json, expires_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -173,11 +210,16 @@ impl OAuthManager {
     }
 
     /// Exchanges a GitHub OAuth token for a short-lived GitHub Copilot API session token.
-    pub async fn exchange_copilot_session_token(&self, oauth_token: &str) -> Result<String, String> {
+    pub async fn exchange_copilot_session_token(
+        &self,
+        oauth_token: &str,
+    ) -> Result<String, String> {
+        let _exchange = self.copilot_exchange.lock().await;
+        let source: [u8; 32] = Sha256::digest(oauth_token.as_bytes()).into();
         let now = now_ms();
         if let Ok(guard) = self.copilot_session_cache.lock() {
             if let Some(cached) = guard.as_ref() {
-                if cached.expires_at_ms > now + 60_000 {
+                if cached.source == source && cached.expires_at_ms > now + 60_000 {
                     return Ok(cached.token.clone());
                 }
             }
@@ -212,6 +254,7 @@ impl OAuthManager {
             .unwrap_or(now + 15 * 60 * 1000);
         if let Ok(mut guard) = self.copilot_session_cache.lock() {
             *guard = Some(CachedCopilotSession {
+                source,
                 token: token.clone(),
                 expires_at_ms,
             });
@@ -229,44 +272,116 @@ impl OAuthManager {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<StoredOAuthTokens, String>>,
     {
-        let existing_rx = {
+        // A cancelled leader drops its initializer. An existing waiter takes
+        // over, and the last caller releases the result (including its token).
+        let flight = {
             let mut map = self
                 .in_flight_refresh
                 .lock()
-                .map_err(|_| "oauth flight lock poisoned")?;
-            if let Some(tx) = map.get(provider_id) {
-                Some(tx.subscribe())
+                .map_err(|_| "OAuth lock poisoned")?;
+            if let Some(flight) = map.get(provider_id).and_then(Weak::upgrade) {
+                flight
             } else {
-                let (tx, _) = broadcast::channel(16);
-                map.insert(provider_id.to_string(), tx);
-                None
+                let flight = Arc::new(OnceCell::new());
+                map.insert(provider_id.into(), Arc::downgrade(&flight));
+                flight
             }
         };
+        flight
+            .get_or_init(|| async {
+                let before = self.encrypted_tokens(provider_id)?;
+                let tokens = refresher().await?;
+                self.store_tokens(provider_id, "authenticated", &tokens, Some(&before))?;
+                Ok(tokens.access_token)
+            })
+            .await
+            .clone()
+    }
 
-        if let Some(mut rx) = existing_rx {
-            return rx
-                .recv()
-                .await
-                .map_err(|e| format!("single-flight refresh aborted: {e}"))?;
+    pub(crate) fn reject_copilot_session(&self, token: &[u8; 32]) {
+        if let Ok(mut cache) = self.copilot_session_cache.lock()
+            && cache
+                .as_ref()
+                .is_some_and(|c| &<[u8; 32]>::from(Sha256::digest(&c.token)) == token)
+        {
+            *cache = None;
         }
+    }
 
-        let outcome = match refresher().await {
-            Ok(next_tokens) => {
-                let access = next_tokens.access_token.clone();
-                match self.save_tokens(provider_id, "authenticated", &next_tokens) {
-                    Ok(()) => Ok(access),
-                    Err(e) => Err(e),
+    /// Rotate only the credential rejected by the provider. A concurrent
+    /// refresh may already have published a new credential for this account.
+    pub(crate) async fn refresh_access(
+        &self,
+        provider_id: &str,
+        rejected: &[u8; 32],
+    ) -> Result<String, String> {
+        self.single_flight_refresh(provider_id, || async {
+            let mut tokens = self
+                .load_tokens(provider_id)
+                .ok_or("OAuth account unavailable")?;
+            if &<[u8; 32]>::from(Sha256::digest(&tokens.access_token)) != rejected {
+                return Err("OAuth credential already changed".into());
+            }
+            let refresh = tokens
+                .refresh_token
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .ok_or("OAuth sign-in required")?;
+            let client = self
+                .ctx
+                .http_client_builder(30)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| "Cannot initialize OAuth client")?;
+            let (endpoint, default_client) = match provider_id {
+                "chatgpt" => (CHATGPT_TOKEN_URL.to_owned(), CHATGPT_DYNAMIC_CLIENT_ID),
+                "xai-grok" => {
+                    let doc = xai_discovery(&client).await?;
+                    let endpoint = doc["token_endpoint"]
+                        .as_str()
+                        .ok_or("Missing token endpoint")?;
+                    let url = url::Url::parse(endpoint).map_err(|_| "Invalid token endpoint")?;
+                    if url.scheme() != "https" || url.host_str() != Some("auth.x.ai") {
+                        return Err("Unexpected token endpoint".into());
+                    }
+                    (endpoint.to_owned(), XAI_GROK_OAUTH_CLIENT_ID)
                 }
+                _ => return Err("Provider does not support token refresh".into()),
+            };
+            let response = client
+                .post(endpoint)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(encode_form(&[
+                    ("grant_type", "refresh_token"),
+                    (
+                        "client_id",
+                        tokens.client_id.as_deref().unwrap_or(default_client),
+                    ),
+                    ("refresh_token", refresh),
+                ]))
+                .send()
+                .await
+                .map_err(|_| "OAuth refresh unavailable")?
+                .error_for_status()
+                .map_err(|_| "OAuth sign-in required")?;
+            let body: Value = response
+                .json()
+                .await
+                .map_err(|_| "Invalid token response")?;
+            tokens.access_token = body["access_token"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or("Missing access token")?
+                .to_owned();
+            if let Some(value) = body["refresh_token"].as_str().filter(|v| !v.is_empty()) {
+                tokens.refresh_token = Some(value.to_owned());
             }
-            Err(e) => Err(e),
-        };
-
-        if let Ok(mut map) = self.in_flight_refresh.lock() {
-            if let Some(tx) = map.remove(provider_id) {
-                let _ = tx.send(outcome.clone());
-            }
-        }
-        outcome
+            tokens.expires_at = body["expires_in"]
+                .as_i64()
+                .and_then(|s| now_ms().checked_add(s.checked_mul(1000)?));
+            Ok(tokens)
+        })
+        .await
     }
 
     fn codex_retired_notice_pending(&self) -> bool {
@@ -539,16 +654,7 @@ impl OAuthManager {
     async fn start_xai_grok_device_login(&self) -> Result<Value, String> {
         self.cancel_flow("xai-grok");
         let client = self.ctx.http_client(30);
-        let disc: Value = client
-            .get(XAI_GROK_OAUTH_DISCOVERY_URL)
-            .header("User-Agent", "DeepChat/xai-grok-oauth")
-            .send()
-            .await
-            .map_err(|e| format!("xAI OIDC discovery failed: {e}"))?
-            .json()
-            .await
-            .map_err(|e| format!("invalid xAI OIDC discovery JSON: {e}"))?;
-
+        let disc = xai_discovery(&client).await?;
         let device_endpoint = disc
             .get("device_authorization_endpoint")
             .and_then(Value::as_str)

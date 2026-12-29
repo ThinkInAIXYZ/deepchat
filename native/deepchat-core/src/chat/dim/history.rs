@@ -1,0 +1,476 @@
+//! One-way import for pre-Dim conversations and edited or forked transcripts.
+//! Seed settled facts before restore. No imported input or tool is dispatched.
+use super::*;
+use crate::files::{detect_mime_type, extract_document};
+use runtime::StoredEvent;
+use rusqlite::{OptionalExtension, params};
+use types::{ContentBlock, ToolCall, ToolResult};
+
+impl Host {
+    pub(super) async fn open(&self, id: &str, p: &Product) -> Result<runtime::Session, String> {
+        let config = p.config(id);
+        let model = config.model.clone();
+        let session = self.restore(id, p, config).await?;
+        let prompt = session
+            .line(types::ROOT_BRANCH_ID)
+            .and_then(|line| line.service::<capabilities::prompt::Prompt>())
+            .map_err(|e| e.to_string())?;
+        capabilities::prompt::initial_completion(&prompt)
+            .await
+            .map_err(|e| e.to_string())?;
+        prompt
+            .configure(capabilities::prompt::PromptConfigure {
+                model: Some(model),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(session)
+    }
+
+    async fn restore(
+        &self,
+        id: &str,
+        p: &Product,
+        config: SessionConfig,
+    ) -> Result<runtime::Session, String> {
+        let encoded = serde_json::to_string(&config).map_err(|e| e.to_string())?;
+        let through = p.input_order - 1;
+        let prior = p.sessions.database(|db| {
+            db.query_row(
+                "SELECT config, through_order, invalidated, open_run
+                 FROM deepchat_dim_sessions WHERE session_id=?1",
+                [&p.sid],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, bool>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        })?;
+        if prior.as_ref().is_some_and(|(_, _, _, open)| open.is_some()) {
+            return Err("Dim session is awaiting reconciliation".into());
+        }
+        let reset = prior
+            .as_ref()
+            .is_none_or(|(_, cursor, dirty, _)| *dirty || *cursor != through);
+        let reload = reset || prior.as_ref().is_some_and(|(old, ..)| old != &encoded);
+        let mut live = self.agent.get_session(id);
+        if reload
+            && let Some(session) = live.take()
+            && !session.unload_if_idle().await.map_err(|e| e.to_string())?
+        {
+            session.close().await.map_err(|e| e.to_string())?;
+        }
+        if prior.is_none() && through == 0 {
+            return self
+                .agent
+                .create_session(config, runtime::CreateSessionOptions::default().id(id))
+                .await
+                .map_err(|e| e.to_string());
+        }
+        let snapshot = |db: &rusqlite::Connection| -> Result<_, String> {
+            let mut history = SessionService::history(db, &p.sid)?;
+            history.rows.retain(|row| {
+                if row["status"] == "pending"
+                    || row["orderSeq"].as_i64().is_none_or(|n| n > through)
+                {
+                    return false;
+                }
+                if row["role"] == "user"
+                    && let Some(meta) = row["metadata"]
+                        .as_str()
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                {
+                    return meta["dimInputPending"] != true
+                        && (meta["inputReceipt"]["mode"] != "steer"
+                            || meta["inputReceipt"]["readAt"].is_number());
+                }
+                true
+            });
+            Ok(history)
+        };
+        let imported = if reset {
+            let history = p.sessions.database(snapshot)?;
+            let records = import(&history, p)?;
+            self.store.forget(id);
+            Some((history, records))
+        } else {
+            None
+        };
+        p.sessions.database(|db| {
+            let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+            // Resolving attachments can take time. Do not mark a concurrent
+            // edit as imported, or clear another turn's ownership.
+            if let Some((history, _)) = &imported
+                && *history != snapshot(&tx)?
+            {
+                return Err("Conversation changed during Dim import".into());
+            }
+            let changed = tx.execute(
+                "INSERT INTO deepchat_dim_sessions(session_id,dim_id,config,through_order,open_run)
+                 VALUES (?1,?2,?3,?4,?5) ON CONFLICT(session_id) DO UPDATE SET
+                    config=excluded.config, through_order=excluded.through_order,
+                    invalidated=0, open_run=excluded.open_run
+                 WHERE open_run IS NULL AND dim_id=excluded.dim_id AND (invalidated=0 OR ?6)",
+                params![p.sid, id, encoded, through, p.turn.request_id, reset],
+            ).map_err(|e| e.to_string())?;
+            if changed != 1 {
+                return Err("Dim session changed while opening".into());
+            }
+            if let Some((_, records)) = imported {
+                tx.execute(
+                    "DELETE FROM deepchat_dim_events WHERE dim_id=?1 AND branch=?2",
+                    params![id, types::ROOT_BRANCH_ID],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE deepchat_dim_sessions SET head=0 WHERE dim_id=?1",
+                    [id],
+                )
+                .map_err(|e| e.to_string())?;
+                timeline::write_batch(&tx, id, None, &[], &records)?;
+            }
+            tx.commit().map_err(|e| e.to_string())
+        })?;
+        if let Some(session) = live {
+            return Ok(session);
+        }
+        self.agent
+            .restore_session(id.into(), Default::default())
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Product {
+    pub(super) fn input(&self, payload: &Value, mode: InputMode) -> InputMessageData {
+        let mut content = self.user_content(payload);
+        if content.is_empty() {
+            content.push(ContentBlock::Text {
+                text: "[Attachment unavailable]".into(),
+            });
+        }
+        InputMessageData {
+            user: Some(types::UserInput { content }),
+            mode: Some(mode),
+            ..Default::default()
+        }
+    }
+
+    // Resolve desktop attachments once, at admission or legacy import. Later
+    // requests use the committed content, even if the original file changes.
+    fn user_content(&self, payload: &Value) -> Vec<ContentBlock> {
+        let mut out = Vec::new();
+        if let Some(text) = payload
+            .as_str()
+            .or_else(|| payload["text"].as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push(ContentBlock::Text { text: text.into() });
+        }
+        for file in payload["files"].as_array().into_iter().flatten() {
+            let name = file["name"].as_str().unwrap_or("attachment");
+            let path = Path::new(file["path"].as_str().unwrap_or_default());
+            let mime = file["mimeType"]
+                .as_str()
+                .or_else(|| file["type"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| detect_mime_type(path));
+            let inline = file["content"].as_str().unwrap_or_default();
+            if mime.starts_with("image/") {
+                if self.caps.vision {
+                    let data = inline
+                        .strip_prefix("data:image/")
+                        .and_then(|s| s.split_once(";base64,"))
+                        .map(|(_, data)| data.to_string())
+                        .or_else(|| {
+                            let meta = path.metadata().ok()?;
+                            (meta.is_file() && meta.len() <= 20 * 1024 * 1024)
+                                .then(|| std::fs::read(path).ok().map(|b| BASE64.encode(b)))?
+                        });
+                    if let Some(data) = data.filter(|s| !s.is_empty()) {
+                        out.push(ContentBlock::Image {
+                            source: types::ImageSource {
+                                file_id: None,
+                                source_type: types::ImageSourceType::Base64,
+                                media_type: mime,
+                                data: Some(data),
+                                url: None,
+                            },
+                        });
+                        continue;
+                    }
+                } else if let Some(ocr) = &self.ocr_extractor
+                    && path.is_file()
+                    && let Ok(text) = ocr(path)
+                    && !text.trim().is_empty()
+                {
+                    out.push(document(&format!("{name} (OCR)"), &text));
+                    continue;
+                }
+                out.push(ContentBlock::Text {
+                    text: format!("\n[Image attached: {name}]"),
+                });
+            } else if !inline.trim().is_empty() {
+                out.push(document(name, inline));
+            } else if path.is_file()
+                && let Ok(doc) = extract_document(path)
+                && !doc.text.trim().is_empty()
+            {
+                out.push(document(name, &doc.text));
+            }
+        }
+        for item in payload["inlineItems"].as_array().into_iter().flatten() {
+            let block = match item["type"].as_str() {
+                Some("file" | "file-reference") => {
+                    let Some(path) = item["filePath"].as_str() else {
+                        continue;
+                    };
+                    let name = item["relativePath"]
+                        .as_str()
+                        .or_else(|| item["fileName"].as_str())
+                        .unwrap_or(path);
+                    let Ok(doc) = extract_document(Path::new(path)) else {
+                        continue;
+                    };
+                    if doc.text.trim().is_empty() {
+                        continue;
+                    }
+                    document(name, &doc.text.chars().take(32_000).collect::<String>())
+                }
+                Some("session") => {
+                    let Some(id) = item["sessionId"].as_str().filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let title = item["title"].as_str().unwrap_or("Session");
+                    ContentBlock::Text {
+                        text: format!("\n[Referenced Session: {title} ({id})]"),
+                    }
+                }
+                Some("skill") => {
+                    let Some(name) = item["skillName"]
+                        .as_str()
+                        .or_else(|| item["name"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    ContentBlock::Text {
+                        text: format!("\n[Activated Skill: {name}]"),
+                    }
+                }
+                _ => continue,
+            };
+            out.push(block)
+        }
+        out
+    }
+}
+
+fn document(name: &str, text: &str) -> ContentBlock {
+    ContentBlock::Text {
+        text: format!("\n[Document: {name}]\n{text}"),
+    }
+}
+
+fn import(
+    history: &crate::sessions::ConversationHistory,
+    product: &Product,
+) -> Result<Vec<StoredEvent>, String> {
+    let mut records = Vec::new();
+    let mut push = |kind: EventKind| {
+        let sequence = records.len() as u64 + 1;
+        let id = format!("import-{sequence}");
+        records.push(StoredEvent {
+            event: Arc::new(types::AgentEvent {
+                id: id.clone(),
+                sequence,
+                create_at: now_ms() as u64,
+                tags: None,
+                parent_call_id: None,
+                kind,
+            }),
+            trace: None,
+            batch_end: sequence,
+        });
+        id
+    };
+    if let Some(summary) = &history.summary {
+        let text =
+            if summary.starts_with("<dim-summary>\n") && summary.ends_with("\n</dim-summary>") {
+                summary.clone()
+            } else {
+                let types::MessageContent::Text(text) =
+                    capabilities::history::summary_message(summary).content
+                else {
+                    return Err("Invalid Dim summary".into());
+                };
+                text
+            };
+        import_user(&mut push, None, vec![ContentBlock::Text { text }]);
+    }
+    for row in &history.rows {
+        let raw = row["content"].as_str().unwrap_or_default();
+        let id = row["id"]
+            .as_str()
+            .ok_or("Missing desktop history identity")?;
+        match row["role"].as_str() {
+            Some("user") => {
+                let payload = serde_json::from_str::<Value>(raw)
+                    .ok()
+                    .filter(|v| v.is_object() || v.is_string())
+                    .unwrap_or_else(|| json!(raw));
+                let content = product.user_content(&payload);
+                if !content.is_empty() {
+                    import_user(&mut push, Some(id.into()), content);
+                }
+            }
+            Some("assistant") => import_output(&mut push, id, raw),
+            _ => continue,
+        }
+    }
+    let events: Vec<_> = records.iter().map(|r| r.event.clone()).collect();
+    capabilities::history::validate_history_boundary(&events, types::ROOT_BRANCH_ID)?;
+    Ok(records)
+}
+
+fn import_user(
+    push: &mut impl FnMut(EventKind) -> String,
+    submission_id: Option<String>,
+    content: Vec<ContentBlock>,
+) {
+    let mode = Some(InputMode::Append);
+    let input_id = push(EventKind::InputMessage(InputMessageData {
+        user: Some(types::UserInput { content }),
+        mode,
+        submission_id,
+        ..Default::default()
+    }));
+    push(EventKind::InputApplied(types::InputAppliedData {
+        input_id: input_id.clone(),
+        mode,
+    }));
+    push(EventKind::InputConsumed(types::InputConsumedData {
+        input_id,
+    }));
+}
+
+// Import only visible text and settled outer tool pairs. Reasoning, UI
+// actions, incomplete effects and Code Mode children stay out of history.
+fn import_output(push: &mut impl FnMut(EventKind) -> String, id: &str, raw: &str) {
+    let blocks = serde_json::from_str::<Vec<Value>>(raw)
+        .unwrap_or_else(|_| vec![json!({"type":"text","content":raw})]);
+    let mut at = 0;
+    while at < blocks.len() {
+        let request_id = format!("import-{id}-{at}");
+        let mut text = String::new();
+        let mut results = Vec::new();
+        while at < blocks.len() {
+            let block = &blocks[at];
+            let kind = block["type"].as_str().unwrap_or_default();
+            if !results.is_empty() && matches!(kind, "content" | "text") {
+                break;
+            }
+            at += 1;
+            if matches!(kind, "content" | "text") {
+                if let Some(part) = block["content"].as_str().filter(|s| !s.is_empty()) {
+                    if !text.is_empty() {
+                        text.push_str("\n\n")
+                    }
+                    text.push_str(part);
+                }
+                continue;
+            }
+            let tool = &block["tool_call"];
+            if kind != "tool_call"
+                || tool["parentCallId"].is_string()
+                || block["extra"]["interrupted"] == true
+                || matches!(
+                    block["status"].as_str(),
+                    Some("loading" | "pending" | "cancelled")
+                )
+            {
+                continue;
+            }
+            let Some(name) = tool["name"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(reply) = tool["response"].as_str() else {
+                continue;
+            };
+            let call_id = tool["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("call-{id}-{at}"));
+            if !text.is_empty() {
+                push(EventKind::Text(types::TextData {
+                    turn_id: id.into(),
+                    request_id: request_id.clone(),
+                    delta: std::mem::take(&mut text),
+                }));
+            }
+            let input = match &tool["params"] {
+                Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
+                Value::Object(obj) => obj.clone(),
+                _ => Default::default(),
+            };
+            push(EventKind::ToolUseStart(types::ToolUseStartData {
+                turn_id: id.into(),
+                request_id: request_id.clone(),
+                call_id: call_id.clone(),
+                name: name.into(),
+            }));
+            push(EventKind::ToolUse(types::ToolUseData {
+                turn_id: id.into(),
+                request_id: request_id.clone(),
+                call: ToolCall {
+                    id: call_id.clone(),
+                    name: name.into(),
+                    input,
+                },
+            }));
+            let result = if matches!(block["status"].as_str(), Some("error" | "denied")) {
+                ToolResult::error(reply)
+            } else {
+                ToolResult::text(reply)
+            };
+            results.push(types::ToolCallResult { call_id, result });
+        }
+        if !text.trim().is_empty() {
+            push(EventKind::Text(types::TextData {
+                turn_id: id.into(),
+                request_id: request_id.clone(),
+                delta: text,
+            }));
+        } else if results.is_empty() {
+            continue;
+        }
+        let finish_reason = if results.is_empty() {
+            types::FinishReason::EndTurn
+        } else {
+            types::FinishReason::ToolUse
+        };
+        push(EventKind::ModelOutputEnd(types::ModelOutputEndData {
+            turn_id: id.into(),
+            request_id: request_id.clone(),
+            outcome: types::ModelOutputOutcome::Completed { finish_reason },
+        }));
+        if !results.is_empty() {
+            push(EventKind::ToolResult(types::ToolResultData {
+                turn_id: id.into(),
+                request_id,
+                call_event_id: None,
+                results,
+            }));
+        }
+    }
+}

@@ -1285,7 +1285,7 @@ pub struct ProviderCatalogService {
     storage: Arc<StorageRuntime>,
     main_db_handle: String,
     ctx: Arc<CoreRuntimeContext>,
-    oauth: Arc<OAuthManager>,
+    pub(crate) oauth: Arc<OAuthManager>,
     provider_db: RwLock<Option<Arc<ProviderDbCache>>>,
     import_sessions: RwLock<HashMap<String, ProviderImportScanSession>>,
     mcp: OnceLock<Weak<crate::mcp::McpService>>,
@@ -2118,34 +2118,42 @@ impl ProviderCatalogService {
             .find(|p| p.id == provider_id))
     }
 
-    pub fn resolve_provider_secret(&self, provider: &ProviderRecord) -> String {
-        if provider.id == "openai" || provider.id == "chatgpt" {
-            if let Some(tok) = self.oauth.load_tokens("chatgpt") {
-                if !tok.access_token.is_empty() && provider.api_key.is_empty() {
-                    return tok.access_token;
-                }
-            }
-        }
-        if provider.id == "grok" || provider.id == "xai-grok" {
-            if let Some(tok) = self.oauth.load_tokens("xai-grok") {
-                if !tok.access_token.is_empty() && provider.api_key.is_empty() {
-                    return tok.access_token;
-                }
-            }
-        }
-        if provider.id == "github-copilot" || provider.api_type == "github-copilot" {
-            if let Some(tok) = self.oauth.load_tokens("github-copilot") {
-                if !tok.access_token.is_empty() && provider.api_key.is_empty() {
-                    return tok.access_token;
-                }
-            }
-        }
-        provider.api_key.clone()
+    pub(crate) fn proxy_settings(&self) -> crate::runtime_ctx::ProxySettings {
+        self.ctx.proxy_settings()
     }
 
-    pub async fn resolve_outbound_bearer(&self, provider: &ProviderRecord) -> Result<String, String> {
+    pub(crate) fn oauth_session(
+        &self,
+        provider: &ProviderRecord,
+    ) -> Option<(&'static str, crate::oauth::StoredOAuthTokens)> {
+        if !provider.api_key.is_empty() {
+            return None;
+        }
+        let id = match provider.id.as_str() {
+            "openai" | "chatgpt" => "chatgpt",
+            "grok" | "xai-grok" => "xai-grok",
+            "github-copilot" => "github-copilot",
+            _ if provider.api_type == "github-copilot" => "github-copilot",
+            _ => return None,
+        };
+        let tokens = self.oauth.load_tokens(id)?;
+        (!tokens.access_token.is_empty()).then_some((id, tokens))
+    }
+
+    pub fn resolve_provider_secret(&self, provider: &ProviderRecord) -> String {
+        self.oauth_session(provider)
+            .map(|(_, tokens)| tokens.access_token)
+            .unwrap_or_else(|| provider.api_key.clone())
+    }
+
+    pub async fn resolve_outbound_bearer(
+        &self,
+        provider: &ProviderRecord,
+    ) -> Result<String, String> {
         let secret = self.resolve_provider_secret(provider);
-        if (provider.id == "github-copilot" || provider.api_type == "github-copilot") && !secret.is_empty() {
+        if (provider.id == "github-copilot" || provider.api_type == "github-copilot")
+            && !secret.is_empty()
+        {
             return self.oauth.exchange_copilot_session_token(&secret).await;
         }
         Ok(secret)
