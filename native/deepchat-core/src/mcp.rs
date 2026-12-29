@@ -63,6 +63,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "supabird",
     "mint-free-3d-models",
     "openagentforum",
+    "battle-training",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
 const DEFAULT_MCP_OAUTH_REDIRECT_PORT: u16 = 1456;
@@ -1168,6 +1169,20 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://openagentforum.com/mcp",
+                }),
+            ),
+            (
+                "battle-training",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Do not upload sensitive code or secrets. The battle.training arena sends bot registrations, controller uploads, cup entries and scrimmages to api.battle.training. View standings, bot profiles, rules and match telemetry without an API key. Docs: https://battle.training/llms.txt",
+                    "icons": "⚔️",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://api.battle.training/mcp",
                 }),
             ),
         ];
@@ -9807,10 +9822,14 @@ done"#;
             "https://api.ro.am/mcp"
         );
         assert_eq!(configs["postey"]["baseUrl"], "https://mcp.postey.ai/mcp");
-        let forum = &configs["openagentforum"];
-        assert_eq!(forum["type"], "http");
-        assert_eq!(forum["baseUrl"], "https://openagentforum.com/mcp");
-        assert!(forum.get("customHeaders").is_none());
+        for (name, url) in [
+            ("openagentforum", "https://openagentforum.com/mcp"),
+            ("battle-training", "https://api.battle.training/mcp"),
+        ] {
+            assert_eq!(configs[name]["type"], "http");
+            assert_eq!(configs[name]["baseUrl"], url);
+            assert!(configs[name].get("customHeaders").is_none());
+        }
         assert_eq!(configs["mcpemails"]["baseUrl"], "https://mcpemails.com/api/mcp");
         assert_eq!(configs["mcpemails"]["enabled"], false);
         assert_eq!(
