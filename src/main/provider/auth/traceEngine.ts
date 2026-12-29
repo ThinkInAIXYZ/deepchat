@@ -32,7 +32,6 @@ export type TraceEngineConnection = { baseUrl: string; apiKey: string }
 type PendingConnection = {
   port: number
   device: z.infer<typeof DeviceCodeSchema>
-  abortController: AbortController
 }
 
 function stateDirectory(): string {
@@ -72,32 +71,35 @@ function openApp(): Promise<boolean> {
 
 /** Asks Trace Engine on this computer for a key, once the user approves it there. */
 export class TraceEngineAuth {
+  private attempt: AbortController | null = null
   private pending: PendingConnection | null = null
 
   /** Starts a request and returns the code Trace Engine shows the user. */
   async begin(): Promise<string> {
     this.cancel()
-    const abortController = new AbortController()
-    const port = await this.findPort()
+    const attempt = new AbortController()
+    this.attempt = attempt
+    const port = await this.findPort(attempt.signal)
     const { status, body } = await this.post(
       port,
       '/oauth/device_authorization',
       { client_name: APP_NAME },
-      abortController.signal
+      attempt.signal
     )
+    attempt.signal.throwIfAborted()
     const device = DeviceCodeSchema.safeParse(body)
     if (status !== 200 || !device.success) {
       throw new Error(this.describe(body, 'Trace Engine refused the request.'))
     }
-    this.pending = { port, device: device.data, abortController }
+    this.pending = { port, device: device.data }
     return device.data.user_code
   }
 
   /** Resolves with the connection once approved, or null if cancelled. */
   async waitForApproval(): Promise<TraceEngineConnection | null> {
-    const pending = this.pending
-    if (!pending) return null
-    const { signal } = pending.abortController
+    const { attempt, pending } = this
+    if (!attempt || !pending) return null
+    const { signal } = attempt
     const deadline = Date.now() + pending.device.expires_in * 1000
     let intervalMs = Math.max(1, pending.device.interval) * 1000
 
@@ -137,17 +139,18 @@ export class TraceEngineAuth {
   }
 
   cancel(): void {
-    this.pending?.abortController.abort()
+    this.attempt?.abort()
+    this.attempt = null
     this.pending = null
   }
 
-  private async findPort(): Promise<number> {
+  private async findPort(signal: AbortSignal): Promise<number> {
     const running = await readPort()
     if (running) return running
     if (await openApp()) {
       const deadline = Date.now() + START_TIMEOUT_MS
       while (Date.now() < deadline) {
-        await delay(500)
+        await delay(500, undefined, { signal })
         const port = await readPort()
         if (port) return port
       }
@@ -169,6 +172,7 @@ export class TraceEngineAuth {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
       })
     } catch (error) {

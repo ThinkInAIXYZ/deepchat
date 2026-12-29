@@ -22,7 +22,7 @@
         {{ t('settings.provider.traceEngineConnect') }}
       </DcButton>
       <DcButton
-        v-if="userCode"
+        v-if="isConnecting"
         data-testid="trace-engine-cancel-button"
         variant="outline"
         size="sm"
@@ -55,14 +55,19 @@ const oauthClient = createOAuthClient()
 const isConnecting = ref(false)
 const userCode = ref('')
 const error = ref('')
+let cancelled = false
 
 const connect = async () => {
   isConnecting.value = true
   error.value = ''
+  cancelled = false
   try {
-    userCode.value = await oauthClient.beginTraceEngineConnect()
+    const code = await oauthClient.beginTraceEngineConnect()
+    if (cancelled) return
+    userCode.value = code
     if (await oauthClient.finishTraceEngineConnect(props.provider.id)) emit('auth-success')
   } catch (cause) {
+    if (cancelled) return
     error.value = cause instanceof Error ? cause.message : String(cause)
     emit('auth-error', error.value)
   } finally {
@@ -71,7 +76,10 @@ const connect = async () => {
   }
 }
 
-const cancel = () => oauthClient.cancelTraceEngineConnect()
+const cancel = () => {
+  cancelled = true
+  return oauthClient.cancelTraceEngineConnect()
+}
 
 onUnmounted(() => {
   if (isConnecting.value) void cancel()

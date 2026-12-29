@@ -91,6 +91,33 @@ describe('Trace Engine connection', () => {
     await expect(auth.waitForApproval()).rejects.toThrow()
   })
 
+  it('does not follow redirects', async () => {
+    let redirected = false
+    const other = createServer((_request, response) => {
+      redirected = true
+      response.end('{}')
+    })
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+    const auth = new TraceEngineAuth()
+    await auth.begin()
+    server.removeAllListeners('request')
+    server.on('request', (_request, response) => {
+      const { port: otherPort } = other.address() as AddressInfo
+      response.writeHead(307, { Location: `http://127.0.0.1:${otherPort}/` }).end()
+    })
+    await expect(auth.waitForApproval()).rejects.toThrow()
+    expect(redirected).toBe(false)
+    await new Promise((resolve) => other.close(resolve))
+  })
+
+  it('drops a request cancelled before the code arrives', async () => {
+    const auth = new TraceEngineAuth()
+    const starting = auth.begin()
+    auth.cancel()
+    await expect(starting).rejects.toThrow()
+    await expect(auth.waitForApproval()).resolves.toBeNull()
+  })
+
   it('returns nothing when cancelled while waiting', async () => {
     const auth = new TraceEngineAuth()
     await auth.begin()

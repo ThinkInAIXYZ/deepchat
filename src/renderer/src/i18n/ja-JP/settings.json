@@ -1126,7 +1126,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok 接続済み",
-    "traceEngineConnect": "Connect Trace",
+    "traceEngineConnect": "Trace に接続",
     "traceEngineApprove": "Trace Engine に同じコードが表示されていることを確認し、そちらでリクエストを承認してください。",
     "xaiGrokNotConnected": "xAI Grok 未接続",
     "xaiGrokPendingDevice": "デバイス認証を待機中",

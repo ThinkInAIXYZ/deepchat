@@ -56,10 +56,33 @@ describe('TraceEngineConnect', () => {
     expect(wrapper.find('[data-testid="trace-engine-code"]').exists()).toBe(false)
   })
 
-  it('does not report success when cancelled', async () => {
-    client.finishTraceEngineConnect.mockResolvedValue(false)
+  it('cancels without reporting success or an error', async () => {
+    let finish = (_approved: boolean) => {}
+    client.finishTraceEngineConnect.mockReturnValue(
+      new Promise<boolean>((resolve) => (finish = resolve))
+    )
     const wrapper = await setup()
+    await wrapper.get('[data-testid="trace-engine-cancel-button"]').trigger('click')
+    expect(client.cancelTraceEngineConnect).toHaveBeenCalledOnce()
+
+    finish(false)
+    await flushPromises()
     expect(wrapper.emitted('auth-success')).toBeUndefined()
+    expect(wrapper.emitted('auth-error')).toBeUndefined()
+  })
+
+  it('does not wait for approval after the page closes', async () => {
+    let start = (_code: string) => {}
+    client.beginTraceEngineConnect.mockReturnValue(
+      new Promise<string>((resolve) => (start = resolve))
+    )
+    const wrapper = await setup()
+    wrapper.unmount()
+    expect(client.cancelTraceEngineConnect).toHaveBeenCalledOnce()
+
+    start('TULIP-42')
+    await flushPromises()
+    expect(client.finishTraceEngineConnect).not.toHaveBeenCalled()
   })
 
   it('shows why connecting failed', async () => {
