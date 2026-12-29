@@ -657,6 +657,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <img src="./src/renderer/src/assets/llm-icons/sidehop.svg" width="50" height="50" alt="Sidehop Icon"><br/>
       <a href="https://sidehop.com">Sidehop</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/oaklm.svg" width="50" height="50" alt="OakLM Icon"><br/>
+      <a href="https://oaklm.com">OakLM</a>
+    </td>
   </tr>
 
 </table>

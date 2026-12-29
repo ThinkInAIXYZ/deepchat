@@ -677,11 +677,22 @@ const DEFAULT_MCP_SERVERS = {
       args: [],
       env: {},
       descriptions:
-        'SupaBird MCP: find post ideas and draft, schedule and publish posts to X, LinkedIn, Threads, Bluesky and more from your own accounts. Sign in with your SupaBird account in the browser (OAuth); no API key needed. On the consent screen you can allow drafts only, or ask before publishing; full access is preselected. SupaBird is a paid app with a free trial, and some actions use credits. Docs: https://github.com/Farid18baku/supabird-mcp',
+        'Can publish to your accounts. SupaBird preselects full access at sign-in. Choose drafts only or require approval before publishing if you want to limit access. Draft and schedule posts for X, LinkedIn, Threads, Bluesky and more. Sign in with your SupaBird account in the browser (OAuth). No API key required. SupaBird is a paid service with a free trial. Some actions use credits. Docs: https://github.com/Farid18baku/supabird-mcp',
       icons: '🐦',
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://api.supabird.io/mcp'
+    },
+    'mint-free-3d-models': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        "Mint Free 3D Models MCP: search more than 700 free CC0 3D models (Poly Haven, Kenney, Quaternius and more) and fetch direct GLB links. Read-only, no account or API key required. For Mint's full 3D, image, video and audio generation MCP server (OAuth, paid Credits), see https://docs.mint.gg/integrations/mcp.",
+      icons: '🧊',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.mint.gg/mcp/library'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
