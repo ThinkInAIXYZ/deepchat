@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EndpointOperationQueue } from '@/remote/channels/endpointOperationQueue'
 import { DiscordCommandRouter } from '@/remote/channels/discord/commandRouter'
 import { DiscordRuntime } from '@/remote/channels/discord/discordRuntime'
 import { FeishuCommandRouter } from '@/remote/channels/feishu/commandRouter'
@@ -10,6 +11,13 @@ import { WeixinIlinkCommandRouter } from '@/remote/channels/weixinIlink/commandR
 import { WeixinIlinkRuntime } from '@/remote/channels/weixinIlink/weixinIlinkRuntime'
 import { RemoteCommandRouter } from '@/remote/conversation/commandRouter'
 import { RemoteConversationRunner } from '@/remote/conversation/runner'
+import {
+  buildDiscordEndpointKey,
+  buildFeishuEndpointKey,
+  buildQQBotEndpointKey,
+  buildTelegramEndpointKey,
+  buildWeixinIlinkEndpointKey
+} from '@/remote/types'
 
 const PERMISSION_TIMEOUT_MS = 60_000
 
@@ -21,12 +29,21 @@ const channels = {
   weixin: [WeixinIlinkCommandRouter, WeixinIlinkRuntime, 'processInboundMessage']
 } as const
 
+const endpointKeys = {
+  telegram: buildTelegramEndpointKey(1, 0),
+  feishu: buildFeishuEndpointKey('1', null),
+  discord: buildDiscordEndpointKey('dm', '1'),
+  qqbot: buildQQBotEndpointKey('c2c', '1'),
+  weixin: buildWeixinIlinkEndpointKey('account-1', 'user-1')
+}
+
 /** Like a real ACP session: `sendMessage` returns with the answer, one turn at a time. */
-const createAcpSession = () => {
+const createAcpSession = (answerMs = 5_000) => {
   const session = { id: 'session-1', agentId: 'acp-agent', status: 'idle' }
   const messages: any[] = []
   const prompts: string[] = []
   let settle: ((granted: boolean) => void) | null = null
+  let requestId = ''
   let gate: Promise<unknown> = Promise.resolve()
 
   const runTurn = async (prompt: string) => {
@@ -58,34 +75,40 @@ const createAcpSession = () => {
     }
     if (prompt.startsWith('delete')) {
       say('I need to delete a file.')
-      const request = {
-        type: 'action',
-        action_type: 'tool_call_permission',
-        content: 'Delete the file?',
-        status: 'pending',
-        timestamp: 1,
-        tool_call: { id: 'call-1', name: 'rm', params: '{}' },
-        extra: {
-          needsUserAction: true,
-          permissionRequestId: `request-${prompts.length}`,
-          permissionType: 'command'
+      let granted = false
+      // "delete 4" asks four times, one request after the other.
+      const requests = Number(/^delete (\d+)/.exec(prompt)?.[1] ?? 1)
+      for (let round = 1; round <= requests; round += 1) {
+        requestId = `request-${prompts.length}-${round}`
+        const request = {
+          type: 'action',
+          action_type: 'tool_call_permission',
+          content: 'Delete the file?',
+          status: 'pending',
+          timestamp: 1,
+          tool_call: { id: `call-${round}`, name: 'rm', params: '{}' },
+          extra: {
+            needsUserAction: true,
+            permissionRequestId: requestId,
+            permissionType: 'command'
+          }
         }
+        blocks.push(request)
+        save()
+        granted = await new Promise<boolean>((resolve) => {
+          const timeout = setTimeout(() => settle?.(false), PERMISSION_TIMEOUT_MS)
+          settle = (value) => {
+            settle = null
+            clearTimeout(timeout)
+            resolve(value)
+          }
+        })
+        request.status = granted ? 'granted' : 'denied'
+        request.extra.needsUserAction = false
+        save()
+        await new Promise((resolve) => setTimeout(resolve, answerMs))
       }
-      blocks.push(request)
-      save()
-      const granted = await new Promise<boolean>((resolve) => {
-        const timeout = setTimeout(() => settle?.(false), PERMISSION_TIMEOUT_MS)
-        settle = (value) => {
-          settle = null
-          clearTimeout(timeout)
-          resolve(value)
-        }
-      })
-      request.status = granted ? 'granted' : 'denied'
-      request.extra.needsUserAction = false
-      save()
-      await new Promise((resolve) => setTimeout(resolve, 5_000))
-      say(granted ? 'The file is gone.' : 'The file was kept.')
+      say(`${granted ? 'The file is gone' : 'The file was kept'} (${prompt}).`)
     } else {
       await new Promise((resolve) => setTimeout(resolve, 5_000))
       say(`Done with ${prompt}.`)
@@ -114,7 +137,7 @@ const createAcpSession = () => {
           _toolCallId: string,
           response: { granted: boolean; permissionRequestId?: string }
         ) => {
-          if (!settle || response.permissionRequestId !== `request-${prompts.length}`) {
+          if (!settle || response.permissionRequestId !== requestId) {
             throw new Error('Unknown ACP permission request')
           }
           settle(response.granted)
@@ -132,9 +155,9 @@ const createAcpSession = () => {
   }
 }
 
-const createChat = (channel: keyof typeof channels) => {
-  const acp = createAcpSession()
-  const endpointKey = 'endpoint-1'
+const createChat = (channel: keyof typeof channels, answerMs?: number) => {
+  const acp = createAcpSession(answerMs)
+  const endpointKey = endpointKeys[channel]
   const deliveries = new Map<string, unknown>()
   let activeEvent: string | null = null
   const bindingStore = new Proxy(
@@ -153,6 +176,7 @@ const createChat = (channel: keyof typeof channels) => {
   )
   // What the chat shows, by message. An edit replaces the text.
   const shown = new Map<string, string>()
+  const repliesByMessage = new Map<unknown, number>()
   let nextId = 1
   const client = new Proxy(
     {},
@@ -167,6 +191,12 @@ const createChat = (channel: keyof typeof channels) => {
             return undefined
           }
           if (!/^send(?!ChatAction|Typing)/.test(method)) return undefined
+          if (channel === 'qqbot') {
+            const { msgId } = params[0] as { msgId: unknown }
+            const replies = (repliesByMessage.get(msgId) ?? 0) + 1
+            if (replies > 4) throw new Error('QQ refuses a fifth reply to a message.')
+            repliesByMessage.set(msgId, replies)
+          }
           const id = String(1_000 + nextId++)
           shown.set(id, text)
           return { telegram: Number(id), qqbot: { id } }[channel as string] ?? id
@@ -180,14 +210,18 @@ const createChat = (channel: keyof typeof channels) => {
     bindingStore,
     authGuard: { ensureAuthorized: () => ({ ok: true, userId: 1 }) }
   })
-  const runtime = new Runtime({ client, router, bindingStore, accountId: 'account-1' })
+  const parser = { parseDispatch: (message: unknown) => message }
+  const runtime = new Runtime({ client, router, bindingStore, parser, accountId: 'account-1' })
   Object.assign(runtime, { runId: 1, started: true, stopRequested: false })
 
   let messageId = 1
   return {
     acp,
+    runner,
     stop: () => (runtime.stopRequested = true),
     all: () => [...shown.values()].join('\n'),
+    replyCode: () =>
+      /ALLOW ([A-F0-9]{10})(?![\s\S]*ALLOW)/.exec([...shown.values()].join('\n'))?.[1],
     send: (text: string) => {
       const message = {
         kind: 'message',
@@ -203,9 +237,13 @@ const createChat = (channel: keyof typeof channels) => {
         messageSeq: 1,
         threadId: null,
         text,
-        command: null,
+        command: text.startsWith('/') ? { name: text.slice(1), args: '' } : null,
         attachments: [],
         mentions: []
+      }
+      if (channel === 'qqbot') {
+        void runtime.acceptDispatch(message, 1)
+        return
       }
       runtime.endpointOperations.enqueue(
         endpointKey,
@@ -239,16 +277,16 @@ describe.each(Object.keys(channels) as (keyof typeof channels)[])('ACP turns on 
 
     chat.send(`ALLOW ${code}`)
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(count(chat.all(), 'The file is gone.')).toBe(1)
+    expect(count(chat.all(), 'The file is gone')).toBe(1)
 
     await vi.advanceTimersByTimeAsync(PERMISSION_TIMEOUT_MS * 2)
-    expect(count(chat.all(), 'The file is gone.')).toBe(1)
+    expect(count(chat.all(), 'The file is gone')).toBe(1)
     expect(chat.acp.prompts).toEqual(['delete it'])
   })
 
   it.each([
-    ['expires', PERMISSION_TIMEOUT_MS, null, 'The file was kept.'],
-    ['is answered in the app', 3_000, true, 'The file is gone.']
+    ['expires', PERMISSION_TIMEOUT_MS, null, 'The file was kept'],
+    ['is answered in the app', 3_000, true, 'The file is gone']
   ] as const)(
     'delivers the rest when a request %s',
     async (_name, waitMs, answerInApp, expected) => {
@@ -265,6 +303,60 @@ describe.each(Object.keys(channels) as (keyof typeof channels)[])('ACP turns on 
       expect(count(chat.all(), expected)).toBe(1)
     }
   )
+
+  // An app answer at 3 s. The next message comes before the chat looks at the request again.
+  it.each([
+    ['still works', 5_000],
+    ['has finished', 0]
+  ])(
+    'takes the reply to a second turn while the first %s after an answer in the app',
+    async (_name, answerMs) => {
+      const chat = createChat(channel, answerMs)
+      chat.send('delete A')
+      await vi.advanceTimersByTimeAsync(3_000)
+      chat.acp.answerInApp(true)
+      await vi.advanceTimersByTimeAsync(1)
+      chat.send('delete B')
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      expect(count(chat.all(), 'The file is gone (delete A).')).toBe(1)
+      expect(chat.acp.prompts).toEqual(['delete A', 'delete B'])
+      chat.send(`ALLOW ${chat.replyCode()}`)
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      const answers = chat.all()
+      expect(count(answers, 'The file is gone (delete A).')).toBe(1)
+      expect(count(answers, 'The file is gone (delete B).')).toBe(1)
+      expect(answers.indexOf('(delete A).')).toBeLessThan(answers.lastIndexOf('ALLOW'))
+      expect(answers).not.toContain('The file was kept')
+
+      await vi.advanceTimersByTimeAsync(PERMISSION_TIMEOUT_MS * 2)
+      expect(chat.all()).toBe(answers)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
+  it('keeps the order when a request is answered while the next message starts', async () => {
+    const chat = createChat(channel, 0)
+    chat.send('delete A')
+    await vi.advanceTimersByTimeAsync(3_000)
+    const getPendingInteraction = chat.runner.getPendingInteraction.bind(chat.runner)
+    vi.spyOn(chat.runner, 'getPendingInteraction').mockImplementationOnce(async (key) => {
+      chat.acp.answerInApp(true)
+      await Promise.resolve()
+      return await getPendingInteraction(key)
+    })
+    chat.send('delete B')
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    const answers = chat.all()
+    expect(count(answers, 'The file is gone (delete A).')).toBe(1)
+    expect(answers.indexOf('(delete A).')).toBeLessThan(answers.lastIndexOf('ALLOW'))
+    chat.send(`ALLOW ${chat.replyCode()}`)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(count(chat.all(), 'The file is gone (delete A).')).toBe(1)
+    expect(count(chat.all(), 'The file is gone (delete B).')).toBe(1)
+  })
 
   it('sends nothing more after the runtime has stopped', async () => {
     const chat = createChat(channel)
@@ -300,4 +392,110 @@ describe.each(Object.keys(channels) as (keyof typeof channels)[])('ACP turns on 
     await vi.advanceTimersByTimeAsync(5_000)
     expect(chat.all()).toMatch(/The agent did not start\.|internal error/i)
   })
+})
+
+describe('ACP turns on qqbot that use up the replies to a message', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  const useUpReplies = async (prompt: string) => {
+    const chat = createChat('qqbot')
+    chat.send(prompt)
+    for (let request = 0; request < 4; request += 1) {
+      expect(chat.all()).not.toContain('send /status')
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(count(chat.all(), 'Permission Required')).toBe(request + 1)
+      if (request < 3) chat.acp.answerInApp(true)
+      if (request < 3) await vi.advanceTimersByTimeAsync(5_000)
+    }
+    expect(count(chat.all(), 'send /status or your next message')).toBe(1)
+    return chat
+  }
+
+  it.each([
+    ['after it is done', 10_000],
+    ['before it is done', 100]
+  ])('sends the answer with the reply to a command %s', async (_name, waitMs) => {
+    const chat = await useUpReplies('delete 4')
+    chat.acp.answerInApp(true)
+    await vi.advanceTimersByTimeAsync(waitMs)
+    expect(chat.all()).not.toContain('The file is gone')
+
+    chat.send('/pending')
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(count(chat.all(), 'The file is gone (delete 4).')).toBe(1)
+    expect(chat.all()).toContain('No pending')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('sends the answer before the answer to the next message', async () => {
+    const chat = await useUpReplies('delete 4')
+    chat.acp.answerInApp(true)
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    chat.send('one more')
+    await vi.advanceTimersByTimeAsync(20_000)
+    const answers = chat.all()
+    expect(count(answers, 'The file is gone (delete 4).')).toBe(1)
+    expect(count(answers, 'Done with one more.')).toBe(1)
+    expect(answers.indexOf('is gone')).toBeLessThan(answers.indexOf('one more'))
+  })
+
+  it('goes on after a reply to the last request', async () => {
+    const chat = await useUpReplies('delete 4')
+    chat.send(`ALLOW ${chat.replyCode()}`)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(count(chat.all(), 'The file is gone (delete 4).')).toBe(1)
+  })
+
+  it('shows a fifth request with the next message', async () => {
+    const chat = await useUpReplies('delete 5')
+    chat.acp.answerInApp(true)
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    chat.send('/pending')
+    await vi.advanceTimersByTimeAsync(3_000)
+    chat.send(`ALLOW ${chat.replyCode()}`)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(count(chat.all(), 'The file is gone (delete 5).')).toBe(1)
+  })
+})
+
+it('leaves the queue free for a reply while the request of another session waits', async () => {
+  vi.useFakeTimers()
+  let running = true
+  const queue = new EndpointOperationQueue(() => running)
+  const delivered: string[] = []
+  const settled = new Set<string>()
+  const start = (name: string) =>
+    queue.enqueue('endpoint', 1, async () => {
+      const rest = { eventId: `rest of ${name}` }
+      const execution = {
+        eventId: name,
+        getRest: async () => (settled.has(name) ? rest : 'waiting')
+      }
+      await queue.deliver('endpoint', 1, execution as any, {
+        deliver: async ({ eventId }) => void delivered.push(eventId!)
+      })
+    })
+
+  start('A')
+  start('B')
+  await vi.advanceTimersByTimeAsync(1_000)
+  settled.add('A')
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(delivered).toEqual(['A', 'B'])
+
+  settled.add('B')
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(delivered).toEqual(['A', 'B', 'rest of A', 'rest of B'])
+  running = false
+  vi.useRealTimers()
 })

@@ -254,7 +254,7 @@ export class DiscordRuntime {
           buildDiscordEndpointKey(target.chatType, target.channelId),
           runId,
           routed.conversation,
-          async (execution) => await this.deliverConversation(target, execution, runId)
+          { deliver: async (execution) => await this.deliverConversation(target, execution, runId) }
         )
       }
     } catch (error) {

@@ -402,9 +402,10 @@ export interface RemoteConversationExecution {
   getSnapshot(): Promise<RemoteConversationSnapshot>
   /**
    * The permission request of an ACP agent expires, or is answered in the app, and the turn goes on.
-   * Resolves with the rest of the turn then, or with null when the chat has answered the request.
+   * Gives the rest of the turn then. Null when there is none: the turn has ended, or the chat has
+   * answered the request, and that reply starts its own delivery.
    */
-  continueWithoutReply?(isActive: () => boolean): Promise<RemoteConversationExecution | null>
+  getRest?(): Promise<RemoteConversationExecution | 'waiting' | null>
 }
 
 export interface RemoteConversationInput {
@@ -453,8 +454,8 @@ type PendingInteractionDetails = RemotePendingInteraction & {
 }
 
 export class RemoteConversationRunner {
-  /** Requests that a delivery waits for, with the reply from the chat. A failed reply is false. */
-  private readonly awaitedReplies = new Map<string, Promise<boolean> | null>()
+  /** The last request of each ACP session that the chat answered. A failed reply is not taken. */
+  private readonly chatReplies = new Map<string, { request: string; taken: Promise<boolean> }>()
 
   constructor(
     private readonly deps: RemoteConversationRunnerDeps,
@@ -773,7 +774,6 @@ export class RemoteConversationRunner {
     }
 
     const isAcpSession = await this.isSessionModelLocked(session)
-    const interactionKey = getInteractionKey(interaction)
     const requestId = isAcpSession && interaction.permission?.requestId
     const reply = this.deps.turn.respondToolInteraction(
       session.id,
@@ -783,14 +783,14 @@ export class RemoteConversationRunner {
         ? { ...response, permissionRequestId: requestId }
         : response
     )
-    if (this.awaitedReplies.has(interactionKey)) {
-      this.awaitedReplies.set(
-        interactionKey,
-        reply.then(
+    if (isAcpSession) {
+      this.chatReplies.set(session.id, {
+        request: getInteractionKey(interaction),
+        taken: reply.then(
           () => true,
           () => false
         )
-      )
+      })
     }
     const result = await reply
 
@@ -1147,6 +1147,7 @@ export class RemoteConversationRunner {
       afterOrderSeq: number
       preferredMessageId: string | null
       ignoreMessageId: string | null
+      isAcpSession: boolean
     }
   ): Promise<RemoteConversationSnapshot> {
     const session = await this.deps.projection.getSession(sessionId)
@@ -1233,9 +1234,11 @@ export class RemoteConversationRunner {
     })
     const resolvedFinalText =
       generatedImages.length > 0 && finalText === REMOTE_NO_RESPONSE_TEXT ? '' : finalText
+    // The message of an ACP turn ends with the turn. The session may be in a newer one by then.
     const completed =
       Boolean(pendingInteraction) ||
-      (trackedMessage.status !== 'pending' && session.status !== 'generating')
+      (trackedMessage.status !== 'pending' &&
+        (tracking.isAcpSession || session.status !== 'generating'))
 
     if (completed) {
       this.bindingStore.clearActiveEvent(endpointKey)
@@ -1392,10 +1395,13 @@ export class RemoteConversationRunner {
       afterOrderSeq: number
       preferredMessageId: string | null
       ignoreMessageId: string | null
+      isAcpSession: boolean
     },
     activeEventId: string | null
   ): Promise<ChatMessageRecord | null> {
-    const candidateIds = [activeEventId, tracking.preferredMessageId]
+    const candidateIds = tracking.isAcpSession
+      ? [tracking.preferredMessageId, activeEventId]
+      : [activeEventId, tracking.preferredMessageId]
     for (const messageId of candidateIds) {
       if (!messageId || messageId === tracking.ignoreMessageId) {
         continue
@@ -1455,50 +1461,27 @@ export class RemoteConversationRunner {
       },
       ...(tracking.isAcpSession
         ? {
-            continueWithoutReply: async (isActive) => {
-              if (!shown || !(await this.waitForInteractionWithoutReply(shown, isActive))) {
-                return null
-              }
+            getRest: async () => {
+              if (!shown) return null
+              const request = getInteractionKey(shown)
+              const message = await this.deps.projection.getMessage(shown.messageId)
+              if (!message) return null
+              const pending = collectPendingInteraction(
+                message.id,
+                message.orderSeq,
+                safeParseAssistantBlocks(message.content)
+              )
+
+              const reply = this.chatReplies.get(sessionId)
+              if (reply?.request === request && (await reply.taken)) return null
+              if (pending && getInteractionKey(pending) === request) return 'waiting'
               return this.createExecution(endpointKey, sessionId, {
                 ...tracking,
-                preferredMessageId: shown.messageId
+                preferredMessageId: message.id
               })
             }
           }
         : {})
-    }
-  }
-
-  /** False when the chat has answered the request, because that reply starts its own delivery. */
-  private async waitForInteractionWithoutReply(
-    interaction: RemotePendingInteraction,
-    isActive: () => boolean
-  ): Promise<boolean> {
-    const key = getInteractionKey(interaction)
-    this.awaitedReplies.set(key, null)
-    try {
-      while (isActive()) {
-        if (await this.awaitedReplies.get(key)) {
-          return false
-        }
-        const message = await this.deps.projection.getMessage(interaction.messageId)
-        if (!message) {
-          return false
-        }
-        const pending = collectPendingInteraction(
-          message.id,
-          message.orderSeq,
-          safeParseAssistantBlocks(message.content)
-        )
-        if (!pending || getInteractionKey(pending) !== key) {
-          // A reply can settle the request while the message is read.
-          return !(await this.awaitedReplies.get(key))
-        }
-        await sleep(TELEGRAM_STREAM_POLL_INTERVAL_MS)
-      }
-      return false
-    } finally {
-      this.awaitedReplies.delete(key)
     }
   }
 

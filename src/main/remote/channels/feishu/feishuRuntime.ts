@@ -243,7 +243,9 @@ export class FeishuRuntime {
             buildFeishuEndpointKey(target.chatId, target.threadId),
             runId,
             routed.conversation,
-            async (execution) => await this.deliverConversation(target, execution, runId)
+            {
+              deliver: async (execution) => await this.deliverConversation(target, execution, runId)
+            }
           )
         } finally {
           if (reactionId) {

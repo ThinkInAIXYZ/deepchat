@@ -1,4 +1,5 @@
 import type { RemoteConversationExecution } from '../conversation/runner'
+import { TELEGRAM_STREAM_POLL_INTERVAL_MS } from '../types'
 
 const START_POLL_INTERVAL_MS = 100
 
@@ -12,9 +13,27 @@ type EndpointOperation = {
   stops: Promise<void>[]
 }
 
+/** A turn whose delivery stopped at a request that waits for an answer. */
+type HeldTurn = {
+  runId: number
+  getRest: NonNullable<RemoteConversationExecution['getRest']>
+  delivery: TurnDelivery
+}
+
 type EndpointState = {
   operations: EndpointOperation[]
   stops: Set<Promise<void>>
+  held: Set<HeldTurn>
+}
+
+export type TurnDelivery = {
+  deliver: (execution: RemoteConversationExecution) => Promise<void>
+  /** False while the channel takes no more replies. The rest then waits for the next operation. */
+  canDeliverRest?: () => boolean
+}
+
+const reportRestError = (error: unknown): void => {
+  console.warn('[EndpointOperationQueue] Failed to deliver the rest of a turn:', error)
 }
 
 export class EndpointOperationQueue {
@@ -42,6 +61,11 @@ export class EndpointOperationQueue {
       .catch(() => undefined)
       .then(async () => {
         await Promise.all(entry.stops)
+        if (endpoint.held.size > 0) {
+          await this.deliverRests(endpointKey, runId)
+          // A stop that came during that delivery was not meant for this operation.
+          await Promise.all(entry.stops)
+        }
         if (this.isCurrentRun(runId)) {
           await operation(markStarted)
         }
@@ -90,31 +114,84 @@ export class EndpointOperationQueue {
   }
 
   /**
-   * Delivers a turn. When it stops at a request that the chat does not answer in time, the rest is
-   * delivered later, as an operation of its own, so that the endpoint can take the answer meanwhile.
+   * Delivers a turn. When it stops at a request, the endpoint is free to take the answer. If the
+   * request is settled without the chat, the rest of the turn is delivered later, but always before
+   * a newer turn.
    */
   async deliver(
     endpointKey: string,
     runId: number,
     execution: RemoteConversationExecution,
-    deliver: (execution: RemoteConversationExecution) => Promise<void>
+    delivery: TurnDelivery
   ): Promise<void> {
-    await deliver(execution)
-
-    const reportError = (error: unknown): void => {
-      console.warn('[EndpointOperationQueue] Failed to deliver the rest of a turn:', error)
+    // The request can be settled after this operation began, and the agent then took its message.
+    if (this.getEndpoint(endpointKey).held.size > 0) {
+      await this.deliverRests(endpointKey, runId)
     }
-    void execution
-      .continueWithoutReply?.(() => this.isCurrentRun(runId))
-      .then((rest) => {
-        if (rest) {
-          this.enqueue(endpointKey, runId, async (markStarted) => {
-            markStarted()
-            await this.deliver(endpointKey, runId, rest, deliver).catch(reportError)
-          })
-        }
-      })
-      .catch(reportError)
+    await this.deliverTurn(endpointKey, runId, execution, delivery)
+  }
+
+  private async deliverTurn(
+    endpointKey: string,
+    runId: number,
+    execution: RemoteConversationExecution,
+    delivery: TurnDelivery
+  ): Promise<void> {
+    await delivery.deliver(execution)
+
+    const { getRest } = execution
+    if (getRest && this.isCurrentRun(runId)) {
+      const turn: HeldTurn = { runId, getRest, delivery }
+      this.getEndpoint(endpointKey).held.add(turn)
+      void this.watchHeldTurn(endpointKey, turn)
+    }
+  }
+
+  /** Asks for the delivery of the rest, also when no further message comes. */
+  private async watchHeldTurn(endpointKey: string, turn: HeldTurn): Promise<void> {
+    const endpoint = this.getEndpoint(endpointKey)
+    while (this.isCurrentRun(turn.runId) && endpoint.held.has(turn)) {
+      const rest = await this.getRest(endpoint, turn)
+      if (rest !== 'waiting') {
+        if (rest) this.enqueue(endpointKey, turn.runId, async () => undefined)
+        this.releaseEndpoint(endpointKey, endpoint)
+        return
+      }
+      await sleep(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+    }
+  }
+
+  /** Delivers what is left of earlier turns, each as an operation of its own that a stop can find. */
+  private async deliverRests(endpointKey: string, runId: number): Promise<void> {
+    if (!this.isCurrentRun(runId)) return
+    const endpoint = this.getEndpoint(endpointKey)
+    const rests: { turn: HeldTurn; execution: RemoteConversationExecution }[] = []
+    for (const turn of endpoint.held) {
+      const execution = await this.getRest(endpoint, turn)
+      // The answer to a request has to find the queue free, and a rest can take long.
+      if (execution === 'waiting') return
+      if (execution) rests.push({ turn, execution })
+    }
+
+    for (const { turn, execution } of rests) {
+      if (!this.isCurrentRun(runId)) return
+      if (turn.delivery.canDeliverRest?.() === false) continue
+
+      endpoint.held.delete(turn)
+      const entry: EndpointOperation = { started: Promise.resolve(), stops: [] }
+      endpoint.operations.unshift(entry)
+      await this.deliverTurn(endpointKey, runId, execution, turn.delivery).catch(reportRestError)
+      endpoint.operations.splice(endpoint.operations.indexOf(entry), 1)
+    }
+  }
+
+  private async getRest(endpoint: EndpointState, turn: HeldTurn): ReturnType<HeldTurn['getRest']> {
+    const rest = await turn.getRest().catch((error: unknown) => {
+      reportRestError(error)
+      return null
+    })
+    if (!rest) endpoint.held.delete(turn)
+    return rest
   }
 
   clear(): void {
@@ -142,7 +219,7 @@ export class EndpointOperationQueue {
   private getEndpoint(endpointKey: string): EndpointState {
     let endpoint = this.endpoints.get(endpointKey)
     if (!endpoint) {
-      endpoint = { operations: [], stops: new Set() }
+      endpoint = { operations: [], stops: new Set(), held: new Set() }
       this.endpoints.set(endpointKey, endpoint)
     }
     return endpoint
@@ -152,6 +229,7 @@ export class EndpointOperationQueue {
     if (
       endpoint.operations.length === 0 &&
       endpoint.stops.size === 0 &&
+      endpoint.held.size === 0 &&
       this.endpoints.get(endpointKey) === endpoint
     ) {
       this.endpoints.delete(endpointKey)
