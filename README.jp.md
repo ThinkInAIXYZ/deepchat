@@ -658,6 +658,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <a href="https://sidehop.com">Sidehop</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/spicyapi.svg" width="50" height="50" alt="SpicyAPI Icon"><br/>
+      <a href="https://spicyapi.ai">SpicyAPI</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/oaklm.svg" width="50" height="50" alt="OakLM Icon"><br/>
       <a href="https://oaklm.com">OakLM</a>
     </td>
