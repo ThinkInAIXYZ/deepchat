@@ -525,7 +525,7 @@ impl ChatService {
             ocr_extractor: self.ocr_extractor.read().unwrap().clone(),
             input_order,
             state: Mutex::new(state),
-            startup: Default::default(),
+            panels: Default::default(),
             line: Default::default(),
             fatal: Default::default(),
             title_ready: tokio::sync::watch::channel(None).0,

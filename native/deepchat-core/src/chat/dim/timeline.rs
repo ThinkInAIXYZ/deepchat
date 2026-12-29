@@ -55,7 +55,11 @@ impl Store {
         Ok(cache.get_mut(id).unwrap())
     }
 
-    fn read<T>(&self, id: &str, f: impl FnOnce(&[StoredEvent]) -> Result<T>) -> Result<T> {
+    pub(super) fn read<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&[StoredEvent]) -> Result<T>,
+    ) -> Result<T> {
         let mut cache = self.cache.lock().unwrap();
         f(self.records(&mut cache, id)?)
     }
@@ -181,6 +185,9 @@ impl Store {
             })
             .map_err(storage)?;
         rows.extend(records.into_iter().filter(|r| r.event.sequence > head));
+        if let Some(product) = product {
+            product.panel_calls().observe(rows, head as usize);
+        }
         Ok(())
     }
 }

@@ -926,6 +926,17 @@ fn ensure_delegation_schema(conn: &Connection) -> rusqlite::Result<()> {
             ))?;
         }
     }
+    // Earlier native hosts could leave several turns marked active. Only
+    // the latest can be resumed or interrupted. Keep all prompts, effects and
+    // results, and never mint a report for an obsolete, unbound turn.
+    tx.execute_batch(
+        "UPDATE live_delegation_turns AS old
+         SET status='interrupted', completed_at=coalesce(completed_at, updated_at)
+         WHERE old.dim_request_id IS NULL
+           AND old.status IN ('queued','running','waiting_permission','waiting_question')
+           AND EXISTS (SELECT 1 FROM live_delegation_turns newer
+                       WHERE newer.delegation_id=old.delegation_id AND newer.seq>old.seq);",
+    )?;
     // Electron's consumed_by_turn_id references a child turn, not a Dim run.
     if !table_columns(&tx, "live_delegation_events").contains("consumed_by_dim_run") {
         tx.execute_batch("ALTER TABLE live_delegation_events ADD COLUMN consumed_by_dim_run TEXT")?;
@@ -1604,7 +1615,9 @@ mod tests {
             );
             INSERT INTO live_delegation_turns VALUES
                 ('d', 1, 'completed', 'done', NULL, '{"prompt":"check"}', 12, 16),
-                ('d', 2, 'queued', NULL, NULL, '{"prompt":"more"}', 17, 17);"#,
+                ('d', 2, 'queued', NULL, NULL, '{"prompt":"more"}', 17, 17),
+                ('busy', 1, 'running', 'partial', NULL, '{"prompt":"first"}', 20, 22),
+                ('busy', 2, 'running', NULL, NULL, '{"prompt":"second"}', 25, 25);"#,
         )
         .unwrap();
         ensure_core_schema(&db).unwrap();
@@ -1629,6 +1642,16 @@ mod tests {
             )
             .unwrap();
         assert!(preserved);
+        let reconciled: bool = db
+            .query_row(
+                "SELECT count(*)=2 FROM live_delegation_turns WHERE delegation_id='busy' AND
+             ((seq=1 AND status='interrupted' AND completed_at=22 AND result_summary='partial')
+              OR (seq=2 AND status='running' AND completed_at IS NULL))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(reconciled);
     }
 
     fn make_binary_dcn1(key: &[u8; 32], plaintext: &str) -> String {

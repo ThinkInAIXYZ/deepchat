@@ -170,7 +170,7 @@ impl Bridge {
         platform: &HostPlatform,
     ) -> Result<Vec<types::InputBlock>, HostError> {
         use capabilities::context::block;
-        if p.turn.first_assistant.is_empty() || p.turn.retry.is_some() {
+        if p.turn.retry.is_some() || self.started.swap(true, Ordering::AcqRel) {
             return Ok(Vec::new());
         }
         let cwd = p.project_dir.as_deref().unwrap_or(".");

@@ -371,7 +371,7 @@ pub(super) struct Product {
     pub max_rounds: u64,
     pub input_order: i64,
     pub state: Mutex<Projection>,
-    pub startup: std::sync::OnceLock<Vec<types::InputBlock>>,
+    pub panels: std::sync::OnceLock<model::PanelCalls>,
     pub line: std::sync::OnceLock<runtime::Line>,
     pub fatal: std::sync::OnceLock<String>,
     pub title_ready: tokio::sync::watch::Sender<Option<bool>>,
@@ -459,7 +459,7 @@ struct DeepChatPlugin {
     scope: Key<runtime::SessionScope>,
     tools: Key<ToolHost>,
     hooks: Key<capabilities::hooks::HookSources>,
-    platform: Key<capabilities::host_platform::HostPlatform>,
+    bridge: Key<Bridge>,
     context: Key<PrepareContextHost>,
     strategy: Key<CompactionStrategyHost>,
     driver: Key<ModelHost>,
@@ -469,6 +469,7 @@ struct DeepChatPlugin {
 
 impl DeepChatPlugin {
     fn install(builder: &mut AgentBuilder, catalog: Arc<provider::Catalog>) {
+        runtime::names::register::<Bridge>(builder.catalog_mut(), Some(runtime::SESSION_GROUP));
         let events = catalog.registry.clone();
         builder.require_feature(
             Feature::new("DeepChat")
@@ -478,7 +479,7 @@ impl DeepChatPlugin {
                         scope: names.key()?,
                         tools: names.key()?,
                         hooks: names.key()?,
-                        platform: names.key()?,
+                        bridge: names.key()?,
                         context: names.key()?,
                         strategy: names.key()?,
                         driver: names.key()?,
@@ -507,7 +508,6 @@ impl DynPlugin for DeepChatPlugin {
     fn injects(&self) -> Vec<TypeKey> {
         vec![
             self.scope.erase(),
-            self.platform.erase(),
             self.guide.erase(),
             self.driver.erase(),
             self.resolver.erase(),
@@ -515,21 +515,20 @@ impl DynPlugin for DeepChatPlugin {
     }
     fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
         Box::pin(async move {
-            let bridge = Arc::new(Bridge {
-                id: ctx.require_at(&self.scope)?.session_id(),
-                registry: self.catalog.registry.clone(),
-            });
-            let product = bridge
-                .current()
+            let id = ctx.require_at(&self.scope)?.session_id();
+            let registry = self.catalog.registry.clone();
+            let product = registry
+                .current(&id)
                 .map_err(|e| rutis::Error::msg(e.to_string()))?;
+            let bridge = Arc::new(Bridge {
+                id,
+                registry,
+                started: Default::default(),
+                panels: product.panel_calls().clone(),
+            });
             ctx.provide(self.catalog.session(&product))?;
             self.provide_compaction(ctx, bridge.clone())?;
-            let platform = ctx.require_at(&self.platform)?;
-            let blocks = bridge
-                .startup(&product, &platform)
-                .await
-                .map_err(|e| rutis::Error::msg(e.to_string()))?;
-            let _ = product.startup.set(blocks);
+            ctx.provide_at(self.bridge.clone(), bridge.clone())?;
             ctx.provide_at(
                 self.hooks.clone(),
                 Arc::new(capabilities::hooks::HookSources::new(bridge.clone())),
@@ -544,7 +543,11 @@ impl DynPlugin for DeepChatPlugin {
 struct Bridge {
     id: String,
     registry: Arc<Registry>,
+    started: std::sync::atomic::AtomicBool,
+    panels: model::PanelCalls,
 }
+
+impl runtime::PublicService for Bridge {}
 
 impl Bridge {
     fn current(&self) -> Result<Arc<Product>, HostError> {
@@ -677,6 +680,7 @@ impl Product {
         &self,
         line: &runtime::Line,
         checks: &SubmitChecks,
+        startup: Vec<types::InputBlock>,
         input: Value,
         steers: &mut mpsc::UnboundedReceiver<LineCommand>,
     ) -> Result<TurnOutcome, String> {
@@ -684,10 +688,10 @@ impl Product {
         self.line
             .set(line.clone())
             .map_err(|_| "Dim session already bound")?;
-        if let Some(blocks) = self.startup.get().filter(|b| !b.is_empty()) {
+        if !startup.is_empty() {
             context
                 .input(InputMessageData {
-                    blocks: blocks.clone(),
+                    blocks: startup,
                     ..Default::default()
                 })
                 .await
@@ -875,7 +879,15 @@ impl Runtime {
             let checks = session
                 .session_service::<SubmitChecks>()
                 .map_err(|e| e.to_string())?;
-            product.submit(&line, &checks, input, steers).await
+            // Loading a session for an estimate or compaction must not consume
+            // its first input hook. The marker lives in the loaded Rutis scope.
+            let startup = session
+                .session_service::<Bridge>()
+                .map_err(|e| e.to_string())?
+                .startup(product, &host.platform)
+                .await
+                .map_err(|e| e.to_string())?;
+            product.submit(&line, &checks, startup, input, steers).await
         }
         .await;
         product

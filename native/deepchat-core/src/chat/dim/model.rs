@@ -39,7 +39,11 @@ impl ResolveContextModel for Registry {
                 Some(_) => base.threshold_tokens(),
                 None => f64::MAX,
             };
-            Ok(Arc::new(Window { base, threshold }) as Arc<dyn ContextModel>)
+            Ok(Arc::new(Window {
+                base,
+                threshold,
+                panels: p.panel_calls().clone(),
+            }) as Arc<dyn ContextModel>)
         })
     }
 }
@@ -47,6 +51,7 @@ impl ResolveContextModel for Registry {
 struct Window {
     base: Arc<dyn ContextModel>,
     threshold: f64,
+    panels: PanelCalls,
 }
 
 impl ContextModel for Window {
@@ -63,7 +68,7 @@ impl ContextModel for Window {
         self.base.compaction_budget()
     }
     fn count_tokens(&self, request: &ModelRequest) -> f64 {
-        let projected = panel_receipts(request);
+        let projected = panel_receipts(request, &self.panels);
         self.base
             .count_tokens(projected.as_ref().unwrap_or(request))
     }
@@ -83,7 +88,7 @@ impl Window {
 }
 
 // Dim also counts individual timeline entries, including after a restart.
-// A distinct algorithm ID prevents reuse of samples that counted panel markup.
+// The counting algorithm ID is a durable Dim session contract.
 impl ContextCounter for Window {
     fn algorithm(&self) -> &str {
         "deepchat/window-facts/panel-receipts/v2"
@@ -97,11 +102,26 @@ impl ContextCounter for Window {
     }
     fn message(&self, message: &types::Message) -> ContextContribution {
         self.counter()
-            .message(without_panel_source(message).as_ref())
+            .message(without_panel_source(message, &self.panels).as_ref())
     }
     fn message_parts(&self, message: &types::Message) -> (ContextContribution, u64) {
-        self.counter()
-            .message_parts(without_panel_source(message).as_ref())
+        // Dim can count model-output-end before the script dispatches a
+        // child. Charge the program text with its result, once the executed
+        // tools are known. Full requests already have the complete pairing.
+        let (mut cost, replay) = self
+            .counter()
+            .message_parts(project_parts(message, None).as_ref());
+        for part in parts(message) {
+            if let MessagePart::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } = part
+            {
+                cost.serialized_bytes += self.panels.program_bytes(tool_use_id, content);
+            }
+        }
+        (cost, replay)
     }
     fn replays_provider_output(&self) -> bool {
         self.counter().replays_provider_output()
@@ -224,7 +244,18 @@ impl ModelDriver for Catalog {
                 Some(id) => Some(self.registry.current(id).map_err(HostError::Cancelled)?),
                 None => None,
             };
-            let mut request = panel_receipts(&request).map(Arc::new).unwrap_or(request);
+            if cancel.is_cancelled()
+                || product
+                    .as_ref()
+                    .is_some_and(|p| p.turn.cancel.is_cancelled())
+            {
+                return Err(HostError::Cancelled("Stopped".into()));
+            }
+            let mut request = product
+                .as_ref()
+                .and_then(|p| panel_receipts(&request, p.panel_calls()))
+                .map(Arc::new)
+                .unwrap_or(request);
             if let Some(p) = &product {
                 encode_tool_errors(&mut request, p);
                 // Only conversation calls have turn input. Summary and title
@@ -598,9 +629,116 @@ fn parts(message: &types::Message) -> &[MessagePart] {
     }
 }
 
+pub(super) const PANEL_STUB: &str = "/* Panel source retained by the desktop. */";
+
+pub(super) fn is_panel(name: &str) -> bool {
+    matches!(name, "html_render" | "html_render_section")
+}
+
+// A program can construct its tool name at runtime. Bind the dispatched
+// child to its outer call in the same model request. A provider can reuse a
+// call ID in a later step, so also match the code without retaining a copy.
+#[derive(Clone, Default)]
+pub(in crate::chat) struct PanelCalls(Arc<Mutex<HashMap<String, Program>>>);
+
+#[derive(Default)]
+struct Program {
+    panels: HashSet<String>,
+    result_bytes: HashMap<[u8; 32], u64>,
+}
+
+fn result_key(content: &ToolContent) -> [u8; 32] {
+    Sha256::digest(serde_json::to_vec(content).expect("serializable Dim tool result")).into()
+}
+
+impl PanelCalls {
+    pub(super) fn observe(&self, events: &[runtime::StoredEvent], from: usize) {
+        for (i, row) in events.iter().enumerate().skip(from) {
+            let outer = |request: &str, id: &str| {
+                events[..i]
+                    .iter()
+                    .rev()
+                    .take_while(|r| !matches!(r.event.kind, EventKind::ModelCall(_)))
+                    .find_map(|prior| match &prior.event.kind {
+                        EventKind::ToolUse(data)
+                            if data.request_id == request
+                                && data.call.id == id
+                                && matches!(data.call.name.as_str(), RUN_JS_TOOL | "codemode") =>
+                        {
+                            data.call.input.get("code").and_then(Value::as_str)
+                        }
+                        _ => None,
+                    })
+            };
+            match (&row.event.kind, row.event.parent_call_id.as_deref()) {
+                (EventKind::ToolCall(child), Some(parent))
+                    if child.calls.iter().any(|call| is_panel(&call.name)) =>
+                {
+                    if let Some(code) = outer(&child.request_id, parent) {
+                        self.0
+                            .lock()
+                            .unwrap()
+                            .entry(parent.into())
+                            .or_default()
+                            .panels
+                            .insert(sha256_hex(code));
+                    }
+                }
+                (EventKind::ToolResult(done), None) => {
+                    for result in &done.results {
+                        let Some(code) = outer(&done.request_id, &result.call_id) else {
+                            continue;
+                        };
+                        let code = if self.contains(&result.call_id, code) {
+                            PANEL_STUB
+                        } else {
+                            code
+                        };
+                        // The empty JSON string already contributed its two quotes.
+                        let size = serde_json::to_string(code).unwrap().len() as u64 - 2;
+                        let key = result_key(&result.result.content);
+                        self.0
+                            .lock()
+                            .unwrap()
+                            .entry(result.call_id.clone())
+                            .or_default()
+                            .result_bytes
+                            .entry(key)
+                            .and_modify(|old| *old = (*old).max(size))
+                            .or_insert(size);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn contains(&self, id: &str, code: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|p| !p.panels.is_empty() && p.panels.contains(&sha256_hex(code)))
+    }
+
+    fn program_bytes(&self, id: &str, content: &ToolContent) -> u64 {
+        let map = self.0.lock().unwrap();
+        map.get(id)
+            .and_then(|p| p.result_bytes.get(&result_key(content)))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+impl Product {
+    pub(super) fn panel_calls(&self) -> &PanelCalls {
+        self.panels.get_or_init(Default::default)
+    }
+}
+
 fn panel_call(part: &MessagePart) -> Option<(&str, &str)> {
     if let MessagePart::ToolUse { id, name, .. } = part
-        && matches!(name.as_str(), "html_render" | "html_render_section")
+        && is_panel(name)
     {
         return Some((id, name));
     }
@@ -622,7 +760,17 @@ fn program_diagnostic(text: &str) -> Option<String> {
 
 // Keep original parts and provider replay data on Dim's timeline. The wire,
 // token counter and compaction transcript all use the same projection.
-pub(super) fn without_panel_source(message: &types::Message) -> Cow<'_, types::Message> {
+pub(super) fn without_panel_source<'a>(
+    message: &'a types::Message,
+    panels: &PanelCalls,
+) -> Cow<'a, types::Message> {
+    project_parts(message, Some(panels))
+}
+
+fn project_parts<'a>(
+    message: &'a types::Message,
+    panels: Option<&PanelCalls>,
+) -> Cow<'a, types::Message> {
     if !matches!(message.role, Role::Assistant | Role::ToolResult) {
         return Cow::Borrowed(message);
     }
@@ -644,7 +792,7 @@ pub(super) fn without_panel_source(message: &types::Message) -> Cow<'_, types::M
                 && input
                     .get("code")
                     .and_then(Value::as_str)
-                    .is_some_and(|code| code.contains("html_render")) =>
+                    .is_some_and(|code| panels.is_none_or(|panels| panels.contains(id, code))) =>
             {
                 let mut args: types::JsonObject = input
                     .iter()
@@ -653,7 +801,7 @@ pub(super) fn without_panel_source(message: &types::Message) -> Cow<'_, types::M
                     .collect();
                 args.insert(
                     "code".into(),
-                    json!("/* Panel source retained by the desktop. */"),
+                    json!(if panels.is_some() { PANEL_STUB } else { "" }),
                 );
                 Some(MessagePart::ToolUse {
                     id: id.clone(),
@@ -696,7 +844,7 @@ pub(super) fn without_panel_source(message: &types::Message) -> Cow<'_, types::M
 
 // Bind by ID within a model step. An event can arrive between a call and
 // its result, and a later step can reuse a provider's call ID.
-fn panel_receipts(request: &ModelRequest) -> Option<ModelRequest> {
+fn panel_receipts(request: &ModelRequest, panels: &PanelCalls) -> Option<ModelRequest> {
     use capabilities::context::block;
     let mut messages = Vec::new();
     let mut pending = HashMap::new();
@@ -710,7 +858,7 @@ fn panel_receipts(request: &ModelRequest) -> Option<ModelRequest> {
         if message.role == Role::Assistant {
             pending.clear();
         }
-        if let Cow::Owned(kept) = without_panel_source(message) {
+        if let Cow::Owned(kept) = without_panel_source(message, panels) {
             if !changed {
                 messages.extend_from_slice(&request.messages[..index]);
                 changed = true;

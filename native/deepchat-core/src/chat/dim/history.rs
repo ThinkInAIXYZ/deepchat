@@ -189,8 +189,19 @@ impl Host {
             })?;
         }
         if let Some(session) = live {
+            // Dim's incremental counter lives for the loaded session.
+            let bridge = session
+                .session_service::<Bridge>()
+                .map_err(|e| e.to_string())?;
+            let _ = p.panels.set(bridge.panels.clone());
             return Ok(session);
         }
+        self.store
+            .read(id, |records| {
+                p.panel_calls().observe(records, 0);
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
         self.agent
             .restore_session(id.into(), Default::default())
             .await
@@ -590,11 +601,26 @@ fn import_output(push: &mut impl FnMut(EventKind) -> String, id: &str, raw: &str
                     delta: std::mem::take(&mut text),
                 }));
             }
-            let input = match &tool["params"] {
+            let mut input = match &tool["params"] {
                 Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
                 Value::Object(obj) => obj.clone(),
                 _ => Default::default(),
             };
+            // An imported transcript has no live child dispatch events.
+            // Use its stored parent edge before skipping nested UI blocks.
+            if matches!(name, RUN_JS_TOOL | "codemode")
+                && blocks[at..]
+                    .iter()
+                    .take_while(|next| next["tool_call"]["id"] != call_id)
+                    .any(|next| {
+                        let child = &next["tool_call"];
+                        (child["parentCallId"] == call_id
+                            || next["extra"]["dimParentCallId"] == call_id)
+                            && child["name"].as_str().is_some_and(model::is_panel)
+                    })
+            {
+                input.insert("code".into(), json!(model::PANEL_STUB));
+            }
             push(EventKind::ToolUseStart(types::ToolUseStartData {
                 turn_id: id.into(),
                 request_id: request_id.clone(),

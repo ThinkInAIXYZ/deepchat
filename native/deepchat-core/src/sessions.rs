@@ -7706,7 +7706,8 @@ impl SessionService {
 
     // Check both when notified and when reserving the reply. Clearing the
     // transcript, replacing the originating reply or changing model must not
-    // cause a late result to start a new turn on another account.
+    // cause a late result to start a new turn on another account. A stopped
+    // or failed follow-up also requires an explicit turn to drain the inbox.
     fn read_report(
         db: &Connection,
         sid: &str,
@@ -7728,7 +7729,11 @@ impl SessionService {
                      AND s.model_id=json_extract(m.metadata,'$.modelId')
                      AND NOT EXISTS (SELECT 1 FROM deepchat_messages newer WHERE newer.session_id=?1
                        AND newer.order_seq>m.order_seq AND (newer.role='user'
-                         OR json_extract(newer.metadata,'$.delegationEvent') IS NULL))))
+                         OR CASE WHEN json_valid(newer.metadata) THEN
+                              json_extract(newer.metadata,'$.delegationEvent') IS NULL
+                              OR (newer.status!='pending' AND
+                                 json_extract(newer.metadata,'$.runOutcome') IS NOT 'completed')
+                            ELSE 1 END))))
                  ORDER BY e.event_id LIMIT 1",
                 params![sid, wake, retry],
                 |r| Ok(TaskInput::Report {

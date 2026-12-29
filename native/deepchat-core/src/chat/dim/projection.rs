@@ -128,6 +128,44 @@ impl DynPlugin for Subscriber {
     }
 }
 
+// Code Mode sends its child calls straight to Dim, without the desktop
+// adapter that accepts shorthand options from a model. A rejected tool
+// call has no waiter and must not create an actionable question.
+fn pending_questions(arguments: &str) -> Option<Vec<Value>> {
+    use capabilities::agent_loop::external_agent::QuestionItem;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        questions: Vec<QuestionItem>,
+    }
+    let input: Input = serde_json::from_str(arguments).ok()?;
+    if !(1..=4).contains(&input.questions.len()) {
+        return None;
+    }
+    let mut ids = std::collections::HashSet::new();
+    input
+        .questions
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut q)| {
+            let id = q.id.get_or_insert_with(|| (index + 1).to_string());
+            let mut labels = std::collections::HashSet::new();
+            if id.is_empty()
+                || !ids.insert(id.clone())
+                || q.question.trim().is_empty()
+                || q.header.as_ref().is_some_and(|h| h.chars().count() > 40)
+                || !(2..=6).contains(&q.options.len())
+                || q.options
+                    .iter()
+                    .any(|o| o.label.trim().is_empty() || !labels.insert(&o.label))
+            {
+                return None;
+            }
+            Some(json!(q))
+        })
+        .collect()
+}
+
 fn rememberable(name: &str) -> bool {
     !matches!(name, "schedule" | "wait" | "wakeup" | "image_generate")
 }
@@ -454,7 +492,7 @@ impl Product {
         request: &str,
         methods: &Arc<SessionMethods>,
     ) {
-        let Ok(questions) = parse_ask_user_questions(&tc.arguments) else {
+        let Some(questions) = pending_questions(&tc.arguments) else {
             return;
         };
         let mut block = tools::question_action(

@@ -425,19 +425,20 @@ async fn code_mode_keeps_the_panel_and_sends_only_the_paired_result() {
     provider(&core, move |body, _| {
         let mut log = log.lock().unwrap();
         log.push(body["messages"].to_string());
-        if log.len() == 1 {
-            let js = json!({"title":"Show panel","code":r#"
-                const card = await tools.call('html_render', {
+        if log.len() == 2 {
+            let mut js = json!({"title":"Show panel","code":r#"
+                const note = await tools.call('read_file', {path:'note.txt'})
+                const card = await tools.call(['html','render'].join('_'), {
                   title: 'Status', html: '<!doctype html><html><body>panel-source-only</body></html>'
                 })
-                const note = await tools.call('read_file', {path:'note.txt'})
                 return [card.content, note.content]
             "#});
+            js["code"] = json!(js["code"].as_str().unwrap().replace("</body>", &format!("{}</body>","W".repeat(160_000))));
             return reply(json!({"tool_calls":[call(0,"panel-call","run_js",js)]}), 12, 7);
         }
-        if log.len() == 2 {
+        if log.len() == 3 {
             let js = json!({"title":"Update panel","code":
-                "return await tools.call('html_render_section',{panelId:'missing',sectionId:'intro',html:'<p>failed-source-only</p>'})"
+                "return await tools.call(['html','render','section'].join('_'),{panelId:'missing',sectionId:'intro',html:'<p>failed-source-only</p>'})"
             });
             return reply(json!({"tool_calls":[call(0,"failed-call","run_js",js)]}), 14, 8);
         }
@@ -451,6 +452,7 @@ async fn code_mode_keeps_the_panel_and_sends_only_the_paired_result() {
     )
     .await
     .unwrap();
+    assert_eq!(send(&core, &sid, "Open").await["status"], "sent");
     let answer = send(&core, &sid, "Show status and read note").await;
     assert_eq!(answer["status"], "sent");
     assert!(
@@ -465,19 +467,31 @@ async fn code_mode_keeps_the_panel_and_sends_only_the_paired_result() {
             .unwrap()
             .contains("failed-source-only")
     );
+    let q = json!({"sessionId":sid});
+    let used = core
+        .handle_route("sessions.getContextOccupancy", &q, 1)
+        .await
+        .unwrap();
+    assert!(used["occupiedTokens"].as_u64().unwrap() < 20_000, "{used}");
+    core.shutdown_async().await;
+    core.storage.shutdown();
+    drop(core);
+    let (core, _) = make_test_core(tmp.path());
+    let next = send(&core, &sid, "Continue").await;
+    assert_eq!(next["status"], "sent", "{next}");
     core.shutdown_async().await;
     let log = requests.lock().unwrap();
-    assert_eq!(log.len(), 3);
-    for messages in &log[1..] {
+    assert_eq!(log.len(), 5);
+    for messages in &log[2..] {
         assert!(!messages.contains("panel-source-only"));
         assert!(messages.contains("html_render succeeded"));
         assert!(messages.contains("other-output"));
         assert_eq!(messages.matches("panel-call").count(), 2);
     }
-    assert_eq!(log[2].matches("failed-call").count(), 2);
-    assert!(!log[2].contains("failed-source-only"));
-    assert!(log[2].contains("No panel"));
-    assert!(log[2].contains("Some child calls may have completed"));
+    assert_eq!(log[3].matches("failed-call").count(), 2);
+    assert!(!log[3].contains("failed-source-only"));
+    assert!(log[3].contains("No panel"));
+    assert!(log[3].contains("Some child calls may have completed"));
 }
 
 #[tokio::test]
@@ -623,6 +637,113 @@ async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
             1
         );
     }
+}
+
+#[tokio::test]
+async fn stopping_a_report_defers_late_siblings_until_explicit_input() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        let messages = body["messages"].as_array().unwrap();
+        let ask = || reply(json!({"tool_calls":[call(0,"choice","ask_user",
+            json!({"questions":[{"question":"Continue?","options":["Yes","No"]}]}))]}),10,3);
+        if messages.iter().any(|m| m["content"] == "Child check") {
+            return if messages.iter().any(|m| m["role"] == "tool") {
+                reply(json!({"content":"Sibling result"}),11,3)
+            } else { ask() };
+        }
+        let mut log = log.lock().unwrap();
+        log.push(body["messages"].to_string());
+        match log.len() {
+            1 => reply(json!({"tool_calls":[call(0,"spawn","run_js",json!({
+                "title":"Delegate",
+                "code":"for(let i=0;i<2;i++) await tools.call('agent',{action:'spawn',prompt:'Child check',title:'Check '+i})"
+            }))]}),12,5),
+            3 => reply(json!({"tool_calls":[call(0,"wait","run_js",json!({
+                "title":"Confirm",
+                "code":"try { await tools.call('ask_user',{questions:[{question:'Invalid',options:['Yes','No']}]}) } catch {}\
+                       return await tools.call('ask_user',{questions:[{question:'Proceed?',options:[{label:'Yes'},{label:'No'}]}]})"
+            }))]}),14,2),
+            _ => reply(json!({"content":"Done"}),18,4),
+        }
+    }).await;
+    let sid = session(&core, "Siblings");
+    core.handle_route(
+        "sessions.setToolMode",
+        &json!({"sessionId":sid,"override":"code"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let initial = send(&core, &sid, "Delegate").await;
+    let jobs = core
+        .handle_route(
+            "orchestration.liveDelegation.list",
+            &json!({"parentSessionId":sid,"limit":10}),
+            1,
+        )
+        .await
+        .unwrap();
+    let jobs = jobs["delegations"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2, "{initial}");
+    let rows = |id: &str| core.sessions.list_messages(id, -1).unwrap();
+    let waiting = |id: &str| {
+        rows(id).last().is_some_and(|row| {
+            row["status"] == "pending"
+                && row["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("question_request")
+        })
+    };
+    for (i, job) in jobs.iter().enumerate() {
+        let child = job["childSessionId"].as_str().unwrap();
+        wait_until(|| waiting(child)).await;
+        let response = core.handle_route("chat.respondToolInteraction",&json!({
+            "sessionId":child, "messageId":rows(child).last().unwrap()["id"], "toolCallId":"choice",
+            "response":{"kind":"question_option","optionLabel":"Yes"}
+        }),1).await.unwrap();
+        assert_eq!(response["resumed"], true);
+        wait_until(|| !core.sessions.has_active_run(child)).await;
+        if i == 0 {
+            wait_until(|| waiting(&sid)).await;
+            let blocks: Value =
+                serde_json::from_str(rows(&sid).last().unwrap()["content"].as_str().unwrap())
+                    .unwrap();
+            let actions = blocks
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|b| b["action_type"] == "question_request")
+                .collect::<Vec<_>>();
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0]["extra"]["question"], "Proceed?");
+            core.handle_route("chat.stopStream", &json!({"sessionId":sid}), 1)
+                .await
+                .unwrap();
+            wait_until(|| !core.sessions.has_active_run(&sid)).await;
+            assert_eq!(
+                metadata(rows(&sid).last().unwrap())["runOutcome"],
+                "cancelled"
+            );
+        }
+    }
+    assert!(core.sessions.next_report(&sid, true).unwrap().is_none());
+    assert!(core.sessions.next_report(&sid, false).unwrap().is_some());
+    assert_eq!(rows(&sid).len(), 3);
+    assert_eq!(
+        send(&core, &sid, "Continue explicitly").await["status"],
+        "sent"
+    );
+    assert_eq!(rows(&sid).len(), 5);
+    assert!(core.sessions.next_report(&sid, false).unwrap().is_none());
+    let log = requests.lock().unwrap();
+    assert_eq!(log.len(), 4);
+    assert_eq!(log[3].matches("Sibling result").count(), 2);
+    drop(log);
+    core.shutdown_async().await;
 }
 
 #[tokio::test]
@@ -1008,7 +1129,10 @@ test -f "$PLUGIN_ROOT/plugin.json" && printf '%s\n' '{"hookSpecificOutput":{"hoo
     fs::write(
         pkg.join("plugin.json"),
         json!({"name":"Test","version":"1.0.0","hooks":{
-            "SessionStart":[{"hooks":[{"type":"command","command":"sleep 0.05 && echo verified-plugin-startup"}]}],
+            "SessionStart":[
+                {"hooks":[{"type":"command","command":"sleep 0.05 && echo verified-plugin-startup"}]},
+                {"matcher":"resume","hooks":[{"type":"command","command":"echo resume >> resumes.txt && echo verified-plugin-resume"}]}
+            ],
             "SubagentStart":[{"matcher":"*","hooks":[{"type":"command","command":"true"}]}],
             "UserPromptSubmit":[{"hooks":[{"type":"command","command":command}]}]
         }})
@@ -1172,6 +1296,46 @@ if [ "$DIM_HOOK_EVENT" = PreToolUse ]; then echo 'Denied by test' >&2; exit 2; f
     wait_until(|| !core.sessions.has_active_run(&sid)).await;
     assert_eq!(requests.lock().unwrap().len(), count);
     assert_eq!(core.sessions.list_messages(&sid, -1).unwrap(), before);
+    // A context query can open a restored Rutis session before chat does.
+    let resumed = session(&core, "Context before send");
+    core.sessions
+        .append_message(
+            &resumed,
+            "user",
+            r#"{"text":"Earlier"}"#,
+            "sent",
+            &json!({}),
+        )
+        .unwrap();
+    let resumes = || {
+        fs::read_to_string(tmp.path().join("resumes.txt"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let prior = resumes();
+    for _ in 0..2 {
+        core.handle_route(
+            "sessions.getContextOccupancy",
+            &json!({"sessionId":resumed}),
+            1,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(resumes(), prior);
+    for prompt in ["First after restore", "Continue"] {
+        assert_eq!(send(&core, &resumed, prompt).await["status"], "sent");
+        assert_eq!(resumes(), prior + 1);
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .contains("verified-plugin-resume")
+        );
+    }
     fs::write(tmp.path().join("plugins/user.qa/changed"), "unexpected").unwrap();
     assert!(core.plugins.hook_sources().is_empty());
     let next = session(&core, "Quarantine");

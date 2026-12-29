@@ -115,7 +115,7 @@ impl CompactionStrategy for Retention {
             // its original cut position while excluding desktop documents.
             for entry in &mut input.history {
                 if let std::borrow::Cow::Owned(message) =
-                    model::without_panel_source(&entry.message)
+                    model::without_panel_source(&entry.message, p.panel_calls())
                 {
                     entry.message = Arc::new(message);
                 }
