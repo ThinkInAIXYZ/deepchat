@@ -7,6 +7,7 @@ import type {
   AssistantMessageBlock,
   ChatMessageRecord,
   MessageFile,
+  MessageStartResult,
   SendMessageInput,
   SessionWithState,
   ToolInteractionResponse
@@ -399,6 +400,22 @@ export interface RemoteConversationExecution {
   sessionId: string
   eventId: string | null
   getSnapshot(): Promise<RemoteConversationSnapshot>
+  /**
+   * The permission request of an ACP agent expires, or is answered in the app, and the turn goes on.
+   * Gives the rest of the turn then. Null when there is none: the turn has ended, or the chat has
+   * answered the request, and that reply starts its own delivery.
+   */
+  getRest?(): Promise<RemoteConversationExecution | 'waiting' | null>
+}
+
+/** A message for an ACP agent. The agent takes it when its current turn has ended. */
+export interface RemoteQueuedMessage {
+  sessionId: string
+  /**
+   * Null while the agent still works, or gives the turn. An agent that cannot start gives a finished
+   * turn with the error.
+   */
+  start(isCurrent: () => boolean): Promise<RemoteConversationExecution | null>
 }
 
 export interface RemoteConversationInput {
@@ -437,11 +454,33 @@ type RemoteConversationRunnerDeps = {
   resolveDefaultAgentId: () => Promise<string>
 }
 
+const createTextSnapshot = (text: string): RemoteConversationSnapshot => ({
+  messageId: null,
+  text,
+  traceText: '',
+  deliverySegments: [],
+  statusText: '',
+  finalText: text,
+  draftText: '',
+  renderBlocks: [],
+  fullText: text,
+  completed: true,
+  pendingInteraction: null
+})
+
+const getInteractionKey = (interaction: RemotePendingInteraction): string =>
+  [interaction.messageId, interaction.toolCallId, interaction.permission?.requestId ?? ''].join(
+    '\n'
+  )
+
 type PendingInteractionDetails = RemotePendingInteraction & {
   messageOrderSeq: number
 }
 
 export class RemoteConversationRunner {
+  /** The last request of each ACP session that the chat answered. A failed reply is not taken. */
+  private readonly chatReplies = new Map<string, { request: string; taken: Promise<boolean> }>()
+
   constructor(
     private readonly deps: RemoteConversationRunnerDeps,
     private readonly bindingStore: RemoteBindingStore
@@ -628,7 +667,7 @@ export class RemoteConversationRunner {
     endpointKey: string,
     text: string,
     bindingMeta?: RemoteEndpointBindingMeta
-  ): Promise<RemoteConversationExecution> {
+  ): Promise<RemoteConversationExecution | RemoteQueuedMessage> {
     return await this.sendInput(endpointKey, { text }, bindingMeta)
   }
 
@@ -636,14 +675,10 @@ export class RemoteConversationRunner {
     endpointKey: string,
     input: RemoteConversationInput,
     bindingMeta?: RemoteEndpointBindingMeta
-  ): Promise<RemoteConversationExecution> {
+  ): Promise<RemoteConversationExecution | RemoteQueuedMessage> {
     const session = await this.ensureBoundSession(endpointKey, bindingMeta, {
       requireCurrentDefaultAgent: true
     })
-    const beforeMessages = await this.deps.projection.getMessages(session.id)
-    const lastOrderSeq = beforeMessages.at(-1)?.orderSeq ?? 0
-    const previousActiveEventId = this.bindingStore.getActiveEvent(endpointKey)
-
     const files = await this.prepareRemoteAttachments(endpointKey, session, input)
     const hasInputAttachments = (input.attachments?.length ?? 0) > 0
     if (hasInputAttachments && files.length === 0 && input.text.trim() === '') {
@@ -653,14 +688,61 @@ export class RemoteConversationRunner {
     const text = input.text.trim()
     const messageInput: string | SendMessageInput = files.length > 0 ? { text, files } : text
 
-    const started = await this.deps.turn.sendMessage(session.id, messageInput)
+    if (!(await this.isSessionModelLocked(session))) {
+      return await this.sendToSession(endpointKey, session.id, messageInput)
+    }
+    return {
+      sessionId: session.id,
+      start: async (isCurrent) => {
+        const checkBinding = () => {
+          if (!isCurrent() || this.bindingStore.getBinding(endpointKey)?.sessionId !== session.id) {
+            throw new Error('Queued message cancelled because the chat or session changed.')
+          }
+        }
+        try {
+          const current = await this.deps.projection.getSession(session.id)
+          checkBinding()
+          return current?.status === 'generating'
+            ? null
+            : await this.sendToSession(endpointKey, session.id, messageInput, checkBinding)
+        } catch (error) {
+          const snapshot = createTextSnapshot(
+            error instanceof Error ? error.message : String(error)
+          )
+          return { sessionId: session.id, eventId: null, getSnapshot: async () => snapshot }
+        }
+      }
+    }
+  }
+
+  private async sendToSession(
+    endpointKey: string,
+    sessionId: string,
+    messageInput: string | SendMessageInput,
+    checkAcpBinding?: () => void
+  ): Promise<RemoteConversationExecution> {
+    const beforeMessages = await this.deps.projection.getMessages(sessionId)
+    const lastOrderSeq = beforeMessages.at(-1)?.orderSeq ?? 0
+    const previousActiveEventId = this.bindingStore.getActiveEvent(endpointKey)
+
+    // Both the history lookup and the session operation gate can outlive the binding.
+    checkAcpBinding?.()
+    const started = checkAcpBinding
+      ? await this.startAcpTurn(
+          sessionId,
+          messageInput,
+          lastOrderSeq,
+          previousActiveEventId,
+          checkAcpBinding
+        )
+      : await this.deps.turn.sendMessage(sessionId, messageInput)
     if (started.attachmentPreparation?.status === 'needs_user_action') {
       throw new Error(
         'No usable image representation is available for the selected model. Switch to a vision-capable model, enable OCR when supported, or send a text caption.'
       )
     }
 
-    const seededMessage = await this.waitForAssistantMessage(session.id, lastOrderSeq, 800, {
+    const seededMessage = await this.waitForAssistantMessage(sessionId, lastOrderSeq, 800, {
       ignoreMessageId: previousActiveEventId,
       preferredMessageId: started.messageId ?? null
     })
@@ -668,11 +750,45 @@ export class RemoteConversationRunner {
       this.bindingStore.rememberActiveEvent(endpointKey, seededMessage.id)
     }
 
-    return this.createExecution(endpointKey, session.id, {
+    return this.createExecution(endpointKey, sessionId, {
       afterOrderSeq: lastOrderSeq,
       preferredMessageId: seededMessage?.id ?? null,
-      ignoreMessageId: previousActiveEventId
+      ignoreMessageId: previousActiveEventId,
+      isAcpSession: Boolean(checkAcpBinding)
     })
+  }
+
+  /**
+   * An ACP agent returns only when its whole answer is done. The chat has to follow the turn before
+   * that, or it shows neither the progress nor a permission request that waits for an answer.
+   */
+  private async startAcpTurn(
+    sessionId: string,
+    input: string | SendMessageInput,
+    afterOrderSeq: number,
+    ignoreMessageId: string | null,
+    onBeforeSubmit: () => void
+  ): Promise<MessageStartResult> {
+    const turn = this.deps.turn.sendMessage(sessionId, input, { onBeforeSubmit })
+
+    let returned = false
+    const settled = turn.then(
+      () => void (returned = true),
+      () => void (returned = true)
+    )
+    while (!returned) {
+      const message = await this.findLatestAssistantMessageAfter(
+        sessionId,
+        afterOrderSeq,
+        ignoreMessageId
+      ).catch(() => null)
+      if (message && !returned) {
+        // From here on the message holds the outcome, an error included.
+        return { requestId: null, messageId: message.id }
+      }
+      await Promise.race([settled, sleep(TELEGRAM_STREAM_POLL_INTERVAL_MS)])
+    }
+    return await turn
   }
 
   async getPendingInteraction(endpointKey: string): Promise<RemotePendingInteraction | null> {
@@ -718,12 +834,26 @@ export class RemoteConversationRunner {
       throw new Error('Pending interaction changed. Use /pending to review the current request.')
     }
 
-    const result = await this.deps.turn.respondToolInteraction(
+    const isAcpSession = await this.isSessionModelLocked(session)
+    const requestId = isAcpSession && interaction.permission?.requestId
+    const reply = this.deps.turn.respondToolInteraction(
       session.id,
       interaction.messageId,
       interaction.toolCallId,
-      response
+      requestId && response.kind === 'permission'
+        ? { ...response, permissionRequestId: requestId }
+        : response
     )
+    if (isAcpSession) {
+      this.chatReplies.set(session.id, {
+        request: getInteractionKey(interaction),
+        taken: reply.then(
+          () => true,
+          () => false
+        )
+      })
+    }
+    const result = await reply
 
     this.bindingStore.clearActiveEvent(endpointKey)
 
@@ -739,7 +869,8 @@ export class RemoteConversationRunner {
       execution: this.createExecution(endpointKey, session.id, {
         afterOrderSeq: Math.max(0, interaction.messageOrderSeq - 1),
         preferredMessageId: interaction.messageId,
-        ignoreMessageId: null
+        ignoreMessageId: null,
+        isAcpSession
       })
     }
   }
@@ -1077,24 +1208,13 @@ export class RemoteConversationRunner {
       afterOrderSeq: number
       preferredMessageId: string | null
       ignoreMessageId: string | null
+      isAcpSession: boolean
     }
   ): Promise<RemoteConversationSnapshot> {
     const session = await this.deps.projection.getSession(sessionId)
     if (!session) {
       this.bindingStore.clearBinding(endpointKey)
-      return {
-        messageId: null,
-        text: 'The bound session no longer exists.',
-        traceText: '',
-        deliverySegments: [],
-        statusText: '',
-        finalText: 'The bound session no longer exists.',
-        draftText: '',
-        renderBlocks: [],
-        fullText: 'The bound session no longer exists.',
-        completed: true,
-        pendingInteraction: null
-      }
+      return createTextSnapshot('The bound session no longer exists.')
     }
 
     const activeEventId = this.bindingStore.getActiveEvent(endpointKey)
@@ -1163,9 +1283,11 @@ export class RemoteConversationRunner {
     })
     const resolvedFinalText =
       generatedImages.length > 0 && finalText === REMOTE_NO_RESPONSE_TEXT ? '' : finalText
+    // The message of an ACP turn ends with the turn. The session may be in a newer one by then.
     const completed =
       Boolean(pendingInteraction) ||
-      (trackedMessage.status !== 'pending' && session.status !== 'generating')
+      (trackedMessage.status !== 'pending' &&
+        (tracking.isAcpSession || session.status !== 'generating'))
 
     if (completed) {
       this.bindingStore.clearActiveEvent(endpointKey)
@@ -1322,10 +1444,13 @@ export class RemoteConversationRunner {
       afterOrderSeq: number
       preferredMessageId: string | null
       ignoreMessageId: string | null
+      isAcpSession: boolean
     },
     activeEventId: string | null
   ): Promise<ChatMessageRecord | null> {
-    const candidateIds = [activeEventId, tracking.preferredMessageId]
+    const candidateIds = tracking.isAcpSession
+      ? [tracking.preferredMessageId, activeEventId]
+      : [activeEventId, tracking.preferredMessageId]
     for (const messageId of candidateIds) {
       if (!messageId || messageId === tracking.ignoreMessageId) {
         continue
@@ -1371,12 +1496,41 @@ export class RemoteConversationRunner {
       afterOrderSeq: number
       preferredMessageId: string | null
       ignoreMessageId: string | null
+      isAcpSession: boolean
     }
   ): RemoteConversationExecution {
+    let shown: RemotePendingInteraction | null = null
     return {
       sessionId,
       eventId: tracking.preferredMessageId,
-      getSnapshot: async () => await this.getConversationSnapshot(endpointKey, sessionId, tracking)
+      getSnapshot: async () => {
+        const snapshot = await this.getConversationSnapshot(endpointKey, sessionId, tracking)
+        shown = snapshot.pendingInteraction
+        return snapshot
+      },
+      ...(tracking.isAcpSession
+        ? {
+            getRest: async () => {
+              if (!shown) return null
+              const request = getInteractionKey(shown)
+              const message = await this.deps.projection.getMessage(shown.messageId)
+              if (!message) return null
+              const pending = collectPendingInteraction(
+                message.id,
+                message.orderSeq,
+                safeParseAssistantBlocks(message.content)
+              )
+
+              const reply = this.chatReplies.get(sessionId)
+              if (reply?.request === request && (await reply.taken)) return null
+              if (pending && getInteractionKey(pending) === request) return 'waiting'
+              return this.createExecution(endpointKey, sessionId, {
+                ...tracking,
+                preferredMessageId: message.id
+              })
+            }
+          }
+        : {})
     }
   }
 

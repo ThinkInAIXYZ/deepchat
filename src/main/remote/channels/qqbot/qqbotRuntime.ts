@@ -24,6 +24,11 @@ import { QQBotParser } from './qqbotParser'
 
 // QQ refuses every further reply to the same message.
 const QQBOT_MAX_PASSIVE_REPLIES = { c2c: 4, group: 5 }
+// Kept for the message that lends its replies to the rest of an earlier turn: progress and answer.
+const QQBOT_KEPT_REPLIES = 2
+const QQBOT_LAST_REPLY_HINT =
+  'QQ limits the replies to one message. If this request is answered in the app or expires, ' +
+  'send /status or your next message to get the rest of the answer.'
 const QQBOT_INTERNAL_ERROR_REPLY = 'An internal error occurred while processing your request.'
 const QQBOT_TIMEOUT_REPLY = 'The current conversation timed out before finishing. Please try again.'
 
@@ -60,6 +65,8 @@ type QQBotSendContext = {
   nextMsgSeq: number
   sentCount: number
   receivedAt: number
+  /** Replies that the rest of an earlier turn has to leave for this message. */
+  keptReplies: number
 }
 
 export class QQBotRuntime {
@@ -77,6 +84,8 @@ export class QQBotRuntime {
   private readonly endpointOperations = new EndpointOperationQueue((runId) =>
     this.isCurrentRun(runId)
   )
+  /** The replies that the newest message of each chat allows. */
+  private readonly latestSendContexts = new Map<string, QQBotSendContext>()
   private readonly endpointToolBuffers = new Map<string, QQBotToolBufferState>()
 
   constructor(private readonly deps: QQBotRuntimeDeps) {
@@ -143,6 +152,7 @@ export class QQBotRuntime {
     this.runId += 1
     await this.gateway.stop()
     this.endpointOperations.clear()
+    this.latestSendContexts.clear()
     this.endpointToolBuffers.clear()
     this.inboundDeduplicator.clear()
     this.setStatus({
@@ -185,26 +195,24 @@ export class QQBotRuntime {
       return
     }
 
+    const sendContext = this.createReplyContext(parsed, receivedAt)
+    sendContext.keptReplies = QQBOT_KEPT_REPLIES
+    this.latestSendContexts.set(endpointKey, sendContext)
     this.endpointOperations.enqueue(endpointKey, runId, async () => {
-      await this.processInboundMessage(parsed, runId, receivedAt)
+      sendContext.keptReplies = 0
+      await this.processInboundMessage(parsed, runId, receivedAt, sendContext)
     })
   }
 
   private async processInboundMessage(
     parsed: QQBotInboundMessage,
     runId: number,
-    receivedAt: number = Date.now()
+    receivedAt: number = Date.now(),
+    sendContext: QQBotSendContext = this.createReplyContext(parsed, receivedAt)
   ): Promise<void> {
     if (!this.isCurrentRun(runId)) {
       return
     }
-
-    const target: QQBotTransportTarget = {
-      chatType: parsed.chatType,
-      openId: parsed.chatId,
-      msgId: parsed.messageId
-    }
-    const sendContext = this.createSendContext(target, parsed.messageSeq, receivedAt)
 
     try {
       const waitedMs = Date.now() - receivedAt
@@ -225,7 +233,7 @@ export class QQBotRuntime {
     } catch (error) {
       const diagnostics = {
         runId,
-        target,
+        target: sendContext.target,
         chatId: parsed.chatId,
         chatType: parsed.chatType,
         messageId: parsed.messageId,
@@ -274,7 +282,14 @@ export class QQBotRuntime {
       return
     }
 
-    await this.deliverConversation(message, sendContext, routed.conversation, runId)
+    const endpointKey = buildQQBotEndpointKey(message.chatType, message.chatId)
+    await this.endpointOperations.deliver(endpointKey, runId, routed.conversation, {
+      deliver: async (execution) => {
+        const context = this.findSendContext(endpointKey, sendContext) ?? sendContext
+        await this.deliverConversation(message, context, execution, runId)
+      },
+      canDeliverRest: () => this.findSendContext(endpointKey, sendContext) !== null
+    })
   }
 
   private async deliverConversation(
@@ -305,7 +320,9 @@ export class QQBotRuntime {
           await this.flushBufferedProcessMessages(endpointKey, sendContext, {
             reserveTerminalSlot: true
           })
-          await this.sendText(sendContext, buildPendingInteractionText(snapshot.pendingInteraction))
+          const text = buildPendingInteractionText(snapshot.pendingInteraction)
+          const needsHint = execution.getRest && this.countFreeReplies(sendContext) <= 1
+          await this.sendText(sendContext, needsHint ? `${text}\n\n${QQBOT_LAST_REPLY_HINT}` : text)
           this.clearToolBuffer(endpointKey)
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
           return
@@ -552,7 +569,7 @@ export class QQBotRuntime {
       }
 
       const reservedSlots = options.reserveTerminalSlot ? 1 : 0
-      if (sendContext.sentCount + reservedSlots >= this.getReplyLimit(sendContext)) {
+      if (this.countFreeReplies(sendContext) <= reservedSlots) {
         retainedBatches.push(batch, ...state.pendingProcessSegments.slice(index + 1))
         state.pendingProcessSegments = retainedBatches
         return didFlushProcessOutput
@@ -646,8 +663,35 @@ export class QQBotRuntime {
       target,
       nextMsgSeq: Math.max(1, nextMsgSeq),
       sentCount: 0,
-      receivedAt
+      receivedAt,
+      keptReplies: 0
     }
+  }
+
+  private createReplyContext(message: QQBotInboundMessage, receivedAt: number): QQBotSendContext {
+    return this.createSendContext(
+      { chatType: message.chatType, openId: message.chatId, msgId: message.messageId },
+      message.messageSeq,
+      receivedAt
+    )
+  }
+
+  /** The message that a turn can reply to: its own, or the newest one when its own is used up. */
+  private findSendContext(endpointKey: string, own: QQBotSendContext): QQBotSendContext | null {
+    if (own.sentCount < this.getReplyLimit(own)) {
+      return own
+    }
+
+    const latest = this.latestSendContexts.get(endpointKey)
+    return latest &&
+      this.countFreeReplies(latest) > 0 &&
+      Date.now() - latest.receivedAt < QQBOT_REPLY_DEADLINE_MS
+      ? latest
+      : null
+  }
+
+  private countFreeReplies(sendContext: QQBotSendContext): number {
+    return this.getReplyLimit(sendContext) - sendContext.sentCount - sendContext.keptReplies
   }
 
   private getReplyLimit(sendContext: QQBotSendContext): number {
@@ -656,7 +700,7 @@ export class QQBotRuntime {
 
   private async sendText(sendContext: QQBotSendContext, text: string): Promise<string | null> {
     const normalized = text.trim()
-    if (!normalized || sendContext.sentCount >= this.getReplyLimit(sendContext)) {
+    if (!normalized || this.countFreeReplies(sendContext) <= 0) {
       return null
     }
 
@@ -688,7 +732,7 @@ export class QQBotRuntime {
     snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
   ): Promise<void> {
     for (const asset of snapshot.generatedImages ?? []) {
-      if (sendContext.sentCount >= this.getReplyLimit(sendContext)) {
+      if (this.countFreeReplies(sendContext) <= 0) {
         return
       }
 

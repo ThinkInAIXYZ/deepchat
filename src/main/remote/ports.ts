@@ -27,7 +27,11 @@ export interface RemoteSessionLifecyclePort {
 }
 
 export interface RemoteSessionTurnPort {
-  sendMessage(sessionId: string, content: string | SendMessageInput): Promise<MessageStartResult>
+  sendMessage(
+    sessionId: string,
+    content: string | SendMessageInput,
+    options?: { onBeforeSubmit: () => void }
+  ): Promise<MessageStartResult>
   respondToolInteraction(
     sessionId: string,
     messageId: string,
