@@ -96,6 +96,7 @@ import xinduIcon from '@/assets/llm-icons/xindu.svg?url'
 import scenepondIcon from '@/assets/llm-icons/scenepond.svg?url'
 import droprouterIcon from '@/assets/llm-icons/droprouter.svg?url'
 import voightIcon from '@/assets/llm-icons/voight.svg?url'
+import spicyapiIcon from '@/assets/llm-icons/spicyapi.svg?url'
 import haryaiIcon from '@/assets/llm-icons/haryai.svg?url'
 import oaklmIcon from '@/assets/llm-icons/oaklm.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
@@ -346,6 +347,7 @@ export const modelIcons = {
   scenepond: scenepondIcon,
   droprouter: droprouterIcon,
   voight: voightIcon,
+  spicyapi: spicyapiIcon,
   haryai: haryaiIcon,
   oaklm: oaklmIcon,
   default: defaultIcon
@@ -385,6 +387,16 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     return resolved
   }
 
+  if (normalizedSource.startsWith('spicyapi/')) {
+    const remainder = normalizedSource.slice('spicyapi/'.length)
+    const resolved =
+      remainder && !remainder.startsWith('spicyapi/')
+        ? (resolveModelIconKey(remainder) ?? 'spicyapi')
+        : 'spicyapi'
+    iconMatchCache.set(normalizedSource, resolved)
+    return resolved
+  }
+
   const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
     key === 'infer' ||
     key === 'bf16' ||
@@ -393,6 +405,7 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     key === 'scenepond' ||
     key === 'droprouter' ||
     key === 'voight' ||
+    key === 'spicyapi' ||
     key === 'haryai' ||
     key === 'oaklm'
       ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)
@@ -463,6 +476,7 @@ const monoIconUrls = new Set<string>([
   scenepondIcon,
   droprouterIcon,
   voightIcon,
+  spicyapiIcon,
   haryaiIcon,
   oaklmIcon
 ])

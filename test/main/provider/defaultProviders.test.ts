@@ -495,6 +495,26 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes SpicyAPI as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'spicyapi',
+        name: 'SpicyAPI',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.spicyapi.ai/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://spicyapi.ai',
+          apiKey: 'https://spicyapi.ai/console/keys',
+          docs: 'https://docs.spicyapi.ai/docs/migrate-from-openai',
+          models: 'https://spicyapi.ai/models',
+          defaultBaseUrl: 'https://api.spicyapi.ai/v1'
+        })
+      })
+    )
+  })
+
   it('includes HaryAI as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({
