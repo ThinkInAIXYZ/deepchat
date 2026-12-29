@@ -9,6 +9,24 @@
 - 接入飞书/Lark、Discord、QQ Bot 和微信 iLink 收发消息。旧版 iLink 账户如未保存登录凭据，请重新扫码登录。
 - 定时任务可向已配对的 Telegram、飞书/Lark、Discord 和微信 iLink 会话推送摘要或全文，投递结果与任务状态分开显示。
 
+## v1.2.1-beta.12 (2026-12-29)
+- Added BullModel and OakLM as built-in OpenAI-compatible providers with API-key authentication and model discovery.
+- Added optional Health Vietnam, Mint Free 3D Models and SupaBird MCP presets. Health Vietnam provides read-only guides and clinical calculators, Mint searches free CC0 3D models, and SupaBird drafts, schedules and publishes social posts through browser sign-in. All three are disabled by default; SupaBird is a paid service and some actions use credits.
+- Custom HTTP/HTTPS proxy settings now accept localhost, IPv6 and single-label hostnames while still rejecting malformed URLs and invalid ports.
+- Discord and Telegram now honor rate-limit responses and retry eligible message sends and edits after the requested delay, up to three attempts. Pending retries stop when the bot is disabled or disconnected.
+- Feishu stops sending the remainder of an answer after a disconnect, and an older delivery can no longer overwrite the state of a newer answer.
+- Telegram now treats a reply that merely starts with a number as a custom answer; only all-digit replies select a numbered option.
+- Scheduled tasks now notify their delivery targets when a run is waiting for a question or tool approval, subject to the existing failure-notification setting.
+- Fixed crashes caused by malformed or non-object JSON in stored Dim messages during history import, message projection, interaction checks and memory views.
+- 新增 BullModel 和 OakLM 两个内置 OpenAI 兼容服务商，支持 API Key 认证与模型发现。
+- MCP 中心新增可选的 Health Vietnam、Mint Free 3D Models 和 SupaBird 预设。Health Vietnam 提供只读健康指南和临床计算工具，Mint 可搜索免费 CC0 3D 模型，SupaBird 通过浏览器登录起草、排期和发布社交帖子。三者默认禁用；SupaBird 是付费服务，部分操作会消耗额度。
+- 自定义 HTTP/HTTPS 代理现在支持 localhost、IPv6 和单标签主机名，同时继续拒绝格式错误或端口无效的地址。
+- Discord 和 Telegram 现在会遵循服务端限流提示，按指定等待时间重试符合条件的消息发送与编辑，最多三次。机器人禁用或断开连接后，待执行的重试会立即取消。
+- 飞书在断开连接后停止发送答案的剩余部分，旧投递也不会再覆盖新答案的投递状态。
+- Telegram 现在将仅以数字开头的回复视为自定义回答，只有纯数字回复才会选择编号选项。
+- 定时任务等待用户回答问题或工具审批时，现在会通知任务的投递目标，并遵循现有的失败通知设置。
+- 修复 Dim 存储消息中包含损坏或非对象 JSON 时，在历史导入、消息投影、交互检查和记忆视图中导致崩溃的问题。
+
 ## v1.2.1-beta.11 (2026-12-28)
 - Improved automatic compaction in long chats. Custom thresholds now take effect, with 80 reserved for the system default, and compaction can recover from context or summary overflows.
 - Compaction can start earlier than the idle usage display suggests. When you send a message, DeepChat counts the new message and extra context and uses the provider’s last compatible usage report to refine the estimate.
