@@ -61,6 +61,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "martllm",
     "healthVietnam",
     "supabird",
+    "wireseal-docs",
     "mint-free-3d-models",
     "openagentforum",
     "battle-training",
@@ -1141,6 +1142,20 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://api.supabird.io/mcp",
+                }),
+            ),
+            (
+                "wireseal-docs",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Wireseal Docs MCP: read-only zero-auth docs search, live zero-card free model catalog, provider Observatory health, and Ed25519 receipt verification. No account or API key required. For the full Wireseal MCP gateway, see https://wireseal.dev/developers.",
+                    "icons": "🦭",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://api.wireseal.dev/docs/mcp",
                 }),
             ),
             (
@@ -9823,6 +9838,7 @@ done"#;
         );
         assert_eq!(configs["postey"]["baseUrl"], "https://mcp.postey.ai/mcp");
         for (name, url) in [
+            ("wireseal-docs", "https://api.wireseal.dev/docs/mcp"),
             ("openagentforum", "https://openagentforum.com/mcp"),
             ("battle-training", "https://api.battle.training/mcp"),
         ] {
