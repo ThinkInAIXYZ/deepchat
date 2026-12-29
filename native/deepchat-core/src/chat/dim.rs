@@ -377,6 +377,12 @@ pub(super) struct Product {
     pub title_ready: tokio::sync::watch::Sender<Option<bool>>,
 }
 
+enum PendingInput {
+    Operator(String),
+    Task,
+    Context(history::SavedContext, InputMode),
+}
+
 #[derive(Default)]
 pub(super) struct Projection {
     pub message_id: String,
@@ -385,9 +391,7 @@ pub(super) struct Projection {
     pub rounds: usize,
     pub calls: usize,
     steers: HashMap<String, SteeredInputEntry>,
-    // Append-only context has no consumption boundary. A consumed event
-    // without an operator ends the previous personal recall query.
-    inputs: HashMap<String, Option<String>>,
+    inputs: HashMap<String, PendingInput>,
     last_snapshot: Option<std::time::Instant>,
     operator_text: Option<String>,
     skills: String,
@@ -646,14 +650,14 @@ impl Product {
     async fn deliver_reports(&self, line: &runtime::Line, mode: InputMode) -> Result<(), String> {
         let context = line.context();
         let waking = matches!(self.task_input, Some(TaskInput::Report { .. }));
-        let mut replay = self
+        let replay = self
             .turn
             .pending_retry()
             .and(self.task_input.as_ref())
             .filter(|_| waking);
         while !self.turn.cancel.is_cancelled() {
             let next;
-            let report = if let Some(retry) = replay.take() {
+            let report = if let Some(retry) = replay {
                 retry
             } else {
                 next = self.sessions.next_report(&self.sid, waking)?;
@@ -671,6 +675,9 @@ impl Product {
                 .map_err(|e| e.to_string())?;
             if !written.written {
                 return Err("Conflicting delegation input identity".into());
+            }
+            if replay.is_some() {
+                break;
             }
         }
         Ok(())

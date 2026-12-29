@@ -87,11 +87,13 @@ impl Window {
     }
 }
 
-// Dim also counts individual timeline entries, including after a restart.
-// The counting algorithm ID is a durable Dim session contract.
+// Dim persists incremental samples. Bump the identifier when the contribution
+// changes so an existing session can be recounted from its original events.
+pub(super) const COUNTER: &str = "deepchat/window-facts/panel-receipts/v3";
+
 impl ContextCounter for Window {
     fn algorithm(&self) -> &str {
-        "deepchat/window-facts/panel-receipts/v2"
+        COUNTER
     }
     fn fixed(
         &self,

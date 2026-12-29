@@ -349,6 +349,7 @@ pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> 
         "INTEGER NOT NULL DEFAULT 0",
     );
     ensure_column(conn, "deepchat_dim_events", "request_base", "TEXT");
+    ensure_column(conn, "deepchat_messages", "dim_context", "TEXT");
     conn.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS delete_dim_history AFTER DELETE ON deepchat_sessions
          BEGIN
@@ -1152,6 +1153,7 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             status TEXT DEFAULT 'pending',
             is_context_edge INTEGER DEFAULT 0,
             metadata TEXT DEFAULT '{}',
+            dim_context TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );

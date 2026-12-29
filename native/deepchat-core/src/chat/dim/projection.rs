@@ -190,24 +190,50 @@ impl Product {
             }
             EventKind::InputMessage(input) => {
                 let mode = input.effective_mode();
-                if mode != InputMode::Append {
-                    let operator = input.user.is_some()
-                        && (mode == InputMode::Steer || self.task_input.is_none());
-                    state.inputs.insert(
-                        event.id.clone(),
-                        input.submission_id.clone().filter(|_| operator),
-                    );
-                }
+                let pending = if let Some(saved) = history::SavedContext::from_input(input)
+                    && !(saved.event.is_some() && saved.event == self.report_for(&state.message_id))
+                {
+                    PendingInput::Context(saved, mode)
+                } else if mode == InputMode::Append {
+                    return Ok(());
+                } else if input.user.is_some()
+                    && (mode == InputMode::Steer || self.task_input.is_none())
+                    && let Some(id) = input.submission_id.clone()
+                {
+                    PendingInput::Operator(id)
+                } else {
+                    PendingInput::Task
+                };
+                state.inputs.insert(event.id.clone(), pending);
                 return Ok(());
             }
             EventKind::InputConsumed(data) => match state.inputs.remove(&data.input_id) {
-                Some(Some(id)) => {
+                Some(PendingInput::Operator(id)) => {
                     let Some(steer) = state.steers.remove(&id) else {
                         return Ok(());
                     };
                     self.consume_steer(&mut state, steer)?;
                 }
-                Some(None) => {
+                Some(PendingInput::Context(saved, mode)) => {
+                    // Dim can consume an update between model steps in one
+                    // assistant bubble. Keep the boundary without splitting it.
+                    self.sessions.database(|db| {
+                        if mode == InputMode::Append
+                            && state.step == 0
+                            && state.blocks.is_empty()
+                            && self.input_order > 1
+                        {
+                            saved.save_tail(db, &self.sid, self.input_order - 1)
+                        } else {
+                            saved.save(db, &state.message_id, Some(state.blocks.len()))
+                        }
+                    })?;
+                    if mode != InputMode::Append {
+                        state.operator_text = None;
+                    }
+                    return Ok(());
+                }
+                Some(PendingInput::Task) => {
                     state.operator_text = None;
                     return Ok(());
                 }

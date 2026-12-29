@@ -391,7 +391,7 @@ pub(super) fn observe(
     match &event.kind {
         EventKind::TurnStart(_) => emit("SessionStart", json!({})),
         EventKind::InputConsumed(data) => {
-            if let Some(Some(id)) = state.inputs.get(&data.input_id) {
+            if let Some(PendingInput::Operator(id)) = state.inputs.get(&data.input_id) {
                 let prompt = state
                     .steers
                     .get(id)

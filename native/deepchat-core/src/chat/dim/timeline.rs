@@ -151,7 +151,7 @@ impl Store {
                         None,
                         &retry.meta,
                     )?;
-                    write_batch(&tx, id, Some(&p.turn.request_id), rows, &records)?;
+                    write_batch(&tx, id, Write::Retry(&p.turn.request_id), rows, &records)?;
                     tx.commit().map_err(error)?;
                     Ok(turn)
                 })
@@ -180,7 +180,7 @@ impl Store {
                 {
                     return Err("Dim run was superseded".into());
                 }
-                write_batch(&tx, id, run.as_deref(), rows, &records)?;
+                write_batch(&tx, id, Write::Live(run.as_deref()), rows, &records)?;
                 tx.commit().map_err(error)
             })
             .map_err(storage)?;
@@ -290,6 +290,25 @@ pub(super) fn read_events(
         let Ok(mut record) = serde_json::from_slice::<StoredEvent>(data) else {
             return Ok(None);
         };
+        // Dim rejects a recovered estimate produced by a different counter.
+        // Retain its identity and payload for audit, but omit it from the
+        // recovery index so Dim rebuilds usage from the original events.
+        // The stored bytes, model usage and timeline positions stay intact.
+        if let EventKind::Extension(ext) = &record.event.kind
+            && ext.key() == "context-usage/recovered"
+            && let Some(algorithm) = ext
+                .data()
+                .pointer("/current/totals/configuration/counter/algorithm")
+                .and_then(Value::as_str)
+            && algorithm != model::COUNTER
+        {
+            Arc::make_mut(&mut record.event).kind =
+                EventKind::Extension(types::ExtensionEvent::new(
+                    "deepchat",
+                    "archived-context-usage",
+                    ext.data().clone(),
+                )?);
+        }
         match row.get_ref(3).map_err(error)? {
             rusqlite::types::ValueRef::Null => {}
             rusqlite::types::ValueRef::Text(bytes) => {
@@ -328,13 +347,24 @@ pub(super) fn read_events(
     Ok(Some(events))
 }
 
+pub(super) enum Write<'a> {
+    Import,
+    Live(Option<&'a str>),
+    Retry(&'a str),
+}
+
 pub(super) fn write_batch(
     db: &Connection,
     id: &str,
-    run: Option<&str>,
+    write: Write<'_>,
     history: &[StoredEvent],
     records: &[StoredEvent],
 ) -> std::result::Result<(), String> {
+    let run = match write {
+        Write::Import => None,
+        Write::Live(run) => run,
+        Write::Retry(run) => Some(run),
+    };
     let mut head: i64 = db.query_row(
         "SELECT COALESCE(MAX(sequence), 0) FROM deepchat_dim_events WHERE dim_id = ?1 AND branch = ?2",
         params![id, types::ROOT_BRANCH_ID], |r| r.get(0)
@@ -391,35 +421,48 @@ pub(super) fn write_batch(
             return Err("Invalid Dim timeline batch".into());
         }
         let input_order = match &record.event.kind {
-            EventKind::InputMessage(data) if data.user.is_none() => {
-                if let Some(event) = data
-                    .submission_id
-                    .as_deref()
-                    .and_then(|id| id.strip_prefix(TaskInput::REPORT_PREFIX))
-                    .and_then(|id| id.parse::<i64>().ok())
+            EventKind::InputMessage(data)
+                if data.user.is_none() && !matches!(write, Write::Import) =>
+            {
+                // Idle appends can precede a fork without a subsequent turn.
+                // A live run records its exact display position at consumption.
+                if run.is_none()
+                    && let Some(saved) = history::SavedContext::from_input(data)
                 {
-                    let changed = db
-                        .execute(
+                    saved.save_tail(db, &sid, through)?;
+                }
+                if let Some(event) = history::report_event(data) {
+                    if !matches!(write, Write::Retry(_)) {
+                        let changed = db.execute(
                             "UPDATE live_delegation_events SET consumed_by_dim_run=?1
-                         WHERE event_id=?2 AND parent_session_id=?3 AND direction='child_to_parent'
-                           AND consumed_by_dim_run IS NULL",
+                             WHERE event_id=?2 AND parent_session_id=?3 AND direction='child_to_parent'
+                               AND consumed_by_dim_run IS NULL",
                             params![run.ok_or("Missing report run")?, event, sid],
-                        )
-                        .map_err(error)?;
-                    if changed != 1 {
-                        return Err("Delegation result no longer pending".into());
+                        ).map_err(error)?;
+                        if changed != 1 {
+                            return Err("Delegation result no longer pending".into());
+                        }
                     }
-                    // Only an idle wake owns a reply boundary. A report arriving
-                    // during an operator turn must not replace its retry input.
-                    db.query_row(
-                        "SELECT order_seq FROM deepchat_messages
+                    // Only an idle wake owns a reply boundary. Persist its
+                    // retry input atomically, without reopening an inbox receipt.
+                    let target: Option<String> = db
+                        .query_row(
+                            "SELECT id FROM deepchat_messages
                          WHERE session_id=?1 AND order_seq=?2 AND role='assistant'
                            AND json_extract(metadata,'$.delegationEvent')=?3",
-                        params![sid, through + 1, event],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(error)?
+                            params![sid, through + 1, event],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(error)?;
+                    if let Some(id) = target {
+                        history::SavedContext::from_input(data)
+                            .ok_or("Missing report content")?
+                            .save(db, &id, Some(0))?;
+                        Some(through + 1)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }

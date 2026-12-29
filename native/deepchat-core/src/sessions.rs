@@ -765,7 +765,7 @@ impl SessionService {
 
     pub fn list_messages(&self, session_id: &str, limit: i64) -> Result<Vec<Value>, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            Self::read_messages(conn, session_id, i64::MIN, limit)
+            Self::read_messages(conn, session_id, i64::MIN, limit, false)
         })
     }
 
@@ -774,18 +774,41 @@ impl SessionService {
         session_id: &str,
         after: i64,
         limit: i64,
+        with_context: bool,
     ) -> Result<Vec<Value>, String> {
         let mut stmt = conn.prepare(
-            "SELECT id, session_id, order_seq, role, content, status, is_context_edge, metadata, created_at, updated_at
+            "SELECT id, session_id, order_seq, role, content, status, is_context_edge, metadata, created_at, updated_at, dim_context
              FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2 ORDER BY order_seq, id LIMIT ?3",
         ).map_err(|e| e.to_string())?;
-        stmt.query_map(params![session_id, after, limit], read_raw_message_row)
-            .map_err(|e| e.to_string())?
-            .map(|row| {
-                row.map(|raw| finalize_message_record(conn, raw))
-                    .map_err(|e| e.to_string())
-            })
-            .collect()
+        stmt.query_map(params![session_id, after, limit], |row| {
+            let raw = read_raw_message_row(row)?;
+            let saved = if with_context {
+                row.get::<_, Option<String>>(10)?
+            } else {
+                None
+            };
+            Ok((raw, saved))
+        })
+        .map_err(|e| e.to_string())?
+        .map(|row| {
+            let (raw, mut saved) = row.map_err(|e| e.to_string())?;
+            // Older replies have a receipt in the original session only. Resolve
+            // it while the source still exists, before copying the transcript.
+            if with_context
+                && saved.is_none()
+                && raw.role == "assistant"
+                && let Some(event) = message_metadata(&raw.metadata)["delegationEvent"].as_i64()
+            {
+                saved = Self::read_report(conn, session_id, false, Some(event))?
+                    .and_then(TaskInput::report_snapshot);
+            }
+            let mut message = finalize_message_record(conn, raw);
+            if let Some(saved) = saved {
+                message["dimContext"] = Value::String(saved);
+            }
+            Ok(message)
+        })
+        .collect()
     }
 
     pub(crate) fn history(
@@ -806,7 +829,7 @@ impl SessionService {
         let after = saved.as_ref().map_or(i64::MIN, |(_, cursor)| *cursor);
         Ok(ConversationHistory {
             summary: saved.map(|(text, _)| text),
-            rows: Self::read_messages(conn, sid, after, -1)?,
+            rows: Self::read_messages(conn, sid, after, -1, true)?,
         })
     }
 
@@ -3103,13 +3126,18 @@ impl SessionService {
                 let event = meta["delegationEvent"]
                     .as_i64()
                     .ok_or("Missing task event")?;
-                Some(
-                    Self::read_report(conn, sid, false, Some(event))?
-                        .ok_or("Original delegation result is no longer available")?,
-                )
-            } else {
-                TaskInput::from_row(&input)
-            };
+                let saved = conn.query_row(
+                    "SELECT dim_context FROM deepchat_messages WHERE id=?1 AND session_id=?2",
+                    params![input["id"].as_str(),sid], |r|r.get::<_,Option<String>>(0)
+                ).map_err(|e|e.to_string())?;
+                    let report = match saved {
+                        Some(raw) => TaskInput::saved_report(&raw, event),
+                        None => Self::read_report(conn, sid, false, Some(event))?,
+                    };
+                    Some(report.ok_or("Original delegation result is no longer available")?)
+                } else {
+                    TaskInput::from_row(&input)
+                };
             Ok((input, task))
         })
     }
@@ -3157,19 +3185,9 @@ impl SessionService {
             if !unchanged {
                 return Err("Retry input changed".into());
             }
-            // The new timeline input reclaims this receipt in the same transaction.
-            // Only an event-only reply replaces the boundary row itself.
-            let seq = if let Some(event) = report {
-                tx.execute(
-                    "UPDATE live_delegation_events SET consumed_by_dim_run=NULL
-                     WHERE event_id=?1 AND parent_session_id=?2 AND direction='child_to_parent'",
-                    params![event, sid],
-                )
-                .map_err(|e| e.to_string())?;
-                seq - 1
-            } else {
-                seq
-            };
+            // An event-only retry replaces the assistant itself. The original
+            // inbox receipt is immutable, even when the reply is retried in a fork.
+            let seq = if report.is_some() { seq - 1 } else { seq };
             removed = tx
                 .prepare(
                     "SELECT id FROM deepchat_messages WHERE session_id = ?1 AND order_seq > ?2",
@@ -3305,14 +3323,18 @@ impl SessionService {
                         params![pm, new_id],
                     ).map_err(|e| e.to_string())?;
                 }
-                let mut rows = Self::read_messages(conn, src_id, i64::MIN, -1)?;
+                let mut rows = Self::read_messages(conn, src_id, i64::MIN, -1, true)?;
                 if let Some(target) = target_msg_id {
                     let index = rows.iter().position(|row| row["id"] == target).ok_or("Fork target not found in source session")?;
                     rows.truncate(index + 1);
                 }
                 for row in rows {
-                    Self::insert_message(conn, new_id, row["role"].as_str().unwrap_or("user"),
+                    let copy = Self::insert_message(conn, new_id, row["role"].as_str().unwrap_or("user"),
                         row["content"].as_str().unwrap_or(""), row["status"].as_str().unwrap_or("sent"), &row["metadata"])?;
+                    if let Some(context) = row["dimContext"].as_str() {
+                        conn.execute("UPDATE deepchat_messages SET dim_context=?1 WHERE id=?2",
+                            params![context,copy["id"].as_str()]).map_err(|e|e.to_string())?;
+                    }
                 }
                 Ok(())
             },
@@ -7723,7 +7745,8 @@ impl SessionService {
                    AND m.id=t.parent_message_id
                  JOIN deepchat_sessions s ON s.id=e.parent_session_id
                  WHERE e.parent_session_id=?1 AND e.direction='child_to_parent'
-                   AND ((?3 IS NULL AND e.consumed_by_dim_run IS NULL) OR e.event_id=?3)
+                   AND ((?3 IS NULL AND e.consumed_by_dim_run IS NULL)
+                     OR (e.event_id=?3 AND e.consumed_by_dim_run IS NOT NULL))
                    AND (?2=0 OR ((m.status='pending' OR json_extract(m.metadata,'$.runOutcome')='completed')
                      AND s.provider_id=json_extract(m.metadata,'$.providerId')
                      AND s.model_id=json_extract(m.metadata,'$.modelId')
@@ -7736,13 +7759,10 @@ impl SessionService {
                             ELSE 1 END))))
                  ORDER BY e.event_id LIMIT 1",
                 params![sid, wake, retry],
-                |r| Ok(TaskInput::Report {
-                    event: r.get(0)?,
-                    id: r.get(1)?,
-                    turn: r.get(2)?,
-                    kind: r.get(3)?,
-                    summary: r.get(4)?,
-                }),
+                |r| Ok(TaskInput::report(
+                    r.get(0)?, &r.get::<_,String>(1)?, &r.get::<_,String>(2)?,
+                    &r.get::<_,String>(3)?, &r.get::<_,String>(4)?
+                )),
             ).optional().map_err(|e| e.to_string())
     }
 

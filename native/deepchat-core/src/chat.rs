@@ -128,10 +128,7 @@ pub(crate) enum TaskInput {
     },
     Report {
         event: i64,
-        id: String,
-        turn: String,
-        kind: String,
-        summary: String,
+        context: String,
     },
     Wakeup {
         id: String,

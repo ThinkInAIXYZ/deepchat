@@ -401,14 +401,28 @@ async fn code_mode_steer_splits_history_and_usage_at_consumption() {
         })
         .unwrap();
     assert_eq!(usage, (2, 75));
+    let branch = core
+        .handle_route(
+            "sessions.fork",
+            &json!({
+                "sourceSessionId":sid,"targetMessageId":rows[3]["id"]
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let fork = branch["session"]["id"].as_str().unwrap();
+    assert_eq!(send(&core, fork, "Continue branch").await["status"], "sent");
     core.shutdown_async().await;
     let log = requests.lock().unwrap();
-    assert_eq!(log.len(), 2);
-    let next = log[1]["messages"].to_string();
-    let event = "Workspace updated during tool";
-    assert_eq!(next.matches(event).count(), 1);
-    assert!(next.find(event).unwrap() < next.find("Change direction now").unwrap());
-    for body in log.iter() {
+    assert_eq!(log.len(), 3);
+    for body in &log[1..] {
+        let next = body["messages"].to_string();
+        let event = "Workspace updated during tool";
+        assert_eq!(next.matches(event).count(), 1);
+        assert!(next.find(event).unwrap() < next.find("Change direction now").unwrap());
+    }
+    for body in &log[..2] {
         let tools = body["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["function"]["name"], "run_js");
@@ -473,6 +487,13 @@ async fn code_mode_keeps_the_panel_and_sends_only_the_paired_result() {
         .await
         .unwrap();
     assert!(used["occupiedTokens"].as_u64().unwrap() < 20_000, "{used}");
+    // A persisted estimate from a previous counter must not block recovery.
+    let changed = core.sessions.database(|db| db.execute(
+        "UPDATE deepchat_dim_events SET record=CAST(replace(CAST(record AS TEXT),?1,?2) AS BLOB)
+         WHERE instr(record,?1)>0 AND json_extract(CAST(record AS TEXT),'$.event.type')='context-usage'",
+        [super::model::COUNTER,"deepchat/window-facts/panel-receipts/v1"]
+    ).map_err(|e|e.to_string())).unwrap();
+    assert!(changed > 0);
     core.shutdown_async().await;
     core.storage.shutdown();
     drop(core);
@@ -626,9 +647,61 @@ async fn a_child_report_wakes_an_idle_parent_once_without_an_operator_row() {
         metadata(&parent[2])["delegationEvent"]
     );
     assert_eq!(send(&core, &sid, "Continue").await["status"], "sent");
+    // A reply created before private event snapshots has only its source receipt.
+    core.sessions
+        .database(|db| {
+            db.execute(
+                "UPDATE deepchat_messages SET dim_context=NULL WHERE id=?1",
+                [after[2]["id"].as_str().unwrap()],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    let branch = core
+        .handle_route(
+            "sessions.fork",
+            &json!({
+                "sourceSessionId":sid,"targetMessageId":after[2]["id"]
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let fork = branch["session"]["id"].as_str().unwrap();
+    core.handle_route("sessions.clearMessages", &json!({"sessionId":sid}), 1)
+        .await
+        .unwrap();
+    let copy = core.sessions.list_messages(fork, -1).unwrap();
+    assert_eq!(copy.len(), 3);
+    assert!(
+        copy.iter()
+            .all(|row| !row.to_string().contains("Picked Plum"))
+    );
+    core.chat
+        .regenerate_turn(fork, copy[2]["id"].as_str())
+        .await
+        .unwrap();
+    wait_until(|| !core.sessions.has_active_run(fork)).await;
+    let retried = core.sessions.list_messages(fork, -1).unwrap();
+    assert_eq!(retried.len(), 3);
+    assert_eq!(&retried[..2], &copy[..2]);
+    assert_ne!(retried[2]["id"], copy[2]["id"]);
+    assert_eq!(
+        send(&core, fork, "Continue from event").await["status"],
+        "sent"
+    );
+    let jobs = core
+        .handle_route(
+            "orchestration.liveDelegation.list",
+            &json!({"parentSessionId":fork}),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(jobs["delegations"], json!([]));
     core.shutdown_async().await;
     let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 7);
     for messages in &requests[2..] {
         let text = messages.to_string();
         assert_eq!(
@@ -793,10 +866,29 @@ async fn idle_prompt_updates_survive_restart_without_creating_operator_messages(
         rows.iter()
             .all(|row| !row["content"].to_string().contains("project rule"))
     );
+    let fork = core
+        .handle_route(
+            "sessions.fork",
+            &json!({
+                "sourceSessionId":sid,"targetMessageId":rows[1]["id"]
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let branch = fork["session"]["id"].as_str().unwrap();
+    assert_eq!(
+        send(&core, branch, "Continue branch").await["status"],
+        "sent"
+    );
     core.shutdown_async().await;
     let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    for (i, request) in requests.iter().enumerate() {
+    assert_eq!(requests.len(), 3);
+    let copied = requests[2].to_string();
+    assert_eq!(copied.matches("Idle plugin update").count(), 1);
+    assert!(!copied.contains("Original project rule"));
+    assert_eq!(copied.matches("Updated project rule").count(), 1);
+    for (i, request) in requests[..2].iter().enumerate() {
         let messages: Vec<_> = request
             .as_array()
             .unwrap()

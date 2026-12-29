@@ -8,26 +8,152 @@ use runtime::StoredEvent;
 use rusqlite::{OptionalExtension, params};
 use types::{ContentBlock, ToolCall, ToolResult};
 
+// Only settled, unkeyed inputs are portable. Keyed rules, state and hook
+// contributions belong to the destination Dim session and are refreshed there.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct SavedContext {
+    after: Option<usize>,
+    pub(super) event: Option<i64>,
+    blocks: Vec<String>,
+}
+
+impl SavedContext {
+    pub(super) fn from_input(data: &InputMessageData) -> Option<Self> {
+        if data.user.is_some() {
+            return None;
+        }
+        let blocks: Vec<_> = data
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                types::InputBlock::Raw {
+                    text,
+                    key: None,
+                    retire: false,
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        (!blocks.is_empty()).then(|| Self {
+            after: None,
+            event: report_event(data),
+            blocks,
+        })
+    }
+
+    pub(super) fn save_tail(
+        self,
+        db: &rusqlite::Connection,
+        sid: &str,
+        through: i64,
+    ) -> Result<(), String> {
+        let last: Option<String> = db
+            .query_row(
+                "SELECT id FROM deepchat_messages WHERE session_id=?1 AND role='assistant'
+                AND order_seq<=?2 ORDER BY order_seq DESC LIMIT 1",
+                params![sid, through],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = last {
+            self.save(db, &id, None)?;
+            // A manual summary made before a late append does not cover it.
+            // Do not use that cursor after a subsequent transcript edit.
+            db.execute(
+                "UPDATE deepchat_sessions SET summary_verified=0
+                 WHERE id=?1 AND summary_verified=1 AND summary_cursor_order_seq >=
+                     (SELECT order_seq FROM deepchat_messages WHERE id=?2)",
+                params![sid, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn save(
+        mut self,
+        db: &rusqlite::Connection,
+        id: &str,
+        after: Option<usize>,
+    ) -> Result<(), String> {
+        self.after = after;
+        let snapshot = serde_json::to_string(&self).map_err(|e| e.to_string())?;
+        db.execute(
+            "UPDATE deepchat_messages SET dim_context=json_insert(coalesce(dim_context,'[]'),'$[#]',json(?1))
+             WHERE id=?2", params![snapshot,id],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn restore(self, push: &mut impl FnMut(EventKind) -> String) {
+        // A copy has neither a live submission ID nor a new operator.
+        import_input(
+            push,
+            InputMessageData {
+                blocks: self
+                    .blocks
+                    .into_iter()
+                    .map(|s| capabilities::context::block::raw(s, None))
+                    .collect(),
+                ..Default::default()
+            },
+        );
+    }
+}
+
+pub(super) fn report_event(data: &InputMessageData) -> Option<i64> {
+    data.submission_id
+        .as_deref()?
+        .strip_prefix(TaskInput::REPORT_PREFIX)?
+        .parse()
+        .ok()
+}
+
 impl TaskInput {
+    pub(crate) fn report(event: i64, id: &str, turn: &str, kind: &str, summary: &str) -> Self {
+        use capabilities::context::block;
+        let text = block::element(
+            "deepchat-context",
+            &[
+                ("source", "delegation-result"),
+                ("id", id),
+                ("turn", turn),
+                ("kind", kind),
+            ],
+            &block::text(summary),
+        );
+        Self::Report {
+            event,
+            context: text,
+        }
+    }
+
+    pub(crate) fn report_snapshot(self) -> Option<String> {
+        let Self::Report { event, context } = self else {
+            return None;
+        };
+        let entry = SavedContext {
+            after: Some(0),
+            event: Some(event),
+            blocks: vec![context],
+        };
+        serde_json::to_string(&[entry]).ok()
+    }
+
+    pub(crate) fn saved_report(raw: &str, event: i64) -> Option<Self> {
+        let entries: Vec<SavedContext> = serde_json::from_str(raw).ok()?;
+        let entry = entries
+            .into_iter()
+            .find(|e| e.event == Some(event) && e.after == Some(0))?;
+        let [context]: [String; 1] = entry.blocks.try_into().ok()?;
+        Some(Self::Report { event, context })
+    }
+
     pub(super) fn marker(&self) -> types::InputBlock {
         use capabilities::context::block;
         let text = match self {
-            Self::Report {
-                id,
-                turn,
-                kind,
-                summary,
-                ..
-            } => block::element(
-                "deepchat-context",
-                &[
-                    ("source", "delegation-result"),
-                    ("id", id),
-                    ("turn", turn),
-                    ("kind", kind),
-                ],
-                &block::text(summary),
-            ),
+            Self::Report { context, .. } => context.clone(),
             Self::Delegation { id, seq } => block::element(
                 "deepchat-context",
                 &[
@@ -317,7 +443,7 @@ impl Product {
             )
             .map_err(|e| e.to_string())?;
             let (prefix, pending) = records.split_at(retained);
-            timeline::write_batch(tx, id, None, prefix, pending)?;
+            timeline::write_batch(tx, id, timeline::Write::Import, prefix, pending)?;
         }
         Ok(())
     }
@@ -501,6 +627,10 @@ fn import(
         let id = row["id"]
             .as_str()
             .ok_or("Missing desktop history identity")?;
+        let saved: Vec<SavedContext> = row["dimContext"]
+            .as_str()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
         match row["role"].as_str() {
             Some("user") => {
                 let payload = serde_json::from_str::<Value>(raw)
@@ -523,7 +653,7 @@ fn import(
                     );
                 }
             }
-            Some("assistant") => import_output(&mut push, id, raw),
+            Some("assistant") => import_output(&mut push, id, raw, saved),
             _ => continue,
         }
     }
@@ -547,10 +677,33 @@ fn import_input(push: &mut impl FnMut(EventKind) -> String, mut data: InputMessa
 
 // Import only visible text and settled outer tool pairs. Reasoning, UI
 // actions, incomplete effects and Code Mode children stay out of history.
-fn import_output(push: &mut impl FnMut(EventKind) -> String, id: &str, raw: &str) {
+fn import_output(
+    push: &mut impl FnMut(EventKind) -> String,
+    id: &str,
+    raw: &str,
+    saved: Vec<SavedContext>,
+) {
     let blocks = serde_json::from_str::<Vec<Value>>(raw)
         .unwrap_or_else(|_| vec![json!({"type":"text","content":raw})]);
-    let mut at = 0;
+    let mut start = 0;
+    for entry in saved {
+        let end = entry
+            .after
+            .unwrap_or(blocks.len())
+            .clamp(start, blocks.len());
+        import_blocks(push, id, &blocks[..end], start);
+        entry.restore(push);
+        start = end;
+    }
+    import_blocks(push, id, &blocks, start);
+}
+
+fn import_blocks(
+    push: &mut impl FnMut(EventKind) -> String,
+    id: &str,
+    blocks: &[Value],
+    mut at: usize,
+) {
     while at < blocks.len() {
         let request_id = format!("import-{id}-{at}");
         let mut text = String::new();
