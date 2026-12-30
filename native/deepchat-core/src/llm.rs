@@ -766,7 +766,7 @@ impl NativeLlmEngine {
                             };
                         }
                     }
-                    if let Some(um) = val.get("usageMetadata") {
+                    if let Some(um) = val.get("usageMetadata").and_then(Value::as_object) {
                         usage.prompt_tokens = um
                             .get("promptTokenCount")
                             .and_then(Value::as_u64)
@@ -779,6 +779,7 @@ impl NativeLlmEngine {
                             .get("totalTokenCount")
                             .and_then(Value::as_u64)
                             .unwrap_or(usage.prompt_tokens + usage.completion_tokens);
+                        on_chunk(LlmStreamChunk::Usage(usage.clone()));
                     }
                 }
             }

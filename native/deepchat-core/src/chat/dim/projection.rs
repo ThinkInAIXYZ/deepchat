@@ -15,7 +15,7 @@ impl DesktopTurn {
     ) {
         *self.turn.line_inputs.lock().unwrap() = None;
         let Ok(live) = binding.live() else {
-            self.release();
+            self.release("error");
             return;
         };
         let mut projection = std::mem::take(&mut *live.state.lock().unwrap());
@@ -48,7 +48,7 @@ impl DesktopTurn {
         };
         if let Some(retry) = self.turn.pending_retry() {
             // No reply exists until the replacement transaction commits.
-            self.release();
+            self.release("error");
             retry.respond(Err(failure.unwrap_or_else(|| "Retry cancelled".into())));
             return;
         }
