@@ -31,6 +31,7 @@ import {
   acpConfigOptions,
   acpDraftSessionId,
   acpSessionCommands,
+  activateNewThreadGenerationSettings,
   activateNewThreadPermissionMode,
   activeDisabledAgentTools,
   activeModelCapabilities,
@@ -38,28 +39,43 @@ import {
   activeSessionToolModeOverride,
   activeToolModeOverride,
   cancelAcpWarmup,
+  contextLengthSetting,
   draftDisabledAgentTools,
   draftToolModeOverride,
   ensureAcpComposerState,
+  getFirstTurnGenerationSettings,
   hydrateSessionDisabledAgentTools,
+  hydrateSessionGenerationSettings,
   hydrateSessionPermissionMode,
   hydrateSessionToolMode,
+  maxTokensSetting,
   permissionMode,
+  refreshActiveModelCapabilities,
   resetDraftDisabledAgentTools,
+  resetDraftGenerationOverrides,
   resetDraftPermissionModeOverride,
   resetDraftToolModeOverride,
   resolvedActiveToolMode,
   selectedModelId,
   selectedProviderId,
   sessionDisabledAgentToolsById,
+  sessionGenerationById,
   sessionPermissionModeById,
   sessionToolModeOverrideById,
   setActiveAgentToolGroupEnabled,
   setActiveDisabledAgentTools,
   setActivePermissionMode,
+  setActiveSessionModel,
   setActiveToolMode,
+  syncDraftAgentDefaults,
+  systemPromptSetting,
+  temperatureSetting,
+  thinkingBudgetSetting,
+  thinkingEffort,
   toggleActiveAgentTool,
   toolModeError,
+  updateActiveGenerationSettings,
+  waitPendingSessionConfigUpdates,
   type PermissionModeOption
 } from './modelCatalogStore'
 import {
@@ -219,10 +235,21 @@ beforeEach(() => {
   toolModeError.set(null)
   sessionDisabledAgentToolsById.set({})
   resetDraftDisabledAgentTools()
+  sessionGenerationById.set({})
+  resetDraftGenerationOverrides()
+  thinkingEffort.set('off')
+  thinkingBudgetSetting.set(null)
+  temperatureSetting.set(0.6)
+  maxTokensSetting.set(32768)
+  contextLengthSetting.set(128000)
+  systemPromptSetting.set('')
   activeModelCapabilities.set({
     loading: false,
     supportsReasoning: true,
     effortOptions: ['off', 'low', 'medium', 'high'],
+    supportsThinkingBudget: false,
+    thinkingBudgetRange: {},
+    defaultTemperature: 0.6,
     temperatureMode: 'editable',
     maxTokensLimit: 32768,
     contextLengthLimit: 128000,
@@ -1351,5 +1378,427 @@ describe('Permission approval display names strip deepchat_mcp_ prefix', () => {
     )
     expect(description).toContain('freefall_list_windows')
     expect(description).not.toContain('deepchat_mcp_freefall_list_windows')
+  })
+})
+
+describe('Composer settings mapping, write serialization, and capability alignment (B2/B5/B9)', () => {
+  test('budget-mode, effort-mode, and fixed-mode capabilities avoid fabrication and sync NewThread defaults', async () => {
+    // 1. Budget-only model (Gemini 2.5 Flash) — must NOT fabricate effort options!
+    setHandler('models.getCapabilities', () => ({
+      capabilities: {
+        identity: {
+          providerId: 'google',
+          requestModelId: 'gemini-2.5-flash',
+          catalogMatched: true,
+          catalogModelId: 'gemini-2.5-flash'
+        },
+        mediaSettings: { image: false, video: false },
+        defaultToolMode: 'code',
+        requestPolicy: {
+          temperature: { mode: 'passthrough' },
+          topP: { mode: 'passthrough' },
+          reasoning: { mode: 'passthrough' }
+        },
+        supportsAudioInput: false,
+        supportsReasoning: true,
+        reasoningPortrait: {
+          supported: true,
+          defaultEnabled: false,
+          mode: 'budget',
+          budget: { default: -1, min: 512, max: 24576, auto: -1 }
+        },
+        thinkingBudgetRange: { min: 512, max: 24576, default: -1 },
+        supportsSearch: true,
+        searchDefaults: { default: false, forced: false },
+        temperatureCapability: true,
+        supportsTemperatureControl: true,
+        supportsReasoningEffort: false,
+        supportsVerbosity: false
+      }
+    }))
+    setHandler('models.getConfig', () => ({
+      config: { temperature: 0.6, maxTokens: 65536, contextLength: 1000000 }
+    }))
+    setHandler('config.resolveDeepChatAgentConfig', () => ({
+      config: { systemPrompt: 'Agent default prompt' }
+    }))
+
+    activateNewThreadGenerationSettings()
+    await refreshActiveModelCapabilities('google', 'gemini-2.5-flash')
+    await syncDraftAgentDefaults('deepchat')
+
+    expect(activeModelCapabilities().effortOptions).toEqual([])
+    expect(activeModelCapabilities().supportsThinkingBudget).toBe(true)
+    expect(activeModelCapabilities().thinkingBudgetRange).toEqual({
+      min: 512,
+      max: 24576,
+      default: -1,
+      auto: -1
+    })
+    expect(activeModelDefaultToolMode()).toBe('code')
+    expect(thinkingBudgetSetting()).toBe(0)
+    expect(temperatureSetting()).toBe(0.6)
+    expect(maxTokensSetting()).toBe(65536)
+    expect(systemPromptSetting()).toBe('Agent default prompt')
+    expect(getFirstTurnGenerationSettings()).toBeUndefined()
+
+    // 2. Effort model with defaultEnabled: true (GPT-5.6) — preserves 'off' & 'max' and syncs first-turn payload
+    setHandler('models.getCapabilities', () => ({
+      capabilities: {
+        identity: {
+          providerId: 'openai',
+          requestModelId: 'gpt-5.6',
+          catalogMatched: true,
+          catalogModelId: 'gpt-5.6'
+        },
+        mediaSettings: { image: false, video: false },
+        requestPolicy: {
+          temperature: { mode: 'passthrough' },
+          topP: { mode: 'passthrough' },
+          reasoning: { mode: 'passthrough' }
+        },
+        supportsAudioInput: false,
+        supportsReasoning: true,
+        reasoningPortrait: {
+          supported: true,
+          defaultEnabled: true,
+          mode: 'effort',
+          effort: 'medium',
+          effortOptions: ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+        },
+        thinkingBudgetRange: {},
+        supportsSearch: false,
+        searchDefaults: {},
+        temperatureCapability: true,
+        supportsTemperatureControl: true,
+        supportsReasoningEffort: true,
+        reasoningEffortDefault: 'medium',
+        supportsVerbosity: true,
+        verbosityDefault: 'medium'
+      }
+    }))
+    await refreshActiveModelCapabilities('openai', 'gpt-5.6')
+    expect(activeModelCapabilities().effortOptions).toEqual([
+      'off',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max'
+    ])
+    expect(thinkingEffort()).toBe('medium')
+    expect(getFirstTurnGenerationSettings()).toEqual({ reasoningEffort: 'medium' })
+
+    // 3. Effort model with defaultEnabled: false (Claude Opus 4.7) — offers 'off', defaults OFF
+    setHandler('models.getCapabilities', () => ({
+      capabilities: {
+        identity: {
+          providerId: 'anthropic',
+          requestModelId: 'claude-opus-4-7',
+          catalogMatched: true,
+          catalogModelId: 'claude-opus-4-7'
+        },
+        mediaSettings: { image: false, video: false },
+        requestPolicy: {
+          temperature: { mode: 'omit' },
+          topP: { mode: 'passthrough' },
+          reasoning: { mode: 'passthrough' }
+        },
+        supportsAudioInput: false,
+        supportsReasoning: true,
+        reasoningPortrait: {
+          supported: true,
+          defaultEnabled: false,
+          mode: 'effort',
+          effort: 'high',
+          effortOptions: ['low', 'medium', 'high', 'xhigh', 'max']
+        },
+        thinkingBudgetRange: {},
+        supportsSearch: false,
+        searchDefaults: {},
+        temperatureCapability: false,
+        supportsTemperatureControl: false,
+        supportsReasoningEffort: true,
+        reasoningEffortDefault: 'high',
+        supportsVerbosity: false
+      }
+    }))
+    await refreshActiveModelCapabilities('anthropic', 'claude-opus-4-7')
+    expect(activeModelCapabilities().effortOptions).toEqual([
+      'off',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max'
+    ])
+    expect(activeModelCapabilities().temperatureMode).toBe('unsupported')
+    expect(thinkingEffort()).toBe('off')
+    expect(getFirstTurnGenerationSettings()).toBeUndefined()
+
+    // 4. Fixed-mode model (Kimi K2.7-code) — no fabricated effort or budget options
+    setHandler('models.getCapabilities', () => ({
+      capabilities: {
+        identity: {
+          providerId: 'moonshot',
+          requestModelId: 'kimi-k2.7-code',
+          catalogMatched: true,
+          catalogModelId: 'kimi-k2.7-code'
+        },
+        mediaSettings: { image: false, video: false },
+        requestPolicy: {
+          temperature: { mode: 'fixed', value: 1.0 },
+          topP: { mode: 'passthrough' },
+          reasoning: { mode: 'fixed', value: true }
+        },
+        supportsAudioInput: false,
+        supportsReasoning: true,
+        reasoningPortrait: {
+          supported: true,
+          defaultEnabled: true,
+          mode: 'fixed'
+        },
+        thinkingBudgetRange: {},
+        supportsSearch: false,
+        searchDefaults: {},
+        temperatureCapability: true,
+        supportsTemperatureControl: false,
+        supportsReasoningEffort: false,
+        supportsVerbosity: false
+      }
+    }))
+    await refreshActiveModelCapabilities('moonshot', 'kimi-k2.7-code')
+    expect(activeModelCapabilities().reasoningMode).toBe('fixed')
+    expect(activeModelCapabilities().effortOptions).toEqual([])
+    expect(activeModelCapabilities().supportsThinkingBudget).toBe(false)
+    expect(activeModelCapabilities().temperatureMode).toBe('fixed')
+    expect(activeModelCapabilities().fixedTemperature).toBe(1.0)
+  })
+
+  test('waitPendingSessionConfigUpdates flushes debounced systemPrompt and awaits model & generation writes before chat.sendMessage', async () => {
+    const sid = 'sess-tracked-writes'
+    sessions.set([
+      {
+        id: sid,
+        title: 'Tracked',
+        agentId: 'deepchat',
+        projectDir: null,
+        providerId: 'openai',
+        modelId: 'gpt-5',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    ])
+    activeSessionId.set(sid)
+    selectedProviderId.set('openai')
+    selectedModelId.set('gpt-5')
+
+    const order: string[] = []
+    const modelGate = deferred<void>()
+    const genGate = deferred<void>()
+
+    setHandler('sessions.setModel', async (input) => {
+      order.push(`setModel:start:${input.modelId}`)
+      await modelGate.promise
+      order.push(`setModel:end:${input.modelId}`)
+      return {
+        session: {
+          id: sid,
+          providerId: input.providerId,
+          modelId: input.modelId
+        }
+      }
+    })
+    setHandler('sessions.getGenerationSettings', () => ({
+      settings: {
+        systemPrompt: 'Persisted prompt',
+        temperature: 0.6,
+        contextLength: 200000,
+        maxTokens: 8192,
+        timeout: 120000,
+        thinkingBudget: 4096
+      }
+    }))
+    setHandler('sessions.updateGenerationSettings', async (input) => {
+      order.push(`updateGen:start:${Object.keys(input.settings).sort().join(',')}`)
+      await genGate.promise
+      order.push(`updateGen:end:${Object.keys(input.settings).sort().join(',')}`)
+      return {
+        settings: {
+          systemPrompt: input.settings.systemPrompt ?? 'Persisted prompt',
+          temperature: input.settings.temperature ?? 0.6,
+          contextLength: 200000,
+          maxTokens: input.settings.maxTokens ?? 8192,
+          timeout: 120000,
+          thinkingBudget: input.settings.thinkingBudget ?? 4096
+        }
+      }
+    })
+    setHandler('models.getCapabilities', () => ({
+      capabilities: {
+        identity: {
+          providerId: 'anthropic',
+          requestModelId: 'claude-haiku-4-5',
+          catalogMatched: true,
+          catalogModelId: 'claude-haiku-4-5'
+        },
+        mediaSettings: { image: false, video: false },
+        requestPolicy: {
+          temperature: { mode: 'passthrough' },
+          topP: { mode: 'passthrough' },
+          reasoning: { mode: 'passthrough' }
+        },
+        supportsAudioInput: false,
+        supportsReasoning: true,
+        reasoningPortrait: {
+          supported: true,
+          defaultEnabled: false,
+          mode: 'budget',
+          budget: { min: 1024 }
+        },
+        thinkingBudgetRange: { min: 1024 },
+        supportsSearch: false,
+        searchDefaults: {},
+        temperatureCapability: true,
+        supportsTemperatureControl: true,
+        supportsReasoningEffort: false,
+        supportsVerbosity: false
+      }
+    }))
+    setHandler('models.getConfig', () => ({
+      config: { temperature: 0.6, maxTokens: 8192, contextLength: 200000 }
+    }))
+    setHandler('chat.sendMessage', () => {
+      order.push('chat.sendMessage')
+      return { requestId: 'req-1', messageId: 'msg-1' }
+    })
+
+    // Fire model switch + debounced systemPrompt edit + immediate send
+    const modelPromise = setActiveSessionModel(sid, 'anthropic', 'claude-haiku-4-5')
+    void updateActiveGenerationSettings(
+      sid,
+      { systemPrompt: 'Custom system prompt' },
+      { debounceMs: 500 }
+    )
+    const sendPromise = sendChatMessage('Hello after quick edits')
+
+    await Promise.resolve()
+    // Neither commit has finished yet, so chat.sendMessage must NOT have run!
+    expect(order).not.toContain('chat.sendMessage')
+
+    modelGate.resolve()
+    genGate.resolve()
+    await Promise.all([modelPromise, sendPromise, waitPendingSessionConfigUpdates(sid)])
+
+    const sendIdx = order.indexOf('chat.sendMessage')
+    expect(sendIdx).toBeGreaterThan(-1)
+    expect(order.indexOf('setModel:end:claude-haiku-4-5')).toBeLessThan(sendIdx)
+    expect(order.indexOf('updateGen:end:systemPrompt')).toBeLessThan(sendIdx)
+  })
+
+  test('session switch hydrates generation settings before querying model capabilities', async () => {
+    const sid = 'sess-restore-order'
+    sessions.set([
+      {
+        id: sid,
+        title: 'Restore Order',
+        agentId: 'deepchat',
+        projectDir: null,
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    ])
+    activeSessionId.set(sid)
+    // Simulate previous session having reasoning OFF
+    thinkingEffort.set('off')
+
+    const capQueries: Array<{ reasoningEnabled?: boolean }> = []
+    setHandler('sessions.restore', () => ({
+      session: {
+        id: sid,
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        status: 'idle'
+      },
+      messages: [],
+      nextCursor: null,
+      hasMore: false
+    }))
+    setHandler('sessions.getGenerationSettings', () => ({
+      settings: {
+        systemPrompt: '',
+        temperature: 0.6,
+        contextLength: 200000,
+        maxTokens: 16384,
+        timeout: 120000,
+        reasoningEffort: 'high'
+      }
+    }))
+    setHandler('models.getCapabilities', (input) => {
+      capQueries.push({ reasoningEnabled: input.reasoningEnabled })
+      return {
+        capabilities: {
+          identity: {
+            providerId: 'minimax',
+            requestModelId: 'MiniMax-M3',
+            catalogMatched: true,
+            catalogModelId: 'MiniMax-M3'
+          },
+          mediaSettings: { image: false, video: false },
+          requestPolicy: {
+            temperature: input.reasoningEnabled ? { mode: 'omit' } : { mode: 'passthrough' },
+            topP: { mode: 'passthrough' },
+            reasoning: { mode: 'passthrough' }
+          },
+          supportsAudioInput: false,
+          supportsReasoning: true,
+          reasoningPortrait: {
+            supported: true,
+            defaultEnabled: true,
+            mode: 'effort',
+            effort: 'high',
+            effortOptions: ['low', 'medium', 'high']
+          },
+          thinkingBudgetRange: {},
+          supportsSearch: false,
+          searchDefaults: {},
+          temperatureCapability: true,
+          supportsTemperatureControl: !input.reasoningEnabled,
+          supportsReasoningEffort: true,
+          reasoningEffortDefault: 'high',
+          supportsVerbosity: false
+        }
+      }
+    })
+    setHandler('models.getConfig', () => ({
+      config: { temperature: 0.6, maxTokens: 16384, contextLength: 200000 }
+    }))
+
+    await loadSessionMessages(sid)
+    // Allow chained hydration -> capability refresh microtasks to settle
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(thinkingEffort()).toBe('high')
+    expect(capQueries.length).toBeGreaterThanOrEqual(1)
+    expect(capQueries[capQueries.length - 1].reasoningEnabled).toBe(true)
+    expect(activeModelCapabilities().temperatureMode).toBe('unsupported')
+  })
+
+  test('maps all Rust deepchat-* built-in tool server groups to localized labels', () => {
+    for (const serverName of [
+      'deepchat-skills',
+      'deepchat-memory',
+      'deepchat-knowledge',
+      'deepchat-media',
+      'deepchat-session'
+    ]) {
+      expect(AGENT_TOOL_GROUP_ORDER).toContain(serverName)
+      expect(getAgentToolGroupLabel(serverName)).not.toBe(serverName)
+    }
+    expect(getAgentToolGroupLabel('deepchat-skills')).toBe(
+      tr('chat.input.tools.groups.agentSkills')
+    )
   })
 })

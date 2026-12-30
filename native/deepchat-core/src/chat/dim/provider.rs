@@ -8,14 +8,16 @@
 use super::ports::DimModelHost;
 use super::*;
 use crate::llm::{
-    ChatMessageInput, LlmCompletionResult, LlmStreamChunk, decode_multimodal_content,
+    AnthropicThinkingMode, ChatMessageInput, LlmCompletionResult, LlmStreamChunk,
+    decode_multimodal_content, effort_to_thinking_budget, resolve_anthropic_thinking_with_portrait,
     resolve_openai_request_base_url, resolve_zenmux_anthropic_base_url,
 };
 use crate::oauth::StoredOAuthTokens;
 use crate::providers::{
-    ProviderRecord, default_base_url_for_provider, default_provider_headers,
-    is_apimart_responses_route, is_opencode_go_anthropic_route, is_text_only_input_provider,
-    is_zenmux_anthropic_route, resolve_workers_ai_api_root,
+    ModelRequestPolicy, ProviderRecord, ResolvedReasoningPortrait, default_base_url_for_provider,
+    default_provider_headers, get_unqualified_model_id, is_apimart_responses_route,
+    is_opencode_go_anthropic_route, is_text_only_input_provider, is_zenmux_anthropic_route,
+    resolve_workers_ai_api_root,
 };
 use aimux_provider::embedding_model::{EmbeddingCallOptions, EmbeddingModel};
 use aimux_provider_utils::{FetchFunction, HeaderMapOpt, ProxyConfig, ReqwestFetch, Resolvable};
@@ -93,49 +95,477 @@ pub(crate) async fn standalone_aimux_host() -> Result<Arc<ModelHost>, String> {
         .cloned()
 }
 
-pub(super) fn selection(
+pub(crate) const DEEPCHAT_TIMEOUT_MS_EXT: &str = "deepchatTimeoutMs";
+
+pub(crate) fn is_chatgpt_provider_record(p: &ProviderRecord) -> bool {
+    p.id == "chatgpt" || p.api_type == "chatgpt"
+}
+
+fn infer_protocol_without_record(provider_id: &str, model_id: &str) -> ModelProtocol {
+    if is_zenmux_anthropic_route(provider_id, model_id)
+        || is_opencode_go_anthropic_route(provider_id, model_id)
+    {
+        return ModelProtocol::Anthropic;
+    }
+    if provider_id == "infer" {
+        return ModelProtocol::OpenaiResponses;
+    }
+    if provider_id == "typesafe" {
+        return ModelProtocol::Jev;
+    }
+    match provider_id {
+        "aws-bedrock" | "bedrock" => ModelProtocol::Bedrock,
+        "anthropic" => ModelProtocol::Anthropic,
+        "gemini" | "google" | "vertex" => ModelProtocol::Gemini,
+        "openai-responses" | "chatgpt" => ModelProtocol::OpenaiResponses,
+        "grok" | "xai-grok" | "xai" => ModelProtocol::Xai,
+        "openai" => ModelProtocol::OpenaiChat,
+        _ => ModelProtocol::OpenaiCompatible,
+    }
+}
+
+fn is_enable_thinking_compatible_model(provider_id: &str, model_id: &str) -> bool {
+    let pid = provider_id.trim().to_ascii_lowercase();
+    let mid = get_unqualified_model_id(model_id);
+    matches!(
+        pid.as_str(),
+        "dashscope" | "qwen" | "aliyun" | "bailian" | "modelscope"
+    ) || mid.starts_with("qwen3")
+        || mid.starts_with("qwq")
+}
+
+fn is_thinking_type_compatible_model(provider_id: &str, model_id: &str) -> bool {
+    let pid = provider_id.trim().to_ascii_lowercase();
+    let mid = get_unqualified_model_id(model_id);
+    matches!(
+        pid.as_str(),
+        "zhipu" | "glm" | "bigmodel" | "doubao" | "volcengine" | "ark" | "deepseek"
+    ) || mid.starts_with("glm-4.5")
+        || mid.starts_with("glm-4.6")
+        || mid.starts_with("glm-4.7")
+        || mid.starts_with("glm-5")
+        || mid.starts_with("doubao-seed")
+}
+
+fn normalize_effort_for_portrait(
+    effort: &str,
+    portrait: Option<&ResolvedReasoningPortrait>,
+) -> Option<String> {
+    let Some(portrait) = portrait else {
+        return Some(effort.to_string());
+    };
+    let options = portrait.effective_effort_options();
+    if options.is_empty() {
+        return if matches!(portrait.mode.as_deref(), Some("budget" | "fixed" | "level")) {
+            None
+        } else {
+            Some(effort.to_string())
+        };
+    }
+    if options.iter().any(|opt| opt == effort) {
+        return Some(effort.to_string());
+    }
+    portrait
+        .default_effort()
+        .filter(|def| options.iter().any(|opt| opt == def))
+}
+
+fn map_summary_style(visibility: &str) -> Option<types::SummaryStyle> {
+    match visibility {
+        "summary" | "summarized" | "mixed" => Some(types::SummaryStyle::Auto),
+        "full" => Some(types::SummaryStyle::Detailed),
+        "concise" => Some(types::SummaryStyle::Concise),
+        "hidden" | "omitted" => None,
+        _ => None,
+    }
+}
+
+pub(crate) struct ModelConfigInput<'a> {
+    pub provider_id: &'a str,
+    pub model_id: &'a str,
+    pub protocol: ModelProtocol,
+    pub is_chatgpt: bool,
+    pub caps: &'a ModelCapabilities,
+    pub portrait: Option<&'a ResolvedReasoningPortrait>,
+    pub params: &'a EffectiveGenerationParams,
+    pub request_policy: &'a ModelRequestPolicy,
+}
+
+pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelConfig {
+    let mut temperature = if input.is_chatgpt {
+        None
+    } else {
+        input
+            .request_policy
+            .temperature
+            .apply(input.params.temperature)
+    };
+    let mut top_p = if input.is_chatgpt {
+        None
+    } else {
+        input.request_policy.top_p.apply(input.params.top_p)
+    };
+    let max_tokens = if input.is_chatgpt {
+        None
+    } else {
+        Some(input.params.max_tokens as f64)
+    };
+    let top_k: Option<f64> = None;
+
+    let raw_effort = input
+        .params
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_budget = input.params.thinking_budget;
+    let raw_vis = input
+        .params
+        .reasoning_visibility
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let supports_reasoning = input.caps.reasoning || input.portrait.is_some();
+
+    let mut reasoning: Option<types::ProviderReasoningConfig> = None;
+    let mut provider_options: Option<types::ProviderOptions> = None;
+
+    match input.protocol {
+        ModelProtocol::Anthropic => {
+            let resolved = resolve_anthropic_thinking_with_portrait(
+                input.model_id,
+                input.portrait,
+                input.params,
+            );
+            let thinking_active = matches!(
+                resolved.thinking,
+                Some(AnthropicThinkingMode::Adaptive | AnthropicThinkingMode::Enabled { .. })
+            );
+            if let Some(thinking_mode) = resolved.thinking {
+                let thinking = match thinking_mode {
+                    AnthropicThinkingMode::Adaptive => types::AnthropicThinking {
+                        thinking_type: Some(types::AnthropicThinkingType::Adaptive),
+                        budget_tokens: None,
+                    },
+                    AnthropicThinkingMode::Disabled => types::AnthropicThinking {
+                        thinking_type: Some(types::AnthropicThinkingType::Disabled),
+                        budget_tokens: None,
+                    },
+                    AnthropicThinkingMode::Enabled { budget_tokens } => types::AnthropicThinking {
+                        thinking_type: Some(types::AnthropicThinkingType::Enabled),
+                        budget_tokens: Some(budget_tokens as f64),
+                    },
+                };
+                provider_options = Some(types::ProviderOptions {
+                    anthropic: Some(types::AnthropicProviderOptions {
+                        thinking: Some(thinking),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }
+            if let Some(effort) = resolved.effort.filter(|e| e != "none")
+                && let Some(valid_effort) = normalize_effort_for_portrait(&effort, input.portrait)
+            {
+                reasoning = Some(types::ProviderReasoningConfig {
+                    effort: Some(valid_effort),
+                    ..Default::default()
+                });
+            }
+            if thinking_active {
+                temperature = None;
+                top_p = None;
+            }
+        }
+        ModelProtocol::Bedrock => {
+            // Bedrock strictly rejects config.reasoning.effort and config.providerOptions.
+            if supports_reasoning && raw_effort != Some("none") && raw_budget != Some(0) {
+                let budget_opt = if let Some(b) = raw_budget.filter(|&b| b > 0) {
+                    Some((b as u64).max(1024))
+                } else {
+                    raw_effort.map(|eff| {
+                        effort_to_thinking_budget(
+                            eff,
+                            input.portrait,
+                            input.params.max_tokens,
+                            1024,
+                        )
+                    })
+                };
+                if let Some(budget) = budget_opt {
+                    reasoning = Some(types::ProviderReasoningConfig {
+                        budget_tokens: Some(budget as f64),
+                        ..Default::default()
+                    });
+                    if get_unqualified_model_id(input.model_id).contains("claude") {
+                        temperature = None;
+                        top_p = None;
+                    }
+                }
+            }
+        }
+        ModelProtocol::Gemini => {
+            if supports_reasoning {
+                let include_thoughts = raw_vis.map(|v| !matches!(v, "hidden" | "omitted"));
+                let mode = input.portrait.and_then(|p| p.mode.as_deref());
+                let mut cfg = types::ProviderReasoningConfig {
+                    include_thoughts,
+                    ..Default::default()
+                };
+                if raw_effort == Some("none") || raw_budget == Some(0) {
+                    cfg.budget_tokens = Some(0.0);
+                } else if mode == Some("level") {
+                    if let Some(eff) = raw_effort
+                        && let Some(valid) = normalize_effort_for_portrait(eff, input.portrait)
+                        && valid != "none"
+                    {
+                        cfg.effort = Some(valid);
+                    }
+                } else if mode == Some("budget") {
+                    if let Some(b) = raw_budget.filter(|&b| b >= -1) {
+                        cfg.budget_tokens = Some(b as f64);
+                    } else if let Some(eff) = raw_effort {
+                        let b = effort_to_thinking_budget(
+                            eff,
+                            input.portrait,
+                            input.params.max_tokens,
+                            512,
+                        );
+                        cfg.budget_tokens = Some(b as f64);
+                    }
+                } else if let Some(b) = raw_budget.filter(|&b| b >= -1)
+                    && raw_effort.is_none()
+                {
+                    cfg.budget_tokens = Some(b as f64);
+                } else if let Some(eff) = raw_effort
+                    && let Some(valid) = normalize_effort_for_portrait(eff, input.portrait)
+                {
+                    if valid == "none" {
+                        cfg.budget_tokens = Some(0.0);
+                    } else {
+                        cfg.effort = Some(valid);
+                    }
+                }
+                if cfg.effort.is_some()
+                    || cfg.budget_tokens.is_some()
+                    || cfg.include_thoughts.is_some()
+                {
+                    reasoning = Some(cfg);
+                }
+            }
+        }
+        ModelProtocol::OpenaiResponses | ModelProtocol::Xai | ModelProtocol::XaiResponses => {
+            if supports_reasoning {
+                let summary = if matches!(
+                    input.protocol,
+                    ModelProtocol::OpenaiResponses | ModelProtocol::XaiResponses
+                ) {
+                    raw_vis.and_then(map_summary_style)
+                } else {
+                    None
+                };
+                let effort = raw_effort
+                    .and_then(|eff| normalize_effort_for_portrait(eff, input.portrait))
+                    .filter(|eff| {
+                        eff != "none"
+                            || input.portrait.is_none_or(|p| {
+                                p.effective_effort_options().iter().any(|o| o == "none")
+                            })
+                    });
+                if effort.is_some() || summary.is_some() {
+                    reasoning = Some(types::ProviderReasoningConfig {
+                        effort,
+                        summary,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        ModelProtocol::OpenaiChat => {
+            if supports_reasoning
+                && let Some(eff) =
+                    raw_effort.and_then(|e| normalize_effort_for_portrait(e, input.portrait))
+            {
+                reasoning = Some(types::ProviderReasoningConfig {
+                    effort: Some(eff),
+                    ..Default::default()
+                });
+            }
+        }
+        ModelProtocol::OpenaiCompatible => {
+            if supports_reasoning {
+                let wants_disable = raw_effort == Some("none") || raw_budget == Some(0);
+                let wants_enable =
+                    !wants_disable && (raw_effort.is_some() || raw_budget.is_some_and(|b| b > 0));
+                let portrait_has_efforts = input
+                    .portrait
+                    .is_some_and(|p| !p.effective_effort_options().is_empty());
+
+                let mut compat_opts = types::OpenAiCompatibleProviderOptions::default();
+                if is_enable_thinking_compatible_model(input.provider_id, input.model_id) {
+                    if wants_disable {
+                        compat_opts.enable_thinking = Some(false);
+                    } else if wants_enable {
+                        compat_opts.enable_thinking = Some(true);
+                    }
+                } else if is_thinking_type_compatible_model(input.provider_id, input.model_id) {
+                    if wants_disable {
+                        compat_opts.thinking = Some(types::CompatibleThinking {
+                            thinking_type: Some(types::ThinkingType::Disabled),
+                        });
+                    } else if wants_enable {
+                        compat_opts.thinking = Some(types::CompatibleThinking {
+                            thinking_type: Some(types::ThinkingType::Enabled),
+                        });
+                    }
+                }
+
+                let has_compat_toggle =
+                    compat_opts.enable_thinking.is_some() || compat_opts.thinking.is_some();
+                if has_compat_toggle {
+                    provider_options = Some(types::ProviderOptions {
+                        openai_compatible: Some(compat_opts),
+                        ..Default::default()
+                    });
+                }
+
+                // Pass effort when not conflicting with a disable toggle and supported by the model.
+                if !wants_disable || !has_compat_toggle {
+                    let eff_opt = raw_effort.and_then(|e| {
+                        if portrait_has_efforts || !has_compat_toggle {
+                            normalize_effort_for_portrait(e, input.portrait)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(eff) = eff_opt {
+                        reasoning = Some(types::ProviderReasoningConfig {
+                            effort: Some(eff),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+        ModelProtocol::Jev => {}
+    }
+
+    types::ModelConfig {
+        max_tokens,
+        temperature,
+        top_p,
+        top_k,
+        reasoning,
+        provider_options,
+        ..Default::default()
+    }
+}
+
+pub(crate) fn build_capability_snapshot(
+    provider: &str,
+    model: &str,
+    caps: &ModelCapabilities,
+    params: &EffectiveGenerationParams,
+    portrait: Option<&ResolvedReasoningPortrait>,
+    supports_audio: bool,
+) -> ModelCapabilitySnapshot {
+    // Use real model caps for max_output_tokens so Dim's adopted_config clamps stale
+    // overrides accurately; allow session context_length to narrow (but never exceed) model cap.
+    let context_window = params.context_length.min(caps.context_length).max(1);
+    let max_output_tokens = caps.max_tokens.max(1);
+    let mut capabilities = types::ModelCapabilities::with_limits(context_window, max_output_tokens);
+    capabilities.tool_calling = caps.function_call;
+    capabilities.reasoning = caps.reasoning || portrait.is_some();
+    capabilities.vision = caps.vision;
+    capabilities.audio = supports_audio;
+    capabilities.provider_web_search = caps.enable_search;
+    if caps.vision {
+        capabilities.modalities.push("image".into());
+    }
+    if supports_audio {
+        capabilities.modalities.push("audio".into());
+    }
+    ModelCapabilitySnapshot {
+        target: ModelId {
+            provider_id: provider.into(),
+            model_id: model.into(),
+        },
+        capabilities,
+        reasoning: portrait.map(ResolvedReasoningPortrait::to_dim_model_reasoning),
+        service_tier: None,
+    }
+}
+
+pub(super) fn selection_for_provider(
+    providers: &ProviderCatalogService,
     provider: &str,
     model: &str,
     caps: &ModelCapabilities,
     params: &EffectiveGenerationParams,
 ) -> ModelSelection {
-    let mut capabilities =
-        types::ModelCapabilities::with_limits(params.context_length, params.max_tokens);
-    capabilities.tool_calling = caps.function_call;
-    capabilities.reasoning = caps.reasoning;
-    capabilities.vision = caps.vision;
-    if caps.vision {
-        capabilities.modalities.push("image".into());
-    }
-    let reasoning = if params.reasoning_effort.is_some() || params.thinking_budget.is_some() {
-        Some(types::ProviderReasoningConfig {
-            effort: params.reasoning_effort.clone(),
-            budget_tokens: params.thinking_budget.filter(|n| *n > 0).map(|n| n as f64),
-            ..Default::default()
-        })
+    let record = providers.get_provider(provider).ok().flatten();
+    let protocol = record
+        .as_ref()
+        .map(|rec| protocol_for_provider(rec, model))
+        .unwrap_or_else(|| infer_protocol_without_record(provider, model));
+    let is_chatgpt = record
+        .as_ref()
+        .map(is_chatgpt_provider_record)
+        .unwrap_or_else(|| provider == "chatgpt");
+    let portrait = providers.resolve_reasoning_portrait(provider, model);
+    let supports_reasoning = caps.reasoning || portrait.is_some();
+    let reasoning_enabled = if !supports_reasoning
+        || params.reasoning_effort.as_deref() == Some("none")
+        || params.thinking_budget == Some(0)
+    {
+        Some(false)
+    } else if params.reasoning_effort.is_some() || params.thinking_budget.is_some_and(|b| b != 0) {
+        Some(true)
     } else {
-        None
+        portrait.as_ref().and_then(|p| p.default_enabled)
     };
+    let request_policy = providers.resolve_request_policy(
+        provider,
+        model,
+        reasoning_enabled,
+        None,
+        supports_reasoning,
+    );
+    let supports_audio = providers.supports_audio_input(provider, model);
+
+    let config = build_model_config(&ModelConfigInput {
+        provider_id: provider,
+        model_id: model,
+        protocol,
+        is_chatgpt,
+        caps,
+        portrait: portrait.as_ref(),
+        params,
+        request_policy: &request_policy,
+    });
+    let capability_snapshot = build_capability_snapshot(
+        provider,
+        model,
+        caps,
+        params,
+        portrait.as_ref(),
+        supports_audio,
+    );
+
+    let mut metadata = types::RequestMetadata::default();
+    if let Some(timeout_ms) = params.timeout_ms.filter(|&ms| ms > 0) {
+        metadata
+            .extensions
+            .insert(DEEPCHAT_TIMEOUT_MS_EXT.into(), json!(timeout_ms));
+    }
+    let metadata = (!metadata.extensions.is_empty()).then_some(metadata);
+
     ModelSelection {
         provider_id: provider.into(),
         model_id: model.into(),
-        capability_snapshot: Some(ModelCapabilitySnapshot {
-            target: ModelId {
-                provider_id: provider.into(),
-                model_id: model.into(),
-            },
-            capabilities,
-            reasoning: None,
-            service_tier: None,
-        }),
-        metadata: None,
-        config: Some(types::ModelConfig {
-            max_tokens: Some(params.max_tokens as f64),
-            temperature: params.temperature,
-            top_p: params.top_p,
-            reasoning,
-            ..Default::default()
-        }),
+        capability_snapshot: Some(capability_snapshot),
+        metadata,
+        config: Some(config),
     }
 }
 
@@ -150,7 +580,13 @@ impl Catalog {
         let (caps, params) =
             self.providers
                 .generation_profile(&target.provider_id, &target.model_id, &Value::Null);
-        selection(&target.provider_id, &target.model_id, &caps, &params)
+        selection_for_provider(
+            &self.providers,
+            &target.provider_id,
+            &target.model_id,
+            &caps,
+            &params,
+        )
     }
 }
 
@@ -224,16 +660,20 @@ impl ProviderOperations for Catalog {
             let target = request
                 .explicit
                 .ok_or_else(|| unsupported("Choose a desktop model"))?;
-            let mut selected = self.model(&target);
-            if let Some(effort) = request.reasoning_effort {
-                selected
-                    .config
-                    .get_or_insert_default()
-                    .reasoning
-                    .get_or_insert_default()
-                    .effort = Some(effort);
-            }
-            Ok(selected)
+            let saved = request
+                .reasoning_effort
+                .map(|effort| json!({ "reasoningEffort": effort }))
+                .unwrap_or(Value::Null);
+            let (caps, params) =
+                self.providers
+                    .generation_profile(&target.provider_id, &target.model_id, &saved);
+            Ok(selection_for_provider(
+                &self.providers,
+                &target.provider_id,
+                &target.model_id,
+                &caps,
+                &params,
+            ))
         })
     }
 
@@ -249,21 +689,30 @@ impl ProviderOperations for Catalog {
                     "Service tier is controlled by desktop settings",
                 ));
             }
-            let mut config = current.config;
             if let Some(update) = request.update.reasoning_effort {
-                config
-                    .get_or_insert_default()
-                    .reasoning
-                    .get_or_insert_default()
-                    .effort = match update {
-                    types::PreferenceUpdate::Clear(_) => None,
-                    types::PreferenceUpdate::Value(effort) => Some(effort),
+                let saved = match update {
+                    types::PreferenceUpdate::Clear(_) => Value::Null,
+                    types::PreferenceUpdate::Value(effort) => json!({ "reasoningEffort": effort }),
                 };
+                let (caps, params) = self.providers.generation_profile(
+                    &current.provider_id,
+                    &current.model_id,
+                    &saved,
+                );
+                let mut rebuilt = selection_for_provider(
+                    &self.providers,
+                    &current.provider_id,
+                    &current.model_id,
+                    &caps,
+                    &params,
+                );
+                rebuilt.metadata = current.metadata;
+                return Ok(rebuilt);
             }
             Ok(ModelSelection {
                 provider_id: current.provider_id,
                 model_id: current.model_id,
-                config,
+                config: current.config,
                 capability_snapshot: current.capability_snapshot,
                 metadata: current.metadata,
             })
@@ -376,6 +825,16 @@ pub(crate) async fn resolve_provider_connection(
     model_id: &str,
     cancel: &CancellationToken,
 ) -> Result<ResolvedModelConnection, HostError> {
+    resolve_provider_connection_with_timeout(providers, provider, model_id, None, cancel).await
+}
+
+pub(crate) async fn resolve_provider_connection_with_timeout(
+    providers: &Arc<ProviderCatalogService>,
+    provider: &ProviderRecord,
+    model_id: &str,
+    timeout_ms: Option<u64>,
+    cancel: &CancellationToken,
+) -> Result<ResolvedModelConnection, HostError> {
     let Some((source, tokens)) = providers.oauth_session(provider) else {
         let secret = if provider.api_key.is_empty() {
             String::new()
@@ -385,7 +844,9 @@ pub(crate) async fn resolve_provider_connection(
                 .await
                 .map_err(|_| HostError::failed("Provider authentication failed"))?
         };
-        let connection = connection_for_provider(providers, provider, model_id, secret)?;
+        let connection = connection_for_provider_with_timeout(
+            providers, provider, model_id, secret, timeout_ms,
+        )?;
         return Ok(ResolvedModelConnection {
             connection,
             failure_policy: None,
@@ -398,6 +859,7 @@ pub(crate) async fn resolve_provider_connection(
         model_id.to_owned(),
         source,
         tokens,
+        timeout_ms,
         cancel,
     )
     .await?;
@@ -463,8 +925,20 @@ impl ResolveModelConnection for Catalog {
                     "Provider is disabled",
                 ));
             }
-            resolve_provider_connection(&self.providers, &provider, &request.model_id, &cancel)
-                .await
+            let timeout_ms = request
+                .metadata
+                .as_ref()
+                .and_then(|m| m.extensions.get(DEEPCHAT_TIMEOUT_MS_EXT))
+                .and_then(Value::as_u64)
+                .filter(|&ms| ms > 0);
+            resolve_provider_connection_with_timeout(
+                &self.providers,
+                &provider,
+                &request.model_id,
+                timeout_ms,
+                &cancel,
+            )
+            .await
         })
     }
 }
@@ -479,6 +953,7 @@ struct Lease {
     account: Option<String>,
     access: [u8; 32],
     bearer: [u8; 32],
+    timeout_ms: Option<u64>,
 }
 
 fn account(tokens: &StoredOAuthTokens) -> Option<String> {
@@ -501,6 +976,7 @@ impl Lease {
         model_id: String,
         source: &'static str,
         tokens: StoredOAuthTokens,
+        timeout_ms: Option<u64>,
         cancel: &CancellationToken,
     ) -> Result<RecoveredModelConnection, HostError> {
         let account = account(&tokens);
@@ -515,7 +991,9 @@ impl Lease {
             tokens.access_token
         };
         let bearer = Sha256::digest(&secret).into();
-        let conn = connection_for_provider(&providers, &provider, &model_id, secret)?;
+        let conn = connection_for_provider_with_timeout(
+            &providers, &provider, &model_id, secret, timeout_ms,
+        )?;
         Ok(RecoveredModelConnection {
             connection: conn,
             recovery: Arc::new(Self {
@@ -526,6 +1004,7 @@ impl Lease {
                 account,
                 access,
                 bearer,
+                timeout_ms,
             }),
         })
     }
@@ -616,6 +1095,7 @@ impl RecoverModelConnection for Lease {
                 self.model_id.clone(),
                 self.source,
                 tokens,
+                self.timeout_ms,
                 &cancel,
             )
             .await
@@ -642,6 +1122,9 @@ pub(crate) fn protocol_for_provider(p: &ProviderRecord, model_id: &str) -> Model
     {
         return ModelProtocol::Anthropic;
     }
+    if p.id == "deepseek" && !p.custom && model_id == types::DEEPSEEK_RESPONSES_MODEL {
+        return ModelProtocol::OpenaiResponses;
+    }
     if is_apimart_responses_route(&p.id, &p.api_type, model_id) || p.id == "infer" {
         return ModelProtocol::OpenaiResponses;
     }
@@ -659,6 +1142,24 @@ pub(crate) fn protocol_for_provider(p: &ProviderRecord, model_id: &str) -> Model
         }
         _ => ModelProtocol::OpenaiCompatible,
     }
+}
+
+pub(crate) fn is_official_deepseek_responses_route(p: &ProviderRecord, model_id: &str) -> bool {
+    let protocol = protocol_for_provider(p, model_id);
+    if protocol != ModelProtocol::OpenaiResponses || model_id != types::DEEPSEEK_RESPONSES_MODEL {
+        return false;
+    }
+    let raw_base = resolve_openai_request_base_url(p).unwrap_or_else(|_| p.base_url.trim().into());
+    let base = raw_base.trim_end_matches('/');
+    let normalized = if base == "https://api.deepseek.com/v1" {
+        "https://api.deepseek.com"
+    } else {
+        base
+    };
+    let has_host_header = merged_provider_headers(p)
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("host"));
+    types::deepseek_responses_base_url(protocol, normalized, model_id, has_host_header).is_some()
 }
 
 /// Returns `true` when the provider + model should route directly through `dim-agent-aimux`
@@ -718,6 +1219,7 @@ fn resolve_bedrock_connection(
     p: &ProviderRecord,
     secret: String,
     proxy_url: Option<String>,
+    timeout_ms: Option<u64>,
 ) -> Result<ModelConnection, HostError> {
     let cred = p.extra.get("credential").filter(|v| v.is_object());
     let access_key = cred
@@ -769,7 +1271,7 @@ fn resolve_bedrock_connection(
     Ok(ModelConnection::Bedrock(BedrockModelConnection {
         base_url,
         network: ModelNetwork {
-            timeout_ms: Some(300_000),
+            timeout_ms: Some(timeout_ms.unwrap_or(300_000)),
             proxy: proxy_url,
             ..Default::default()
         },
@@ -779,6 +1281,9 @@ fn resolve_bedrock_connection(
 }
 
 fn aimux_preset_for_provider(p: &ProviderRecord, protocol: ModelProtocol) -> Option<String> {
+    if protocol == ModelProtocol::OpenaiResponses && is_chatgpt_provider_record(p) {
+        return Some("openai-chatgpt".to_owned());
+    }
     if protocol != ModelProtocol::OpenaiCompatible {
         return None;
     }
@@ -811,6 +1316,16 @@ pub(crate) fn connection_for_provider(
     model_id: &str,
     secret: String,
 ) -> Result<ModelConnection, HostError> {
+    connection_for_provider_with_timeout(providers, p, model_id, secret, None)
+}
+
+pub(crate) fn connection_for_provider_with_timeout(
+    providers: &ProviderCatalogService,
+    p: &ProviderRecord,
+    model_id: &str,
+    secret: String,
+    timeout_ms: Option<u64>,
+) -> Result<ModelConnection, HostError> {
     let proxy = providers.proxy_settings();
     let proxy_url = proxy
         .custom_url()
@@ -827,7 +1342,7 @@ pub(crate) fn connection_for_provider(
 
     let protocol = protocol_for_provider(p, model_id);
     if protocol == ModelProtocol::Bedrock {
-        return resolve_bedrock_connection(providers, p, secret, proxy_url);
+        return resolve_bedrock_connection(providers, p, secret, proxy_url, timeout_ms);
     }
 
     let raw_base = if is_zenmux_anthropic_route(&p.id, model_id) {
@@ -848,6 +1363,14 @@ pub(crate) fn connection_for_provider(
     };
 
     let mut base = raw_base.trim_end_matches('/').to_owned();
+    if protocol == ModelProtocol::OpenaiResponses
+        && p.id == "deepseek"
+        && !p.custom
+        && model_id == types::DEEPSEEK_RESPONSES_MODEL
+        && base == "https://api.deepseek.com/v1"
+    {
+        base = "https://api.deepseek.com".to_owned();
+    }
     if url::Url::parse(&base).is_err() {
         return Err(HostError::failed("Invalid model endpoint"));
     }
@@ -878,7 +1401,7 @@ pub(crate) fn connection_for_provider(
         protocol,
         base_url: base,
         network: ModelNetwork {
-            timeout_ms: Some(300_000),
+            timeout_ms: Some(timeout_ms.unwrap_or(300_000)),
             proxy: proxy_url,
             ..Default::default()
         },
@@ -976,8 +1499,9 @@ pub(crate) async fn embed_with_aimux(
             Box::new(p.embedding(model_id))
         }
         "aws-bedrock" => {
-            let conn = resolve_bedrock_connection(providers, provider, secret.to_owned(), None)
-                .map_err(|e| e.to_string())?;
+            let conn =
+                resolve_bedrock_connection(providers, provider, secret.to_owned(), None, None)
+                    .map_err(|e| e.to_string())?;
             let ModelConnection::Bedrock(b) = conn else {
                 return Err("Invalid Bedrock embedding connection".into());
             };
@@ -1131,8 +1655,14 @@ where
         Some(h) => h,
         None => standalone_aimux_host().await?,
     };
-    let connection = connection_for_provider(providers, provider, model_id, secret)
-        .map_err(|e| e.to_string())?;
+    let connection = connection_for_provider_with_timeout(
+        providers,
+        provider,
+        model_id,
+        secret,
+        params.timeout_ms,
+    )
+    .map_err(|e| e.to_string())?;
     let protocol = match &connection {
         ModelConnection::Http(h) => h.protocol,
         ModelConnection::Bedrock(_) => ModelProtocol::Bedrock,
@@ -1316,15 +1846,45 @@ where
         ))
     };
 
-    let reasoning = if params.reasoning_effort.is_some() || params.thinking_budget.is_some() {
-        Some(types::ProviderReasoningConfig {
-            effort: params.reasoning_effort.clone(),
-            budget_tokens: params.thinking_budget.filter(|n| *n > 0).map(|n| n as f64),
-            ..Default::default()
-        })
+    let caps = providers.resolve_model_capabilities(&provider.id, model_id);
+    let portrait = providers.resolve_reasoning_portrait(&provider.id, model_id);
+    let supports_reasoning = caps.reasoning || portrait.is_some();
+    let reasoning_enabled = if !supports_reasoning
+        || params.reasoning_effort.as_deref() == Some("none")
+        || params.thinking_budget == Some(0)
+    {
+        Some(false)
+    } else if params.reasoning_effort.is_some() || params.thinking_budget.is_some_and(|b| b != 0) {
+        Some(true)
     } else {
-        None
+        portrait.as_ref().and_then(|p| p.default_enabled)
     };
+    let request_policy = providers.resolve_request_policy(
+        &provider.id,
+        model_id,
+        reasoning_enabled,
+        None,
+        supports_reasoning,
+    );
+    let supports_audio = providers.supports_audio_input(&provider.id, model_id);
+    let model_config = build_model_config(&ModelConfigInput {
+        provider_id: &provider.id,
+        model_id,
+        protocol,
+        is_chatgpt: is_chatgpt_provider_record(provider),
+        caps: &caps,
+        portrait: portrait.as_ref(),
+        params,
+        request_policy: &request_policy,
+    });
+    let capability_snapshot = build_capability_snapshot(
+        &provider.id,
+        model_id,
+        &caps,
+        params,
+        portrait.as_ref(),
+        supports_audio,
+    );
 
     let request = Arc::new(ModelRequest {
         provider_id: provider.id.clone(),
@@ -1332,14 +1892,8 @@ where
         messages: dim_messages,
         system,
         tools: dim_tools,
-        config: Some(types::ModelConfig {
-            max_tokens: Some(params.max_tokens as f64),
-            temperature: params.temperature,
-            top_p: params.top_p,
-            reasoning,
-            ..Default::default()
-        }),
-        capability_snapshot: None,
+        config: Some(model_config),
+        capability_snapshot: Some(capability_snapshot),
         metadata: None,
     });
 
@@ -1614,6 +2168,427 @@ mod tests {
         .unwrap()
         .expect("custom openai-compatible provider must embed via Aimux");
         assert_eq!(vectors, vec![vec![1.0_f32, 1.5], vec![2.0_f32, 2.5]]);
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn protocol_aware_reasoning_mapping_handles_all_protocols_timeout_and_fallbacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(tmp.path());
+
+        // 1. Anthropic adaptive model (Claude Opus 4.7): sets thinking=adaptive + effort, strips temp/topP,
+        //    and puts real model caps.max_tokens (not stale session max_tokens) in capability_snapshot.
+        let mut caps_anth = core
+            .providers
+            .resolve_model_capabilities("anthropic", "claude-opus-4-7");
+        caps_anth.max_tokens = 16_384;
+        let params_anth = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: Some(0.9),
+            max_tokens: 65_536, // stale higher session value
+            context_length: 200_000,
+            thinking_budget: None,
+            reasoning_effort: Some("high".into()),
+            reasoning_visibility: Some("summarized".into()),
+            verbosity: None,
+            timeout_ms: Some(45_000),
+        };
+        let sel_anth = selection_for_provider(
+            &core.providers,
+            "anthropic",
+            "claude-opus-4-7",
+            &caps_anth,
+            &params_anth,
+        );
+        let snap_anth = sel_anth.capability_snapshot.as_ref().unwrap();
+        assert_eq!(snap_anth.capabilities.max_output_tokens, 16_384);
+        assert!(snap_anth.reasoning.is_some());
+        let cfg_anth = sel_anth.config.as_ref().unwrap();
+        assert_eq!(cfg_anth.temperature, None);
+        assert_eq!(cfg_anth.top_p, None);
+        assert_eq!(
+            cfg_anth
+                .provider_options
+                .as_ref()
+                .and_then(|o| o.anthropic.as_ref())
+                .and_then(|a| a.thinking.as_ref())
+                .and_then(|t| t.thinking_type),
+            Some(types::AnthropicThinkingType::Adaptive)
+        );
+        assert_eq!(
+            cfg_anth
+                .reasoning
+                .as_ref()
+                .and_then(|r| r.effort.as_deref()),
+            Some("high")
+        );
+        assert_eq!(
+            sel_anth
+                .metadata
+                .as_ref()
+                .and_then(|m| m.extensions.get(DEEPCHAT_TIMEOUT_MS_EXT))
+                .and_then(Value::as_u64),
+            Some(45_000)
+        );
+
+        // 2. Anthropic budget model (Claude Haiku 4.5): budget -> Enabled { budget_tokens }, no effort, temp omitted;
+        //    effort="none" -> Disabled (keeps temperature).
+        let caps_haiku = core
+            .providers
+            .resolve_model_capabilities("anthropic", "claude-haiku-4-5");
+        let params_haiku_on = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: Some(0.95),
+            max_tokens: 8192,
+            context_length: 200_000,
+            thinking_budget: Some(4096),
+            reasoning_effort: Some("high".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: None,
+        };
+        let sel_haiku_on = selection_for_provider(
+            &core.providers,
+            "anthropic",
+            "claude-haiku-4-5",
+            &caps_haiku,
+            &params_haiku_on,
+        );
+        let cfg_haiku_on = sel_haiku_on.config.as_ref().unwrap();
+        assert_eq!(cfg_haiku_on.temperature, None);
+        assert_eq!(cfg_haiku_on.top_p, None);
+        assert!(cfg_haiku_on.reasoning.is_none());
+        let haiku_thinking = cfg_haiku_on
+            .provider_options
+            .as_ref()
+            .and_then(|o| o.anthropic.as_ref())
+            .and_then(|a| a.thinking.as_ref())
+            .unwrap();
+        assert_eq!(
+            haiku_thinking.thinking_type,
+            Some(types::AnthropicThinkingType::Enabled)
+        );
+        assert_eq!(haiku_thinking.budget_tokens, Some(4096.0));
+
+        let mut params_haiku_off = params_haiku_on.clone();
+        params_haiku_off.reasoning_effort = Some("none".into());
+        params_haiku_off.thinking_budget = Some(0);
+        let sel_haiku_off = selection_for_provider(
+            &core.providers,
+            "anthropic",
+            "claude-haiku-4-5",
+            &caps_haiku,
+            &params_haiku_off,
+        );
+        let cfg_haiku_off = sel_haiku_off.config.as_ref().unwrap();
+        assert_eq!(cfg_haiku_off.temperature, Some(0.6));
+        assert_eq!(
+            cfg_haiku_off
+                .provider_options
+                .as_ref()
+                .and_then(|o| o.anthropic.as_ref())
+                .and_then(|a| a.thinking.as_ref())
+                .and_then(|t| t.thinking_type),
+            Some(types::AnthropicThinkingType::Disabled)
+        );
+
+        // 3. Bedrock: NEVER sets config.reasoning.effort or provider_options; maps budget or effort->budget, omits on "none".
+        let caps_bedrock = ModelCapabilities {
+            reasoning: true,
+            max_tokens: 16_384,
+            ..Default::default()
+        };
+        let params_bedrock_effort = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: None,
+            max_tokens: 16_384,
+            context_length: 200_000,
+            thinking_budget: None,
+            reasoning_effort: Some("high".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: None,
+        };
+        let sel_br = selection_for_provider(
+            &core.providers,
+            "aws-bedrock",
+            "anthropic.claude-3-7-sonnet",
+            &caps_bedrock,
+            &params_bedrock_effort,
+        );
+        let cfg_br = sel_br.config.as_ref().unwrap();
+        assert!(cfg_br.provider_options.is_none());
+        assert_eq!(
+            cfg_br.reasoning.as_ref().and_then(|r| r.effort.as_deref()),
+            None
+        );
+        assert!(
+            cfg_br
+                .reasoning
+                .as_ref()
+                .and_then(|r| r.budget_tokens)
+                .is_some_and(|b| b >= 1024.0)
+        );
+
+        let mut params_br_off = params_bedrock_effort.clone();
+        params_br_off.reasoning_effort = Some("none".into());
+        let sel_br_off = selection_for_provider(
+            &core.providers,
+            "aws-bedrock",
+            "anthropic.claude-3-7-sonnet",
+            &caps_bedrock,
+            &params_br_off,
+        );
+        assert!(sel_br_off.config.as_ref().unwrap().reasoning.is_none());
+
+        // 4. Gemini level mode (gemini-3-pro-image): effort ONLY, no budget_tokens, include_thoughts mapped.
+        let caps_g3 = core
+            .providers
+            .resolve_model_capabilities("google", "gemini-3-pro-image");
+        let params_g3 = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: None,
+            max_tokens: 8192,
+            context_length: 1_000_000,
+            thinking_budget: Some(4096),
+            reasoning_effort: Some("high".into()),
+            reasoning_visibility: Some("summary".into()),
+            verbosity: None,
+            timeout_ms: None,
+        };
+        let sel_g3 = selection_for_provider(
+            &core.providers,
+            "google",
+            "gemini-3-pro-image",
+            &caps_g3,
+            &params_g3,
+        );
+        let r_g3 = sel_g3.config.as_ref().unwrap().reasoning.as_ref().unwrap();
+        assert_eq!(r_g3.effort.as_deref(), Some("high"));
+        assert_eq!(r_g3.budget_tokens, None);
+        assert_eq!(r_g3.include_thoughts, Some(true));
+        assert_eq!(
+            sel_g3
+                .capability_snapshot
+                .as_ref()
+                .and_then(|s| s.reasoning.as_ref())
+                .and_then(|r| r.mode.as_deref()),
+            Some("level")
+        );
+
+        // 5. Gemini budget mode (gemini-2.5-flash-lite): preserves -1 and 0, never combines effort+budget.
+        let caps_g25 = core
+            .providers
+            .resolve_model_capabilities("google", "gemini-2.5-flash-lite");
+        for (budget, effort, expected_budget) in [
+            (Some(-1), Some("high"), Some(-1.0)),
+            (Some(0), None, Some(0.0)),
+            (None, Some("none"), Some(0.0)),
+            (Some(4096), Some("high"), Some(4096.0)),
+        ] {
+            let p = EffectiveGenerationParams {
+                temperature: Some(0.6),
+                top_p: None,
+                max_tokens: 8192,
+                context_length: 1_000_000,
+                thinking_budget: budget,
+                reasoning_effort: effort.map(String::from),
+                reasoning_visibility: Some("hidden".into()),
+                verbosity: None,
+                timeout_ms: None,
+            };
+            let sel = selection_for_provider(
+                &core.providers,
+                "google",
+                "gemini-2.5-flash-lite",
+                &caps_g25,
+                &p,
+            );
+            let r = sel.config.as_ref().unwrap().reasoning.as_ref().unwrap();
+            assert_eq!(r.effort, None, "budget-mode Gemini must never send effort");
+            assert_eq!(r.budget_tokens, expected_budget);
+            assert_eq!(r.include_thoughts, Some(false));
+        }
+
+        // 6. OpenAI Responses & Chat: NEVER sets budget_tokens; Responses maps reasoning_visibility -> summary.
+        let caps_oai = core
+            .providers
+            .resolve_model_capabilities("openai", "gpt-5.6");
+        let params_oai = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: None,
+            max_tokens: 16_384,
+            context_length: 200_000,
+            thinking_budget: Some(8192),
+            reasoning_effort: Some("max".into()),
+            reasoning_visibility: Some("full".into()),
+            verbosity: None,
+            timeout_ms: None,
+        };
+        let cfg_resp = build_model_config(&ModelConfigInput {
+            provider_id: "openai",
+            model_id: "gpt-5.6",
+            protocol: ModelProtocol::OpenaiResponses,
+            is_chatgpt: false,
+            caps: &caps_oai,
+            portrait: core
+                .providers
+                .resolve_reasoning_portrait("openai", "gpt-5.6")
+                .as_ref(),
+            params: &params_oai,
+            request_policy: &ModelRequestPolicy::passthrough(),
+        });
+        let r_resp = cfg_resp.reasoning.as_ref().unwrap();
+        assert_eq!(r_resp.effort.as_deref(), Some("max"));
+        assert_eq!(r_resp.budget_tokens, None);
+        assert_eq!(r_resp.summary, Some(types::SummaryStyle::Detailed));
+
+        // 7. OpenAI-compatible Qwen enable_thinking & Zhipu thinking.type
+        let caps_qwen = ModelCapabilities {
+            reasoning: true,
+            ..Default::default()
+        };
+        let cfg_qwen_off = build_model_config(&ModelConfigInput {
+            provider_id: "dashscope",
+            model_id: "qwen3-32b",
+            protocol: ModelProtocol::OpenaiCompatible,
+            is_chatgpt: false,
+            caps: &caps_qwen,
+            portrait: None,
+            params: &EffectiveGenerationParams {
+                temperature: Some(0.6),
+                top_p: None,
+                max_tokens: 8192,
+                context_length: 32_768,
+                thinking_budget: None,
+                reasoning_effort: Some("none".into()),
+                reasoning_visibility: None,
+                verbosity: None,
+                timeout_ms: None,
+            },
+            request_policy: &ModelRequestPolicy::passthrough(),
+        });
+        assert!(cfg_qwen_off.reasoning.is_none());
+        assert_eq!(
+            cfg_qwen_off
+                .provider_options
+                .as_ref()
+                .and_then(|o| o.openai_compatible.as_ref())
+                .and_then(|c| c.enable_thinking),
+            Some(false)
+        );
+
+        // 8. ChatGPT OAuth preset + parameter stripping + timeout propagation + DeepSeek Responses route
+        let chatgpt = sample_provider("chatgpt", "chatgpt", "https://api.openai.com/v1", false);
+        let ModelConnection::Http(cg_http) = connection_for_provider_with_timeout(
+            &core.providers,
+            &chatgpt,
+            "gpt-5.6",
+            "tok".into(),
+            Some(42_000),
+        )
+        .unwrap() else {
+            panic!("expected Http for chatgpt");
+        };
+        assert_eq!(cg_http.protocol, ModelProtocol::OpenaiResponses);
+        assert_eq!(cg_http.preset.as_deref(), Some("openai-chatgpt"));
+        assert_eq!(cg_http.network.timeout_ms, Some(42_000));
+        let sel_cg = selection_for_provider(
+            &core.providers,
+            "chatgpt",
+            "gpt-5.6",
+            &caps_oai,
+            &params_oai,
+        );
+        let cfg_cg = sel_cg.config.as_ref().unwrap();
+        assert_eq!(cfg_cg.temperature, None);
+        assert_eq!(cfg_cg.top_p, None);
+        assert_eq!(cfg_cg.max_tokens, None);
+
+        let ds = sample_provider("deepseek", "deepseek", "https://api.deepseek.com/v1", false);
+        assert!(is_official_deepseek_responses_route(&ds, "deepseek-flash"));
+        let ModelConnection::Http(ds_http) =
+            connection_for_provider(&core.providers, &ds, "deepseek-flash", "ds-key".into())
+                .unwrap()
+        else {
+            panic!("expected Http for deepseek-flash");
+        };
+        assert_eq!(ds_http.protocol, ModelProtocol::OpenaiResponses);
+        assert_eq!(ds_http.base_url, "https://api.deepseek.com");
+        assert!(
+            sel_g3
+                .capability_snapshot
+                .as_ref()
+                .unwrap()
+                .capabilities
+                .provider_web_search
+                == caps_g3.enable_search
+        );
+
+        // 9. llm.rs fallback request bodies: Ollama think, Azure reasoning/topP/max_completion_tokens, Vertex system/temp/topP/thinkingConfig
+        let sample_msgs = vec![
+            ChatMessageInput {
+                role: "system".into(),
+                content: "Be concise".into(),
+                tool_call_id: None,
+                tool_calls: vec![],
+            },
+            ChatMessageInput {
+                role: "user".into(),
+                content: "Hi".into(),
+                tool_call_id: None,
+                tool_calls: vec![],
+            },
+        ];
+        let ollama_on =
+            crate::llm::build_ollama_chat_body("qwen3:8b", &sample_msgs, &[], &params_oai);
+        assert_eq!(ollama_on["think"], json!(true));
+        let mut params_off = params_oai.clone();
+        params_off.reasoning_effort = Some("none".into());
+        let ollama_off =
+            crate::llm::build_ollama_chat_body("qwen3:8b", &sample_msgs, &[], &params_off);
+        assert_eq!(ollama_off["think"], json!(false));
+
+        let mut azure_params = params_oai.clone();
+        azure_params.top_p = Some(0.8);
+        let azure_reasoning =
+            crate::llm::build_azure_openai_chat_body("o3-mini", &sample_msgs, &[], &azure_params);
+        assert_eq!(azure_reasoning["max_completion_tokens"], json!(16_384));
+        assert!(azure_reasoning.get("max_tokens").is_none());
+        assert_eq!(azure_reasoning["top_p"], json!(0.8));
+        assert_eq!(azure_reasoning["reasoning_effort"], json!("max"));
+
+        let g25_portrait = core
+            .providers
+            .resolve_reasoning_portrait("google", "gemini-2.5-flash-lite");
+        let mut vtx_params = params_oai.clone();
+        vtx_params.top_p = Some(0.9);
+        vtx_params.thinking_budget = Some(-1);
+        let vertex_body = crate::llm::build_vertex_generate_body(
+            &sample_msgs,
+            &vtx_params,
+            g25_portrait.as_ref(),
+        );
+        assert_eq!(
+            vertex_body["systemInstruction"]["parts"][0]["text"],
+            json!("Be concise")
+        );
+        assert_eq!(vertex_body["generationConfig"]["temperature"], json!(0.6));
+        assert_eq!(vertex_body["generationConfig"]["topP"], json!(0.9));
+        assert_eq!(
+            vertex_body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            json!(-1)
+        );
+        assert_eq!(
+            vertex_body["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            json!(true)
+        );
+        assert!(
+            vertex_body["generationConfig"]["thinkingConfig"]
+                .get("thinkingLevel")
+                .is_none()
+        );
+
         core.shutdown_async().await;
     }
 }

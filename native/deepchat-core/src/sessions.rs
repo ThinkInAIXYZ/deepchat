@@ -2045,6 +2045,7 @@ impl SessionService {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
+                let providers = self.providers.read().ok().and_then(|g| g.clone());
                 Some((|| {
                     let now = now_ms();
                     with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -2055,6 +2056,14 @@ impl SessionService {
                             params![sid, pid, mid],
                         )
                         .map_err(|e| e.to_string())?;
+                        if let Some(ref p) = providers
+                            && !pid.is_empty()
+                            && !mid.is_empty()
+                        {
+                            reconcile_session_generation_settings_for_model(
+                                conn, sid, p, pid, mid,
+                            )?;
+                        }
                         let _ = conn.execute(
                             "UPDATE new_sessions SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
                             params![now, sid],
@@ -3069,6 +3078,9 @@ impl SessionService {
                 }
                 if let Some(skills) = input.get("activeSkills").filter(|v| v.is_array()) {
                     turn_payload["activeSkills"] = skills.clone();
+                }
+                if input.get("search").and_then(Value::as_bool) == Some(true) {
+                    turn_payload["search"] = json!(true);
                 }
                 if has_input_skills(&turn_payload) {
                     turn_payload["skillProjectDir"] = json!(skill_project);
@@ -6885,6 +6897,69 @@ impl SessionService {
         self.resolve_image_generation_target(None)
     }
 
+    pub fn resolve_video_generation_target_for_draft(
+        &self,
+        agent_id: Option<&str>,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> Option<(String, String)> {
+        let providers = self.providers.read().ok().and_then(|g| g.clone());
+        let provider_ready = |pid: &str| -> bool {
+            if pid.is_empty() {
+                return false;
+            }
+            if let Some(ref p) = providers {
+                if let Ok(Some(rec)) = p.get_provider(pid) {
+                    return rec.enable && !rec.base_url.trim().is_empty();
+                }
+                return false;
+            }
+            true
+        };
+        let aid = agent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("deepchat");
+        let agent_cfg: Option<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.query_row(
+                "SELECT config_json FROM agents WHERE id = ?1",
+                params![aid],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|o| o.flatten())
+            .map_err(|e| e.to_string())
+        })
+        .ok()
+        .flatten();
+        if let Some((cfg_pid, cfg_mid)) = agent_cfg
+            .as_deref()
+            .and_then(extract_video_model_pair_from_json_str)
+            && provider_ready(&cfg_pid)
+        {
+            return Some((cfg_pid, cfg_mid));
+        }
+        let pid = provider_id.map(str::trim).unwrap_or("");
+        let mid = model_id.map(str::trim).unwrap_or("");
+        if !pid.is_empty() && !mid.is_empty() && provider_ready(pid) {
+            if let Some(ref p) = providers {
+                let caps = p.resolve_model_capabilities(pid, mid);
+                let full = p.build_full_model_capabilities_json(pid, mid);
+                if caps.model_type == "videoGeneration"
+                    || full
+                        .pointer("/mediaSettings/video")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                {
+                    return Some((pid.to_string(), mid.to_string()));
+                }
+            } else if looks_like_video_model_id(mid) {
+                return Some((pid.to_string(), mid.to_string()));
+            }
+        }
+        self.resolve_video_generation_target(None)
+    }
+
     // === T13: Idempotent restart/reopen recovery for stale pending turns & ask_user prompts ===
     pub fn reconcile_interrupted_pending_messages(
         &self,
@@ -8474,7 +8549,13 @@ impl SessionService {
                 }
                 let is_img = if let Some(ref p) = providers {
                     let caps = p.resolve_model_capabilities(&pid, &mid);
-                    let full = p.build_full_model_capabilities_json(&pid, &mid);
+                    let full = p.build_full_model_capabilities_json_with_conn(
+                        Some(conn),
+                        &pid,
+                        &mid,
+                        None,
+                        None,
+                    );
                     caps.model_type == "imageGeneration"
                         || full
                             .pointer("/mediaSettings/image")
@@ -9212,11 +9293,16 @@ fn load_session_row(
             let pid: String = r.get(17)?;
             let mid: String = r.get(18)?;
             let perm: String = r.get(19)?;
-            let model_caps = providers
+            let model_config = providers
                 .filter(|_| !pid.is_empty() && !mid.is_empty())
-                .map(|p| {
-                    p.configured_capabilities(conn, &pid, &mid)
-                        .unwrap_or_else(|_| p.resolve_model_capabilities(&pid, &mid))
+                .and_then(|p| p.resolve_model_config_json(conn, &pid, &mid).ok());
+            let model_caps = model_config
+                .as_ref()
+                .and_then(|v| serde_json::from_value::<ModelCapabilities>(v.clone()).ok())
+                .or_else(|| {
+                    providers
+                        .filter(|_| !pid.is_empty() && !mid.is_empty())
+                        .map(|p| p.resolve_model_capabilities(&pid, &mid))
                 });
             let gs = build_generation_settings_json(
                 r.get::<_, Option<String>>(20)?,
@@ -9232,6 +9318,7 @@ fn load_session_row(
                 r.get::<_, Option<String>>(30)?,
                 r.get::<_, Option<String>>(31)?,
                 model_caps.as_ref(),
+                model_config.as_ref(),
             );
             let meta_src: Option<String> = r.get(32)?;
             let meta_json: Option<String> = r.get(33)?;
@@ -9403,14 +9490,20 @@ fn build_generation_settings_json(
     image_gen_json: Option<String>,
     video_gen_json: Option<String>,
     model_caps: Option<&ModelCapabilities>,
+    model_config: Option<&Value>,
 ) -> Value {
     let mut map = Map::new();
     map.insert(
         "systemPrompt".into(),
         json!(system_prompt.unwrap_or_default()),
     );
-    map.insert("temperature".into(), json!(temperature.unwrap_or(0.6)));
-    if let Some(tp) = top_p.filter(|v| (0.1..=1.0).contains(v)) {
+    let resolved_temp = temperature
+        .or_else(|| model_config.and_then(|c| c.get("temperature").and_then(Value::as_f64)))
+        .unwrap_or(0.6);
+    map.insert("temperature".into(), json!(resolved_temp));
+    let resolved_top_p =
+        top_p.or_else(|| model_config.and_then(|c| c.get("topP").and_then(Value::as_f64)));
+    if let Some(tp) = resolved_top_p.filter(|v| (0.1..=1.0).contains(v)) {
         map.insert("topP".into(), json!(tp));
     }
     let resolved_context_length = context_length
@@ -9439,11 +9532,26 @@ fn build_generation_settings_json(
         "derivedMaxTokens".into(),
         json!(persisted_max_tokens.is_none()),
     );
-    map.insert("timeout".into(), json!(timeout_ms.unwrap_or(120_000)));
-    if let Some(tb) = thinking_budget {
+    let resolved_timeout = timeout_ms
+        .filter(|&v| v > 0)
+        .or_else(|| {
+            model_config
+                .and_then(|c| c.get("timeout").and_then(Value::as_i64))
+                .filter(|&v| v > 0)
+        })
+        .unwrap_or(120_000);
+    map.insert("timeout".into(), json!(resolved_timeout));
+    let resolved_thinking_budget = thinking_budget
+        .or_else(|| model_config.and_then(|c| c.get("thinkingBudget").and_then(Value::as_i64)));
+    if let Some(tb) = resolved_thinking_budget {
         map.insert("thinkingBudget".into(), json!(tb));
     }
-    if let Some(re) = reasoning_effort.filter(|s| {
+    let resolved_reasoning_effort = reasoning_effort.or_else(|| {
+        model_config
+            .and_then(|c| c.get("reasoningEffort").and_then(Value::as_str))
+            .map(String::from)
+    });
+    if let Some(re) = resolved_reasoning_effort.filter(|s| {
         matches!(
             s.as_str(),
             "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
@@ -9451,7 +9559,12 @@ fn build_generation_settings_json(
     }) {
         map.insert("reasoningEffort".into(), json!(re));
     }
-    if let Some(rv) = reasoning_visibility.filter(|s| {
+    let resolved_reasoning_visibility = reasoning_visibility.or_else(|| {
+        model_config
+            .and_then(|c| c.get("reasoningVisibility").and_then(Value::as_str))
+            .map(String::from)
+    });
+    if let Some(rv) = resolved_reasoning_visibility.filter(|s| {
         matches!(
             s.as_str(),
             "hidden" | "summary" | "full" | "mixed" | "omitted" | "summarized"
@@ -9459,7 +9572,13 @@ fn build_generation_settings_json(
     }) {
         map.insert("reasoningVisibility".into(), json!(rv));
     }
-    if let Some(vb) = verbosity.filter(|s| matches!(s.as_str(), "low" | "medium" | "high")) {
+    let resolved_verbosity = verbosity.or_else(|| {
+        model_config
+            .and_then(|c| c.get("verbosity").and_then(Value::as_str))
+            .map(String::from)
+    });
+    if let Some(vb) = resolved_verbosity.filter(|s| matches!(s.as_str(), "low" | "medium" | "high"))
+    {
         map.insert("verbosity".into(), json!(vb));
     }
     if let Some(ig) = image_gen_json.and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -9477,7 +9596,7 @@ fn build_generation_settings_json(
 
 fn default_generation_settings() -> Value {
     build_generation_settings_json(
-        None, None, None, None, None, None, None, None, None, None, None, None, None,
+        None, None, None, None, None, None, None, None, None, None, None, None, None, None,
     )
 }
 
@@ -9496,11 +9615,16 @@ fn load_generation_settings(
         |r| {
             let pid: String = r.get(0)?;
             let mid: String = r.get(1)?;
-            let model_caps = providers
+            let model_config = providers
                 .filter(|_| !pid.is_empty() && !mid.is_empty())
-                .map(|p| {
-                    p.configured_capabilities(conn, &pid, &mid)
-                        .unwrap_or_else(|_| p.resolve_model_capabilities(&pid, &mid))
+                .and_then(|p| p.resolve_model_config_json(conn, &pid, &mid).ok());
+            let model_caps = model_config
+                .as_ref()
+                .and_then(|v| serde_json::from_value::<ModelCapabilities>(v.clone()).ok())
+                .or_else(|| {
+                    providers
+                        .filter(|_| !pid.is_empty() && !mid.is_empty())
+                        .map(|p| p.resolve_model_capabilities(&pid, &mid))
                 });
             Ok(build_generation_settings_json(
                 r.get(2)?,
@@ -9516,11 +9640,205 @@ fn load_generation_settings(
                 r.get(12)?,
                 r.get(13)?,
                 model_caps.as_ref(),
+                model_config.as_ref(),
             ))
         },
     )
     .optional()
     .map_err(|e| e.to_string())
+}
+
+fn reconcile_session_generation_settings_for_model(
+    conn: &Connection,
+    session_id: &str,
+    providers: &ProviderCatalogService,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<(), String> {
+    struct StoredSessionGen {
+        temperature: Option<f64>,
+        top_p: Option<f64>,
+        context_length: Option<i64>,
+        max_tokens: Option<i64>,
+        thinking_budget: Option<i64>,
+        reasoning_effort: Option<String>,
+    }
+    let row = conn
+        .query_row(
+            "SELECT temperature, top_p, context_length, max_tokens, thinking_budget, reasoning_effort
+             FROM deepchat_sessions WHERE id = ?1",
+            params![session_id],
+            |r| {
+                Ok(StoredSessionGen {
+                    temperature: r.get(0)?,
+                    top_p: r.get(1)?,
+                    context_length: r.get(2)?,
+                    max_tokens: r.get(3)?,
+                    thinking_budget: r.get(4)?,
+                    reasoning_effort: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(StoredSessionGen {
+        temperature: cur_temp,
+        top_p: cur_top_p,
+        context_length: cur_ctx,
+        max_tokens: cur_max_tok,
+        thinking_budget: cur_budget,
+        reasoning_effort: cur_effort,
+    }) = row
+    else {
+        return Ok(());
+    };
+
+    let caps = providers
+        .configured_capabilities(conn, provider_id, model_id)
+        .unwrap_or_else(|_| providers.resolve_model_capabilities(provider_id, model_id));
+    let portrait =
+        providers.resolve_reasoning_portrait_with_configured(provider_id, model_id, caps.reasoning);
+    let supports_reasoning = caps.reasoning || portrait.is_some();
+    let api_type =
+        crate::providers::ProviderCatalogService::provider_api_type_with_conn(conn, provider_id)
+            .unwrap_or_default();
+    let is_bedrock = api_type == "aws-bedrock" || provider_id == "aws-bedrock";
+    let is_non_budget_protocol = !is_bedrock
+        && !matches!(api_type.as_str(), "anthropic" | "gemini" | "vertex")
+        && !crate::providers::is_zenmux_anthropic_route(provider_id, model_id)
+        && !crate::providers::is_opencode_go_anthropic_route(provider_id, model_id)
+        && !matches!(provider_id, "anthropic" | "gemini" | "google" | "vertex");
+
+    let next_effort: Option<String> = if !supports_reasoning || is_bedrock {
+        None
+    } else {
+        cur_effort.and_then(|eff| {
+            let trimmed = eff.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let Some(ref p) = portrait else {
+                return Some(trimmed.to_string());
+            };
+            match p.mode.as_deref() {
+                Some("budget" | "fixed") => None,
+                _ => {
+                    let allowed = p.effective_effort_options();
+                    if allowed.is_empty() {
+                        if p.mode.as_deref() == Some("level") {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    } else if allowed.iter().any(|o| o == trimmed)
+                        || (trimmed == "none" && p.default_enabled == Some(false))
+                    {
+                        Some(trimmed.to_string())
+                    } else {
+                        None
+                    }
+                }
+            }
+        })
+    };
+
+    let next_budget: Option<i64> = if !supports_reasoning || is_non_budget_protocol {
+        None
+    } else {
+        cur_budget.and_then(|b| {
+            if let Some(ref p) = portrait {
+                let mode = p.mode.as_deref();
+                if matches!(mode, Some("level" | "fixed"))
+                    || (mode == Some("effort") && p.budget_exclusive_with_effort != Some(true))
+                {
+                    return None;
+                }
+                if b == -1 {
+                    return if p.budget.as_ref().and_then(|rb| rb.auto) == Some(-1) {
+                        Some(-1)
+                    } else {
+                        None
+                    };
+                }
+                if b == 0 {
+                    return Some(0);
+                }
+                if b > 0 {
+                    let min_b = p
+                        .budget
+                        .as_ref()
+                        .and_then(|rb| rb.min)
+                        .unwrap_or(1024)
+                        .max(1);
+                    let max_b = p
+                        .budget
+                        .as_ref()
+                        .and_then(|rb| rb.max)
+                        .unwrap_or(caps.max_tokens as i64)
+                        .min(caps.max_tokens as i64)
+                        .max(min_b);
+                    return Some(b.clamp(min_b, max_b));
+                }
+                return None;
+            }
+            if b > 0 {
+                Some(b.min(caps.max_tokens as i64).max(1024))
+            } else if b == 0 {
+                Some(0)
+            } else {
+                None
+            }
+        })
+    };
+
+    let reasoning_enabled = if !supports_reasoning
+        || next_effort.as_deref() == Some("none")
+        || next_budget == Some(0)
+    {
+        Some(false)
+    } else if next_effort.is_some() || next_budget.is_some_and(|b| b != 0) {
+        Some(true)
+    } else {
+        portrait.as_ref().and_then(|p| p.default_enabled)
+    };
+    let policy = providers.resolve_request_policy_with_conn(
+        Some(conn),
+        provider_id,
+        model_id,
+        reasoning_enabled,
+        None,
+        supports_reasoning,
+    );
+    let next_temp = match policy.temperature {
+        crate::providers::RequestParamPolicy::Omit => None,
+        crate::providers::RequestParamPolicy::Fixed(v) => Some(v),
+        crate::providers::RequestParamPolicy::Passthrough => cur_temp,
+    };
+    let next_top_p = match policy.top_p {
+        crate::providers::RequestParamPolicy::Omit => None,
+        crate::providers::RequestParamPolicy::Fixed(v) => Some(v),
+        crate::providers::RequestParamPolicy::Passthrough => cur_top_p,
+    };
+    let next_ctx = cur_ctx.map(|c| c.min(caps.context_length as i64).max(1));
+    let next_max_tok = cur_max_tok.map(|m| m.min(caps.max_tokens as i64).max(1));
+
+    conn.execute(
+        "UPDATE deepchat_sessions
+         SET temperature = ?1, top_p = ?2, context_length = ?3, max_tokens = ?4,
+             thinking_budget = ?5, reasoning_effort = ?6
+         WHERE id = ?7",
+        params![
+            next_temp,
+            next_top_p,
+            next_ctx,
+            next_max_tok,
+            next_budget,
+            next_effort,
+            session_id
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn apply_generation_settings_patch(
@@ -9539,18 +9857,32 @@ fn apply_generation_settings_patch(
             params![sp, session_id],
         );
     }
-    // Preserve exact 0.0 temperature!
-    if let Some(t) = patch.get("temperature").and_then(Value::as_f64) {
-        let _ = conn.execute(
-            "UPDATE deepchat_sessions SET temperature = ?1 WHERE id = ?2",
-            params![t, session_id],
-        );
+    // Preserve exact 0.0 temperature! Allow explicit null to reset to model default.
+    if let Some(t_val) = patch.get("temperature") {
+        if t_val.is_null() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET temperature = NULL WHERE id = ?1",
+                params![session_id],
+            );
+        } else if let Some(t) = t_val.as_f64() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET temperature = ?1 WHERE id = ?2",
+                params![t, session_id],
+            );
+        }
     }
-    if let Some(tp) = patch.get("topP").and_then(Value::as_f64) {
-        let _ = conn.execute(
-            "UPDATE deepchat_sessions SET top_p = ?1 WHERE id = ?2",
-            params![tp, session_id],
-        );
+    if let Some(tp_val) = patch.get("topP") {
+        if tp_val.is_null() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET top_p = NULL WHERE id = ?1",
+                params![session_id],
+            );
+        } else if let Some(tp) = tp_val.as_f64() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET top_p = ?1 WHERE id = ?2",
+                params![tp, session_id],
+            );
+        }
     }
     if let Some(cl_val) = patch.get("contextLength") {
         if cl_val.is_null() {
@@ -9605,29 +9937,57 @@ fn apply_generation_settings_patch(
             params![to, session_id],
         );
     }
-    if let Some(tb) = patch.get("thinkingBudget").and_then(Value::as_i64) {
-        let _ = conn.execute(
-            "UPDATE deepchat_sessions SET thinking_budget = ?1 WHERE id = ?2",
-            params![tb, session_id],
-        );
+    if let Some(tb_val) = patch.get("thinkingBudget") {
+        if tb_val.is_null() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET thinking_budget = NULL WHERE id = ?1",
+                params![session_id],
+            );
+        } else if let Some(tb) = tb_val.as_i64() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET thinking_budget = ?1 WHERE id = ?2",
+                params![tb, session_id],
+            );
+        }
     }
-    if let Some(re) = patch.get("reasoningEffort").and_then(Value::as_str) {
-        let _ = conn.execute(
-            "UPDATE deepchat_sessions SET reasoning_effort = ?1 WHERE id = ?2",
-            params![re, session_id],
-        );
+    if let Some(re_val) = patch.get("reasoningEffort") {
+        if re_val.is_null() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET reasoning_effort = NULL WHERE id = ?1",
+                params![session_id],
+            );
+        } else if let Some(re) = re_val.as_str() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET reasoning_effort = ?1 WHERE id = ?2",
+                params![re, session_id],
+            );
+        }
     }
-    if let Some(rv) = patch.get("reasoningVisibility").and_then(Value::as_str) {
-        let _ = conn.execute(
-            "UPDATE deepchat_sessions SET reasoning_visibility = ?1 WHERE id = ?2",
-            params![rv, session_id],
-        );
+    if let Some(rv_val) = patch.get("reasoningVisibility") {
+        if rv_val.is_null() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET reasoning_visibility = NULL WHERE id = ?1",
+                params![session_id],
+            );
+        } else if let Some(rv) = rv_val.as_str() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET reasoning_visibility = ?1 WHERE id = ?2",
+                params![rv, session_id],
+            );
+        }
     }
-    if let Some(vb) = patch.get("verbosity").and_then(Value::as_str) {
-        let _ = conn.execute(
-            "UPDATE deepchat_sessions SET verbosity = ?1 WHERE id = ?2",
-            params![vb, session_id],
-        );
+    if let Some(vb_val) = patch.get("verbosity") {
+        if vb_val.is_null() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET verbosity = NULL WHERE id = ?1",
+                params![session_id],
+            );
+        } else if let Some(vb) = vb_val.as_str() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET verbosity = ?1 WHERE id = ?2",
+                params![vb, session_id],
+            );
+        }
     }
     if let Some(ig) = patch.get("imageGeneration").filter(|v| v.is_object()) {
         let _ = conn.execute(
@@ -10687,6 +11047,30 @@ fn looks_like_image_model_id(model_id: &str) -> bool {
         || lower.contains("dall-e")
         || lower.contains("flux")
         || lower.contains("imagen")
+}
+
+fn extract_video_model_pair_from_json_str(raw: &str) -> Option<(String, String)> {
+    let val = serde_json::from_str::<Value>(raw).ok()?;
+    for ptr in [
+        "/videoGenerationModel",
+        "/defaultVideoGenerationModel",
+        "/media/videoModel",
+    ] {
+        if let Some(v) = val.pointer(ptr)
+            && let Some(pair) = extract_image_model_pair_from_value(v)
+        {
+            return Some(pair);
+        }
+    }
+    None
+}
+
+fn looks_like_video_model_id(model_id: &str) -> bool {
+    let lower = model_id.to_ascii_lowercase();
+    lower.contains("video")
+        || lower.contains("sora")
+        || lower.contains("veo")
+        || lower.contains("kling")
 }
 
 pub(crate) fn redact_tape_text(raw: &str, max_chars: usize) -> String {

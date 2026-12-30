@@ -7,7 +7,8 @@ import {
   activateNewThreadGenerationSettings,
   activateNewThreadPermissionMode,
   cancelAcpWarmup,
-  ensureAcpComposerState
+  ensureAcpComposerState,
+  syncDraftAgentDefaults
 } from '../../stores/modelCatalogStore'
 import {
   defaultChatWorkspacePath,
@@ -71,6 +72,9 @@ export function NewThreadView() {
       lastWarmupKey = ''
       warmupScheduleSeq += 1
       cancelAcpWarmup({ deferSignals: true, discardRemote: true })
+      if (ready) {
+        void syncDraftAgentDefaults(agent.id)
+      }
     }
   })
 

@@ -1078,45 +1078,57 @@ impl DeepChatCore {
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
 
-            let (eff_mode, allow_orchestration, allow_image_generation) = if let Some(cid) = conv_id
-            {
-                let (session_mode, _) = self.sessions.resolve_effective_tool_mode(cid);
-                let eff_mode = match explicit_tool_mode {
-                    Some("agent") => "agent",
-                    Some("code") => "code",
-                    Some("minimal") => "minimal",
-                    _ => session_mode,
-                };
-                let orch = self
-                    .sessions
-                    .is_orchestration_allowed(cid, eff_mode)
-                    .is_ok();
-                let img = self
-                    .sessions
-                    .resolve_image_generation_target(Some(cid))
-                    .is_some();
-                (eff_mode, orch, img)
-            } else {
-                // T11: Resolve draft context using the exact same mode & capability rules as active sessions.
-                let (eff_mode, _) = self.sessions.resolve_draft_tool_mode(
-                    explicit_tool_mode,
-                    draft_provider_id,
-                    draft_model_id,
-                );
-                let orch = self
-                    .sessions
-                    .is_orchestration_allowed_for_draft(draft_agent_id, eff_mode, chat_mode)
-                    .is_ok();
-                let img = self
-                    .sessions
-                    .resolve_image_generation_target_for_draft(
-                        draft_agent_id,
+            let (eff_mode, allow_orchestration, allow_image_generation, allow_video_generation) =
+                if let Some(cid) = conv_id {
+                    let (session_mode, _) = self.sessions.resolve_effective_tool_mode(cid);
+                    let eff_mode = match explicit_tool_mode {
+                        Some("agent") => "agent",
+                        Some("code") => "code",
+                        Some("minimal") => "minimal",
+                        _ => session_mode,
+                    };
+                    let orch = self
+                        .sessions
+                        .is_orchestration_allowed(cid, eff_mode)
+                        .is_ok();
+                    let img = self
+                        .sessions
+                        .resolve_image_generation_target(Some(cid))
+                        .is_some();
+                    let vid = self
+                        .sessions
+                        .resolve_video_generation_target(Some(cid))
+                        .is_some();
+                    (eff_mode, orch, img, vid)
+                } else {
+                    // T11: Resolve draft context using the exact same mode & capability rules as active sessions.
+                    let (eff_mode, _) = self.sessions.resolve_draft_tool_mode(
+                        explicit_tool_mode,
                         draft_provider_id,
                         draft_model_id,
-                    )
-                    .is_some();
-                (eff_mode, orch, img)
-            };
+                    );
+                    let orch = self
+                        .sessions
+                        .is_orchestration_allowed_for_draft(draft_agent_id, eff_mode, chat_mode)
+                        .is_ok();
+                    let img = self
+                        .sessions
+                        .resolve_image_generation_target_for_draft(
+                            draft_agent_id,
+                            draft_provider_id,
+                            draft_model_id,
+                        )
+                        .is_some();
+                    let vid = self
+                        .sessions
+                        .resolve_video_generation_target_for_draft(
+                            draft_agent_id,
+                            draft_provider_id,
+                            draft_model_id,
+                        )
+                        .is_some();
+                    (eff_mode, orch, img, vid)
+                };
             let raw_disabled: Vec<String> = input
                 .get("disabledAgentTools")
                 .and_then(Value::as_array)
@@ -1133,10 +1145,11 @@ impl DeepChatCore {
                     .collect();
             let defs: Vec<Value> = self
                 .tools
-                .list_builtin_tool_definitions_for_context(
+                .list_builtin_tool_definitions_for_capabilities(
                     eff_mode,
                     allow_orchestration,
                     allow_image_generation,
+                    allow_video_generation,
                 )
                 .into_iter()
                 .filter(|t| {
@@ -1214,12 +1227,21 @@ impl DeepChatCore {
             return Some(res);
         }
         if let Some(res) = self.sessions.handle_route(route, input, window_id).await {
-            if route == "sessions.setPermissionMode"
-                && res.is_ok()
-                && let Some(sid) = input.get("sessionId").and_then(Value::as_str)
-                && !sid.trim().is_empty()
-            {
-                self.chat.sync_session_permission_mode(sid).await;
+            if res.is_ok() {
+                if route == "sessions.setPermissionMode"
+                    && let Some(sid) = input.get("sessionId").and_then(Value::as_str)
+                    && !sid.trim().is_empty()
+                {
+                    self.chat.sync_session_permission_mode(sid).await;
+                }
+                if matches!(
+                    route,
+                    "sessions.updateDisabledAgentTools"
+                        | "sessions.setSubagentEnabled"
+                        | "orchestration.setPolicy"
+                ) {
+                    self.chat.notify_tool_catalog_changed();
+                }
             }
             return Some(res);
         }
@@ -1233,6 +1255,14 @@ impl DeepChatCore {
             return Some(res);
         }
         if let Some(res) = self.config.handle_route(route, input).await {
+            if res.is_ok()
+                && (route == "config.setSkillDraftSuggestions"
+                    || (route == "config.setValue"
+                        && input.get("key").and_then(Value::as_str)
+                            == Some("skillDraftSuggestionsEnabled")))
+            {
+                self.chat.notify_tool_catalog_changed();
+            }
             return Some(res);
         }
         None

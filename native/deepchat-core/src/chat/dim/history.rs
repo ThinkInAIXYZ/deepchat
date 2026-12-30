@@ -532,9 +532,13 @@ impl SessionBinding {
                 text: "[Attachment unavailable]".into(),
             });
         }
+        let web_search = (payload.get("search").and_then(Value::as_bool) == Some(true)
+            && self.supports_dim_provider_web_search())
+        .then_some(true);
         InputMessageData {
             user: Some(types::UserInput { content }),
             mode: Some(mode),
+            web_search,
             ..Default::default()
         }
     }

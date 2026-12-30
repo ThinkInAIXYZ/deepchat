@@ -4808,3 +4808,504 @@ done"#;
     core.mcp.shutdown().await;
     core.shutdown_async().await;
 }
+
+#[tokio::test]
+async fn capabilities_policies_model_configs_set_model_and_video_gating() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+
+    // B2: models.getCapabilities preserves "none"/"max", reads level_options, budget mode, verbosity, defaultToolMode
+    core.handle_route(
+        "models.setConfig",
+        &json!({
+            "providerId": "openai",
+            "modelId": "gpt-5.6",
+            "config": {
+                "temperature": 0.25,
+                "topP": 0.85,
+                "reasoningEffort": "low",
+                "timeout": 45000,
+                "defaultToolMode": "code"
+            }
+        }),
+        1,
+    )
+    .await
+    .unwrap();
+
+    let gpt56 = core
+        .handle_route(
+            "models.getCapabilities",
+            &json!({"providerId": "openai", "modelId": "gpt-5.6"}),
+            1,
+        )
+        .await
+        .unwrap()["capabilities"]
+        .clone();
+    let effort_opts: Vec<&str> = gpt56["reasoningPortrait"]["effortOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(effort_opts.contains(&"none"), "{effort_opts:?}");
+    assert!(effort_opts.contains(&"max"), "{effort_opts:?}");
+    assert_eq!(gpt56["supportsVerbosity"], json!(true));
+    assert_eq!(gpt56["verbosityDefault"], json!("medium"));
+    assert_eq!(gpt56["defaultToolMode"], json!("code"));
+
+    let g3 = core
+        .handle_route(
+            "models.getCapabilities",
+            &json!({"providerId": "google", "modelId": "gemini-3-pro-image"}),
+            1,
+        )
+        .await
+        .unwrap()["capabilities"]
+        .clone();
+    assert_eq!(g3["reasoningPortrait"]["mode"], json!("level"));
+    assert_eq!(
+        g3["reasoningPortrait"]["levelOptions"],
+        json!(["low", "high"])
+    );
+    assert_eq!(g3["reasoningEffortDefault"], json!("high"));
+    assert_eq!(g3["supportsReasoningEffort"], json!(true));
+
+    let haiku = core
+        .handle_route(
+            "models.getCapabilities",
+            &json!({"providerId": "anthropic", "modelId": "claude-haiku-4-5"}),
+            1,
+        )
+        .await
+        .unwrap()["capabilities"]
+        .clone();
+    assert_eq!(haiku["reasoningPortrait"]["mode"], json!("budget"));
+    assert_eq!(haiku["reasoningPortrait"]["defaultEnabled"], json!(false));
+    assert_eq!(haiku["supportsReasoningEffort"], json!(false));
+    assert_eq!(haiku["thinkingBudgetRange"]["min"], json!(1024));
+
+    // B3: Temperature & Top-P request policies honor reasoningEnabled
+    let k3 = core
+        .handle_route(
+            "models.getCapabilities",
+            &json!({"providerId": "moonshot", "modelId": "kimi-k3.1-pro"}),
+            1,
+        )
+        .await
+        .unwrap()["capabilities"]
+        .clone();
+    assert_eq!(k3["requestPolicy"]["temperature"]["mode"], json!("omit"));
+    assert_eq!(k3["requestPolicy"]["topP"]["mode"], json!("omit"));
+    assert_eq!(
+        k3["requestPolicy"]["reasoning"],
+        json!({"mode": "fixed", "value": true})
+    );
+
+    let k25_on = core
+        .handle_route(
+            "models.getCapabilities",
+            &json!({"providerId": "moonshot", "modelId": "kimi-k2.5", "reasoningEnabled": true}),
+            1,
+        )
+        .await
+        .unwrap()["capabilities"]
+        .clone();
+    assert_eq!(
+        k25_on["requestPolicy"]["temperature"],
+        json!({"mode": "fixed", "value": 1.0})
+    );
+    let k25_off = core
+        .handle_route(
+            "models.getCapabilities",
+            &json!({"providerId": "moonshot", "modelId": "kimi-k2.5", "reasoningEnabled": false}),
+            1,
+        )
+        .await
+        .unwrap()["capabilities"]
+        .clone();
+    assert_eq!(
+        k25_off["requestPolicy"]["temperature"],
+        json!({"mode": "fixed", "value": 0.6})
+    );
+
+    let m3_on = core
+        .handle_route(
+            "models.getCapabilities",
+            &json!({"providerId": "minimax", "modelId": "MiniMax-M3", "reasoningEnabled": true}),
+            1,
+        )
+        .await
+        .unwrap()["capabilities"]
+        .clone();
+    assert_eq!(m3_on["requestPolicy"]["temperature"]["mode"], json!("omit"));
+    let m3_off = core
+        .handle_route(
+            "models.getCapabilities",
+            &json!({"providerId": "minimax", "modelId": "MiniMax-M3", "reasoningEnabled": false}),
+            1,
+        )
+        .await
+        .unwrap()["capabilities"]
+        .clone();
+    assert_eq!(
+        m3_off["requestPolicy"]["temperature"]["mode"],
+        json!("passthrough")
+    );
+
+    let anth_on = core
+        .handle_route(
+            "models.getCapabilities",
+            &json!({"providerId": "anthropic", "modelId": "claude-sonnet-4-6", "reasoningEnabled": true}),
+            1,
+        )
+        .await
+        .unwrap()["capabilities"]
+        .clone();
+    assert_eq!(
+        anth_on["requestPolicy"]["temperature"]["mode"],
+        json!("omit")
+    );
+    assert_eq!(anth_on["requestPolicy"]["topP"]["mode"], json!("omit"));
+
+    // B8: generation_profile & sessions.getGenerationSettings inherit model_configs defaults
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({"title": "Config Defaults", "providerId": "openai", "modelId": "gpt-5.6"}),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+    let gs = core
+        .handle_route(
+            "sessions.getGenerationSettings",
+            &json!({"sessionId": sid}),
+            1,
+        )
+        .await
+        .unwrap()["settings"]
+        .clone();
+    assert_eq!(gs["temperature"], json!(0.25));
+    assert_eq!(gs["topP"], json!(0.85));
+    assert_eq!(gs["reasoningEffort"], json!("low"));
+    assert_eq!(gs["timeout"], json!(45000));
+    let (_, eff) = core
+        .providers
+        .generation_profile("openai", "gpt-5.6", &Value::Null);
+    assert_eq!(eff.temperature, Some(0.25));
+    assert_eq!(eff.top_p, Some(0.85));
+    assert_eq!(eff.reasoning_effort.as_deref(), Some("low"));
+    assert_eq!(eff.timeout_ms, Some(45_000));
+
+    // B4: sessions.setModel reconciles incompatible reasoningEffort / thinkingBudget / maxTokens / temperature
+    core.handle_route(
+        "sessions.updateGenerationSettings",
+        &json!({
+            "sessionId": sid,
+            "settings": {
+                "reasoningEffort": "xhigh",
+                "thinkingBudget": 8192,
+                "maxTokens": 500000,
+                "temperature": 0.7
+            }
+        }),
+        1,
+    )
+    .await
+    .unwrap();
+
+    // Switch to Bedrock -> reasoningEffort MUST be cleared!
+    core.handle_route(
+        "sessions.setModel",
+        &json!({"sessionId": sid, "providerId": "aws-bedrock", "modelId": "anthropic.claude-3-7-sonnet"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let after_bedrock = core
+        .handle_route(
+            "sessions.getGenerationSettings",
+            &json!({"sessionId": sid}),
+            1,
+        )
+        .await
+        .unwrap()["settings"]
+        .clone();
+    assert!(
+        after_bedrock.get("reasoningEffort").is_none(),
+        "Bedrock switch must clear stale reasoningEffort: {after_bedrock}"
+    );
+    assert!(after_bedrock["maxTokens"].as_u64().unwrap() < 500_000);
+
+    // Switch to non-reasoning model (gpt-4o) -> both effort & budget cleared!
+    core.handle_route(
+        "sessions.setModel",
+        &json!({"sessionId": sid, "providerId": "openai", "modelId": "gpt-4o"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let after_gpt4o = core
+        .handle_route(
+            "sessions.getGenerationSettings",
+            &json!({"sessionId": sid}),
+            1,
+        )
+        .await
+        .unwrap()["settings"]
+        .clone();
+    assert!(after_gpt4o.get("reasoningEffort").is_none());
+    assert!(after_gpt4o.get("thinkingBudget").is_none());
+
+    // B9: tools.getConfigurableAgentToolDefinitions gates video_generate on video model, NOT image model!
+    core.providers
+        .upsert_provider(
+            &json!({
+                "id": "media-test",
+                "apiType": "openai-compatible",
+                "name": "Media Test",
+                "apiKey": "sk-media",
+                "baseUrl": "https://media.example.com/v1",
+                "enable": true,
+                "custom": true
+            }),
+            None,
+        )
+        .unwrap();
+    core.handle_route(
+        "config.updateDeepChatAgent",
+        &json!({
+            "agentId": "deepchat",
+            "updates": {
+                "config": {
+                    "imageGenerationModel": {
+                        "providerId": "media-test",
+                        "modelId": "gpt-image-1"
+                    }
+                }
+            }
+        }),
+        1,
+    )
+    .await
+    .unwrap();
+    let img_only_tools = core
+        .handle_route("tools.listDefinitions", &json!({"conversationId": sid}), 1)
+        .await
+        .unwrap()["tools"]
+        .clone();
+    let img_only_names: Vec<&str> = img_only_tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+        .collect();
+    assert!(
+        img_only_names.contains(&"image_generate"),
+        "{img_only_names:?}"
+    );
+    assert!(
+        !img_only_names.contains(&"video_generate"),
+        "image-only config must NOT expose video_generate: {img_only_names:?}"
+    );
+
+    core.handle_route(
+        "config.updateDeepChatAgent",
+        &json!({
+            "agentId": "deepchat",
+            "updates": {
+                "config": {
+                    "imageGenerationModel": {
+                        "providerId": "media-test",
+                        "modelId": "gpt-image-1"
+                    },
+                    "videoGenerationModel": {
+                        "providerId": "media-test",
+                        "modelId": "sora-2"
+                    }
+                }
+            }
+        }),
+        1,
+    )
+    .await
+    .unwrap();
+    let with_video_tools = core
+        .handle_route("tools.listDefinitions", &json!({"conversationId": sid}), 1)
+        .await
+        .unwrap()["tools"]
+        .clone();
+    let with_video_names: Vec<&str> = with_video_tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+        .collect();
+    assert!(
+        with_video_names.contains(&"video_generate"),
+        "video model config must expose video_generate: {with_video_names:?}"
+    );
+
+    core.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn tool_catalog_notifications_modality_exclusion_and_web_search_forwarding() {
+    use super::ports::DimToolSurface;
+    use super::{InputMode, SessionBinding};
+    use std::sync::RwLock;
+    use tokio_util::sync::CancellationToken;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({"title": "Catalog Notify", "providerId": "openai", "modelId": "gpt-4o"}),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+    // B6: tool catalog broadcast fires on disabledAgentTools, subagentEnabled, orchestrationPolicy, skillDraftSuggestions
+    let mut rx = core.chat.dim.ports.tool_surface.subscribe_catalog_changes();
+    core.handle_route(
+        "sessions.updateDisabledAgentTools",
+        &json!({"sessionId": sid, "disabledAgentTools": ["image_understand"]}),
+        1,
+    )
+    .await
+    .unwrap();
+    assert!(
+        rx.try_recv().is_ok(),
+        "updateDisabledAgentTools must notify catalog"
+    );
+
+    core.handle_route(
+        "sessions.setSubagentEnabled",
+        &json!({"sessionId": sid, "enabled": true}),
+        1,
+    )
+    .await
+    .unwrap();
+    assert!(
+        rx.try_recv().is_ok(),
+        "setSubagentEnabled must notify catalog"
+    );
+
+    core.handle_route(
+        "orchestration.setPolicy",
+        &json!({"sessionId": sid, "policy": "proactive"}),
+        1,
+    )
+    .await
+    .unwrap();
+    assert!(
+        rx.try_recv().is_ok(),
+        "orchestration.setPolicy must notify catalog"
+    );
+
+    core.handle_route(
+        "config.setSkillDraftSuggestions",
+        &json!({"enabled": true}),
+        1,
+    )
+    .await
+    .unwrap();
+    assert!(
+        rx.try_recv().is_ok(),
+        "config.setSkillDraftSuggestions must notify catalog"
+    );
+
+    // B6: disabled DIM_MODALITY_TOOLS (`image_understand`) appears in SessionBinding::config().excluded_tools in agent mode!
+    let binding = SessionBinding {
+        ports: core.chat.dim.ports.clone(),
+        sid: sid.clone(),
+        op_id: "op-1".into(),
+        cancel: CancellationToken::new(),
+        provider_id: "openai".into(),
+        model_id: "gpt-4o".into(),
+        agent_id: "deepchat".into(),
+        parent: None,
+        project_dir: Some(tmp.path().to_string_lossy().into_owned()),
+        permission_mode: RwLock::new("full_access".into()),
+        code_mode: false,
+        effective_params: core.providers.resolve_effective_generation_params(
+            "openai",
+            "gpt-4o",
+            &Value::Null,
+        ),
+        caps: core
+            .providers
+            .resolve_model_capabilities("openai", "gpt-4o"),
+        session_system_prompt: None,
+        input_order: 1,
+        panels: Default::default(),
+        fatal: Default::default(),
+        summary_boundaries: Default::default(),
+        live: None,
+    };
+    let cfg = binding.config("dim-1");
+    assert!(
+        cfg.excluded_tools.iter().any(|t| t == "image_understand"),
+        "Disabled DIM_MODALITY_TOOLS must be excluded from SessionConfig: {:?}",
+        cfg.excluded_tools
+    );
+
+    // B7: InputMessageData.web_search is set ONLY on official DeepSeek Responses route when payload.search == true
+    let non_ds_input = binding
+        .input_async(
+            &json!({"text": "check news", "search": true}),
+            InputMode::Append,
+        )
+        .await;
+    assert_eq!(non_ds_input.web_search, None);
+
+    let ds_binding = SessionBinding {
+        ports: core.chat.dim.ports.clone(),
+        sid: sid.clone(),
+        op_id: "op-2".into(),
+        cancel: CancellationToken::new(),
+        provider_id: "deepseek".into(),
+        model_id: "deepseek-flash".into(),
+        agent_id: "deepchat".into(),
+        parent: None,
+        project_dir: Some(tmp.path().to_string_lossy().into_owned()),
+        permission_mode: RwLock::new("full_access".into()),
+        code_mode: false,
+        effective_params: core.providers.resolve_effective_generation_params(
+            "deepseek",
+            "deepseek-flash",
+            &Value::Null,
+        ),
+        caps: core
+            .providers
+            .resolve_model_capabilities("deepseek", "deepseek-flash"),
+        session_system_prompt: None,
+        input_order: 2,
+        panels: Default::default(),
+        fatal: Default::default(),
+        summary_boundaries: Default::default(),
+        live: None,
+    };
+    let ds_input_on = ds_binding
+        .input_async(
+            &json!({"text": "check news", "search": true}),
+            InputMode::Append,
+        )
+        .await;
+    assert_eq!(ds_input_on.web_search, Some(true));
+    let ds_input_off = ds_binding
+        .input_async(
+            &json!({"text": "no search", "search": false}),
+            InputMode::Append,
+        )
+        .await;
+    assert_eq!(ds_input_off.web_search, None);
+
+    core.shutdown_async().await;
+}

@@ -61,6 +61,7 @@ import {
   recordSessionDisabledAgentTools,
   recordSessionPermissionMode,
   recordSessionToolModeOverride,
+  refreshActiveModelCapabilities,
   resetDraftDisabledAgentTools,
   resetDraftGenerationOverrides,
   resetDraftPermissionModeOverride,
@@ -1694,7 +1695,10 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
         [sessionId]: normalizedStatus === 'generating'
       }))
       if (sessionId === activeSessionId() && sessionProviderId && sessionModelId) {
-        selectModel(sessionProviderId, sessionModelId, false)
+        const sessionAgent = agents().find((a) => a.id === sessionAgentId)
+        selectModel(sessionProviderId, sessionModelId, false, {
+          deferCapabilities: sessionAgent?.type !== 'acp'
+        })
       }
     }
 
@@ -1761,7 +1765,11 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
         })
       } else {
         cancelAcpWarmup({ discardRemote: true })
-        void hydrateSessionGenerationSettings(sessionId)
+        void hydrateSessionGenerationSettings(sessionId).then(() => {
+          if (sessionId === activeSessionId() && sessionProviderId && sessionModelId) {
+            void refreshActiveModelCapabilities(sessionProviderId, sessionModelId)
+          }
+        })
         void hydrateSessionToolMode(sessionId, {
           knownOverride:
             restoredSession && 'toolModeOverride' in restoredSession

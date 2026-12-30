@@ -2744,7 +2744,540 @@ pub struct EffectiveGenerationParams {
     pub context_length: u64,
     pub thinking_budget: Option<i64>,
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_visibility: Option<String>,
     pub verbosity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RequestParamPolicy<T> {
+    Passthrough,
+    Fixed(T),
+    Omit,
+}
+
+impl<T: Copy> RequestParamPolicy<T> {
+    pub(crate) fn apply(&self, value: Option<T>) -> Option<T> {
+        match *self {
+            Self::Passthrough => value,
+            Self::Fixed(fixed) => Some(fixed),
+            Self::Omit => None,
+        }
+    }
+}
+
+impl<T: Serialize> RequestParamPolicy<T> {
+    pub(crate) fn to_json(&self) -> Value {
+        match self {
+            Self::Passthrough => json!({ "mode": "passthrough" }),
+            Self::Fixed(value) => json!({ "mode": "fixed", "value": value }),
+            Self::Omit => json!({ "mode": "omit" }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ModelRequestPolicy {
+    pub temperature: RequestParamPolicy<f64>,
+    pub top_p: RequestParamPolicy<f64>,
+    pub reasoning: RequestParamPolicy<bool>,
+}
+
+impl ModelRequestPolicy {
+    pub(crate) fn passthrough() -> Self {
+        Self {
+            temperature: RequestParamPolicy::Passthrough,
+            top_p: RequestParamPolicy::Passthrough,
+            reasoning: RequestParamPolicy::Passthrough,
+        }
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "temperature": self.temperature.to_json(),
+            "topP": self.top_p.to_json(),
+            "reasoning": self.reasoning.to_json(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ResolvedReasoningBudget {
+    pub default: Option<i64>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub auto: Option<i64>,
+    pub off: Option<i64>,
+    pub unit: Option<String>,
+}
+
+impl ResolvedReasoningBudget {
+    pub(crate) fn has_any_limit(&self) -> bool {
+        self.default.is_some()
+            || self.min.is_some()
+            || self.max.is_some()
+            || self.auto.is_some()
+            || self.off.is_some()
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        if let Some(v) = self.default {
+            obj.insert("default".into(), json!(v));
+        }
+        if let Some(v) = self.min {
+            obj.insert("min".into(), json!(v));
+        }
+        if let Some(v) = self.max {
+            obj.insert("max".into(), json!(v));
+        }
+        if let Some(v) = self.auto {
+            obj.insert("auto".into(), json!(v));
+        }
+        if let Some(v) = self.off {
+            obj.insert("off".into(), json!(v));
+        }
+        if let Some(ref u) = self.unit {
+            obj.insert("unit".into(), json!(u));
+        }
+        Value::Object(obj)
+    }
+
+    pub(crate) fn to_range_json(&self) -> Value {
+        let mut obj = Map::new();
+        if let Some(v) = self.min {
+            obj.insert("min".into(), json!(v));
+        }
+        if let Some(v) = self.max {
+            obj.insert("max".into(), json!(v));
+        }
+        if let Some(v) = self.default {
+            obj.insert("default".into(), json!(v));
+        }
+        Value::Object(obj)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ResolvedReasoningPortrait {
+    pub supported: bool,
+    pub default_enabled: Option<bool>,
+    pub mode: Option<String>,
+    pub budget_exclusive_with_effort: Option<bool>,
+    pub budget: Option<ResolvedReasoningBudget>,
+    pub effort: Option<String>,
+    pub effort_options: Vec<String>,
+    pub verbosity: Option<String>,
+    pub verbosity_options: Vec<String>,
+    pub level: Option<String>,
+    pub level_options: Vec<String>,
+    pub interleaved: Option<bool>,
+    pub summaries: Option<bool>,
+    pub visibility: Option<String>,
+    pub continuation: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+pub(crate) fn is_valid_reasoning_effort(value: &str) -> bool {
+    matches!(
+        value,
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    )
+}
+
+pub(crate) fn is_valid_reasoning_mode(value: &str) -> bool {
+    matches!(value, "budget" | "effort" | "level" | "fixed" | "mixed")
+}
+
+pub(crate) fn is_valid_reasoning_visibility(value: &str) -> bool {
+    matches!(
+        value,
+        "hidden" | "summary" | "full" | "mixed" | "omitted" | "summarized"
+    )
+}
+
+pub(crate) fn is_valid_verbosity(value: &str) -> bool {
+    matches!(value, "low" | "medium" | "high")
+}
+
+const DEFAULT_EFFORT_FALLBACK: [&str; 4] = ["minimal", "low", "medium", "high"];
+
+impl ResolvedReasoningPortrait {
+    pub(crate) fn effective_effort_options(&self) -> Vec<String> {
+        match self.mode.as_deref() {
+            Some("budget" | "fixed") => Vec::new(),
+            Some("level") => self
+                .level_options
+                .iter()
+                .filter(|s| is_valid_reasoning_effort(s))
+                .cloned()
+                .collect(),
+            _ => {
+                let opts: Vec<String> = self
+                    .effort_options
+                    .iter()
+                    .filter(|s| is_valid_reasoning_effort(s))
+                    .cloned()
+                    .collect();
+                if !opts.is_empty() {
+                    return opts;
+                }
+                if self.mode.as_deref() == Some("mixed") {
+                    return Vec::new();
+                }
+                let Some(effort) = self
+                    .effort
+                    .as_deref()
+                    .filter(|e| is_valid_reasoning_effort(e))
+                else {
+                    return Vec::new();
+                };
+                if DEFAULT_EFFORT_FALLBACK.contains(&effort) {
+                    DEFAULT_EFFORT_FALLBACK
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect()
+                } else {
+                    vec![effort.to_string()]
+                }
+            }
+        }
+    }
+
+    pub(crate) fn default_effort(&self) -> Option<String> {
+        let raw = if self.mode.as_deref() == Some("level") {
+            self.level.as_deref()
+        } else {
+            self.effort.as_deref()
+        };
+        raw.filter(|e| is_valid_reasoning_effort(e))
+            .map(String::from)
+    }
+
+    pub(crate) fn has_budget_support(&self) -> bool {
+        (self.mode.as_deref() != Some("effort") || self.budget_exclusive_with_effort == Some(true))
+            && !matches!(self.mode.as_deref(), Some("level" | "fixed"))
+            && self
+                .budget
+                .as_ref()
+                .is_some_and(ResolvedReasoningBudget::has_any_limit)
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("supported".into(), json!(self.supported));
+        if let Some(v) = self.default_enabled {
+            obj.insert("defaultEnabled".into(), json!(v));
+        }
+        if let Some(ref m) = self.mode {
+            obj.insert("mode".into(), json!(m));
+        }
+        if let Some(v) = self.budget_exclusive_with_effort {
+            obj.insert("budgetExclusiveWithEffort".into(), json!(v));
+        }
+        if let Some(ref b) = self.budget
+            && b.has_any_limit()
+        {
+            obj.insert("budget".into(), b.to_json());
+        }
+        if let Some(ref e) = self.effort {
+            obj.insert("effort".into(), json!(e));
+        }
+        if !self.effort_options.is_empty() {
+            obj.insert("effortOptions".into(), json!(self.effort_options));
+        }
+        if let Some(ref v) = self.verbosity {
+            obj.insert("verbosity".into(), json!(v));
+        }
+        if !self.verbosity_options.is_empty() {
+            obj.insert("verbosityOptions".into(), json!(self.verbosity_options));
+        }
+        if let Some(ref l) = self.level {
+            obj.insert("level".into(), json!(l));
+        }
+        if !self.level_options.is_empty() {
+            obj.insert("levelOptions".into(), json!(self.level_options));
+        }
+        if let Some(v) = self.interleaved {
+            obj.insert("interleaved".into(), json!(v));
+        }
+        if let Some(v) = self.summaries {
+            obj.insert("summaries".into(), json!(v));
+        }
+        if let Some(ref v) = self.visibility {
+            obj.insert("visibility".into(), json!(v));
+        }
+        if !self.continuation.is_empty() {
+            obj.insert("continuation".into(), json!(self.continuation));
+        }
+        if !self.notes.is_empty() {
+            obj.insert("notes".into(), json!(self.notes));
+        }
+        Value::Object(obj)
+    }
+
+    pub(crate) fn to_dim_model_reasoning(&self) -> dim_agent_types::ModelReasoning {
+        dim_agent_types::ModelReasoning {
+            supported: self.supported,
+            default_enabled: self.default_enabled,
+            mode: self.mode.clone(),
+            effort: self.effort.clone(),
+            effort_options: (!self.effort_options.is_empty()).then(|| self.effort_options.clone()),
+            level: self.level.clone(),
+            level_options: (!self.level_options.is_empty()).then(|| self.level_options.clone()),
+            verbosity: self.verbosity.clone(),
+            verbosity_options: (!self.verbosity_options.is_empty())
+                .then(|| self.verbosity_options.clone()),
+            interleaved: self.interleaved,
+            summaries: self.summaries,
+            visibility: self.visibility.clone(),
+            continuation: (!self.continuation.is_empty()).then(|| self.continuation.clone()),
+            budget: self.budget.as_ref().and_then(|b| {
+                b.has_any_limit().then(|| dim_agent_types::ReasoningBudget {
+                    min: b.min.map(|v| v as f64),
+                    max: b.max.map(|v| v as f64),
+                    default: b.default.map(|v| v as f64),
+                    unit: b.unit.clone(),
+                })
+            }),
+            notes: (!self.notes.is_empty()).then(|| self.notes.clone()),
+            off: self.budget.as_ref().and_then(|b| {
+                b.off.filter(|&v| v >= 0).map(|value| {
+                    dim_agent_types::ReasoningOff::ThinkingBudget {
+                        value: value as u64,
+                    }
+                })
+            }),
+        }
+    }
+}
+
+const DOTTED_MODEL_NAMESPACE_SEGMENTS: &[&str] = &[
+    "ai21",
+    "ai21-labs",
+    "amazon",
+    "anthropic",
+    "au",
+    "cohere",
+    "deepseek",
+    "eu",
+    "global",
+    "google",
+    "jp",
+    "meta",
+    "meta-llama",
+    "minimax",
+    "mistral",
+    "mistralai",
+    "moonshot",
+    "moonshotai",
+    "nvidia",
+    "openai",
+    "qwen",
+    "stepfun",
+    "stepfun-ai",
+    "us",
+    "x-ai",
+    "xai",
+    "z-ai",
+    "zai",
+    "zai-org",
+];
+
+const KIMI_K3_ROUTING_SUFFIXES: &[&str] =
+    &["-batch", "-free", "-fast", "-spot", "-latest", "-cloud"];
+
+const FIXED_TEMPERATURE_KIMI_MODELS: &[&str] = &[
+    "kimi-k2.5",
+    "kimi-k2.6",
+    "kimi-for-coding",
+    "kimi-k2.7-code",
+    "kimi-k2.7-code-highspeed",
+    "moonshotai/kimi-k2.5",
+    "moonshotai/kimi-k2.6",
+];
+
+const MINIMAX_ADAPTIVE_THINKING_PROVIDER_IDS: &[&str] =
+    &["minimax", "minimax-cn", "minimax-global"];
+
+pub(crate) fn normalize_model_id_text(value: &str) -> String {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.strip_prefix("models/").unwrap_or(&lower).to_string()
+}
+
+pub(crate) fn get_unqualified_model_id(value: &str) -> String {
+    let normalized = normalize_model_id_text(value);
+    normalized
+        .rsplit_once('/')
+        .map(|(_, tail)| tail.to_string())
+        .unwrap_or(normalized)
+}
+
+pub(crate) fn get_dotted_provider_unqualified_model_id(value: &str) -> String {
+    let normalized = get_unqualified_model_id(value);
+    let segments: Vec<&str> = normalized.split('.').collect();
+    let mut ns_count = 0;
+    while ns_count + 1 < segments.len()
+        && DOTTED_MODEL_NAMESPACE_SEGMENTS.contains(&segments[ns_count])
+    {
+        ns_count += 1;
+    }
+    if ns_count > 0 {
+        return segments[ns_count..].join(".");
+    }
+    if let Some(idx) = segments.iter().position(|seg| seg.contains('-'))
+        && idx > 0
+    {
+        return segments[idx..].join(".");
+    }
+    normalized
+}
+
+pub(crate) fn normalize_canonical_model_id(value: &str) -> String {
+    let base = get_dotted_provider_unqualified_model_id(value);
+    let chars: Vec<char> = base.chars().collect();
+    let mut out = String::with_capacity(base.len());
+    for (idx, ch) in chars.iter().enumerate() {
+        let is_digit_dot = *ch == '.'
+            && idx > 0
+            && idx + 1 < chars.len()
+            && chars[idx - 1].is_ascii_digit()
+            && chars[idx + 1].is_ascii_digit();
+        let mapped = if *ch == '_' || *ch == ':' || ch.is_whitespace() || is_digit_dot {
+            '-'
+        } else {
+            *ch
+        };
+        if mapped == '-' && out.ends_with('-') {
+            continue;
+        }
+        out.push(mapped);
+    }
+    out
+}
+
+pub(crate) fn is_kimi_k3_model_id(model_id: &str) -> bool {
+    let mut s = normalize_canonical_model_id(model_id);
+    loop {
+        let mut stripped = false;
+        for suffix in KIMI_K3_ROUTING_SUFFIXES {
+            if let Some(prefix) = s.strip_suffix(suffix) {
+                s = prefix.to_string();
+                stripped = true;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    let rest = s.strip_prefix("coding-").unwrap_or(&s);
+    let Some(mut rest) = rest.strip_prefix("kimi-k3") else {
+        return false;
+    };
+    if let Some(r) = rest.strip_prefix("-1") {
+        rest = r;
+    }
+    if let Some(r) = rest.strip_prefix("-pro") {
+        rest = r;
+        for variant in ["-prime", "-flex", "-us", "-highspeed"] {
+            if let Some(v) = rest.strip_prefix(variant) {
+                rest = v;
+                break;
+            }
+        }
+    }
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(digits) = rest.strip_prefix('-') else {
+        return false;
+    };
+    (4..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(crate) fn is_minimax_m3_adaptive_thinking_model(provider_id: &str, model_id: &str) -> bool {
+    let pid = provider_id.trim().to_ascii_lowercase();
+    MINIMAX_ADAPTIVE_THINKING_PROVIDER_IDS.contains(&pid.as_str())
+        && get_unqualified_model_id(model_id) == "minimax-m3"
+}
+
+pub(crate) fn moonshot_kimi_fixed_temperature(model_id: &str) -> Option<bool> {
+    let normalized = normalize_model_id_text(model_id);
+    if normalized.is_empty() {
+        return None;
+    }
+    let is_thinking_variant = normalized.ends_with(":thinking");
+    let base = normalized.strip_suffix(":thinking").unwrap_or(&normalized);
+    if FIXED_TEMPERATURE_KIMI_MODELS.contains(&base) {
+        Some(is_thinking_variant)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn resolve_model_request_policy_rules(
+    provider_id: &str,
+    model_id: &str,
+    reasoning_enabled: Option<bool>,
+    raw_temperature_supported: Option<bool>,
+    is_anthropic_protocol: bool,
+    supports_reasoning: bool,
+) -> ModelRequestPolicy {
+    if is_kimi_k3_model_id(model_id) {
+        return ModelRequestPolicy {
+            temperature: RequestParamPolicy::Omit,
+            top_p: RequestParamPolicy::Omit,
+            reasoning: RequestParamPolicy::Fixed(true),
+        };
+    }
+
+    let mut policy = if is_minimax_m3_adaptive_thinking_model(provider_id, model_id)
+        && reasoning_enabled == Some(true)
+    {
+        ModelRequestPolicy {
+            temperature: RequestParamPolicy::Omit,
+            top_p: RequestParamPolicy::Passthrough,
+            reasoning: RequestParamPolicy::Passthrough,
+        }
+    } else if let Some(is_thinking_variant) = moonshot_kimi_fixed_temperature(model_id) {
+        let eff_reasoning = is_thinking_variant || reasoning_enabled == Some(true);
+        ModelRequestPolicy {
+            temperature: RequestParamPolicy::Fixed(if eff_reasoning { 1.0 } else { 0.6 }),
+            top_p: RequestParamPolicy::Passthrough,
+            reasoning: RequestParamPolicy::Fixed(eff_reasoning),
+        }
+    } else {
+        ModelRequestPolicy::passthrough()
+    };
+
+    let lower = get_unqualified_model_id(model_id);
+    if lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4") {
+        if policy.temperature == RequestParamPolicy::Passthrough {
+            policy.temperature = RequestParamPolicy::Omit;
+        }
+        if policy.top_p == RequestParamPolicy::Passthrough {
+            policy.top_p = RequestParamPolicy::Omit;
+        }
+    }
+
+    if is_anthropic_protocol && reasoning_enabled == Some(true) {
+        policy.temperature = RequestParamPolicy::Omit;
+        policy.top_p = RequestParamPolicy::Omit;
+    }
+
+    if policy.temperature == RequestParamPolicy::Passthrough
+        && raw_temperature_supported == Some(false)
+    {
+        policy.temperature = RequestParamPolicy::Omit;
+    }
+
+    if !supports_reasoning && policy.reasoning == RequestParamPolicy::Passthrough {
+        policy.reasoning = RequestParamPolicy::Omit;
+    }
+
+    policy
 }
 
 struct ProviderDbCache {
@@ -3287,6 +3820,10 @@ impl ProviderCatalogService {
                     .pointer("/reasoning/supported")
                     .and_then(Value::as_bool)
                     .or_else(|| raw.get("reasoning").and_then(Value::as_bool))
+                    .or_else(|| {
+                        raw.pointer("/extra_capabilities/reasoning/supported")
+                            .and_then(Value::as_bool)
+                    })
                     .unwrap_or(false),
                 enable_search: raw
                     .pointer("/search/supported")
@@ -3374,44 +3911,447 @@ impl ProviderCatalogService {
         caps
     }
 
-    /// Returns the full Zod-compliant `ModelCapabilitiesSchema` object (`domainSchemas.ts:487-531`).
-    pub fn build_full_model_capabilities_json(&self, provider_id: &str, model_id: &str) -> Value {
+    pub(crate) fn supports_audio_input(&self, provider_id: &str, model_id: &str) -> bool {
+        self.lookup_db_raw_model(provider_id, model_id)
+            .and_then(|(_, raw)| {
+                raw.pointer("/modalities/input")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().any(|x| x.as_str() == Some("audio")))
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn raw_temperature_supported(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<bool> {
+        self.lookup_db_raw_model(provider_id, model_id)
+            .and_then(|(_, raw)| raw.get("temperature").and_then(Value::as_bool))
+    }
+
+    pub(crate) fn provider_api_type_with_conn(
+        conn: &Connection,
+        provider_id: &str,
+    ) -> Option<String> {
+        conn.query_row(
+            "SELECT api_type FROM providers WHERE id = ?1",
+            params![provider_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub(crate) fn is_anthropic_route_with_conn(
+        conn: Option<&Connection>,
+        provider_id: &str,
+        model_id: &str,
+        route_override: Option<&Value>,
+    ) -> bool {
+        if route_override
+            .and_then(|ro| ro.get("endpointType"))
+            .and_then(Value::as_str)
+            == Some("anthropic")
+        {
+            return true;
+        }
+        if is_zenmux_anthropic_route(provider_id, model_id)
+            || is_opencode_go_anthropic_route(provider_id, model_id)
+        {
+            return true;
+        }
+        if let Some(c) = conn
+            && let Some(api_type) = Self::provider_api_type_with_conn(c, provider_id)
+        {
+            return api_type == "anthropic";
+        }
+        provider_id.eq_ignore_ascii_case("anthropic")
+    }
+
+    pub(crate) fn is_anthropic_route(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        route_override: Option<&Value>,
+    ) -> bool {
+        if route_override
+            .and_then(|ro| ro.get("endpointType"))
+            .and_then(Value::as_str)
+            == Some("anthropic")
+        {
+            return true;
+        }
+        if is_zenmux_anthropic_route(provider_id, model_id)
+            || is_opencode_go_anthropic_route(provider_id, model_id)
+        {
+            return true;
+        }
+        if let Ok(Some(rec)) = self.get_provider(provider_id) {
+            return rec.api_type == "anthropic";
+        }
+        provider_id.eq_ignore_ascii_case("anthropic")
+    }
+
+    pub(crate) fn resolve_reasoning_portrait_with_configured(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        configured_reasoning: bool,
+    ) -> Option<ResolvedReasoningPortrait> {
         let matched = self.lookup_db_raw_model(provider_id, model_id);
+        let raw = matched.as_ref().map(|(_, r)| r);
+        let extra = raw.and_then(|r| r.pointer("/extra_capabilities/reasoning"));
+        let top = raw.and_then(|r| r.get("reasoning"));
+        let ro_obj = raw.and_then(|r| {
+            r.get("reasoning_options")
+                .or_else(|| r.pointer("/extra_capabilities/reasoning_options"))
+        });
+
+        let supported = extra
+            .and_then(|e| e.get("supported").and_then(Value::as_bool))
+            .or_else(|| top.and_then(|t| t.get("supported").and_then(Value::as_bool)))
+            .or_else(|| top.and_then(Value::as_bool))
+            .unwrap_or(configured_reasoning);
+        let supported = supported || configured_reasoning;
+        if !supported {
+            return None;
+        }
+
+        let default_enabled = extra
+            .and_then(|e| e.get("default_enabled").and_then(Value::as_bool))
+            .or_else(|| top.and_then(|t| t.get("default").and_then(Value::as_bool)));
+
+        let read_str_list = |val: Option<&Value>, pred: fn(&str) -> bool| -> Vec<String> {
+            val.and_then(Value::as_array)
+                .map(|arr| {
+                    let mut out = Vec::new();
+                    for item in arr.iter().filter_map(Value::as_str) {
+                        let s = item.trim();
+                        if !s.is_empty() && pred(s) && !out.iter().any(|x| x == s) {
+                            out.push(s.to_string());
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default()
+        };
+
+        let mut effort_options = read_str_list(
+            extra.and_then(|e| e.get("effort_options")),
+            is_valid_reasoning_effort,
+        );
+        if effort_options.is_empty() {
+            effort_options = read_str_list(
+                ro_obj.and_then(|o| o.get("effort_options").or(Some(o))),
+                is_valid_reasoning_effort,
+            );
+        }
+        let level_options = read_str_list(extra.and_then(|e| e.get("level_options")), |s| {
+            !s.is_empty()
+        });
+        let verbosity_options = read_str_list(
+            extra.and_then(|e| e.get("verbosity_options")),
+            is_valid_verbosity,
+        );
+
+        let extra_budget = extra.and_then(|e| e.get("budget"));
+        let top_budget = top.and_then(|t| t.get("budget"));
+        let read_i64 = |key: &str| {
+            extra_budget
+                .and_then(|b| b.get(key).and_then(Value::as_i64))
+                .or_else(|| top_budget.and_then(|b| b.get(key).and_then(Value::as_i64)))
+        };
+        let budget = ResolvedReasoningBudget {
+            default: read_i64("default"),
+            min: read_i64("min"),
+            max: read_i64("max"),
+            auto: read_i64("auto"),
+            off: read_i64("off"),
+            unit: extra_budget
+                .and_then(|b| b.get("unit").and_then(Value::as_str))
+                .or_else(|| top_budget.and_then(|b| b.get("unit").and_then(Value::as_str)))
+                .map(String::from),
+        };
+        let budget = budget.has_any_limit().then_some(budget);
+
+        let effort = extra
+            .and_then(|e| e.get("effort").and_then(Value::as_str))
+            .or_else(|| top.and_then(|t| t.get("effort").and_then(Value::as_str)))
+            .filter(|s| is_valid_reasoning_effort(s))
+            .map(String::from);
+        let level = extra
+            .and_then(|e| e.get("level").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let verbosity = extra
+            .and_then(|e| e.get("verbosity").and_then(Value::as_str))
+            .or_else(|| top.and_then(|t| t.get("verbosity").and_then(Value::as_str)))
+            .filter(|s| is_valid_verbosity(s))
+            .map(String::from);
+
+        let mut mode = extra
+            .and_then(|e| e.get("mode").and_then(Value::as_str))
+            .filter(|s| is_valid_reasoning_mode(s))
+            .map(String::from);
+
+        let lower = get_unqualified_model_id(model_id);
+        if mode.is_none() {
+            if !level_options.is_empty() {
+                mode = Some("level".into());
+            } else if !effort_options.is_empty() {
+                mode = Some("effort".into());
+            } else if budget.is_some() {
+                mode = Some("budget".into());
+            } else if lower.contains("o1")
+                || lower.contains("o3")
+                || lower.contains("o4")
+                || lower.contains("gpt-5")
+            {
+                mode = Some("effort".into());
+                effort_options = vec!["low".into(), "medium".into(), "high".into()];
+            }
+        }
+
+        let budget_exclusive_with_effort = extra.and_then(|e| {
+            e.get("budget_exclusive_with_effort")
+                .and_then(Value::as_bool)
+        });
+        let interleaved = extra.and_then(|e| e.get("interleaved").and_then(Value::as_bool));
+        let summaries = extra.and_then(|e| e.get("summaries").and_then(Value::as_bool));
+        let visibility = extra
+            .and_then(|e| e.get("visibility").and_then(Value::as_str))
+            .filter(|s| is_valid_reasoning_visibility(s))
+            .map(String::from);
+        let continuation =
+            read_str_list(extra.and_then(|e| e.get("continuation")), |s| !s.is_empty());
+        let notes = read_str_list(extra.and_then(|e| e.get("notes")), |s| !s.is_empty());
+
+        Some(ResolvedReasoningPortrait {
+            supported: true,
+            default_enabled,
+            mode,
+            budget_exclusive_with_effort,
+            budget,
+            effort,
+            effort_options,
+            verbosity,
+            verbosity_options,
+            level,
+            level_options,
+            interleaved,
+            summaries,
+            visibility,
+            continuation,
+            notes,
+        })
+    }
+
+    pub(crate) fn resolve_reasoning_portrait(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<ResolvedReasoningPortrait> {
         let caps = self.resolve_model_capabilities(provider_id, model_id);
-        let lower = model_id.to_ascii_lowercase();
-        let temp_unsupported =
-            lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4");
+        let configured_reasoning = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            self.configured_capabilities(conn, provider_id, model_id)
+                .map(|c| c.reasoning)
+        })
+        .unwrap_or(caps.reasoning);
+        self.resolve_reasoning_portrait_with_configured(provider_id, model_id, configured_reasoning)
+    }
+
+    pub(crate) fn resolve_model_default_tool_mode(
+        &self,
+        conn: Option<&Connection>,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<&'static str> {
+        let extract_mode = |val: &Value| {
+            crate::sessions::normalize_tool_mode_override(
+                val.get("defaultToolMode")
+                    .or_else(|| val.get("default_tool_mode"))
+                    .or_else(|| val.pointer("/config/defaultToolMode"))
+                    .or_else(|| val.pointer("/config/default_tool_mode"))
+                    .and_then(Value::as_str),
+            )
+        };
+        let lookup_from_conn = |c: &Connection| -> Option<&'static str> {
+            let mc_raw: Option<String> = c
+                .query_row(
+                    "SELECT config_json FROM model_configs WHERE provider_id = ?1 AND model_id = ?2 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+                    params![provider_id, model_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if let Some(m) = mc_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| extract_mode(&v))
+            {
+                return Some(m);
+            }
+            let pm_raw: Option<String> = c
+                .query_row(
+                    "SELECT model_json FROM provider_models WHERE provider_id = ?1 AND model_id = ?2 LIMIT 1",
+                    params![provider_id, model_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            pm_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| extract_mode(&v))
+        };
+
+        if !provider_id.is_empty() && !model_id.is_empty() {
+            let db_mode = match conn {
+                Some(c) => lookup_from_conn(c),
+                None => with_main_db(&self.storage, &self.main_db_handle, |c| {
+                    Ok(lookup_from_conn(c))
+                })
+                .ok()
+                .flatten(),
+            };
+            if db_mode.is_some() {
+                return db_mode;
+            }
+        }
+
+        self.lookup_db_raw_model(provider_id, model_id)
+            .and_then(|(_, raw)| extract_mode(&raw))
+    }
+
+    pub(crate) fn resolve_request_policy_with_conn(
+        &self,
+        conn: Option<&Connection>,
+        provider_id: &str,
+        model_id: &str,
+        reasoning_enabled: Option<bool>,
+        route_override: Option<&Value>,
+        supports_reasoning: bool,
+    ) -> ModelRequestPolicy {
+        let raw_temp_supported = self.raw_temperature_supported(provider_id, model_id);
+        let is_anthropic =
+            Self::is_anthropic_route_with_conn(conn, provider_id, model_id, route_override);
+        resolve_model_request_policy_rules(
+            provider_id,
+            model_id,
+            reasoning_enabled,
+            raw_temp_supported,
+            is_anthropic,
+            supports_reasoning,
+        )
+    }
+
+    pub(crate) fn resolve_request_policy(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        reasoning_enabled: Option<bool>,
+        route_override: Option<&Value>,
+        supports_reasoning: bool,
+    ) -> ModelRequestPolicy {
+        let raw_temp_supported = self.raw_temperature_supported(provider_id, model_id);
+        let is_anthropic = self.is_anthropic_route(provider_id, model_id, route_override);
+        resolve_model_request_policy_rules(
+            provider_id,
+            model_id,
+            reasoning_enabled,
+            raw_temp_supported,
+            is_anthropic,
+            supports_reasoning,
+        )
+    }
+
+    /// Returns the full `ResolvedModelCapabilitySnapshot` JSON object (`model-capabilities.ts`).
+    pub fn build_full_model_capabilities_json(&self, provider_id: &str, model_id: &str) -> Value {
+        self.build_full_model_capabilities_json_with_options(provider_id, model_id, None, None)
+    }
+
+    pub fn build_full_model_capabilities_json_with_options(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        reasoning_enabled: Option<bool>,
+        route_override: Option<&Value>,
+    ) -> Value {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            Ok(self.build_full_model_capabilities_json_with_conn(
+                Some(conn),
+                provider_id,
+                model_id,
+                reasoning_enabled,
+                route_override,
+            ))
+        })
+        .unwrap_or_else(|_| {
+            self.build_full_model_capabilities_json_with_conn(
+                None,
+                provider_id,
+                model_id,
+                reasoning_enabled,
+                route_override,
+            )
+        })
+    }
+
+    pub(crate) fn build_full_model_capabilities_json_with_conn(
+        &self,
+        conn: Option<&Connection>,
+        provider_id: &str,
+        model_id: &str,
+        reasoning_enabled: Option<bool>,
+        route_override: Option<&Value>,
+    ) -> Value {
+        let matched = self.lookup_db_raw_model(provider_id, model_id);
+        let configured_caps = conn
+            .and_then(|c| {
+                self.resolve_model_config(c, provider_id, model_id, route_override, false)
+                    .ok()
+                    .and_then(|v| serde_json::from_value::<ModelCapabilities>(v).ok())
+            })
+            .unwrap_or_else(|| self.resolve_model_capabilities(provider_id, model_id));
+        let portrait = self.resolve_reasoning_portrait_with_configured(
+            provider_id,
+            model_id,
+            configured_caps.reasoning,
+        );
+        let supports_reasoning = portrait.is_some() || configured_caps.reasoning;
+        let effective_reasoning_enabled =
+            reasoning_enabled.or_else(|| portrait.as_ref().and_then(|p| p.default_enabled));
+        let raw_temp_supported = self.raw_temperature_supported(provider_id, model_id);
+        let request_policy = self.resolve_request_policy_with_conn(
+            conn,
+            provider_id,
+            model_id,
+            effective_reasoning_enabled,
+            route_override,
+            supports_reasoning,
+        );
         let supports_audio = matched
             .as_ref()
             .and_then(|(_, raw)| raw.pointer("/modalities/input").and_then(Value::as_array))
             .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some("audio")));
 
-        let effort_options: Vec<Value> = matched
+        let effective_effort_options = portrait
             .as_ref()
-            .and_then(|(_, raw)| {
-                raw.pointer("/extra_capabilities/reasoning/effort_options")
-                    .and_then(Value::as_array)
-            })
-            .map(|opts| {
-                opts.iter()
-                    .filter_map(Value::as_str)
-                    .filter(|s| matches!(*s, "minimal" | "low" | "medium" | "high" | "xhigh"))
-                    .map(|s| json!(s))
-                    .collect()
-            })
-            .unwrap_or_else(|| {
-                if caps.reasoning
-                    && (lower.contains("o1")
-                        || lower.contains("o3")
-                        || lower.contains("o4")
-                        || lower.contains("gpt-5"))
-                {
-                    vec![json!("low"), json!("medium"), json!("high")]
-                } else {
-                    Vec::new()
-                }
-            });
-        let supports_effort = !effort_options.is_empty();
+            .map(ResolvedReasoningPortrait::effective_effort_options)
+            .unwrap_or_default();
+        let supports_effort = !effective_effort_options.is_empty();
+        let reasoning_effort_default = portrait
+            .as_ref()
+            .and_then(ResolvedReasoningPortrait::default_effort);
+        let supports_verbosity = portrait
+            .as_ref()
+            .is_some_and(|p| !p.verbosity_options.is_empty() || p.verbosity.is_some());
+        let verbosity_default = portrait.as_ref().and_then(|p| p.verbosity.clone());
 
         let identity = if let Some((cat_pid, raw)) = &matched {
             let cat_mid = raw.get("id").and_then(Value::as_str).unwrap_or(model_id);
@@ -3430,30 +4370,75 @@ impl ProviderCatalogService {
             })
         };
 
-        let reasoning_portrait = if caps.reasoning {
-            let mut rp = json!({
-                "supported": true,
-                "defaultEnabled": true,
-                "mode": if supports_effort { "effort" } else { "budget" },
-            });
-            if supports_effort {
-                rp["effortOptions"] = Value::Array(effort_options);
-                rp["effort"] = json!("medium");
+        let reasoning_portrait_json = portrait
+            .as_ref()
+            .map(ResolvedReasoningPortrait::to_json)
+            .unwrap_or(Value::Null);
+
+        let thinking_budget_range = if let Some(p) = &portrait {
+            if p.has_budget_support() {
+                p.budget
+                    .as_ref()
+                    .map(ResolvedReasoningBudget::to_range_json)
+                    .unwrap_or_else(|| json!({}))
+            } else if p.mode.as_deref() == Some("budget") {
+                json!({ "min": 1024, "max": 32768, "default": 4096 })
+            } else {
+                json!({})
             }
-            rp
         } else {
-            Value::Null
+            json!({})
         };
 
         let ml = model_id.to_ascii_lowercase();
-        let supports_image_gen = ml.contains("image")
+        let route_type = route_override
+            .and_then(|ro| ro.get("type"))
+            .and_then(Value::as_str)
+            .map(normalize_model_type);
+        let effective_type = route_type.unwrap_or(configured_caps.model_type.as_str());
+        let supports_image_gen = effective_type == "imageGeneration"
+            || ml.contains("image")
             || ml.contains("dall-e")
             || ml.contains("flux")
             || ml.contains("imagen");
-        let supports_video_gen = ml.contains("video")
+        let supports_video_gen = effective_type == "videoGeneration"
+            || ml.contains("video")
             || ml.contains("sora")
             || ml.contains("veo")
             || ml.contains("kling");
+
+        let search_raw = matched.as_ref().and_then(|(_, raw)| raw.get("search"));
+        let search_defaults = if configured_caps.enable_search {
+            let mut sd = Map::new();
+            sd.insert(
+                "default".into(),
+                json!(
+                    search_raw
+                        .and_then(|s| s.get("default").and_then(Value::as_bool))
+                        .unwrap_or(false)
+                ),
+            );
+            sd.insert(
+                "forced".into(),
+                json!(
+                    search_raw
+                        .and_then(|s| s.get("forced_search").and_then(Value::as_bool))
+                        .unwrap_or(false)
+                ),
+            );
+            if let Some(strategy) = search_raw
+                .and_then(|s| s.get("search_strategy").and_then(Value::as_str))
+                .filter(|s| matches!(*s, "turbo" | "max"))
+            {
+                sd.insert("strategy".into(), json!(strategy));
+            }
+            Value::Object(sd)
+        } else {
+            json!({})
+        };
+
+        let supports_temp_control = request_policy.temperature == RequestParamPolicy::Passthrough;
+        let default_tool_mode = self.resolve_model_default_tool_mode(conn, provider_id, model_id);
 
         let mut out = json!({
             "identity": identity,
@@ -3461,32 +4446,29 @@ impl ProviderCatalogService {
                 "image": supports_image_gen,
                 "video": supports_video_gen,
             },
-            "requestPolicy": {
-                "temperature": if temp_unsupported { json!({ "mode": "omit" }) } else { json!({ "mode": "passthrough" }) },
-                "topP": if temp_unsupported { json!({ "mode": "omit" }) } else { json!({ "mode": "passthrough" }) },
-                "reasoning": if caps.reasoning { json!({ "mode": "passthrough" }) } else { json!({ "mode": "omit" }) },
-            },
+            "requestPolicy": request_policy.to_json(),
             "supportsAudioInput": supports_audio,
-            "supportsReasoning": caps.reasoning,
-            "reasoningPortrait": reasoning_portrait,
-            "thinkingBudgetRange": if caps.reasoning && !supports_effort {
-                json!({ "min": 1024, "max": 32768, "default": 4096 })
-            } else {
-                json!({})
-            },
-            "supportsSearch": caps.enable_search,
-            "searchDefaults": if caps.enable_search {
-                json!({ "default": false, "forced": false })
-            } else {
-                json!({})
-            },
-            "supportsTemperatureControl": !temp_unsupported,
-            "temperatureCapability": !temp_unsupported,
+            "supportsReasoning": supports_reasoning,
+            "reasoningPortrait": reasoning_portrait_json,
+            "thinkingBudgetRange": thinking_budget_range,
+            "supportsSearch": configured_caps.enable_search,
+            "searchDefaults": search_defaults,
+            "supportsTemperatureControl": supports_temp_control,
+            "temperatureCapability": raw_temp_supported.unwrap_or(supports_temp_control),
             "supportsReasoningEffort": supports_effort,
-            "supportsVerbosity": false,
+            "supportsVerbosity": supports_verbosity,
         });
-        if supports_effort {
-            out["reasoningEffortDefault"] = json!("medium");
+        if let Some(mode) = default_tool_mode {
+            out["defaultToolMode"] = json!(mode);
+        }
+        if configured_caps.enable_search {
+            out["searchExecution"] = json!("provider");
+        }
+        if let Some(eff) = reasoning_effort_default {
+            out["reasoningEffortDefault"] = json!(eff);
+        }
+        if let Some(verb) = verbosity_default {
+            out["verbosityDefault"] = json!(verb);
         }
         out
     }
@@ -3498,6 +4480,15 @@ impl ProviderCatalogService {
         saved: &Value,
     ) -> EffectiveGenerationParams {
         self.generation_profile(provider_id, model_id, saved).1
+    }
+
+    pub(crate) fn resolve_model_config_json(
+        &self,
+        conn: &Connection,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<Value, String> {
+        self.resolve_model_config(conn, provider_id, model_id, None, false)
     }
 
     // The session reader already owns the SQLite connection. Use the same
@@ -3518,14 +4509,43 @@ impl ProviderCatalogService {
         model_id: &str,
         saved: &Value,
     ) -> (ModelCapabilities, EffectiveGenerationParams) {
-        let caps = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            self.configured_capabilities(conn, provider_id, model_id)
-        })
-        .unwrap_or_else(|_| self.resolve_model_capabilities(provider_id, model_id));
-        let lower = model_id.to_ascii_lowercase();
-        let temperature_unsupported =
-            lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4");
-        let saved_temp = saved.get("temperature").and_then(Value::as_f64);
+        let (model_cfg, is_anthropic_db) =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let cfg = self
+                    .resolve_model_config(conn, provider_id, model_id, None, false)
+                    .ok();
+                let is_anth =
+                    Self::is_anthropic_route_with_conn(Some(conn), provider_id, model_id, None);
+                Ok((cfg, is_anth))
+            })
+            .unwrap_or_else(|_| {
+                (
+                    None,
+                    Self::is_anthropic_route_with_conn(None, provider_id, model_id, None),
+                )
+            });
+        let caps = model_cfg
+            .as_ref()
+            .and_then(|v| serde_json::from_value::<ModelCapabilities>(v.clone()).ok())
+            .unwrap_or_else(|| self.resolve_model_capabilities(provider_id, model_id));
+
+        let saved_temp = saved
+            .get("temperature")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                model_cfg
+                    .as_ref()
+                    .and_then(|c| c.get("temperature").and_then(Value::as_f64))
+            });
+        let saved_top_p = saved
+            .get("topP")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                model_cfg
+                    .as_ref()
+                    .and_then(|c| c.get("topP").and_then(Value::as_f64))
+            })
+            .filter(|v| (0.0..=1.0).contains(v));
         let saved_context = saved
             .get("contextLength")
             .and_then(Value::as_u64)
@@ -3558,24 +4578,103 @@ impl ProviderCatalogService {
             saved_context.or(Some(caps.context_length)),
             saved_max_tokens.or(fallback_output),
         );
+
+        let thinking_budget = saved
+            .get("thinkingBudget")
+            .and_then(Value::as_i64)
+            .or_else(|| {
+                model_cfg
+                    .as_ref()
+                    .and_then(|c| c.get("thinkingBudget").and_then(Value::as_i64))
+            });
+        let reasoning_effort = saved
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                model_cfg
+                    .as_ref()
+                    .and_then(|c| c.get("reasoningEffort").and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let reasoning_visibility = saved
+            .get("reasoningVisibility")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                model_cfg
+                    .as_ref()
+                    .and_then(|c| c.get("reasoningVisibility").and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| is_valid_reasoning_visibility(s))
+            .map(String::from);
+        let verbosity = saved
+            .get("verbosity")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                model_cfg
+                    .as_ref()
+                    .and_then(|c| c.get("verbosity").and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| is_valid_verbosity(s))
+            .map(String::from);
+        let timeout_ms = saved
+            .get("timeout")
+            .or_else(|| saved.get("timeoutMs"))
+            .and_then(Value::as_u64)
+            .filter(|&v| v > 0)
+            .or_else(|| {
+                model_cfg
+                    .as_ref()
+                    .and_then(|c| c.get("timeout").and_then(Value::as_u64))
+                    .filter(|&v| v > 0)
+            });
+
+        let portrait =
+            self.resolve_reasoning_portrait_with_configured(provider_id, model_id, caps.reasoning);
+        let supports_reasoning = portrait.is_some() || caps.reasoning;
+        let reasoning_enabled = if !supports_reasoning
+            || reasoning_effort.as_deref() == Some("none")
+            || thinking_budget == Some(0)
+        {
+            Some(false)
+        } else if reasoning_effort.is_some()
+            || thinking_budget.is_some_and(|b| b != 0)
+            || crate::llm::is_minimax_m3_adaptive_thinking_model_id(model_id)
+            || crate::llm::is_minimax_m4_adaptive_thinking_model_id(model_id)
+            || is_kimi_k3_model_id(model_id)
+        {
+            Some(true)
+        } else {
+            portrait
+                .as_ref()
+                .and_then(|p| p.default_enabled)
+                .or(Some(false))
+        };
+
+        let policy = resolve_model_request_policy_rules(
+            provider_id,
+            model_id,
+            reasoning_enabled,
+            self.raw_temperature_supported(provider_id, model_id),
+            is_anthropic_db,
+            supports_reasoning,
+        );
+        let temperature = policy.temperature.apply(saved_temp);
+        let top_p = policy.top_p.apply(saved_top_p);
+
         let params = EffectiveGenerationParams {
-            temperature: if temperature_unsupported {
-                None
-            } else {
-                saved_temp
-            },
-            top_p: saved.get("topP").and_then(Value::as_f64),
+            temperature,
+            top_p,
             max_tokens,
             context_length,
-            thinking_budget: saved.get("thinkingBudget").and_then(Value::as_i64),
-            reasoning_effort: saved
-                .get("reasoningEffort")
-                .and_then(Value::as_str)
-                .map(String::from),
-            verbosity: saved
-                .get("verbosity")
-                .and_then(Value::as_str)
-                .map(String::from),
+            thinking_budget,
+            reasoning_effort,
+            reasoning_visibility,
+            verbosity,
+            timeout_ms,
         };
         (caps, params)
     }
@@ -7861,8 +8960,15 @@ impl ProviderCatalogService {
             "models.getCapabilities" => {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 let mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
+                let reasoning_enabled = input.get("reasoningEnabled").and_then(Value::as_bool);
+                let route_override = input.get("routeOverride").filter(|v| v.is_object());
                 Some(Ok(json!({
-                    "capabilities": self.build_full_model_capabilities_json(pid, mid)
+                    "capabilities": self.build_full_model_capabilities_json_with_options(
+                        pid,
+                        mid,
+                        reasoning_enabled,
+                        route_override,
+                    )
                 })))
             }
             _ => None,

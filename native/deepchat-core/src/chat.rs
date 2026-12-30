@@ -315,7 +315,6 @@ impl ChatService {
         self.dim.modality.clone()
     }
 
-    #[allow(dead_code)]
     pub(crate) fn notify_tool_catalog_changed(&self) {
         use dim::ports::DimToolSurface;
         self.dim.ports.tool_surface.notify_catalog_changed();

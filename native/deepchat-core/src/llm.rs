@@ -2,7 +2,7 @@
 //! `dim-agent-aimux` (`aimux-providers`), keeping only genuine non-Aimux wire
 //! fallbacks (native Ollama `/api/chat` NDJSON, Azure deployment URLs, GCP Vertex).
 use crate::providers::{
-    EffectiveGenerationParams, ProviderCatalogService, ProviderRecord,
+    EffectiveGenerationParams, ProviderCatalogService, ProviderRecord, ResolvedReasoningPortrait,
     default_base_url_for_provider, default_provider_headers, is_text_only_input_provider,
     normalize_apimart_base_url, normalize_fireworks_base_url, normalize_new_api_openai_base_url,
 };
@@ -426,64 +426,12 @@ impl NativeLlmEngine {
         };
         let base = effective_base.trim_end_matches('/');
         let url = format!("{base}/api/chat");
-        let wire_msgs: Vec<Value> = messages
-            .iter()
-            .map(|m| {
-                let (plain, images) = extract_ollama_text_and_images(&m.content);
-                let mut obj = json!({ "role": m.role, "content": plain });
-                if !images.is_empty() {
-                    obj["images"] = json!(images);
-                }
-                if !m.tool_calls.is_empty() {
-                    obj["tool_calls"] = json!(
-                        m.tool_calls
-                            .iter()
-                            .map(|tc| {
-                                let args_val: Value = serde_json::from_str(&tc.arguments)
-                                    .unwrap_or_else(|_| json!({}));
-                                json!({
-                                    "function": {
-                                        "name": tc.name,
-                                        "arguments": args_val,
-                                    }
-                                })
-                            })
-                            .collect::<Vec<_>>()
-                    );
-                }
-                obj
-            })
-            .collect();
-        let mut options = json!({ "num_predict": params.max_tokens });
-        if let Some(temp) = params.temperature {
-            options["temperature"] = json!(temp);
-        }
-        if let Some(top_p) = params.top_p {
-            options["top_p"] = json!(top_p);
-        }
-        let mut body = json!({
-            "model": model_id,
-            "messages": wire_msgs,
-            "stream": true,
-            "options": options,
-        });
-        if !tools.is_empty() {
-            body["tools"] = json!(
-                tools
-                    .iter()
-                    .map(|t| json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.parameters,
-                        }
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-
-        let client = self.http_client(300)?;
+        let body = build_ollama_chat_body(model_id, messages, tools, params);
+        let timeout_secs = params
+            .timeout_ms
+            .map(|ms| ms.div_ceil(1000).max(1))
+            .unwrap_or(300);
+        let client = self.http_client(timeout_secs)?;
         let mut req = client.post(&url).json(&body);
         for (k, v) in &provider.custom_headers {
             req = req.header(k, v);
@@ -600,59 +548,13 @@ impl NativeLlmEngine {
             .unwrap_or_else(|| "2024-10-21".into());
         let url =
             format!("{base}/openai/deployments/{model_id}/chat/completions?api-version={api_ver}");
-        let text_only = is_text_only_input_provider(&provider.id);
-        let wire_messages: Vec<Value> = messages
-            .iter()
-            .map(|m| {
-                let _ = text_only;
-                let mut obj = json!({
-                    "role": m.role,
-                    "content": json!(m.plain_text())
-                });
-                if let Some(tc_id) = &m.tool_call_id {
-                    obj["tool_call_id"] = json!(tc_id);
-                }
-                if !m.tool_calls.is_empty() {
-                    obj["tool_calls"] = json!(
-                        m.tool_calls
-                            .iter()
-                            .map(|tc| json!({
-                                "id": tc.id,
-                                "type": "function",
-                                "function": { "name": tc.name, "arguments": tc.arguments }
-                            }))
-                            .collect::<Vec<_>>()
-                    );
-                }
-                obj
-            })
-            .collect();
-        let mut body = json!({
-            "model": model_id,
-            "messages": wire_messages,
-            "stream": true,
-            "stream_options": { "include_usage": true },
-            "max_tokens": params.max_tokens,
-        });
-        if let Some(temp) = params.temperature {
-            body["temperature"] = json!(temp);
-        }
-        if !tools.is_empty() {
-            body["tools"] = json!(
-                tools
-                    .iter()
-                    .map(|t| json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.parameters,
-                        }
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        let client = self.http_client(300)?;
+        let _ = is_text_only_input_provider(&provider.id);
+        let body = build_azure_openai_chat_body(model_id, messages, tools, params);
+        let timeout_secs = params
+            .timeout_ms
+            .map(|ms| ms.div_ceil(1000).max(1))
+            .unwrap_or(300);
+        let client = self.http_client(timeout_secs)?;
         let mut req = client.post(&url).json(&body);
         for (k, v) in default_provider_headers(&provider.id) {
             req = req.header(*k, *v);
@@ -778,23 +680,15 @@ impl NativeLlmEngine {
             return Err("Vertex AI endpoint baseUrl is required".into());
         }
         let url = format!("{base_raw}/models/{model_id}:streamGenerateContent?alt=sse");
-        let contents: Vec<Value> = messages
-            .iter()
-            .filter(|m| m.role != "system")
-            .map(|m| {
-                let role = if m.role == "assistant" {
-                    "model"
-                } else {
-                    "user"
-                };
-                json!({ "role": role, "parts": [{ "text": m.plain_text() }] })
-            })
-            .collect();
-        let body = json!({
-            "contents": contents,
-            "generationConfig": { "maxOutputTokens": params.max_tokens },
-        });
-        let client = self.http_client(300)?;
+        let portrait = self
+            .providers
+            .resolve_reasoning_portrait(&provider.id, model_id);
+        let body = build_vertex_generate_body(messages, params, portrait.as_ref());
+        let timeout_secs = params
+            .timeout_ms
+            .map(|ms| ms.div_ceil(1000).max(1))
+            .unwrap_or(300);
+        let client = self.http_client(timeout_secs)?;
         let mut req = client.post(&url).json(&body);
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
@@ -1021,8 +915,309 @@ pub struct ResolvedAnthropicThinking {
     pub effort: Option<String>,
 }
 
+pub(crate) fn effort_to_thinking_budget(
+    effort: &str,
+    portrait: Option<&ResolvedReasoningPortrait>,
+    max_tokens: u64,
+    protocol_min: u64,
+) -> u64 {
+    let min_b = portrait
+        .and_then(|p| p.budget.as_ref()?.min)
+        .filter(|&v| v > 0)
+        .map(|v| (v as u64).max(protocol_min))
+        .unwrap_or(protocol_min);
+    let declared_max = portrait
+        .and_then(|p| p.budget.as_ref()?.max)
+        .filter(|&v| v > 0)
+        .map(|v| v as u64);
+    let cap_from_output = if max_tokens > min_b + 1024 {
+        max_tokens - 1024
+    } else {
+        32_768
+    };
+    let max_b = declared_max
+        .unwrap_or(32_768)
+        .min(cap_from_output)
+        .max(min_b);
+    let target = match effort {
+        "minimal" => min_b,
+        "low" => 2_048,
+        "medium" => portrait
+            .and_then(|p| p.budget.as_ref()?.default)
+            .filter(|&v| v > 0)
+            .map(|v| v as u64)
+            .unwrap_or(8_192),
+        "high" => 16_384,
+        "xhigh" | "max" => 24_576,
+        _ => portrait
+            .and_then(|p| p.budget.as_ref()?.default)
+            .filter(|&v| v > 0)
+            .map(|v| v as u64)
+            .unwrap_or(4_096),
+    };
+    target.clamp(min_b, max_b)
+}
+
+pub(crate) fn build_ollama_chat_body(
+    model_id: &str,
+    messages: &[ChatMessageInput],
+    tools: &[ToolDefinition],
+    params: &EffectiveGenerationParams,
+) -> Value {
+    let wire_msgs: Vec<Value> = messages
+        .iter()
+        .map(|m| {
+            let (plain, images) = extract_ollama_text_and_images(&m.content);
+            let mut obj = json!({ "role": m.role, "content": plain });
+            if !images.is_empty() {
+                obj["images"] = json!(images);
+            }
+            if !m.tool_calls.is_empty() {
+                obj["tool_calls"] = json!(
+                    m.tool_calls
+                        .iter()
+                        .map(|tc| {
+                            let args_val: Value =
+                                serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+                            json!({
+                                "function": {
+                                    "name": tc.name,
+                                    "arguments": args_val,
+                                }
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                );
+            }
+            obj
+        })
+        .collect();
+    let mut options = json!({ "num_predict": params.max_tokens });
+    if let Some(temp) = params.temperature {
+        options["temperature"] = json!(temp);
+    }
+    if let Some(top_p) = params.top_p {
+        options["top_p"] = json!(top_p);
+    }
+    let mut body = json!({
+        "model": model_id,
+        "messages": wire_msgs,
+        "stream": true,
+        "options": options,
+    });
+    let effort = params
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if effort == Some("none") || params.thinking_budget == Some(0) {
+        body["think"] = json!(false);
+    } else if let Some(eff) = effort {
+        if model_id.to_ascii_lowercase().contains("gpt-oss") {
+            body["think"] = json!(eff);
+        } else {
+            body["think"] = json!(true);
+        }
+    } else if params.thinking_budget.is_some_and(|b| b != 0) {
+        body["think"] = json!(true);
+    }
+    if !tools.is_empty() {
+        body["tools"] = json!(
+            tools
+                .iter()
+                .map(|t| json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    }
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    body
+}
+
+pub(crate) fn is_azure_reasoning_model(model_id: &str) -> bool {
+    let lower = unqualified_model_id(model_id);
+    lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+        || lower.starts_with("gpt-5")
+        || lower.starts_with("gpt-6")
+}
+
+pub(crate) fn build_azure_openai_chat_body(
+    model_id: &str,
+    messages: &[ChatMessageInput],
+    tools: &[ToolDefinition],
+    params: &EffectiveGenerationParams,
+) -> Value {
+    let wire_messages: Vec<Value> = messages
+        .iter()
+        .map(|m| {
+            let mut obj = json!({
+                "role": m.role,
+                "content": json!(m.plain_text())
+            });
+            if let Some(tc_id) = &m.tool_call_id {
+                obj["tool_call_id"] = json!(tc_id);
+            }
+            if !m.tool_calls.is_empty() {
+                obj["tool_calls"] = json!(
+                    m.tool_calls
+                        .iter()
+                        .map(|tc| json!({
+                            "id": tc.id,
+                            "type": "function",
+                            "function": { "name": tc.name, "arguments": tc.arguments }
+                        }))
+                        .collect::<Vec<_>>()
+                );
+            }
+            obj
+        })
+        .collect();
+    let effort = params
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let use_completion_tokens = is_azure_reasoning_model(model_id) || effort.is_some();
+    let mut body = json!({
+        "model": model_id,
+        "messages": wire_messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+    });
+    if use_completion_tokens {
+        body["max_completion_tokens"] = json!(params.max_tokens);
+    } else {
+        body["max_tokens"] = json!(params.max_tokens);
+    }
+    if let Some(temp) = params.temperature {
+        body["temperature"] = json!(temp);
+    }
+    if let Some(top_p) = params.top_p {
+        body["top_p"] = json!(top_p);
+    }
+    if let Some(eff) = effort {
+        body["reasoning_effort"] = json!(eff);
+    }
+    if !tools.is_empty() {
+        body["tools"] = json!(
+            tools
+                .iter()
+                .map(|t| json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    }
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    body
+}
+
+pub(crate) fn build_vertex_generate_body(
+    messages: &[ChatMessageInput],
+    params: &EffectiveGenerationParams,
+    portrait: Option<&ResolvedReasoningPortrait>,
+) -> Value {
+    let system_parts: Vec<String> = messages
+        .iter()
+        .filter(|m| m.role == "system")
+        .map(ChatMessageInput::plain_text)
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    let contents: Vec<Value> = messages
+        .iter()
+        .filter(|m| m.role != "system")
+        .map(|m| {
+            let role = if m.role == "assistant" {
+                "model"
+            } else {
+                "user"
+            };
+            json!({ "role": role, "parts": [{ "text": m.plain_text() }] })
+        })
+        .collect();
+    let mut gen_cfg = json!({ "maxOutputTokens": params.max_tokens });
+    if let Some(temp) = params.temperature {
+        gen_cfg["temperature"] = json!(temp);
+    }
+    if let Some(top_p) = params.top_p {
+        gen_cfg["topP"] = json!(top_p);
+    }
+    let effort = params
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let budget = params.thinking_budget;
+    let vis = params
+        .reasoning_visibility
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mode = portrait.and_then(|p| p.mode.as_deref());
+    let mut thinking_cfg = serde_json::Map::new();
+    if let Some(v) = vis {
+        thinking_cfg.insert(
+            "includeThoughts".into(),
+            json!(!matches!(v, "hidden" | "omitted")),
+        );
+    }
+    if effort == Some("none") || budget == Some(0) {
+        thinking_cfg.insert("thinkingBudget".into(), json!(0));
+    } else if mode == Some("level") {
+        if let Some(eff) = effort {
+            thinking_cfg.insert("thinkingLevel".into(), json!(eff));
+        }
+    } else if mode == Some("budget") {
+        if let Some(b) = budget.filter(|&b| b >= -1) {
+            thinking_cfg.insert("thinkingBudget".into(), json!(b));
+        } else if let Some(eff) = effort {
+            let b = effort_to_thinking_budget(eff, portrait, params.max_tokens, 512);
+            thinking_cfg.insert("thinkingBudget".into(), json!(b));
+        }
+    } else if let Some(b) = budget.filter(|&b| b >= -1)
+        && effort.is_none()
+    {
+        thinking_cfg.insert("thinkingBudget".into(), json!(b));
+    } else if let Some(eff) = effort {
+        thinking_cfg.insert("thinkingLevel".into(), json!(eff));
+    }
+    if !thinking_cfg.is_empty() {
+        gen_cfg["thinkingConfig"] = Value::Object(thinking_cfg);
+    }
+
+    let mut body = json!({
+        "contents": contents,
+        "generationConfig": gen_cfg,
+    });
+    if !system_parts.is_empty() {
+        body["systemInstruction"] = json!({
+            "parts": [{ "text": system_parts.join("\n\n") }]
+        });
+    }
+    body
+}
+
 pub fn resolve_anthropic_thinking(
     model_id: &str,
+    params: &EffectiveGenerationParams,
+) -> ResolvedAnthropicThinking {
+    resolve_anthropic_thinking_with_portrait(model_id, None, params)
+}
+
+pub(crate) fn resolve_anthropic_thinking_with_portrait(
+    model_id: &str,
+    portrait: Option<&ResolvedReasoningPortrait>,
     params: &EffectiveGenerationParams,
 ) -> ResolvedAnthropicThinking {
     let effort = params
@@ -1031,6 +1226,11 @@ pub fn resolve_anthropic_thinking(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let budget = params.thinking_budget;
+    let visibility = params
+        .reasoning_visibility
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     if is_minimax_m4_adaptive_thinking_model_id(model_id) {
         return ResolvedAnthropicThinking {
@@ -1040,24 +1240,62 @@ pub fn resolve_anthropic_thinking(
     }
 
     let adaptive_by_default = is_minimax_m3_adaptive_thinking_model_id(model_id);
+    let mode = portrait.and_then(|p| p.mode.as_deref());
+    let adaptive = adaptive_by_default
+        || mode == Some("effort")
+        || (mode == Some("mixed") && budget.is_none_or(|b| b <= 0));
+    let always_on = adaptive
+        && portrait.is_some_and(|p| {
+            p.default_enabled == Some(true) && !p.effort_options.iter().any(|e| e == "none")
+        });
+
     if effort == Some("none") || budget == Some(0) {
-        return ResolvedAnthropicThinking {
-            thinking: Some(AnthropicThinkingMode::Disabled),
-            effort: None,
+        return if always_on {
+            ResolvedAnthropicThinking {
+                thinking: Some(AnthropicThinkingMode::Adaptive),
+                effort: effort.and_then(|_| portrait.and_then(|p| p.effort.clone())),
+            }
+        } else {
+            ResolvedAnthropicThinking {
+                thinking: Some(AnthropicThinkingMode::Disabled),
+                effort: None,
+            }
         };
     }
-    if adaptive_by_default {
-        return ResolvedAnthropicThinking {
-            thinking: Some(AnthropicThinkingMode::Adaptive),
-            effort: effort.map(String::from),
+    if adaptive {
+        let should_enable = adaptive_by_default
+            || always_on
+            || effort.is_some()
+            || budget.is_some_and(|b| b > 0)
+            || visibility.is_some();
+        return if should_enable {
+            ResolvedAnthropicThinking {
+                thinking: Some(AnthropicThinkingMode::Adaptive),
+                effort: effort.map(String::from),
+            }
+        } else {
+            ResolvedAnthropicThinking::default()
         };
     }
-    if let Some(b) = budget.filter(|&b| b >= 1024) {
+    if let Some(b) = budget.filter(|&b| b > 0) {
+        let pass_effort = (mode == Some("mixed") || portrait.is_none())
+            .then(|| effort.map(String::from))
+            .flatten();
         return ResolvedAnthropicThinking {
             thinking: Some(AnthropicThinkingMode::Enabled {
-                budget_tokens: b as u64,
+                budget_tokens: (b as u64).max(1024),
             }),
-            effort: effort.map(String::from),
+            effort: pass_effort,
+        };
+    }
+    if mode == Some("budget")
+        && let Some(eff) = effort
+    {
+        return ResolvedAnthropicThinking {
+            thinking: Some(AnthropicThinkingMode::Enabled {
+                budget_tokens: effort_to_thinking_budget(eff, portrait, params.max_tokens, 1024),
+            }),
+            effort: None,
         };
     }
     ResolvedAnthropicThinking {
@@ -1530,7 +1768,9 @@ mod tests {
             context_length: 128_000,
             thinking_budget: None,
             reasoning_effort: None,
+            reasoning_visibility: None,
             verbosity: None,
+            timeout_ms: None,
         }
     }
 

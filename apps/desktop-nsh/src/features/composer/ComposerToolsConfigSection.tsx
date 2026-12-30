@@ -59,7 +59,12 @@ export const AGENT_TOOL_GROUP_ORDER = [
   'agent-filesystem',
   'agent-core',
   'agent-image-generation',
+  'deepchat-media',
+  'deepchat-skills',
   'agent-skills',
+  'deepchat-memory',
+  'deepchat-knowledge',
+  'deepchat-session',
   'deepchat-settings',
   'yobrowser',
   'yobrowser-cdp'
@@ -73,8 +78,17 @@ export function getAgentToolGroupLabel(serverName: string): string {
       return tr('chat.input.tools.groups.agentCore')
     case 'agent-image-generation':
       return tr('chat.input.tools.groups.agentImageGeneration')
+    case 'deepchat-media':
+      return tr('settings.model.modelConfig.apiEndpoint.options.video')
+    case 'deepchat-skills':
     case 'agent-skills':
       return tr('chat.input.tools.groups.agentSkills')
+    case 'deepchat-memory':
+      return tr('routes.settings-memory')
+    case 'deepchat-knowledge':
+      return tr('routes.settings-knowledge-base')
+    case 'deepchat-session':
+      return tr('chat.spotlight.kind.session')
     case 'deepchat-settings':
       return tr('chat.input.tools.groups.deepchatSettings')
     case 'yobrowser':

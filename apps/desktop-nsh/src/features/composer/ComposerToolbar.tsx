@@ -12,7 +12,7 @@ import {
 } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { currentWindow, windowState, type WindowRef } from 'nsh/desktop'
-import { coreStatus, createSessionClient, registerSandboxHtmlView, SandboxServer } from '../../api'
+import { registerSandboxHtmlView, SandboxServer } from '../../api'
 import { isActiveStreaming, stopActiveGeneration } from '../../stores/chatStreamStore'
 import {
   acpAuthChallenge,
@@ -25,18 +25,17 @@ import {
   ensureAcpComposerState,
   maxTokensSetting,
   permissionMode,
-  recordSessionGenerationUpdate,
-  refreshActiveModelCapabilities,
   selectedModelId,
   selectedModelInfo,
   selectedProviderId,
-  selectModel,
   setAcpComposerOption,
   setActivePermissionMode,
-  setDraftGenerationField,
+  setActiveSessionModel,
   systemPromptSetting,
   temperatureSetting,
+  thinkingBudgetSetting,
   thinkingEffort,
+  updateActiveGenerationSettings,
   type PermissionModeOption,
   type ThinkingEffortOption
 } from '../../stores/modelCatalogStore'
@@ -47,7 +46,7 @@ import {
   selectedAgent,
   selectedProjectPath
 } from '../../stores/projectStore'
-import { activeSession, activeSessionId, sessions } from '../../stores/sessionStore'
+import { activeSession, activeSessionId } from '../../stores/sessionStore'
 import {
   Badge,
   Button,
@@ -343,6 +342,52 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     return ALL_EFFORT_OPTIONS.filter((opt) => allowed.includes(opt.value))
   }
 
+  const thinkingBudgetSliderSpec = () => {
+    const caps = activeModelCapabilities()
+    const range = caps.thinkingBudgetRange
+    const min = typeof range.min === 'number' && range.min > 0 ? Math.floor(range.min) : 1024
+    const maxCap = Math.max(min, Math.min(32768, Math.floor(caps.maxTokensLimit)))
+    const max = typeof range.max === 'number' && range.max >= min ? Math.floor(range.max) : maxCap
+    const step = min < 1024 ? 256 : 512
+    const current = thinkingBudgetSetting()
+    const fallback =
+      typeof range.default === 'number' && range.default > 0
+        ? range.default
+        : Math.min(max, Math.max(min, 4096))
+    const value =
+      typeof current === 'number' && current > 0
+        ? Math.max(min, Math.min(max, current))
+        : Math.max(min, Math.min(max, fallback))
+    return {
+      min,
+      max,
+      step,
+      value,
+      supportsAuto: range.auto === -1
+    }
+  }
+
+  const showThinkingButton = () => {
+    const caps = activeModelCapabilities()
+    return (
+      caps.supportsReasoning &&
+      (allowedEffortOptions().length > 0 ||
+        caps.supportsThinkingBudget ||
+        caps.reasoningMode === 'fixed')
+    )
+  }
+
+  const isThinkingActive = () => {
+    const caps = activeModelCapabilities()
+    if (!caps.supportsReasoning) return false
+    if (allowedEffortOptions().length > 0) return thinkingEffort() !== 'off'
+    if (caps.supportsThinkingBudget) {
+      const b = thinkingBudgetSetting()
+      return b === -1 || (typeof b === 'number' && b > 0)
+    }
+    return caps.reasoningMode === 'fixed'
+  }
+
   const maxTokensSliderSpec = () => {
     const limit = Math.max(1, Math.floor(activeModelCapabilities().maxTokensLimit))
     const step =
@@ -363,39 +408,30 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   }
 
   const handleSelectModel = (providerId: string, modelId: string) => {
-    selectModel(providerId, modelId, true)
     modelPopoverOpen.set(false)
     modelSearch.set('')
-    const sid = activeSessionId()
-    if (sid) {
-      sessions.update((list) => list.map((s) => (s.id === sid ? { ...s, providerId, modelId } : s)))
-      if (coreStatus().state === 'ready') {
-        void createSessionClient()
-          .setSessionModel(sid, providerId, modelId)
-          .catch(() => {})
-      }
-    }
+    void setActiveSessionModel(activeSessionId(), providerId, modelId)
   }
 
   const handleSelectEffort = (value: ThinkingEffortOption) => {
-    thinkingEffort.set(value)
     thinkPopoverOpen.set(false)
-    void refreshActiveModelCapabilities()
     const mapped = value === 'off' ? 'none' : value
-    const sid = activeSessionId()
-    if (sid) {
-      recordSessionGenerationUpdate(sid, {
-        thinkingEffort: value,
-        hasExplicitReasoningEffort: true
-      })
-      if (coreStatus().state === 'ready') {
-        void createSessionClient()
-          .updateSessionGenerationSettings(sid, { reasoningEffort: mapped })
-          .catch(() => {})
-      }
-    } else {
-      setDraftGenerationField('reasoningEffort', mapped)
+    void updateActiveGenerationSettings(
+      activeSessionId(),
+      { reasoningEffort: mapped },
+      { refreshCapabilities: true }
+    )
+  }
+
+  const handleSelectThinkingBudget = (budget: number, closePopover = false) => {
+    if (closePopover) {
+      thinkPopoverOpen.set(false)
     }
+    void updateActiveGenerationSettings(
+      activeSessionId(),
+      { thinkingBudget: budget },
+      { refreshCapabilities: true }
+    )
   }
 
   const handleSelectPermissionMode = (mode: PermissionModeOption) => {
@@ -758,9 +794,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             </View>
           </Popover>
 
-          <If
-            when={activeModelCapabilities().supportsReasoning && allowedEffortOptions().length > 0}
-          >
+          <If when={showThinkingButton()}>
             <Popover
               open={thinkPopoverOpen()}
               placement="top"
@@ -769,9 +803,13 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               trigger={
                 <View
                   testID="composer-thinking-btn"
-                  accessibilityLabel={tr('settings.model.modelConfig.reasoningEffort.label')}
+                  accessibilityLabel={
+                    allowedEffortOptions().length > 0
+                      ? tr('settings.model.modelConfig.reasoningEffort.label')
+                      : tr('settings.model.modelConfig.thinkingBudget.label')
+                  }
                   class={
-                    thinkingEffort() === 'off'
+                    !isThinkingActive()
                       ? nativeMaterialEnabled()
                         ? 'h-7 w-7 rounded-full items-center justify-center opacity-55 transition-colors duration-150 hover:bg-accent'
                         : 'h-7 w-7 rounded-md items-center justify-center opacity-50 transition-colors duration-150 hover:bg-accent'
@@ -788,37 +826,112 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   <Icon
                     name="brain"
                     size={15}
-                    color={
-                      thinkingEffort() === 'off' ? token('muted-foreground') : token('foreground')
-                    }
+                    color={!isThinkingActive() ? token('muted-foreground') : token('foreground')}
                   />
                 </View>
               }
             >
-              <View testID="composer-thinking-popover" class="w-52 gap-1">
-                <Text class="px-2 py-1 text-xs font-semibold text-muted-foreground">
-                  {tr('settings.model.modelConfig.reasoningEffort.label')}
-                </Text>
-                <Each of={allowedEffortOptions()}>
-                  {(opt) => (
+              <View testID="composer-thinking-popover" class="w-56 gap-1">
+                <If when={allowedEffortOptions().length > 0}>
+                  <Text class="px-2 py-1 text-xs font-semibold text-muted-foreground">
+                    {tr('settings.model.modelConfig.reasoningEffort.label')}
+                  </Text>
+                  <Each of={allowedEffortOptions()}>
+                    {(opt) => (
+                      <BaseButton
+                        testID={`thinking-option-${opt().value}`}
+                        onPress={() => handleSelectEffort(opt().value)}
+                        class={
+                          thinkingEffort() === opt().value
+                            ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
+                            : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
+                        }
+                      >
+                        <Text class="text-xs text-popover-foreground flex-1 truncate">
+                          {tr(opt().labelKey)}
+                        </Text>
+                        <If when={thinkingEffort() === opt().value}>
+                          <Icon name="check" size={13} color={token('foreground')} />
+                        </If>
+                      </BaseButton>
+                    )}
+                  </Each>
+                </If>
+                <If
+                  when={
+                    allowedEffortOptions().length === 0 &&
+                    activeModelCapabilities().supportsThinkingBudget
+                  }
+                >
+                  <Text class="px-2 py-1 text-xs font-semibold text-muted-foreground">
+                    {tr('settings.model.modelConfig.thinkingBudget.label')}
+                  </Text>
+                  <BaseButton
+                    testID="thinking-budget-off"
+                    onPress={() => handleSelectThinkingBudget(0, true)}
+                    class={
+                      thinkingBudgetSetting() === 0 || thinkingBudgetSetting() === null
+                        ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
+                        : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
+                    }
+                  >
+                    <Text class="text-xs text-popover-foreground flex-1 truncate">
+                      {tr('settings.model.modelConfig.reasoningEffort.options.none')}
+                    </Text>
+                    <If when={thinkingBudgetSetting() === 0 || thinkingBudgetSetting() === null}>
+                      <Icon name="check" size={13} color={token('foreground')} />
+                    </If>
+                  </BaseButton>
+                  <If when={thinkingBudgetSliderSpec().supportsAuto}>
                     <BaseButton
-                      testID={`thinking-option-${opt().value}`}
-                      onPress={() => handleSelectEffort(opt().value)}
+                      testID="thinking-budget-auto"
+                      onPress={() => handleSelectThinkingBudget(-1, true)}
                       class={
-                        thinkingEffort() === opt().value
+                        thinkingBudgetSetting() === -1
                           ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
                           : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
                       }
                     >
                       <Text class="text-xs text-popover-foreground flex-1 truncate">
-                        {tr(opt().labelKey)}
+                        {tr('chat.attachments.auto')}
                       </Text>
-                      <If when={thinkingEffort() === opt().value}>
+                      <If when={thinkingBudgetSetting() === -1}>
                         <Icon name="check" size={13} color={token('foreground')} />
                       </If>
                     </BaseButton>
-                  )}
-                </Each>
+                  </If>
+                  <View class="px-2 pt-1.5 pb-1">
+                    <Slider
+                      label={tr('settings.model.modelConfig.thinkingBudget.label')}
+                      showValue
+                      value={thinkingBudgetSliderSpec().value}
+                      min={thinkingBudgetSliderSpec().min}
+                      max={thinkingBudgetSliderSpec().max}
+                      step={thinkingBudgetSliderSpec().step}
+                      onChange={(rawVal) => {
+                        const spec = thinkingBudgetSliderSpec()
+                        const clamped = Math.max(spec.min, Math.min(spec.max, Math.round(rawVal)))
+                        handleSelectThinkingBudget(clamped, false)
+                      }}
+                    />
+                  </View>
+                </If>
+                <If
+                  when={
+                    allowedEffortOptions().length === 0 &&
+                    !activeModelCapabilities().supportsThinkingBudget &&
+                    activeModelCapabilities().reasoningMode === 'fixed'
+                  }
+                >
+                  <View class="px-2 py-1.5 gap-0.5">
+                    <Text class="text-xs font-semibold text-popover-foreground">
+                      {tr('settings.model.modelConfig.reasoning.label')}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {tr('settings.model.modelConfig.reasoning.description')}
+                    </Text>
+                  </View>
+                </If>
               </View>
             </Popover>
           </If>
@@ -1012,18 +1125,9 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                         onChange={(v) => {
                           if (activeModelCapabilities().temperatureMode === 'fixed') return
                           const next = Math.round(v) / 100
-                          temperatureSetting.set(next)
-                          const sid = activeSessionId()
-                          if (sid) {
-                            recordSessionGenerationUpdate(sid, { temperature: next })
-                            if (coreStatus().state === 'ready') {
-                              void createSessionClient()
-                                .updateSessionGenerationSettings(sid, { temperature: next })
-                                .catch(() => {})
-                            }
-                          } else {
-                            setDraftGenerationField('temperature', next)
-                          }
+                          void updateActiveGenerationSettings(activeSessionId(), {
+                            temperature: next
+                          })
                         }}
                       />
                       <If when={activeModelCapabilities().temperatureMode === 'fixed'}>
@@ -1044,18 +1148,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                     onChange={(rawVal) => {
                       const spec = maxTokensSliderSpec()
                       const v = Math.max(spec.min, Math.min(spec.max, Math.round(rawVal)))
-                      maxTokensSetting.set(v)
-                      const sid = activeSessionId()
-                      if (sid) {
-                        recordSessionGenerationUpdate(sid, { maxTokens: v })
-                        if (coreStatus().state === 'ready') {
-                          void createSessionClient()
-                            .updateSessionGenerationSettings(sid, { maxTokens: v })
-                            .catch(() => {})
-                        }
-                      } else {
-                        setDraftGenerationField('maxTokens', v)
-                      }
+                      void updateActiveGenerationSettings(activeSessionId(), { maxTokens: v })
                     }}
                   />
                   <TextArea
@@ -1063,18 +1156,11 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                     value={systemPromptSetting()}
                     minHeight={64}
                     onChange={(v) => {
-                      systemPromptSetting.set(v)
-                      const sid = activeSessionId()
-                      if (sid) {
-                        recordSessionGenerationUpdate(sid, { systemPrompt: v })
-                        if (coreStatus().state === 'ready') {
-                          void createSessionClient()
-                            .updateSessionGenerationSettings(sid, { systemPrompt: v })
-                            .catch(() => {})
-                        }
-                      } else {
-                        setDraftGenerationField('systemPrompt', v)
-                      }
+                      void updateActiveGenerationSettings(
+                        activeSessionId(),
+                        { systemPrompt: v },
+                        { debounceMs: 300 }
+                      )
                     }}
                   />
 

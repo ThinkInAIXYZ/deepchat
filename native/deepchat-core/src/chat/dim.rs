@@ -945,16 +945,18 @@ impl SessionBinding {
         if !std::path::Path::new(&config.cwd).is_absolute() {
             config.instructions.project_instructions = runtime::InstructionMode::Off;
         }
-        config.model = provider::selection(
+        config.model = provider::selection_for_provider(
+            &self.ports.providers,
             &self.provider_id,
             &self.model_id,
             &self.caps,
             &self.effective_params,
         );
-        config.model.metadata = Some(types::RequestMetadata {
-            session_id: Some(id.into()),
-            ..Default::default()
-        });
+        config
+            .model
+            .metadata
+            .get_or_insert_with(Default::default)
+            .session_id = Some(id.into());
 
         let effective_mode = self.effective_permission_mode();
         config.permission_policy.preset = permission_preset_for_mode(&effective_mode);
@@ -986,9 +988,9 @@ impl SessionBinding {
                     config.excluded_tools.push(name.into());
                 }
             }
-            // Exclude Dim modality tools unless explicitly active or non-minimal.
-            if mode == "minimal" {
-                for name in DIM_MODALITY_TOOLS {
+            // Exclude Dim modality tools whenever minimal mode or explicitly disabled.
+            for name in DIM_MODALITY_TOOLS {
+                if mode == "minimal" || crate::tools::is_tool_disabled(name, &disabled) {
                     config.excluded_tools.push(name.into());
                 }
             }
@@ -1025,6 +1027,15 @@ impl SessionBinding {
         config.excluded_tools.sort();
         config.excluded_tools.dedup();
         config
+    }
+
+    pub(super) fn supports_dim_provider_web_search(&self) -> bool {
+        self.ports
+            .providers
+            .get_provider(&self.provider_id)
+            .ok()
+            .flatten()
+            .is_some_and(|rec| provider::is_official_deepseek_responses_route(&rec, &self.model_id))
     }
 
     async fn checked_input(

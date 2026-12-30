@@ -9,6 +9,13 @@ import {
   type ToolModeOverride
 } from '@shared/toolMode'
 import type { AcpAuthChallenge, AcpAuthMethodView } from '@shared/types/acp'
+import {
+  getReasoningEffortDefault,
+  getReasoningEffortOptions,
+  hasThinkingBudgetSupport,
+  isReasoningEffort,
+  type ReasoningMode
+} from '@shared/types/model-db'
 import type { SessionGenerationSettings } from '@shared/types/agent-interface'
 import type { MCPToolDefinition } from '@shared/types/mcp'
 import {
@@ -23,7 +30,7 @@ import {
 } from '../api'
 import { pushToast, tr } from '../ui'
 import { selectedAgent } from './projectStore'
-import { activeSessionId, onActiveSessionChange } from './sessionStore'
+import { activeSessionId, onActiveSessionChange, sessions } from './sessionStore'
 
 const ONBOARDING_DISMISSED_KEY = 'deepchat.nsh.onboardingDismissed'
 
@@ -62,13 +69,25 @@ export const catalogLoaded = signal<boolean>(false)
 
 export type ThinkingEffortOption = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
+export interface ThinkingBudgetBounds {
+  min?: number
+  max?: number
+  default?: number
+  auto?: number
+  off?: number
+}
+
 export interface ActiveModelCapabilityBounds {
   loading: boolean
   supportsReasoning: boolean
+  reasoningMode?: ReasoningMode
   effortOptions: ThinkingEffortOption[]
+  supportsThinkingBudget: boolean
+  thinkingBudgetRange: ThinkingBudgetBounds
   defaultReasoningEnabled?: boolean
   defaultReasoningEffort?: ThinkingEffortOption
   defaultToolMode?: ToolMode
+  defaultTemperature?: number
   temperatureMode: 'editable' | 'fixed' | 'unsupported'
   fixedTemperature?: number
   maxTokensLimit: number
@@ -104,7 +123,9 @@ export interface GenerationSettingsState {
   contextLength: number
   systemPrompt: string
   thinkingEffort: ThinkingEffortOption
+  thinkingBudget: number | null
   hasExplicitReasoningEffort?: boolean
+  hasExplicitThinkingBudget?: boolean
 }
 
 function parseThinkingEffort(raw?: string | null): ThinkingEffortOption | null {
@@ -123,26 +144,63 @@ function parseThinkingEffort(raw?: string | null): ThinkingEffortOption | null {
   return null
 }
 
-function resolveDefaultThinkingEffort(caps: ActiveModelCapabilityBounds): ThinkingEffortOption {
-  if (!caps.supportsReasoning) return 'off'
-  if (caps.defaultReasoningEffort && caps.defaultReasoningEffort !== 'off') {
+export function resolveDefaultThinkingEffort(
+  caps: ActiveModelCapabilityBounds
+): ThinkingEffortOption {
+  if (!caps.supportsReasoning || caps.effortOptions.length === 0) return 'off'
+  if (caps.defaultReasoningEnabled === false) return 'off'
+  if (
+    caps.defaultReasoningEffort &&
+    caps.defaultReasoningEffort !== 'off' &&
+    caps.effortOptions.includes(caps.defaultReasoningEffort)
+  ) {
     return caps.defaultReasoningEffort
   }
-  if (
-    caps.defaultReasoningEnabled ||
-    (caps.effortOptions.length > 0 && !caps.effortOptions.includes('off'))
-  ) {
+  if (caps.defaultReasoningEnabled === true || !caps.effortOptions.includes('off')) {
     return caps.effortOptions.includes('medium')
       ? 'medium'
-      : (caps.effortOptions.find((opt) => opt !== 'off') ?? 'medium')
+      : (caps.effortOptions.find((opt) => opt !== 'off') ?? 'off')
   }
   return 'off'
 }
 
+export function resolveDefaultThinkingBudget(caps: ActiveModelCapabilityBounds): number | null {
+  if (!caps.supportsReasoning || !caps.supportsThinkingBudget) return null
+  if (caps.defaultReasoningEnabled === false) return 0
+  if (caps.defaultReasoningEnabled === true) {
+    const range = caps.thinkingBudgetRange
+    if (typeof range.default === 'number') return range.default
+    if (typeof range.auto === 'number') return range.auto
+    const min = typeof range.min === 'number' && range.min > 0 ? range.min : 1024
+    const max =
+      typeof range.max === 'number' && range.max >= min
+        ? range.max
+        : Math.max(min, Math.min(32768, caps.maxTokensLimit))
+    return Math.min(max, Math.max(min, 4096))
+  }
+  return 0
+}
+
+function isCurrentReasoningEnabled(caps: ActiveModelCapabilityBounds): boolean {
+  if (!caps.supportsReasoning) return false
+  if (caps.reasoningMode === 'fixed') return true
+  if (caps.effortOptions.length > 0) {
+    return thinkingEffort() !== 'off'
+  }
+  if (caps.supportsThinkingBudget) {
+    const b = thinkingBudgetSetting()
+    return b === -1 || (typeof b === 'number' && b > 0)
+  }
+  return Boolean(caps.defaultReasoningEnabled)
+}
+
 const DEFAULT_CAPABILITY_BOUNDS: ActiveModelCapabilityBounds = {
   loading: false,
-  supportsReasoning: true,
-  effortOptions: ['off', 'low', 'medium', 'high'],
+  supportsReasoning: false,
+  effortOptions: [],
+  supportsThinkingBudget: false,
+  thinkingBudgetRange: {},
+  defaultTemperature: 0.6,
   temperatureMode: 'editable',
   maxTokensLimit: 32768,
   contextLengthLimit: 128000,
@@ -175,7 +233,8 @@ let defaultAgentDisabledTools: string[] = [...DEFAULT_NORMALIZED_DISABLED_AGENT_
 
 export const selectedProviderId = signal<string>('')
 export const selectedModelId = signal<string>('')
-export const thinkingEffort = signal<ThinkingEffortOption>('medium')
+export const thinkingEffort = signal<ThinkingEffortOption>('off')
+export const thinkingBudgetSetting = signal<number | null>(null)
 export const permissionMode = signal<PermissionModeOption>('full_access')
 export const sessionPermissionModeById = signal<Record<string, PermissionModeOption>>({})
 export const draftToolModeOverride = signal<ToolModeOverride>(null)
@@ -188,9 +247,9 @@ export const draftDisabledAgentTools = signal<string[]>([
 ])
 export const sessionDisabledAgentToolsById = signal<Record<string, string[]>>({})
 export const pendingDisabledAgentToolsById = signal<Record<string, string[]>>({})
-export const temperatureSetting = signal<number>(0.7)
-export const maxTokensSetting = signal<number>(4096)
-export const contextLengthSetting = signal<number>(32768)
+export const temperatureSetting = signal<number>(0.6)
+export const maxTokensSetting = signal<number>(32768)
+export const contextLengthSetting = signal<number>(128000)
 export const systemPromptSetting = signal<string>('')
 export const draftGenerationOverrides = signal<Partial<SessionGenerationSettings>>({})
 export const sessionGenerationById = signal<Record<string, GenerationSettingsState>>({})
@@ -267,6 +326,16 @@ const acpCommandsEventSeqBySession = new Map<string, number>()
 const acpOptionWriteSeqBySession = new Map<string, number>()
 let generationHydrateSeq = 0
 let activeGenerationOwnerId: string | null = null
+let defaultAgentSystemPrompt = ''
+const pendingModelUpdates = new Map<string, Promise<void>>()
+const modelWriteSeqBySession = new Map<string, number>()
+const confirmedModelBySession = new Map<string, { providerId: string; modelId: string }>()
+const pendingGenerationUpdates = new Map<string, Promise<void>>()
+const generationWriteSeqBySession = new Map<string, number>()
+const confirmedGenerationBySession = new Map<string, GenerationSettingsState>()
+const debouncedGenerationPatchesBySession = new Map<string, Partial<SessionGenerationSettings>>()
+const debouncedGenerationTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
+const debouncedGenerationRefreshBySession = new Map<string, boolean>()
 let permissionModeHydrateSeq = 0
 let activePermissionOwnerId: string | null = null
 let defaultAgentPermissionMode: PermissionModeOption = 'full_access'
@@ -759,18 +828,26 @@ export async function waitPendingDisabledAgentToolsUpdate(sessionId: string): Pr
 }
 
 export async function waitPendingSessionConfigUpdates(sessionId: string): Promise<void> {
-  const pending: Array<Promise<void>> = []
-  const perm = pendingPermissionModeUpdates.get(sessionId)
-  if (perm) pending.push(perm)
-  const toolMode = pendingToolModeUpdates.get(sessionId)
-  if (toolMode) pending.push(toolMode)
-  const disabledTools = pendingDisabledToolsUpdates.get(sessionId)
-  if (disabledTools) pending.push(disabledTools)
-  if (pending.length === 0) return
-  try {
-    await Promise.all(pending)
-  } catch {
-    // errors already handled in individual setters
+  flushDebouncedGenerationUpdate(sessionId)
+  for (let round = 0; round < 3; round += 1) {
+    const pending: Array<Promise<void>> = []
+    const modelUpd = pendingModelUpdates.get(sessionId)
+    if (modelUpd) pending.push(modelUpd)
+    const genUpd = pendingGenerationUpdates.get(sessionId)
+    if (genUpd) pending.push(genUpd)
+    const perm = pendingPermissionModeUpdates.get(sessionId)
+    if (perm) pending.push(perm)
+    const toolMode = pendingToolModeUpdates.get(sessionId)
+    if (toolMode) pending.push(toolMode)
+    const disabledTools = pendingDisabledToolsUpdates.get(sessionId)
+    if (disabledTools) pending.push(disabledTools)
+    if (pending.length === 0) return
+    try {
+      await Promise.all(pending)
+    } catch {
+      // errors already handled in individual setters
+    }
+    flushDebouncedGenerationUpdate(sessionId)
   }
 }
 
@@ -929,6 +1006,18 @@ export async function waitPendingPermissionModeUpdate(sessionId: string): Promis
   }
 }
 
+function bumpSessionModelWriteSeq(sessionId: string): number {
+  const next = (modelWriteSeqBySession.get(sessionId) ?? 0) + 1
+  modelWriteSeqBySession.set(sessionId, next)
+  return next
+}
+
+function bumpSessionGenerationWriteSeq(sessionId: string): number {
+  const next = (generationWriteSeqBySession.get(sessionId) ?? 0) + 1
+  generationWriteSeqBySession.set(sessionId, next)
+  return next
+}
+
 export function resetDraftGenerationOverrides(): void {
   draftGenerationOverrides.set({})
 }
@@ -941,8 +1030,28 @@ export function setDraftGenerationField<K extends keyof SessionGenerationSetting
 }
 
 export function getFirstTurnGenerationSettings(): Partial<SessionGenerationSettings> | undefined {
-  const overrides = draftGenerationOverrides()
-  return Object.keys(overrides).length > 0 ? { ...overrides } : undefined
+  const overrides: Partial<SessionGenerationSettings> = { ...draftGenerationOverrides() }
+  const caps = activeModelCapabilities()
+  if (
+    !caps.loading &&
+    caps.supportsReasoning &&
+    caps.defaultReasoningEnabled === true &&
+    overrides.reasoningEffort === undefined &&
+    overrides.thinkingBudget === undefined
+  ) {
+    if (caps.effortOptions.length > 0) {
+      const eff = resolveDefaultThinkingEffort(caps)
+      if (eff !== 'off') {
+        overrides.reasoningEffort = eff
+      }
+    } else if (caps.supportsThinkingBudget) {
+      const budget = resolveDefaultThinkingBudget(caps)
+      if (budget !== null && budget !== 0) {
+        overrides.thinkingBudget = budget
+      }
+    }
+  }
+  return Object.keys(overrides).length > 0 ? overrides : undefined
 }
 
 export function applyGenerationStateToSignals(state: Partial<GenerationSettingsState>): void {
@@ -961,6 +1070,28 @@ export function applyGenerationStateToSignals(state: Partial<GenerationSettingsS
   if (state.thinkingEffort) {
     thinkingEffort.set(state.thinkingEffort)
   }
+  if (state.thinkingBudget !== undefined) {
+    thinkingBudgetSetting.set(state.thinkingBudget)
+  }
+}
+
+export async function syncDraftAgentDefaults(agentId: string): Promise<void> {
+  if (!agentId || coreStatus().state !== 'ready') return
+  try {
+    const cfg = await createConfigClient().resolveDeepChatAgentConfig(agentId)
+    if (selectedAgent().id !== agentId) return
+    const sp = typeof cfg?.systemPrompt === 'string' ? cfg.systemPrompt : ''
+    defaultAgentSystemPrompt = sp
+    if (
+      activeSessionId() === null &&
+      activeGenerationOwnerId === null &&
+      draftGenerationOverrides().systemPrompt === undefined
+    ) {
+      systemPromptSetting.set(sp)
+    }
+  } catch {
+    // keep previous default agent prompt
+  }
 }
 
 export function activateNewThreadGenerationSettings(): void {
@@ -968,20 +1099,66 @@ export function activateNewThreadGenerationSettings(): void {
   activeGenerationOwnerId = null
   activateNewThreadToolMode()
   const draft = draftGenerationOverrides()
+  const caps = activeModelCapabilities()
   const effort: ThinkingEffortOption =
-    parseThinkingEffort(draft.reasoningEffort) ??
-    resolveDefaultThinkingEffort(activeModelCapabilities())
+    parseThinkingEffort(draft.reasoningEffort) ?? resolveDefaultThinkingEffort(caps)
+  const budget: number | null =
+    typeof draft.thinkingBudget === 'number'
+      ? draft.thinkingBudget
+      : resolveDefaultThinkingBudget(caps)
+  const fallbackTemp =
+    caps.temperatureMode === 'fixed' && typeof caps.fixedTemperature === 'number'
+      ? caps.fixedTemperature
+      : (caps.defaultTemperature ?? 0.6)
   applyGenerationStateToSignals({
-    temperature: typeof draft.temperature === 'number' ? draft.temperature : 0.7,
-    maxTokens: typeof draft.maxTokens === 'number' ? draft.maxTokens : 4096,
-    contextLength: typeof draft.contextLength === 'number' ? draft.contextLength : 32768,
-    systemPrompt: typeof draft.systemPrompt === 'string' ? draft.systemPrompt : '',
-    thinkingEffort: effort
+    temperature: typeof draft.temperature === 'number' ? draft.temperature : fallbackTemp,
+    maxTokens: typeof draft.maxTokens === 'number' ? draft.maxTokens : caps.maxTokensLimit,
+    contextLength:
+      typeof draft.contextLength === 'number' ? draft.contextLength : caps.contextLengthLimit,
+    systemPrompt:
+      typeof draft.systemPrompt === 'string' ? draft.systemPrompt : defaultAgentSystemPrompt,
+    thinkingEffort: effort,
+    thinkingBudget: budget
   })
 }
 
-export async function hydrateSessionGenerationSettings(sessionId: string): Promise<void> {
+function mapRawGenerationSettings(
+  raw: SessionGenerationSettings,
+  caps: ActiveModelCapabilityBounds
+): GenerationSettingsState {
+  const parsedEffort = parseThinkingEffort(raw.reasoningEffort)
+  const effort: ThinkingEffortOption = parsedEffort ?? resolveDefaultThinkingEffort(caps)
+  const parsedBudget =
+    typeof raw.thinkingBudget === 'number' && Number.isFinite(raw.thinkingBudget)
+      ? raw.thinkingBudget
+      : null
+  const budget: number | null =
+    parsedBudget !== null ? parsedBudget : resolveDefaultThinkingBudget(caps)
+  return {
+    temperature:
+      typeof raw.temperature === 'number' && Number.isFinite(raw.temperature)
+        ? raw.temperature
+        : (caps.defaultTemperature ?? 0.6),
+    maxTokens:
+      typeof raw.maxTokens === 'number' && raw.maxTokens > 0 ? raw.maxTokens : caps.maxTokensLimit,
+    contextLength:
+      typeof raw.contextLength === 'number' && raw.contextLength > 0
+        ? raw.contextLength
+        : caps.contextLengthLimit,
+    systemPrompt: typeof raw.systemPrompt === 'string' ? raw.systemPrompt : '',
+    thinkingEffort: effort,
+    thinkingBudget: budget,
+    hasExplicitReasoningEffort: parsedEffort !== null,
+    hasExplicitThinkingBudget: parsedBudget !== null
+  }
+}
+
+export async function hydrateSessionGenerationSettings(
+  sessionId: string,
+  options?: { skipPendingModelWait?: boolean }
+): Promise<void> {
   const seq = ++generationHydrateSeq
+  const writeSeqAtStart = generationWriteSeqBySession.get(sessionId) ?? 0
   activeGenerationOwnerId = sessionId
   const cached = sessionGenerationById()[sessionId]
   if (cached) {
@@ -989,19 +1166,26 @@ export async function hydrateSessionGenerationSettings(sessionId: string): Promi
   }
   if (coreStatus().state !== 'ready') return
   try {
+    if (!options?.skipPendingModelWait) {
+      const pendingModel = pendingModelUpdates.get(sessionId)
+      if (pendingModel) {
+        await pendingModel.catch(() => {})
+      }
+    }
+    const pendingGen = pendingGenerationUpdates.get(sessionId)
+    if (pendingGen) {
+      await pendingGen.catch(() => {})
+    }
+    if ((generationWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart) {
+      return
+    }
     const raw = await createSessionClient().getSessionGenerationSettings(sessionId)
     if (!raw) return
-    const parsedEffort = parseThinkingEffort(raw.reasoningEffort)
-    const effort: ThinkingEffortOption =
-      parsedEffort ?? resolveDefaultThinkingEffort(activeModelCapabilities())
-    const mapped: GenerationSettingsState = {
-      temperature: typeof raw.temperature === 'number' ? raw.temperature : 0.7,
-      maxTokens: typeof raw.maxTokens === 'number' ? raw.maxTokens : 4096,
-      contextLength: typeof raw.contextLength === 'number' ? raw.contextLength : 32768,
-      systemPrompt: typeof raw.systemPrompt === 'string' ? raw.systemPrompt : '',
-      thinkingEffort: effort,
-      hasExplicitReasoningEffort: parsedEffort !== null
+    if ((generationWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart) {
+      return
     }
+    const mapped = mapRawGenerationSettings(raw, activeModelCapabilities())
+    confirmedGenerationBySession.set(sessionId, mapped)
     sessionGenerationById.update((m) => ({ ...m, [sessionId]: mapped }))
     if (seq === generationHydrateSeq && activeGenerationOwnerId === sessionId) {
       applyGenerationStateToSignals(mapped)
@@ -1021,10 +1205,280 @@ export function recordSessionGenerationUpdate(
       maxTokens: maxTokensSetting(),
       contextLength: contextLengthSetting(),
       systemPrompt: systemPromptSetting(),
-      thinkingEffort: thinkingEffort()
+      thinkingEffort: thinkingEffort(),
+      thinkingBudget: thinkingBudgetSetting()
     }
     return { ...map, [sessionId]: { ...prev, ...patch } }
   })
+}
+
+function enqueueSessionGenerationPatch(
+  sessionId: string,
+  patch: Partial<SessionGenerationSettings>,
+  refreshCapabilities: boolean
+): Promise<boolean> {
+  if (coreStatus().state !== 'ready') {
+    const current = sessionGenerationById()[sessionId]
+    if (current) {
+      confirmedGenerationBySession.set(sessionId, current)
+    }
+    if (refreshCapabilities) {
+      void refreshActiveModelCapabilities()
+    }
+    return Promise.resolve(true)
+  }
+
+  const writeSeq = bumpSessionGenerationWriteSeq(sessionId)
+  const previousChain = pendingGenerationUpdates.get(sessionId) ?? Promise.resolve()
+  let succeeded = true
+  const task = previousChain
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const updated = await createSessionClient().updateSessionGenerationSettings(
+          sessionId,
+          patch
+        )
+        const mapped = updated
+          ? mapRawGenerationSettings(updated, activeModelCapabilities())
+          : (sessionGenerationById()[sessionId] ?? {
+              temperature: temperatureSetting(),
+              maxTokens: maxTokensSetting(),
+              contextLength: contextLengthSetting(),
+              systemPrompt: systemPromptSetting(),
+              thinkingEffort: thinkingEffort(),
+              thinkingBudget: thinkingBudgetSetting()
+            })
+        confirmedGenerationBySession.set(sessionId, mapped)
+        if (generationWriteSeqBySession.get(sessionId) === writeSeq) {
+          sessionGenerationById.update((map) => ({ ...map, [sessionId]: mapped }))
+          if (activeGenerationOwnerId === sessionId) {
+            applyGenerationStateToSignals(mapped)
+          }
+        }
+        if (refreshCapabilities && activeGenerationOwnerId === sessionId) {
+          await refreshActiveModelCapabilities()
+        }
+      } catch (error) {
+        succeeded = false
+        if (generationWriteSeqBySession.get(sessionId) === writeSeq) {
+          const rollback = confirmedGenerationBySession.get(sessionId)
+          if (rollback) {
+            sessionGenerationById.update((map) => ({ ...map, [sessionId]: rollback }))
+            if (activeGenerationOwnerId === sessionId) {
+              applyGenerationStateToSignals(rollback)
+            }
+          }
+        }
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: error instanceof Error ? error.message : String(error),
+          tone: 'error',
+          durationMs: 3200
+        })
+      }
+    })
+  pendingGenerationUpdates.set(sessionId, task)
+  void task.finally(() => {
+    if (pendingGenerationUpdates.get(sessionId) === task) {
+      pendingGenerationUpdates.delete(sessionId)
+    }
+  })
+  return task.then(() => succeeded)
+}
+
+export function flushDebouncedGenerationUpdate(sessionId: string): Promise<boolean> {
+  const timer = debouncedGenerationTimersBySession.get(sessionId)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    debouncedGenerationTimersBySession.delete(sessionId)
+  }
+  const queued = debouncedGenerationPatchesBySession.get(sessionId)
+  const shouldRefresh = debouncedGenerationRefreshBySession.get(sessionId) ?? false
+  debouncedGenerationPatchesBySession.delete(sessionId)
+  debouncedGenerationRefreshBySession.delete(sessionId)
+  if (!queued || Object.keys(queued).length === 0) {
+    return Promise.resolve(true)
+  }
+  return enqueueSessionGenerationPatch(sessionId, queued, shouldRefresh)
+}
+
+export async function updateActiveGenerationSettings(
+  sessionId: string | null,
+  patch: Partial<SessionGenerationSettings>,
+  options?: { debounceMs?: number; refreshCapabilities?: boolean }
+): Promise<boolean> {
+  const localPatch: Partial<GenerationSettingsState> = {}
+  if (typeof patch.temperature === 'number' && Number.isFinite(patch.temperature)) {
+    localPatch.temperature = patch.temperature
+  }
+  if (typeof patch.maxTokens === 'number' && Number.isFinite(patch.maxTokens)) {
+    localPatch.maxTokens = patch.maxTokens
+  }
+  if (typeof patch.contextLength === 'number' && Number.isFinite(patch.contextLength)) {
+    localPatch.contextLength = patch.contextLength
+  }
+  if (typeof patch.systemPrompt === 'string') {
+    localPatch.systemPrompt = patch.systemPrompt
+  }
+  if (patch.reasoningEffort !== undefined) {
+    const parsed = parseThinkingEffort(patch.reasoningEffort)
+    if (parsed) {
+      localPatch.thinkingEffort = parsed
+      localPatch.hasExplicitReasoningEffort = true
+    }
+  }
+  if (patch.thinkingBudget !== undefined) {
+    localPatch.thinkingBudget =
+      typeof patch.thinkingBudget === 'number' ? patch.thinkingBudget : null
+    localPatch.hasExplicitThinkingBudget = patch.thinkingBudget !== null
+  }
+
+  if (!sessionId) {
+    activeGenerationOwnerId = null
+    applyGenerationStateToSignals(localPatch)
+    draftGenerationOverrides.update((prev) => ({ ...prev, ...patch }))
+    if (options?.refreshCapabilities) {
+      void refreshActiveModelCapabilities()
+    }
+    return true
+  }
+
+  const cachedMap = sessionGenerationById()
+  if (!confirmedGenerationBySession.has(sessionId)) {
+    const baseline: GenerationSettingsState = cachedMap[sessionId] ?? {
+      temperature: temperatureSetting(),
+      maxTokens: maxTokensSetting(),
+      contextLength: contextLengthSetting(),
+      systemPrompt: systemPromptSetting(),
+      thinkingEffort: thinkingEffort(),
+      thinkingBudget: thinkingBudgetSetting()
+    }
+    confirmedGenerationBySession.set(sessionId, baseline)
+  }
+
+  activeGenerationOwnerId = sessionId
+  applyGenerationStateToSignals(localPatch)
+  recordSessionGenerationUpdate(sessionId, localPatch)
+
+  const debounceMs = options?.debounceMs ?? 0
+  if (debounceMs > 0) {
+    const merged: Partial<SessionGenerationSettings> = {
+      ...(debouncedGenerationPatchesBySession.get(sessionId) ?? {}),
+      ...patch
+    }
+    debouncedGenerationPatchesBySession.set(sessionId, merged)
+    if (options?.refreshCapabilities) {
+      debouncedGenerationRefreshBySession.set(sessionId, true)
+    }
+    const existingTimer = debouncedGenerationTimersBySession.get(sessionId)
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer)
+    }
+    const timer = setTimeout(() => {
+      void flushDebouncedGenerationUpdate(sessionId)
+    }, debounceMs)
+    debouncedGenerationTimersBySession.set(sessionId, timer)
+    return true
+  }
+
+  const existingTimer = debouncedGenerationTimersBySession.get(sessionId)
+  if (existingTimer !== undefined) {
+    clearTimeout(existingTimer)
+    debouncedGenerationTimersBySession.delete(sessionId)
+  }
+  const pendingDebounced = debouncedGenerationPatchesBySession.get(sessionId) ?? {}
+  const pendingRefresh = debouncedGenerationRefreshBySession.get(sessionId) ?? false
+  debouncedGenerationPatchesBySession.delete(sessionId)
+  debouncedGenerationRefreshBySession.delete(sessionId)
+  const mergedPatch: Partial<SessionGenerationSettings> = { ...pendingDebounced, ...patch }
+  return await enqueueSessionGenerationPatch(
+    sessionId,
+    mergedPatch,
+    Boolean(options?.refreshCapabilities || pendingRefresh)
+  )
+}
+
+export async function setActiveSessionModel(
+  sessionId: string | null,
+  providerId: string,
+  modelId: string
+): Promise<boolean> {
+  if (!sessionId) {
+    selectModel(providerId, modelId, true)
+    return true
+  }
+
+  const prevConfirmed =
+    confirmedModelBySession.get(sessionId) ??
+    (() => {
+      const existing = sessions().find((s) => s.id === sessionId)
+      return {
+        providerId: existing?.providerId ?? selectedProviderId(),
+        modelId: existing?.modelId ?? selectedModelId()
+      }
+    })()
+  if (!confirmedModelBySession.has(sessionId)) {
+    confirmedModelBySession.set(sessionId, prevConfirmed)
+  }
+
+  const writeSeq = bumpSessionModelWriteSeq(sessionId)
+  selectModel(providerId, modelId, true, { deferCapabilities: true })
+  sessions.update((list) =>
+    list.map((s) => (s.id === sessionId ? { ...s, providerId, modelId } : s))
+  )
+
+  if (coreStatus().state !== 'ready') {
+    confirmedModelBySession.set(sessionId, { providerId, modelId })
+    void refreshActiveModelCapabilities(providerId, modelId)
+    return true
+  }
+
+  const previousChain = pendingModelUpdates.get(sessionId) ?? Promise.resolve()
+  let succeeded = true
+  const task = previousChain
+    .catch(() => {})
+    .then(async () => {
+      try {
+        await createSessionClient().setSessionModel(sessionId, providerId, modelId)
+        confirmedModelBySession.set(sessionId, { providerId, modelId })
+        if (modelWriteSeqBySession.get(sessionId) === writeSeq && activeSessionId() === sessionId) {
+          await hydrateSessionGenerationSettings(sessionId, { skipPendingModelWait: true })
+          if (activeSessionId() === sessionId) {
+            await refreshActiveModelCapabilities(providerId, modelId)
+          }
+        }
+      } catch (error) {
+        succeeded = false
+        if (modelWriteSeqBySession.get(sessionId) === writeSeq) {
+          const rollback = confirmedModelBySession.get(sessionId) ?? prevConfirmed
+          sessions.update((list) =>
+            list.map((s) =>
+              s.id === sessionId
+                ? { ...s, providerId: rollback.providerId, modelId: rollback.modelId }
+                : s
+            )
+          )
+          if (activeSessionId() === sessionId) {
+            selectModel(rollback.providerId, rollback.modelId, false)
+          }
+        }
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: error instanceof Error ? error.message : String(error),
+          tone: 'error',
+          durationMs: 3200
+        })
+      }
+    })
+  pendingModelUpdates.set(sessionId, task)
+  void task.finally(() => {
+    if (pendingModelUpdates.get(sessionId) === task) {
+      pendingModelUpdates.delete(sessionId)
+    }
+  })
+  await task
+  return succeeded
 }
 
 export async function refreshActiveModelCapabilities(
@@ -1037,13 +1491,16 @@ export async function refreshActiveModelCapabilities(
   }
   if (coreStatus().state !== 'ready') {
     const info = availableModels().find((m) => m.providerId === providerId && m.id === modelId)
+    const supportsReasoning = Boolean(info?.reasoning)
     activeModelCapabilities.set({
       ...DEFAULT_CAPABILITY_BOUNDS,
-      supportsReasoning: info ? Boolean(info.reasoning ?? true) : true
+      supportsReasoning,
+      effortOptions: supportsReasoning ? ['off', 'low', 'medium', 'high'] : []
     })
     return
   }
   const seq = ++capabilityReqSeq
+  const currentCaps = activeModelCapabilities()
   activeModelCapabilities.update((prev) => ({ ...prev, loading: true }))
   try {
     const modelClient = createModelClient()
@@ -1051,7 +1508,7 @@ export async function refreshActiveModelCapabilities(
       modelClient.getCapabilities({
         providerId,
         modelId,
-        reasoningEnabled: thinkingEffort() !== 'off'
+        reasoningEnabled: isCurrentReasoningEnabled(currentCaps)
       }),
       modelClient.getModelConfig(modelId, providerId)
     ])
@@ -1059,19 +1516,61 @@ export async function refreshActiveModelCapabilities(
     const caps = capsRes.status === 'fulfilled' ? capsRes.value : null
     const cfg = cfgRes.status === 'fulfilled' ? cfgRes.value : null
 
+    const portrait = caps?.reasoningPortrait ?? null
     const supportsReasoning = Boolean(caps?.supportsReasoning)
-    const rawOptions = caps?.reasoningPortrait?.effortOptions
-    const effortOptions: ThinkingEffortOption[] =
-      Array.isArray(rawOptions) && rawOptions.length > 0
-        ? rawOptions.map((opt) => (opt === 'none' ? 'off' : (opt as ThinkingEffortOption)))
-        : supportsReasoning
-          ? ['off', 'low', 'medium', 'high']
-          : []
-    const defaultReasoningEnabled = Boolean(caps?.reasoningPortrait?.defaultEnabled)
+    const reasoningMode = portrait?.mode
+
+    let effortOptions: ThinkingEffortOption[] = []
+    if (supportsReasoning && portrait && reasoningMode !== 'budget' && reasoningMode !== 'fixed') {
+      const rawOptions = getReasoningEffortOptions(portrait)
+      effortOptions = rawOptions
+        .filter(isReasoningEffort)
+        .map((opt) => (opt === 'none' ? 'off' : (opt as ThinkingEffortOption)))
+      if (
+        effortOptions.length > 0 &&
+        portrait.defaultEnabled === false &&
+        !effortOptions.includes('off')
+      ) {
+        effortOptions = ['off', ...effortOptions]
+      }
+    }
+
+    const portraitBudget = portrait?.budget
+    const rangeFromCaps = caps?.thinkingBudgetRange ?? {}
+    const thinkingBudgetRange: ThinkingBudgetBounds = {
+      ...(typeof (portraitBudget?.min ?? rangeFromCaps.min) === 'number'
+        ? { min: portraitBudget?.min ?? rangeFromCaps.min }
+        : {}),
+      ...(typeof (portraitBudget?.max ?? rangeFromCaps.max) === 'number'
+        ? { max: portraitBudget?.max ?? rangeFromCaps.max }
+        : {}),
+      ...(typeof (portraitBudget?.default ?? rangeFromCaps.default) === 'number'
+        ? { default: portraitBudget?.default ?? rangeFromCaps.default }
+        : {}),
+      ...(typeof portraitBudget?.auto === 'number' ? { auto: portraitBudget.auto } : {}),
+      ...(typeof portraitBudget?.off === 'number' ? { off: portraitBudget.off } : {})
+    }
+    const supportsThinkingBudget =
+      supportsReasoning &&
+      (hasThinkingBudgetSupport(portrait) ||
+        reasoningMode === 'budget' ||
+        (effortOptions.length === 0 &&
+          reasoningMode !== 'fixed' &&
+          reasoningMode !== 'level' &&
+          Object.keys(thinkingBudgetRange).length > 0))
+
+    const defaultReasoningEnabled =
+      caps?.requestPolicy?.reasoning?.mode === 'fixed'
+        ? Boolean(caps.requestPolicy.reasoning.value)
+        : portrait?.defaultEnabled === true
     const defaultReasoningEffort =
-      parseThinkingEffort(caps?.reasoningEffortDefault ?? caps?.reasoningPortrait?.effort) ??
+      parseThinkingEffort(caps?.reasoningEffortDefault ?? getReasoningEffortDefault(portrait)) ??
       undefined
     const defaultToolMode = normalizeToolModeOverride(caps?.defaultToolMode) ?? undefined
+    const defaultTemperature =
+      typeof cfg?.temperature === 'number' && Number.isFinite(cfg.temperature)
+        ? cfg.temperature
+        : 0.6
 
     let temperatureMode: ActiveModelCapabilityBounds['temperatureMode'] = 'editable'
     let fixedTemperature: number | undefined
@@ -1096,10 +1595,14 @@ export async function refreshActiveModelCapabilities(
     const nextCaps: ActiveModelCapabilityBounds = {
       loading: false,
       supportsReasoning,
+      reasoningMode,
       effortOptions,
+      supportsThinkingBudget,
+      thinkingBudgetRange,
       defaultReasoningEnabled,
       defaultReasoningEffort,
       defaultToolMode,
+      defaultTemperature,
       temperatureMode,
       fixedTemperature,
       maxTokensLimit,
@@ -1107,12 +1610,14 @@ export async function refreshActiveModelCapabilities(
       speechRecognition
     }
     activeModelCapabilities.set(nextCaps)
+
     const activeGen = activeGenerationOwnerId
       ? sessionGenerationById()[activeGenerationOwnerId]
       : undefined
+    const draft = draftGenerationOverrides()
     const hasExplicitEffort = activeGenerationOwnerId
       ? Boolean(activeGen?.hasExplicitReasoningEffort)
-      : Boolean(draftGenerationOverrides().reasoningEffort)
+      : draft.reasoningEffort !== undefined
     if (!hasExplicitEffort) {
       const resolvedDefault = resolveDefaultThinkingEffort(nextCaps)
       thinkingEffort.set(resolvedDefault)
@@ -1122,12 +1627,37 @@ export async function refreshActiveModelCapabilities(
           [activeGenerationOwnerId!]: { ...activeGen, thinkingEffort: resolvedDefault }
         }))
       }
+    } else if (effortOptions.length > 0 && !effortOptions.includes(thinkingEffort())) {
+      const resolvedDefault = resolveDefaultThinkingEffort(nextCaps)
+      thinkingEffort.set(resolvedDefault)
     }
+
+    const hasExplicitBudget = activeGenerationOwnerId
+      ? Boolean(activeGen?.hasExplicitThinkingBudget)
+      : draft.thinkingBudget !== undefined
+    if (!hasExplicitBudget) {
+      const resolvedBudget = resolveDefaultThinkingBudget(nextCaps)
+      thinkingBudgetSetting.set(resolvedBudget)
+      if (activeGenerationOwnerId && activeGen) {
+        sessionGenerationById.update((map) => ({
+          ...map,
+          [activeGenerationOwnerId!]: { ...activeGen, thinkingBudget: resolvedBudget }
+        }))
+      }
+    }
+
     if (fixedTemperature !== undefined) {
       temperatureSetting.set(fixedTemperature)
+    } else if (!activeGenerationOwnerId && draft.temperature === undefined) {
+      temperatureSetting.set(defaultTemperature)
     }
-    if (maxTokensSetting() > maxTokensLimit) {
+    if (!activeGenerationOwnerId && draft.maxTokens === undefined) {
       maxTokensSetting.set(maxTokensLimit)
+    } else if (maxTokensSetting() > maxTokensLimit) {
+      maxTokensSetting.set(maxTokensLimit)
+    }
+    if (!activeGenerationOwnerId && draft.contextLength === undefined) {
+      contextLengthSetting.set(contextLengthLimit)
     }
   } catch {
     if (seq === capabilityReqSeq) {
@@ -1823,10 +2353,17 @@ export function seedOfflinePreviewCatalog(): void {
   catalogLoading.set(false)
 }
 
-export function selectModel(providerId: string, modelId: string, persist = false): void {
+export function selectModel(
+  providerId: string,
+  modelId: string,
+  persist = false,
+  options?: { deferCapabilities?: boolean }
+): void {
   selectedProviderId.set(providerId)
   selectedModelId.set(modelId)
-  void refreshActiveModelCapabilities(providerId, modelId)
+  if (!options?.deferCapabilities) {
+    void refreshActiveModelCapabilities(providerId, modelId)
+  }
   if (persist && coreStatus().state === 'ready') {
     void createConfigClient()
       .setSetting('preferredModel', { providerId, modelId } as never)
@@ -1986,6 +2523,16 @@ export async function loadModelCatalog(): Promise<void> {
       defaultAgentDisabledTools = normalizeDisabledAgentToolNames(agentCfg.disabledAgentTools)
       if (!draftDisabledAgentToolsTouched) {
         draftDisabledAgentTools.set([...defaultAgentDisabledTools])
+      }
+    }
+    if (agentCfg && typeof agentCfg.systemPrompt === 'string') {
+      defaultAgentSystemPrompt = agentCfg.systemPrompt
+      if (
+        activeSessionId() === null &&
+        activeGenerationOwnerId === null &&
+        draftGenerationOverrides().systemPrompt === undefined
+      ) {
+        systemPromptSetting.set(agentCfg.systemPrompt)
       }
     }
     if (agentCfg && 'defaultToolMode' in agentCfg) {
