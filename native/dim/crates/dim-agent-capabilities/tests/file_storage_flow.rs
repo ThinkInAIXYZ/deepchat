@@ -1005,7 +1005,7 @@ async fn resolve_recognizes_a_linked_worktree() {
     let linked = directory.0.join("linked-checkout");
     git(
         &main_repo,
-        &["worktree", "add", "--detach", &text(&linked), "HEAD"],
+        &["worktree", "add", "--detach", "../linked-checkout", "HEAD"],
     );
 
     let (ctx, _plugin, storage, _roots) = mount_workspace(directory.0.clone(), None).await;
@@ -1384,6 +1384,8 @@ async fn a_symlink_escape_is_confined_by_the_host_boundary() {
     fs::write(secret.join("passwords.txt"), "s3cret\n").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&secret, served.join("lens")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&secret, served.join("lens")).unwrap();
     let boundary = FileToolBoundary {
         workspace: served.clone(),
         home: served.clone(),
@@ -1395,7 +1397,7 @@ async fn a_symlink_escape_is_confined_by_the_host_boundary() {
         .workspace_write(WorkspaceWriteRequest {
             cwd: text(&served),
             input: serde_json::from_value(serde_json::json!({
-                "path": served.join("lens/passwords.txt").to_string_lossy().as_ref(),
+                "path": served.join("lens").join("passwords.txt").to_string_lossy().as_ref(),
                 "content": "overwritten\n",
             }))
             .unwrap(),
