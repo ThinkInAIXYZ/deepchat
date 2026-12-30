@@ -181,17 +181,39 @@ export function resolveDefaultThinkingBudget(caps: ActiveModelCapabilityBounds):
   return 0
 }
 
-function isCurrentReasoningEnabled(caps: ActiveModelCapabilityBounds): boolean {
-  if (!caps.supportsReasoning) return false
-  if (caps.reasoningMode === 'fixed') return true
-  if (caps.effortOptions.length > 0) {
-    return thinkingEffort() !== 'off'
+export function canDisableThinkingBudget(caps: ActiveModelCapabilityBounds): boolean {
+  if (!caps.supportsThinkingBudget) return true
+  const range = caps.thinkingBudgetRange
+  if (range.off === 0) return true
+  if (caps.defaultReasoningEnabled === true && typeof range.min === 'number' && range.min > 0) {
+    return false
   }
-  if (caps.supportsThinkingBudget) {
-    const b = thinkingBudgetSetting()
-    return b === -1 || (typeof b === 'number' && b > 0)
+  return true
+}
+
+function resolveExplicitReasoningEnabledForQuery(): boolean | undefined {
+  const ownerId = activeGenerationOwnerId ?? activeSessionId()
+  if (ownerId) {
+    const activeGen = sessionGenerationById()[ownerId]
+    if (!activeGen) return undefined
+    if (activeGen.hasExplicitReasoningEffort) {
+      return activeGen.thinkingEffort !== 'off'
+    }
+    if (activeGen.hasExplicitThinkingBudget) {
+      const b = activeGen.thinkingBudget
+      return b === -1 || (typeof b === 'number' && b > 0)
+    }
+    return undefined
   }
-  return Boolean(caps.defaultReasoningEnabled)
+  const draft = draftGenerationOverrides()
+  const parsedEffort = parseThinkingEffort(draft.reasoningEffort)
+  if (parsedEffort !== null) {
+    return parsedEffort !== 'off'
+  }
+  if (typeof draft.thinkingBudget === 'number' && Number.isFinite(draft.thinkingBudget)) {
+    return draft.thinkingBudget === -1 || draft.thinkingBudget > 0
+  }
+  return undefined
 }
 
 const DEFAULT_CAPABILITY_BOUNDS: ActiveModelCapabilityBounds = {
@@ -1405,6 +1427,17 @@ export async function setActiveSessionModel(
   modelId: string
 ): Promise<boolean> {
   if (!sessionId) {
+    if (selectedProviderId() !== providerId || selectedModelId() !== modelId) {
+      draftGenerationOverrides.update((prev) => {
+        if (prev.reasoningEffort === undefined && prev.thinkingBudget === undefined) {
+          return prev
+        }
+        const next = { ...prev }
+        delete next.reasoningEffort
+        delete next.thinkingBudget
+        return next
+      })
+    }
     selectModel(providerId, modelId, true)
     return true
   }
@@ -1500,7 +1533,7 @@ export async function refreshActiveModelCapabilities(
     return
   }
   const seq = ++capabilityReqSeq
-  const currentCaps = activeModelCapabilities()
+  const explicitReasoningEnabled = resolveExplicitReasoningEnabledForQuery()
   activeModelCapabilities.update((prev) => ({ ...prev, loading: true }))
   try {
     const modelClient = createModelClient()
@@ -1508,7 +1541,9 @@ export async function refreshActiveModelCapabilities(
       modelClient.getCapabilities({
         providerId,
         modelId,
-        reasoningEnabled: isCurrentReasoningEnabled(currentCaps)
+        ...(explicitReasoningEnabled !== undefined
+          ? { reasoningEnabled: explicitReasoningEnabled }
+          : {})
       }),
       modelClient.getModelConfig(modelId, providerId)
     ])
@@ -1636,6 +1671,15 @@ export async function refreshActiveModelCapabilities(
       ? Boolean(activeGen?.hasExplicitThinkingBudget)
       : draft.thinkingBudget !== undefined
     if (!hasExplicitBudget) {
+      const resolvedBudget = resolveDefaultThinkingBudget(nextCaps)
+      thinkingBudgetSetting.set(resolvedBudget)
+      if (activeGenerationOwnerId && activeGen) {
+        sessionGenerationById.update((map) => ({
+          ...map,
+          [activeGenerationOwnerId!]: { ...activeGen, thinkingBudget: resolvedBudget }
+        }))
+      }
+    } else if (thinkingBudgetSetting() === 0 && !canDisableThinkingBudget(nextCaps)) {
       const resolvedBudget = resolveDefaultThinkingBudget(nextCaps)
       thinkingBudgetSetting.set(resolvedBudget)
       if (activeGenerationOwnerId && activeGen) {

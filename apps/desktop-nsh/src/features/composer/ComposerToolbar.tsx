@@ -20,6 +20,7 @@ import {
   acpConfigLoading,
   acpConfigOptions,
   activeModelCapabilities,
+  canDisableThinkingBudget,
   catalogLoaded,
   enabledProviderGroups,
   ensureAcpComposerState,
@@ -363,7 +364,8 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
       max,
       step,
       value,
-      supportsAuto: range.auto === -1
+      supportsAuto: range.auto === -1,
+      canDisable: canDisableThinkingBudget(caps)
     }
   }
 
@@ -866,22 +868,24 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   <Text class="px-2 py-1 text-xs font-semibold text-muted-foreground">
                     {tr('settings.model.modelConfig.thinkingBudget.label')}
                   </Text>
-                  <BaseButton
-                    testID="thinking-budget-off"
-                    onPress={() => handleSelectThinkingBudget(0, true)}
-                    class={
-                      thinkingBudgetSetting() === 0 || thinkingBudgetSetting() === null
-                        ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
-                        : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
-                    }
-                  >
-                    <Text class="text-xs text-popover-foreground flex-1 truncate">
-                      {tr('settings.model.modelConfig.reasoningEffort.options.none')}
-                    </Text>
-                    <If when={thinkingBudgetSetting() === 0 || thinkingBudgetSetting() === null}>
-                      <Icon name="check" size={13} color={token('foreground')} />
-                    </If>
-                  </BaseButton>
+                  <If when={thinkingBudgetSliderSpec().canDisable}>
+                    <BaseButton
+                      testID="thinking-budget-off"
+                      onPress={() => handleSelectThinkingBudget(0, true)}
+                      class={
+                        thinkingBudgetSetting() === 0 || thinkingBudgetSetting() === null
+                          ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
+                          : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
+                      }
+                    >
+                      <Text class="text-xs text-popover-foreground flex-1 truncate">
+                        {tr('settings.model.modelConfig.reasoningEffort.options.none')}
+                      </Text>
+                      <If when={thinkingBudgetSetting() === 0 || thinkingBudgetSetting() === null}>
+                        <Icon name="check" size={13} color={token('foreground')} />
+                      </If>
+                    </BaseButton>
+                  </If>
                   <If when={thinkingBudgetSliderSpec().supportsAuto}>
                     <BaseButton
                       testID="thinking-budget-auto"

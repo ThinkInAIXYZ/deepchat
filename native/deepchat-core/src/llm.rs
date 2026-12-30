@@ -1084,7 +1084,13 @@ pub(crate) fn build_azure_openai_chat_body(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let use_completion_tokens = is_azure_reasoning_model(model_id) || effort.is_some();
+    let oai_caps = aimux_providers::openai::language_model_capabilities::get_model_capabilities(
+        &unqualified_model_id(model_id),
+    );
+    let is_reasoning = oai_caps.is_reasoning_model || is_azure_reasoning_model(model_id);
+    let use_completion_tokens = is_reasoning || effort.is_some();
+    let allow_sampling =
+        !is_reasoning || (effort == Some("none") && oai_caps.supports_non_reasoning_parameters);
     let mut body = json!({
         "model": model_id,
         "messages": wire_messages,
@@ -1096,11 +1102,13 @@ pub(crate) fn build_azure_openai_chat_body(
     } else {
         body["max_tokens"] = json!(params.max_tokens);
     }
-    if let Some(temp) = params.temperature {
-        body["temperature"] = json!(temp);
-    }
-    if let Some(top_p) = params.top_p {
-        body["top_p"] = json!(top_p);
+    if allow_sampling {
+        if let Some(temp) = params.temperature {
+            body["temperature"] = json!(temp);
+        }
+        if let Some(top_p) = params.top_p {
+            body["top_p"] = json!(top_p);
+        }
     }
     if let Some(eff) = effort {
         body["reasoning_effort"] = json!(eff);
@@ -1173,7 +1181,14 @@ pub(crate) fn build_vertex_generate_body(
         );
     }
     if effort == Some("none") || budget == Some(0) {
-        thinking_cfg.insert("thinkingBudget".into(), json!(0));
+        let can_disable = match (mode, portrait) {
+            (Some("level"), Some(p)) => p.allows_level_off(),
+            (_, Some(p)) => p.allows_budget_off(),
+            _ => true,
+        };
+        if can_disable {
+            thinking_cfg.insert("thinkingBudget".into(), json!(0));
+        }
     } else if mode == Some("level") {
         if let Some(eff) = effort {
             thinking_cfg.insert("thinkingLevel".into(), json!(eff));
@@ -1215,6 +1230,17 @@ pub fn resolve_anthropic_thinking(
     resolve_anthropic_thinking_with_portrait(model_id, None, params)
 }
 
+fn is_anthropic_adaptive_mixed_model(model_id: &str) -> bool {
+    let canonical = crate::providers::normalize_canonical_model_id(model_id);
+    canonical.contains("claude-sonnet-4-6")
+        || canonical.contains("claude-opus-4-6")
+        || canonical.contains("claude-opus-4-7")
+        || canonical.contains("claude-opus-4-8")
+        || canonical.contains("claude-opus-5")
+        || canonical.contains("claude-sonnet-5")
+        || canonical.contains("claude-fable-5")
+}
+
 pub(crate) fn resolve_anthropic_thinking_with_portrait(
     model_id: &str,
     portrait: Option<&ResolvedReasoningPortrait>,
@@ -1239,15 +1265,19 @@ pub(crate) fn resolve_anthropic_thinking_with_portrait(
         };
     }
 
+    let rejects_disabled = crate::providers::is_anthropic_rejects_thinking_disabled(model_id);
     let adaptive_by_default = is_minimax_m3_adaptive_thinking_model_id(model_id);
     let mode = portrait.and_then(|p| p.mode.as_deref());
-    let adaptive = adaptive_by_default
+    let adaptive_mixed = mode == Some("mixed") && is_anthropic_adaptive_mixed_model(model_id);
+    let adaptive = rejects_disabled
+        || adaptive_by_default
         || mode == Some("effort")
-        || (mode == Some("mixed") && budget.is_none_or(|b| b <= 0));
-    let always_on = adaptive
-        && portrait.is_some_and(|p| {
-            p.default_enabled == Some(true) && !p.effort_options.iter().any(|e| e == "none")
-        });
+        || (adaptive_mixed && budget.is_none_or(|b| b <= 0));
+    let always_on = rejects_disabled
+        || (adaptive
+            && portrait.is_some_and(|p| {
+                p.default_enabled == Some(true) && !p.effort_options.iter().any(|e| e == "none")
+            }));
 
     if effort == Some("none") || budget == Some(0) {
         return if always_on {
@@ -1277,7 +1307,7 @@ pub(crate) fn resolve_anthropic_thinking_with_portrait(
             ResolvedAnthropicThinking::default()
         };
     }
-    if let Some(b) = budget.filter(|&b| b > 0) {
+    if !rejects_disabled && let Some(b) = budget.filter(|&b| b > 0) {
         let pass_effort = (mode == Some("mixed") || portrait.is_none())
             .then(|| effort.map(String::from))
             .flatten();
@@ -1288,14 +1318,14 @@ pub(crate) fn resolve_anthropic_thinking_with_portrait(
             effort: pass_effort,
         };
     }
-    if mode == Some("budget")
+    if matches!(mode, Some("budget" | "mixed"))
         && let Some(eff) = effort
     {
         return ResolvedAnthropicThinking {
             thinking: Some(AnthropicThinkingMode::Enabled {
                 budget_tokens: effort_to_thinking_budget(eff, portrait, params.max_tokens, 1024),
             }),
-            effort: None,
+            effort: (mode == Some("mixed")).then(|| eff.to_string()),
         };
     }
     ResolvedAnthropicThinking {

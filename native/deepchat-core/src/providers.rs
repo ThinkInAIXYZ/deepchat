@@ -2965,6 +2965,25 @@ impl ResolvedReasoningPortrait {
                 .is_some_and(ResolvedReasoningBudget::has_any_limit)
     }
 
+    pub(crate) fn allows_budget_off(&self) -> bool {
+        if let Some(ref b) = self.budget {
+            if b.off == Some(0) {
+                return true;
+            }
+            if self.default_enabled == Some(true) && b.min.is_some_and(|m| m > 0) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn allows_level_off(&self) -> bool {
+        if self.level_options.iter().any(|o| o == "none") {
+            return true;
+        }
+        self.default_enabled == Some(false)
+    }
+
     pub(crate) fn to_json(&self) -> Value {
         let mut obj = Map::new();
         obj.insert("supported".into(), json!(self.supported));
@@ -3217,12 +3236,29 @@ pub(crate) fn moonshot_kimi_fixed_temperature(model_id: &str) -> Option<bool> {
     }
 }
 
+pub(crate) fn is_anthropic_rejects_sampling_parameters(model_id: &str) -> bool {
+    let canonical = normalize_canonical_model_id(model_id);
+    canonical.contains("claude-opus-4-7")
+        || canonical.contains("claude-opus-4-8")
+        || canonical.contains("claude-opus-5")
+        || canonical.contains("claude-sonnet-5")
+        || canonical.contains("claude-fable-5")
+}
+
+pub(crate) fn is_anthropic_rejects_thinking_disabled(model_id: &str) -> bool {
+    let canonical = normalize_canonical_model_id(model_id);
+    canonical.contains("claude-opus-5-5")
+        || canonical.contains("claude-sonnet-5-5")
+        || canonical.contains("claude-fable-5")
+}
+
 pub(crate) fn resolve_model_request_policy_rules(
     provider_id: &str,
     model_id: &str,
     reasoning_enabled: Option<bool>,
     raw_temperature_supported: Option<bool>,
     is_anthropic_protocol: bool,
+    is_bedrock_protocol: bool,
     supports_reasoning: bool,
 ) -> ModelRequestPolicy {
     if is_kimi_k3_model_id(model_id) {
@@ -3253,16 +3289,30 @@ pub(crate) fn resolve_model_request_policy_rules(
     };
 
     let lower = get_unqualified_model_id(model_id);
-    if lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4") {
-        if policy.temperature == RequestParamPolicy::Passthrough {
-            policy.temperature = RequestParamPolicy::Omit;
-        }
-        if policy.top_p == RequestParamPolicy::Passthrough {
-            policy.top_p = RequestParamPolicy::Omit;
+    let oai_caps =
+        aimux_providers::openai::language_model_capabilities::get_model_capabilities(&lower);
+    if oai_caps.is_reasoning_model {
+        let allow_non_reasoning =
+            reasoning_enabled == Some(false) && oai_caps.supports_non_reasoning_parameters;
+        if !allow_non_reasoning {
+            if policy.temperature == RequestParamPolicy::Passthrough {
+                policy.temperature = RequestParamPolicy::Omit;
+            }
+            if policy.top_p == RequestParamPolicy::Passthrough {
+                policy.top_p = RequestParamPolicy::Omit;
+            }
         }
     }
 
+    let is_anthropic_or_bedrock = is_anthropic_protocol || is_bedrock_protocol;
     if is_anthropic_protocol && reasoning_enabled == Some(true) {
+        policy.temperature = RequestParamPolicy::Omit;
+        policy.top_p = RequestParamPolicy::Omit;
+    }
+    if is_anthropic_or_bedrock
+        && (raw_temperature_supported == Some(false)
+            || is_anthropic_rejects_sampling_parameters(model_id))
+    {
         policy.temperature = RequestParamPolicy::Omit;
         policy.top_p = RequestParamPolicy::Omit;
     }
@@ -4228,6 +4278,24 @@ impl ProviderCatalogService {
             .and_then(|(_, raw)| extract_mode(&raw))
     }
 
+    pub(crate) fn is_bedrock_route_with_conn(conn: Option<&Connection>, provider_id: &str) -> bool {
+        if let Some(c) = conn
+            && let Some(api_type) = Self::provider_api_type_with_conn(c, provider_id)
+        {
+            return api_type == "aws-bedrock";
+        }
+        provider_id.eq_ignore_ascii_case("aws-bedrock")
+            || provider_id.eq_ignore_ascii_case("bedrock")
+    }
+
+    pub(crate) fn is_bedrock_route(&self, provider_id: &str) -> bool {
+        if let Ok(Some(rec)) = self.get_provider(provider_id) {
+            return rec.api_type == "aws-bedrock";
+        }
+        provider_id.eq_ignore_ascii_case("aws-bedrock")
+            || provider_id.eq_ignore_ascii_case("bedrock")
+    }
+
     pub(crate) fn resolve_request_policy_with_conn(
         &self,
         conn: Option<&Connection>,
@@ -4240,12 +4308,14 @@ impl ProviderCatalogService {
         let raw_temp_supported = self.raw_temperature_supported(provider_id, model_id);
         let is_anthropic =
             Self::is_anthropic_route_with_conn(conn, provider_id, model_id, route_override);
+        let is_bedrock = Self::is_bedrock_route_with_conn(conn, provider_id);
         resolve_model_request_policy_rules(
             provider_id,
             model_id,
             reasoning_enabled,
             raw_temp_supported,
             is_anthropic,
+            is_bedrock,
             supports_reasoning,
         )
     }
@@ -4260,12 +4330,14 @@ impl ProviderCatalogService {
     ) -> ModelRequestPolicy {
         let raw_temp_supported = self.raw_temperature_supported(provider_id, model_id);
         let is_anthropic = self.is_anthropic_route(provider_id, model_id, route_override);
+        let is_bedrock = self.is_bedrock_route(provider_id);
         resolve_model_request_policy_rules(
             provider_id,
             model_id,
             reasoning_enabled,
             raw_temp_supported,
             is_anthropic,
+            is_bedrock,
             supports_reasoning,
         )
     }
@@ -4509,19 +4581,21 @@ impl ProviderCatalogService {
         model_id: &str,
         saved: &Value,
     ) -> (ModelCapabilities, EffectiveGenerationParams) {
-        let (model_cfg, is_anthropic_db) =
+        let (model_cfg, is_anthropic_db, is_bedrock_db) =
             with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 let cfg = self
                     .resolve_model_config(conn, provider_id, model_id, None, false)
                     .ok();
                 let is_anth =
                     Self::is_anthropic_route_with_conn(Some(conn), provider_id, model_id, None);
-                Ok((cfg, is_anth))
+                let is_bed = Self::is_bedrock_route_with_conn(Some(conn), provider_id);
+                Ok((cfg, is_anth, is_bed))
             })
             .unwrap_or_else(|_| {
                 (
                     None,
                     Self::is_anthropic_route_with_conn(None, provider_id, model_id, None),
+                    Self::is_bedrock_route_with_conn(None, provider_id),
                 )
             });
         let caps = model_cfg
@@ -4660,6 +4734,7 @@ impl ProviderCatalogService {
             reasoning_enabled,
             self.raw_temperature_supported(provider_id, model_id),
             is_anthropic_db,
+            is_bedrock_db,
             supports_reasoning,
         );
         let temperature = policy.temperature.apply(saved_temp);

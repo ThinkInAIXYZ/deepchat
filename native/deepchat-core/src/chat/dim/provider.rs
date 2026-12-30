@@ -15,9 +15,9 @@ use crate::llm::{
 use crate::oauth::StoredOAuthTokens;
 use crate::providers::{
     ModelRequestPolicy, ProviderRecord, ResolvedReasoningPortrait, default_base_url_for_provider,
-    default_provider_headers, get_unqualified_model_id, is_apimart_responses_route,
-    is_opencode_go_anthropic_route, is_text_only_input_provider, is_zenmux_anthropic_route,
-    resolve_workers_ai_api_root,
+    default_provider_headers, get_unqualified_model_id, is_anthropic_rejects_sampling_parameters,
+    is_apimart_responses_route, is_opencode_go_anthropic_route, is_text_only_input_provider,
+    is_zenmux_anthropic_route, resolve_workers_ai_api_root,
 };
 use aimux_provider::embedding_model::{EmbeddingCallOptions, EmbeddingModel};
 use aimux_provider_utils::{FetchFunction, HeaderMapOpt, ProxyConfig, ReqwestFetch, Resolvable};
@@ -165,6 +165,21 @@ fn normalize_effort_for_portrait(
     if options.iter().any(|opt| opt == effort) {
         return Some(effort.to_string());
     }
+    let fallback = match effort {
+        "minimal" => ["low", "medium"]
+            .iter()
+            .find(|c| options.iter().any(|o| o == *c)),
+        "max" => ["xhigh", "high"]
+            .iter()
+            .find(|c| options.iter().any(|o| o == *c)),
+        "xhigh" => ["high", "medium"]
+            .iter()
+            .find(|c| options.iter().any(|o| o == *c)),
+        _ => None,
+    };
+    if let Some(matched) = fallback {
+        return Some((*matched).to_string());
+    }
     portrait
         .default_effort()
         .filter(|def| options.iter().any(|opt| opt == def))
@@ -191,6 +206,24 @@ pub(crate) struct ModelConfigInput<'a> {
     pub request_policy: &'a ModelRequestPolicy,
 }
 
+fn guard_openai_supported_effort(model_id: &str, effort: String) -> Option<String> {
+    let lower = get_unqualified_model_id(model_id);
+    let Some(supported) =
+        aimux_providers::openai::language_model_capabilities::get_model_capabilities(&lower)
+            .supported_reasoning_efforts
+    else {
+        return Some(effort);
+    };
+    if supported.contains(&effort.as_str()) {
+        return Some(effort);
+    }
+    match effort.as_str() {
+        "none" => None,
+        "minimal" if supported.contains(&"low") => Some("low".to_string()),
+        _ => supported.first().map(|s| (*s).to_string()),
+    }
+}
+
 pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelConfig {
     let mut temperature = if input.is_chatgpt {
         None
@@ -208,7 +241,12 @@ pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelCo
     let max_tokens = if input.is_chatgpt {
         None
     } else {
-        Some(input.params.max_tokens as f64)
+        let cap = if input.caps.max_tokens > 0 {
+            input.params.max_tokens.min(input.caps.max_tokens)
+        } else {
+            input.params.max_tokens
+        };
+        Some(cap as f64)
     };
     let top_k: Option<f64> = None;
 
@@ -241,44 +279,65 @@ pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelCo
                 resolved.thinking,
                 Some(AnthropicThinkingMode::Adaptive | AnthropicThinkingMode::Enabled { .. })
             );
-            if let Some(thinking_mode) = resolved.thinking {
-                let thinking = match thinking_mode {
-                    AnthropicThinkingMode::Adaptive => types::AnthropicThinking {
-                        thinking_type: Some(types::AnthropicThinkingType::Adaptive),
-                        budget_tokens: None,
-                    },
-                    AnthropicThinkingMode::Disabled => types::AnthropicThinking {
-                        thinking_type: Some(types::AnthropicThinkingType::Disabled),
-                        budget_tokens: None,
-                    },
-                    AnthropicThinkingMode::Enabled { budget_tokens } => types::AnthropicThinking {
-                        thinking_type: Some(types::AnthropicThinkingType::Enabled),
-                        budget_tokens: Some(budget_tokens as f64),
-                    },
-                };
-                provider_options = Some(types::ProviderOptions {
-                    anthropic: Some(types::AnthropicProviderOptions {
-                        thinking: Some(thinking),
+            let mut r_cfg = types::ProviderReasoningConfig::default();
+            match resolved.thinking {
+                Some(AnthropicThinkingMode::Adaptive) => {
+                    provider_options = Some(types::ProviderOptions {
+                        anthropic: Some(types::AnthropicProviderOptions {
+                            thinking: Some(types::AnthropicThinking {
+                                thinking_type: Some(types::AnthropicThinkingType::Adaptive),
+                                budget_tokens: None,
+                            }),
+                            ..Default::default()
+                        }),
                         ..Default::default()
-                    }),
-                    ..Default::default()
-                });
+                    });
+                }
+                Some(AnthropicThinkingMode::Disabled) => {
+                    provider_options = Some(types::ProviderOptions {
+                        anthropic: Some(types::AnthropicProviderOptions {
+                            thinking: Some(types::AnthropicThinking {
+                                thinking_type: Some(types::AnthropicThinkingType::Disabled),
+                                budget_tokens: None,
+                            }),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    });
+                }
+                Some(AnthropicThinkingMode::Enabled { budget_tokens }) => {
+                    // Use config.reasoning.budget_tokens (NOT provider_options.anthropic.thinking)
+                    // so dim-agent-aimux runs answered_budget() and deducts budget from max_output_tokens,
+                    // preventing aimux-providers from emitting fatal Warning::Unsupported("maxOutputTokens").
+                    r_cfg.budget_tokens = Some(budget_tokens as f64);
+                }
+                None => {}
             }
             if let Some(effort) = resolved.effort.filter(|e| e != "none")
                 && let Some(valid_effort) = normalize_effort_for_portrait(&effort, input.portrait)
             {
-                reasoning = Some(types::ProviderReasoningConfig {
-                    effort: Some(valid_effort),
-                    ..Default::default()
-                });
+                r_cfg.effort = Some(valid_effort);
             }
-            if thinking_active {
+            if r_cfg.effort.is_some() || r_cfg.budget_tokens.is_some() {
+                reasoning = Some(r_cfg);
+            }
+            if thinking_active || is_anthropic_rejects_sampling_parameters(input.model_id) {
                 temperature = None;
                 top_p = None;
+            } else {
+                temperature = temperature.map(|t| t.clamp(0.0, 1.0));
+                if temperature.is_some() {
+                    // Anthropic (and aimux-providers) rejects topP whenever temperature is set.
+                    top_p = None;
+                }
             }
         }
         ModelProtocol::Bedrock => {
             // Bedrock strictly rejects config.reasoning.effort and config.providerOptions.
+            let lower_id = get_unqualified_model_id(input.model_id);
+            let is_bedrock_openai_non_oss =
+                lower_id.split('.').any(|p| p == "openai") && !lower_id.contains("-oss-");
+            let mut thinking_active = false;
             if supports_reasoning && raw_effort != Some("none") && raw_budget != Some(0) {
                 let budget_opt = if let Some(b) = raw_budget.filter(|&b| b > 0) {
                     Some((b as u64).max(1024))
@@ -297,11 +356,17 @@ pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelCo
                         budget_tokens: Some(budget as f64),
                         ..Default::default()
                     });
-                    if get_unqualified_model_id(input.model_id).contains("claude") {
-                        temperature = None;
-                        top_p = None;
-                    }
+                    thinking_active = lower_id.contains("claude");
                 }
+            }
+            if thinking_active
+                || is_anthropic_rejects_sampling_parameters(input.model_id)
+                || is_bedrock_openai_non_oss
+            {
+                temperature = None;
+                top_p = None;
+            } else {
+                temperature = temperature.map(|t| t.clamp(0.0, 1.0));
             }
         }
         ModelProtocol::Gemini => {
@@ -312,8 +377,15 @@ pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelCo
                     include_thoughts,
                     ..Default::default()
                 };
+                let can_disable = match (mode, input.portrait) {
+                    (Some("level"), Some(p)) => p.allows_level_off(),
+                    (_, Some(p)) => p.allows_budget_off(),
+                    _ => true,
+                };
                 if raw_effort == Some("none") || raw_budget == Some(0) {
-                    cfg.budget_tokens = Some(0.0);
+                    if can_disable {
+                        cfg.budget_tokens = Some(0.0);
+                    }
                 } else if mode == Some("level") {
                     if let Some(eff) = raw_effort
                         && let Some(valid) = normalize_effort_for_portrait(eff, input.portrait)
@@ -341,7 +413,9 @@ pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelCo
                     && let Some(valid) = normalize_effort_for_portrait(eff, input.portrait)
                 {
                     if valid == "none" {
-                        cfg.budget_tokens = Some(0.0);
+                        if can_disable {
+                            cfg.budget_tokens = Some(0.0);
+                        }
                     } else {
                         cfg.effort = Some(valid);
                     }
@@ -355,6 +429,11 @@ pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelCo
             }
         }
         ModelProtocol::OpenaiResponses | ModelProtocol::Xai | ModelProtocol::XaiResponses => {
+            let lower_id = get_unqualified_model_id(input.model_id);
+            let oai_caps =
+                aimux_providers::openai::language_model_capabilities::get_model_capabilities(
+                    &lower_id,
+                );
             if supports_reasoning {
                 let summary = if matches!(
                     input.protocol,
@@ -371,6 +450,13 @@ pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelCo
                             || input.portrait.is_none_or(|p| {
                                 p.effective_effort_options().iter().any(|o| o == "none")
                             })
+                    })
+                    .and_then(|eff| {
+                        if input.protocol == ModelProtocol::OpenaiResponses {
+                            guard_openai_supported_effort(input.model_id, eff)
+                        } else {
+                            Some(eff)
+                        }
                     });
                 if effort.is_some() || summary.is_some() {
                     reasoning = Some(types::ProviderReasoningConfig {
@@ -380,16 +466,49 @@ pub(crate) fn build_model_config(input: &ModelConfigInput<'_>) -> types::ModelCo
                     });
                 }
             }
+            if input.protocol == ModelProtocol::OpenaiResponses {
+                let has_reasoning_fields = reasoning
+                    .as_ref()
+                    .is_some_and(|r| r.effort.is_some() || r.summary.is_some());
+                let resolved_effort = reasoning.as_ref().and_then(|r| r.effort.as_deref());
+                if oai_caps.is_reasoning_model || has_reasoning_fields {
+                    let allow_non_reasoning = resolved_effort == Some("none")
+                        && oai_caps.supports_non_reasoning_parameters;
+                    if !allow_non_reasoning {
+                        temperature = None;
+                        top_p = None;
+                    }
+                }
+            }
         }
         ModelProtocol::OpenaiChat => {
+            let lower_id = get_unqualified_model_id(input.model_id);
+            let oai_caps =
+                aimux_providers::openai::language_model_capabilities::get_model_capabilities(
+                    &lower_id,
+                );
             if supports_reasoning
-                && let Some(eff) =
-                    raw_effort.and_then(|e| normalize_effort_for_portrait(e, input.portrait))
+                && let Some(eff) = raw_effort
+                    .and_then(|e| normalize_effort_for_portrait(e, input.portrait))
+                    .and_then(|e| guard_openai_supported_effort(input.model_id, e))
             {
                 reasoning = Some(types::ProviderReasoningConfig {
                     effort: Some(eff),
                     ..Default::default()
                 });
+            }
+            let resolved_effort = reasoning.as_ref().and_then(|r| r.effort.as_deref());
+            if oai_caps.is_reasoning_model {
+                let allow_non_reasoning =
+                    resolved_effort == Some("none") && oai_caps.supports_non_reasoning_parameters;
+                if !allow_non_reasoning {
+                    temperature = None;
+                    top_p = None;
+                }
+            } else if lower_id.starts_with("gpt-4o-search-preview")
+                || lower_id.starts_with("gpt-4o-mini-search-preview")
+            {
+                temperature = None;
             }
         }
         ModelProtocol::OpenaiCompatible => {
@@ -2231,8 +2350,9 @@ mod tests {
             Some(45_000)
         );
 
-        // 2. Anthropic budget model (Claude Haiku 4.5): budget -> Enabled { budget_tokens }, no effort, temp omitted;
-        //    effort="none" -> Disabled (keeps temperature).
+        // 2. Anthropic budget model (Claude Haiku 4.5): budget -> config.reasoning.budget_tokens
+        //    (so dim-agent-aimux deducts budget from max_output_tokens), no effort, temp/topP omitted;
+        //    effort="none" -> Disabled (keeps temperature, drops topP because Anthropic rejects both).
         let caps_haiku = core
             .providers
             .resolve_model_capabilities("anthropic", "claude-haiku-4-5");
@@ -2257,18 +2377,10 @@ mod tests {
         let cfg_haiku_on = sel_haiku_on.config.as_ref().unwrap();
         assert_eq!(cfg_haiku_on.temperature, None);
         assert_eq!(cfg_haiku_on.top_p, None);
-        assert!(cfg_haiku_on.reasoning.is_none());
-        let haiku_thinking = cfg_haiku_on
-            .provider_options
-            .as_ref()
-            .and_then(|o| o.anthropic.as_ref())
-            .and_then(|a| a.thinking.as_ref())
-            .unwrap();
-        assert_eq!(
-            haiku_thinking.thinking_type,
-            Some(types::AnthropicThinkingType::Enabled)
-        );
-        assert_eq!(haiku_thinking.budget_tokens, Some(4096.0));
+        assert!(cfg_haiku_on.provider_options.is_none());
+        let haiku_reasoning = cfg_haiku_on.reasoning.as_ref().unwrap();
+        assert_eq!(haiku_reasoning.effort, None);
+        assert_eq!(haiku_reasoning.budget_tokens, Some(4096.0));
 
         let mut params_haiku_off = params_haiku_on.clone();
         params_haiku_off.reasoning_effort = Some("none".into());
@@ -2282,6 +2394,7 @@ mod tests {
         );
         let cfg_haiku_off = sel_haiku_off.config.as_ref().unwrap();
         assert_eq!(cfg_haiku_off.temperature, Some(0.6));
+        assert_eq!(cfg_haiku_off.top_p, None);
         assert_eq!(
             cfg_haiku_off
                 .provider_options
@@ -2555,8 +2668,19 @@ mod tests {
             crate::llm::build_azure_openai_chat_body("o3-mini", &sample_msgs, &[], &azure_params);
         assert_eq!(azure_reasoning["max_completion_tokens"], json!(16_384));
         assert!(azure_reasoning.get("max_tokens").is_none());
-        assert_eq!(azure_reasoning["top_p"], json!(0.8));
+        assert!(azure_reasoning.get("temperature").is_none());
+        assert!(azure_reasoning.get("top_p").is_none());
         assert_eq!(azure_reasoning["reasoning_effort"], json!("max"));
+        let mut azure_non_reasoning_params = azure_params.clone();
+        azure_non_reasoning_params.reasoning_effort = None;
+        let azure_chat = crate::llm::build_azure_openai_chat_body(
+            "gpt-4o",
+            &sample_msgs,
+            &[],
+            &azure_non_reasoning_params,
+        );
+        assert_eq!(azure_chat["temperature"], json!(0.6));
+        assert_eq!(azure_chat["top_p"], json!(0.8));
 
         let g25_portrait = core
             .providers
@@ -2588,6 +2712,606 @@ mod tests {
                 .get("thinkingLevel")
                 .is_none()
         );
+
+        let g25_pro_portrait = core
+            .providers
+            .resolve_reasoning_portrait("google", "gemini-2.5-pro");
+        let mut vtx_pro_off = vtx_params.clone();
+        vtx_pro_off.thinking_budget = Some(0);
+        vtx_pro_off.reasoning_effort = Some("none".into());
+        let vertex_pro_body = crate::llm::build_vertex_generate_body(
+            &sample_msgs,
+            &vtx_pro_off,
+            g25_pro_portrait.as_ref(),
+        );
+        assert_ne!(
+            vertex_pro_body
+                .pointer("/generationConfig/thinkingConfig/thinkingBudget")
+                .and_then(Value::as_i64),
+            Some(0),
+            "gemini-2.5-pro must not emit thinkingBudget: 0"
+        );
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn aimux_wire_zero_unsupported_warnings_across_protocols() {
+        use axum::http::{HeaderValue, header};
+        use axum::response::IntoResponse;
+        use std::sync::Mutex;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(tmp.path());
+        let host = standalone_aimux_host().await.unwrap();
+        let captured: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let cap_anth = Arc::clone(&captured);
+        let cap_resp = Arc::clone(&captured);
+        let cap_chat = Arc::clone(&captured);
+        let cap_gem = Arc::clone(&captured);
+        let cap_bed = Arc::clone(&captured);
+
+        let app = axum::Router::new()
+            .route(
+                "/v1/messages",
+                post(move |body: String| {
+                    let cap = Arc::clone(&cap_anth);
+                    async move {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        cap.lock().unwrap().push(("anthropic".into(), parsed));
+                        let sse = concat!(
+                            "event: message_start\n",
+                            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+                            "event: content_block_start\n",
+                            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                            "event: content_block_delta\n",
+                            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                            "event: content_block_stop\n",
+                            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                            "event: message_delta\n",
+                            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\n",
+                            "event: message_stop\n",
+                            "data: {\"type\":\"message_stop\"}\n\n"
+                        );
+                        ([(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"))], sse)
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1/responses",
+                post(move |body: String| {
+                    let cap = Arc::clone(&cap_resp);
+                    async move {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        cap.lock().unwrap().push(("responses".into(), parsed));
+                        let sse = concat!(
+                            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"i1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n",
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\",\"item_id\":\"i1\",\"output_index\":0,\"content_index\":0}\n\n",
+                            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"i1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}}\n\n",
+                            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n"
+                        );
+                        ([(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"))], sse)
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move |body: String| {
+                    let cap = Arc::clone(&cap_chat);
+                    async move {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        cap.lock().unwrap().push(("chat".into(), parsed));
+                        let sse = concat!(
+                            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+                            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                            "data: [DONE]\n\n"
+                        );
+                        ([(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"))], sse)
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1beta/models/{model_action}",
+                post(move |body: String| {
+                    let cap = Arc::clone(&cap_gem);
+                    async move {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        cap.lock().unwrap().push(("gemini".into(), parsed));
+                        let sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1,\"totalTokenCount\":2}}\n\n";
+                        ([(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"))], sse)
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/model/{model_id}/converse-stream",
+                post(move |body: String| {
+                    let cap = Arc::clone(&cap_bed);
+                    async move {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        cap.lock().unwrap().push(("bedrock".into(), parsed));
+                        let bytes = aimux_providers::bedrock::event_stream_decoder::encode_messages(&[
+                            (
+                                "event",
+                                "contentBlockDelta",
+                                "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"ok\"}}",
+                            ),
+                            ("event", "contentBlockStop", "{\"contentBlockIndex\":0}"),
+                            ("event", "messageStop", "{\"stopReason\":\"end_turn\"}"),
+                            (
+                                "event",
+                                "metadata",
+                                "{\"usage\":{\"inputTokens\":1,\"outputTokens\":1,\"totalTokens\":2}}",
+                            ),
+                        ]);
+                        (
+                            [(
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("application/vnd.amazon.eventstream"),
+                            )],
+                            bytes,
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let msgs = vec![ChatMessageInput {
+            role: "user".into(),
+            content: "hello".into(),
+            tool_call_id: None,
+            tool_calls: vec![],
+        }];
+
+        let take_last = |expected_tag: &str| -> Value {
+            let guard = captured.lock().unwrap();
+            let (tag, body) = guard.last().expect("expected captured HTTP request");
+            assert_eq!(tag, expected_tag);
+            body.clone()
+        };
+
+        // 1. Anthropic claude-haiku-4-5 budget=4096 at max_tokens=64000:
+        //    must succeed with ZERO Warning::Unsupported("maxOutputTokens") and wire max_tokens <= 64000.
+        let anth_prov = sample_provider(
+            "anthropic",
+            "anthropic",
+            &format!("http://127.0.0.1:{port}/v1"),
+            false,
+        );
+        let p_haiku_on = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: Some(0.95),
+            max_tokens: 64_000,
+            context_length: 200_000,
+            thinking_budget: Some(4096),
+            reasoning_effort: None,
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        let res = stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &anth_prov,
+            "sk-ant".into(),
+            "claude-haiku-4-5",
+            &msgs,
+            &[],
+            &p_haiku_on,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("Anthropic haiku-4-5 with max_tokens=64000 + budget=4096 must not fail");
+        assert_eq!(res.text, "ok");
+        let body = take_last("anthropic");
+        assert!(
+            body["max_tokens"].as_u64().unwrap() <= 64_000,
+            "wire max_tokens must stay within 64000: {body}"
+        );
+        assert_eq!(body["thinking"]["type"], json!("enabled"));
+        assert_eq!(body["thinking"]["budget_tokens"], json!(4096));
+        assert!(body.get("temperature").is_none(), "{body}");
+        assert!(body.get("top_p").is_none(), "{body}");
+
+        // 2. Anthropic claude-opus-4-5 (mixed mode, effort-only): must send enabled+budget_tokens (NOT adaptive).
+        let p_opus45 = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: Some(0.9),
+            max_tokens: 64_000,
+            context_length: 200_000,
+            thinking_budget: None,
+            reasoning_effort: Some("high".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &anth_prov,
+            "sk-ant".into(),
+            "claude-opus-4-5",
+            &msgs,
+            &[],
+            &p_opus45,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("Anthropic opus-4-5 effort-only must not emit adaptive warning");
+        let body = take_last("anthropic");
+        assert_eq!(body["thinking"]["type"], json!("enabled"), "{body}");
+        assert!(
+            body["thinking"]["budget_tokens"]
+                .as_u64()
+                .is_some_and(|b| b >= 1024),
+            "{body}"
+        );
+        assert!(body["max_tokens"].as_u64().unwrap() <= 64_000, "{body}");
+
+        // 3. Anthropic claude-haiku-4-5 thinking OFF with temp=1.8 & top_p=0.95:
+        //    must clamp temp to 1.0 and drop top_p so zero Warning::Unsupported fires.
+        let p_haiku_off = EffectiveGenerationParams {
+            temperature: Some(1.8),
+            top_p: Some(0.95),
+            max_tokens: 8192,
+            context_length: 200_000,
+            thinking_budget: Some(0),
+            reasoning_effort: Some("none".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &anth_prov,
+            "sk-ant".into(),
+            "claude-haiku-4-5",
+            &msgs,
+            &[],
+            &p_haiku_off,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("Anthropic haiku-4-5 thinking off with temp=1.8 must clamp and drop top_p");
+        let body = take_last("anthropic");
+        assert_eq!(body["temperature"], json!(1.0), "{body}");
+        assert!(body.get("top_p").is_none(), "{body}");
+        assert_eq!(body["thinking"]["type"], json!("disabled"), "{body}");
+
+        // 4. Anthropic claude-opus-4-7 thinking OFF with temp=0.8 & top_p=0.9:
+        //    must omit BOTH temp & top_p because opus-4-7 rejects sampling params even when thinking is off.
+        let p_opus47_off = EffectiveGenerationParams {
+            temperature: Some(0.8),
+            top_p: Some(0.9),
+            max_tokens: 16_384,
+            context_length: 1_000_000,
+            thinking_budget: None,
+            reasoning_effort: Some("none".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &anth_prov,
+            "sk-ant".into(),
+            "claude-opus-4-7",
+            &msgs,
+            &[],
+            &p_opus47_off,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("Anthropic opus-4-7 thinking off must omit sampling params");
+        let body = take_last("anthropic");
+        assert!(body.get("temperature").is_none(), "{body}");
+        assert!(body.get("top_p").is_none(), "{body}");
+
+        // 5. OpenAI Responses gpt-5.6 (non-ChatGPT): effort="high" omits temp/topP;
+        //    effort="none" keeps temp/topP; gpt-6.3-astra guards "minimal" -> "low".
+        let oai_prov = sample_provider(
+            "openai",
+            "openai-responses",
+            &format!("http://127.0.0.1:{port}/v1"),
+            false,
+        );
+        let p_gpt56_high = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: Some(0.9),
+            max_tokens: 16_384,
+            context_length: 200_000,
+            thinking_budget: None,
+            reasoning_effort: Some("high".into()),
+            reasoning_visibility: Some("summary".into()),
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &oai_prov,
+            "sk-oai".into(),
+            "gpt-5.6",
+            &msgs,
+            &[],
+            &p_gpt56_high,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("OpenAI Responses gpt-5.6 effort=high must omit temp/topP");
+        let body = take_last("responses");
+        assert_eq!(body["reasoning"]["effort"], json!("high"), "{body}");
+        assert!(body.get("temperature").is_none(), "{body}");
+        assert!(body.get("top_p").is_none(), "{body}");
+
+        let mut p_gpt56_none = p_gpt56_high.clone();
+        p_gpt56_none.reasoning_effort = Some("none".into());
+        p_gpt56_none.reasoning_visibility = None;
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &oai_prov,
+            "sk-oai".into(),
+            "gpt-5.6",
+            &msgs,
+            &[],
+            &p_gpt56_none,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("OpenAI Responses gpt-5.6 effort=none must allow temp/topP");
+        let body = take_last("responses");
+        assert_eq!(body["reasoning"]["effort"], json!("none"), "{body}");
+        assert_eq!(body["temperature"], json!(0.6), "{body}");
+        assert_eq!(body["top_p"], json!(0.9), "{body}");
+
+        let mut p_gpt6_min = p_gpt56_high.clone();
+        p_gpt6_min.reasoning_effort = Some("minimal".into());
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &oai_prov,
+            "sk-oai".into(),
+            "gpt-6.3-astra",
+            &msgs,
+            &[],
+            &p_gpt6_min,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("OpenAI Responses gpt-6.3-astra must guard minimal effort");
+        let body = take_last("responses");
+        assert_eq!(body["reasoning"]["effort"], json!("low"), "{body}");
+        assert!(body.get("temperature").is_none(), "{body}");
+
+        // 6. Bedrock Converse: temp clamped to 1.0 when thinking off, omitted when thinking on or on opus-4-7.
+        let br_prov = sample_provider(
+            "aws-bedrock",
+            "aws-bedrock",
+            &format!("http://127.0.0.1:{port}"),
+            false,
+        );
+        let p_br_off = EffectiveGenerationParams {
+            temperature: Some(1.8),
+            top_p: None,
+            max_tokens: 8192,
+            context_length: 200_000,
+            thinking_budget: None,
+            reasoning_effort: Some("none".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &br_prov,
+            "br-bearer-tok".into(),
+            "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            &msgs,
+            &[],
+            &p_br_off,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("Bedrock claude-sonnet-4-5 thinking off with temp=1.8 must clamp to 1.0");
+        let body = take_last("bedrock");
+        assert_eq!(body["inferenceConfig"]["temperature"], json!(1.0), "{body}");
+
+        let p_br_on = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: Some(0.9),
+            max_tokens: 16_384,
+            context_length: 200_000,
+            thinking_budget: None,
+            reasoning_effort: Some("high".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &br_prov,
+            "br-bearer-tok".into(),
+            "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            &msgs,
+            &[],
+            &p_br_on,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("Bedrock claude-sonnet-4-5 thinking on must omit sampling and set budget");
+        let body = take_last("bedrock");
+        assert_eq!(
+            body["additionalModelRequestFields"]["thinking"]["type"],
+            json!("enabled"),
+            "{body}"
+        );
+        assert!(
+            body["additionalModelRequestFields"]["thinking"]["budget_tokens"]
+                .as_u64()
+                .is_some_and(|b| b >= 1024),
+            "{body}"
+        );
+        assert!(
+            body["inferenceConfig"].get("temperature").is_none(),
+            "{body}"
+        );
+        assert!(body["inferenceConfig"].get("topP").is_none(), "{body}");
+
+        let p_br_opus47 = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: Some(0.9),
+            max_tokens: 16_384,
+            context_length: 200_000,
+            thinking_budget: None,
+            reasoning_effort: Some("none".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &br_prov,
+            "br-bearer-tok".into(),
+            "anthropic.claude-opus-4-7",
+            &msgs,
+            &[],
+            &p_br_opus47,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("Bedrock claude-opus-4-7 thinking off must omit sampling params");
+        let body = take_last("bedrock");
+        assert!(
+            body["inferenceConfig"].get("temperature").is_none(),
+            "{body}"
+        );
+        assert!(body["inferenceConfig"].get("topP").is_none(), "{body}");
+
+        // 7. Gemini gemini-2.5-pro (cannot disable thinking) vs gemini-2.5-flash (can disable).
+        let gem_prov = sample_provider(
+            "google",
+            "gemini",
+            &format!("http://127.0.0.1:{port}/v1beta"),
+            false,
+        );
+        let p_gem_off = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: None,
+            max_tokens: 8192,
+            context_length: 1_000_000,
+            thinking_budget: Some(0),
+            reasoning_effort: Some("none".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &gem_prov,
+            "gm-key".into(),
+            "gemini-2.5-pro",
+            &msgs,
+            &[],
+            &p_gem_off,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("Gemini 2.5 Pro must succeed without sending thinkingBudget: 0");
+        let body = take_last("gemini");
+        assert_ne!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingBudget")
+                .and_then(Value::as_i64),
+            Some(0),
+            "gemini-2.5-pro wire body must never send thinkingBudget=0: {body}"
+        );
+
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &gem_prov,
+            "gm-key".into(),
+            "gemini-2.5-flash",
+            &msgs,
+            &[],
+            &p_gem_off,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("Gemini 2.5 Flash must allow thinkingBudget: 0");
+        let body = take_last("gemini");
+        assert_eq!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingBudget")
+                .and_then(Value::as_i64),
+            Some(0),
+            "gemini-2.5-flash wire body must preserve thinkingBudget=0: {body}"
+        );
+
+        // 8. OpenAI Chat o3-mini (reasoning model): must omit temp & top_p to prevent Warning::Unsupported.
+        let oai_chat_prov = sample_provider(
+            "openai",
+            "openai",
+            &format!("http://127.0.0.1:{port}/v1"),
+            false,
+        );
+        let p_o3 = EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: Some(0.9),
+            max_tokens: 8192,
+            context_length: 200_000,
+            thinking_budget: None,
+            reasoning_effort: Some("high".into()),
+            reasoning_visibility: None,
+            verbosity: None,
+            timeout_ms: Some(15_000),
+        };
+        stream_via_aimux(
+            &core.providers,
+            Some(Arc::clone(&host)),
+            &oai_chat_prov,
+            "sk-oai".into(),
+            "o3-mini",
+            &msgs,
+            &[],
+            &p_o3,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("OpenAI Chat o3-mini must omit temp/topP");
+        let body = take_last("chat");
+        assert!(body.get("temperature").is_none(), "{body}");
+        assert!(body.get("top_p").is_none(), "{body}");
 
         core.shutdown_async().await;
     }

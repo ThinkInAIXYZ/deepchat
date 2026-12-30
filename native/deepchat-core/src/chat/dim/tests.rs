@@ -4991,13 +4991,71 @@ async fn capabilities_policies_model_configs_set_model_and_video_gating() {
     assert_eq!(gs["topP"], json!(0.85));
     assert_eq!(gs["reasoningEffort"], json!("low"));
     assert_eq!(gs["timeout"], json!(45000));
-    let (_, eff) = core
+    // With reasoningEffort="low" on OpenAI reasoning model gpt-5.6, generation_profile omits temp/topP;
+    // when reasoningEffort="none", it honors model_configs temperature & topP defaults!
+    let (_, eff_reasoning) = core
         .providers
         .generation_profile("openai", "gpt-5.6", &Value::Null);
-    assert_eq!(eff.temperature, Some(0.25));
-    assert_eq!(eff.top_p, Some(0.85));
-    assert_eq!(eff.reasoning_effort.as_deref(), Some("low"));
-    assert_eq!(eff.timeout_ms, Some(45_000));
+    assert_eq!(eff_reasoning.temperature, None);
+    assert_eq!(eff_reasoning.top_p, None);
+    assert_eq!(eff_reasoning.reasoning_effort.as_deref(), Some("low"));
+    assert_eq!(eff_reasoning.timeout_ms, Some(45_000));
+    let (_, eff_non_reasoning) =
+        core.providers
+            .generation_profile("openai", "gpt-5.6", &json!({"reasoningEffort": "none"}));
+    assert_eq!(eff_non_reasoning.temperature, Some(0.25));
+    assert_eq!(eff_non_reasoning.top_p, Some(0.85));
+    assert_eq!(eff_non_reasoning.timeout_ms, Some(45_000));
+
+    // Switch to Gemini 2.5 Pro with thinkingBudget: 0 -> cleared (non-disableable);
+    // Gemini 2.5 Flash preserves thinkingBudget: 0.
+    core.handle_route(
+        "sessions.updateGenerationSettings",
+        &json!({
+            "sessionId": sid,
+            "settings": { "thinkingBudget": 0 }
+        }),
+        1,
+    )
+    .await
+    .unwrap();
+    core.handle_route(
+        "sessions.setModel",
+        &json!({"sessionId": sid, "providerId": "google", "modelId": "gemini-2.5-flash"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let after_flash = core
+        .handle_route(
+            "sessions.getGenerationSettings",
+            &json!({"sessionId": sid}),
+            1,
+        )
+        .await
+        .unwrap()["settings"]
+        .clone();
+    assert_eq!(after_flash["thinkingBudget"], json!(0));
+    core.handle_route(
+        "sessions.setModel",
+        &json!({"sessionId": sid, "providerId": "google", "modelId": "gemini-2.5-pro"}),
+        1,
+    )
+    .await
+    .unwrap();
+    let after_pro = core
+        .handle_route(
+            "sessions.getGenerationSettings",
+            &json!({"sessionId": sid}),
+            1,
+        )
+        .await
+        .unwrap()["settings"]
+        .clone();
+    assert!(
+        after_pro.get("thinkingBudget").is_none(),
+        "gemini-2.5-pro must clear thinkingBudget=0 on setModel: {after_pro}"
+    );
 
     // B4: sessions.setModel reconciles incompatible reasoningEffort / thinkingBudget / maxTokens / temperature
     core.handle_route(

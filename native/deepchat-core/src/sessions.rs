@@ -9761,7 +9761,7 @@ fn reconcile_session_generation_settings_for_model(
                     };
                 }
                 if b == 0 {
-                    return Some(0);
+                    return if p.allows_budget_off() { Some(0) } else { None };
                 }
                 if b > 0 {
                     let min_b = p

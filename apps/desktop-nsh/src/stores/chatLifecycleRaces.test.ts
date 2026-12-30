@@ -38,6 +38,7 @@ import {
   activeModelDefaultToolMode,
   activeSessionToolModeOverride,
   activeToolModeOverride,
+  canDisableThinkingBudget,
   cancelAcpWarmup,
   contextLengthSetting,
   draftDisabledAgentTools,
@@ -1800,5 +1801,244 @@ describe('Composer settings mapping, write serialization, and capability alignme
     expect(getAgentToolGroupLabel('deepchat-skills')).toBe(
       tr('chat.input.tools.groups.agentSkills')
     )
+  })
+
+  test('refreshActiveModelCapabilities ignores stale currentCaps across model switches in both directions', async () => {
+    const sid = 'sess-stale-caps'
+    sessions.set([
+      {
+        id: sid,
+        title: 'Switch Models',
+        agentId: 'deepchat',
+        projectDir: null,
+        providerId: 'openai',
+        modelId: 'gpt-4o',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    ])
+    activeSessionId.set(sid)
+    selectedProviderId.set('openai')
+    selectedModelId.set('gpt-4o')
+
+    const queries: Array<{ providerId: string; modelId: string; reasoningEnabled?: boolean }> = []
+    setHandler('models.getConfig', () => ({
+      config: { temperature: 0.6, maxTokens: 16384, contextLength: 200000 }
+    }))
+
+    // Direction 1: currentCaps is non-reasoning (gpt-4o), switch to session on claude-opus-4-7 with explicit reasoningEffort='high'
+    activeModelCapabilities.set({
+      loading: false,
+      supportsReasoning: false,
+      effortOptions: [],
+      supportsThinkingBudget: false,
+      thinkingBudgetRange: {},
+      defaultTemperature: 0.6,
+      temperatureMode: 'editable',
+      maxTokensLimit: 16384,
+      contextLengthLimit: 128000,
+      speechRecognition: false
+    })
+    setHandler('sessions.setModel', (input) => ({
+      session: { id: sid, providerId: input.providerId, modelId: input.modelId }
+    }))
+    setHandler('sessions.getGenerationSettings', () => ({
+      settings: {
+        systemPrompt: '',
+        temperature: 0.6,
+        contextLength: 200000,
+        maxTokens: 16384,
+        timeout: 120000,
+        reasoningEffort: 'high'
+      }
+    }))
+    setHandler('models.getCapabilities', (input) => {
+      queries.push({
+        providerId: input.providerId,
+        modelId: input.modelId,
+        reasoningEnabled: input.reasoningEnabled
+      })
+      return {
+        capabilities: {
+          identity: {
+            providerId: input.providerId,
+            requestModelId: input.modelId,
+            catalogMatched: true,
+            catalogModelId: input.modelId
+          },
+          mediaSettings: { image: false, video: false },
+          requestPolicy: {
+            temperature:
+              input.reasoningEnabled === true ? { mode: 'omit' } : { mode: 'passthrough' },
+            topP: { mode: 'passthrough' },
+            reasoning: { mode: 'passthrough' }
+          },
+          supportsAudioInput: false,
+          supportsReasoning: true,
+          reasoningPortrait: {
+            supported: true,
+            defaultEnabled: false,
+            mode: 'effort',
+            effort: 'high',
+            effortOptions: ['low', 'medium', 'high', 'xhigh', 'max']
+          },
+          thinkingBudgetRange: {},
+          supportsSearch: false,
+          searchDefaults: {},
+          temperatureCapability: true,
+          supportsTemperatureControl: input.reasoningEnabled !== true,
+          supportsReasoningEffort: true,
+          reasoningEffortDefault: 'high',
+          supportsVerbosity: false
+        }
+      }
+    })
+
+    await setActiveSessionModel(sid, 'anthropic', 'claude-opus-4-7')
+    expect(queries[queries.length - 1]).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-opus-4-7',
+      reasoningEnabled: true
+    })
+    expect(activeModelCapabilities().temperatureMode).toBe('unsupported')
+
+    // Direction 2: currentCaps has reasoning ON (claude-opus-4-7, effort='high'),
+    // switch to claude-haiku-4-5 where backend cleared incompatible reasoningEffort.
+    // Must send reasoningEnabled: undefined (NOT stale true!) so temperature stays editable.
+    setHandler('sessions.getGenerationSettings', () => ({
+      settings: {
+        systemPrompt: '',
+        temperature: 0.6,
+        contextLength: 200000,
+        maxTokens: 64000,
+        timeout: 120000
+      }
+    }))
+    setHandler('models.getCapabilities', (input) => {
+      queries.push({
+        providerId: input.providerId,
+        modelId: input.modelId,
+        reasoningEnabled: input.reasoningEnabled
+      })
+      const effectiveReasoning = input.reasoningEnabled ?? false
+      return {
+        capabilities: {
+          identity: {
+            providerId: input.providerId,
+            requestModelId: input.modelId,
+            catalogMatched: true,
+            catalogModelId: input.modelId
+          },
+          mediaSettings: { image: false, video: false },
+          requestPolicy: {
+            temperature: effectiveReasoning ? { mode: 'omit' } : { mode: 'passthrough' },
+            topP: effectiveReasoning ? { mode: 'omit' } : { mode: 'passthrough' },
+            reasoning: { mode: 'passthrough' }
+          },
+          supportsAudioInput: false,
+          supportsReasoning: true,
+          reasoningPortrait: {
+            supported: true,
+            defaultEnabled: false,
+            mode: 'budget',
+            budget: { min: 1024 }
+          },
+          thinkingBudgetRange: { min: 1024 },
+          supportsSearch: false,
+          searchDefaults: {},
+          temperatureCapability: true,
+          supportsTemperatureControl: !effectiveReasoning,
+          supportsReasoningEffort: false,
+          supportsVerbosity: false
+        }
+      }
+    })
+
+    await setActiveSessionModel(sid, 'anthropic', 'claude-haiku-4-5')
+    expect(queries[queries.length - 1]).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-haiku-4-5',
+      reasoningEnabled: undefined
+    })
+    expect(activeModelCapabilities().temperatureMode).toBe('editable')
+    expect(thinkingBudgetSetting()).toBe(0)
+  })
+
+  test('non-disableable budget model (gemini-2.5-pro) disallows off and defaults to auto (-1)', async () => {
+    setHandler('models.getConfig', () => ({
+      config: { temperature: 0.6, maxTokens: 65536, contextLength: 1048576 }
+    }))
+    setHandler('models.getCapabilities', () => ({
+      capabilities: {
+        identity: {
+          providerId: 'google',
+          requestModelId: 'gemini-2.5-pro',
+          catalogMatched: true,
+          catalogModelId: 'gemini-2.5-pro'
+        },
+        mediaSettings: { image: false, video: false },
+        requestPolicy: {
+          temperature: { mode: 'passthrough' },
+          topP: { mode: 'passthrough' },
+          reasoning: { mode: 'passthrough' }
+        },
+        supportsAudioInput: false,
+        supportsReasoning: true,
+        reasoningPortrait: {
+          supported: true,
+          defaultEnabled: true,
+          mode: 'budget',
+          budget: { default: -1, min: 128, max: 32768, auto: -1 }
+        },
+        thinkingBudgetRange: { min: 128, max: 32768, default: -1 },
+        supportsSearch: true,
+        searchDefaults: { default: false, forced: false },
+        temperatureCapability: true,
+        supportsTemperatureControl: true,
+        supportsReasoningEffort: false,
+        supportsVerbosity: false
+      }
+    }))
+
+    activateNewThreadGenerationSettings()
+    await refreshActiveModelCapabilities('google', 'gemini-2.5-pro')
+    expect(canDisableThinkingBudget(activeModelCapabilities())).toBe(false)
+    expect(thinkingBudgetSetting()).toBe(-1)
+    expect(getFirstTurnGenerationSettings()).toEqual({ thinkingBudget: -1 })
+
+    // Disableable gemini-2.5-flash (min: 0) allows off
+    setHandler('models.getCapabilities', () => ({
+      capabilities: {
+        identity: {
+          providerId: 'google',
+          requestModelId: 'gemini-2.5-flash',
+          catalogMatched: true,
+          catalogModelId: 'gemini-2.5-flash'
+        },
+        mediaSettings: { image: false, video: false },
+        requestPolicy: {
+          temperature: { mode: 'passthrough' },
+          topP: { mode: 'passthrough' },
+          reasoning: { mode: 'passthrough' }
+        },
+        supportsAudioInput: false,
+        supportsReasoning: true,
+        reasoningPortrait: {
+          supported: true,
+          defaultEnabled: true,
+          mode: 'budget',
+          budget: { default: -1, min: 0, max: 24576, auto: -1 }
+        },
+        thinkingBudgetRange: { min: 0, max: 24576, default: -1 },
+        supportsSearch: true,
+        searchDefaults: { default: false, forced: false },
+        temperatureCapability: true,
+        supportsTemperatureControl: true,
+        supportsReasoningEffort: false,
+        supportsVerbosity: false
+      }
+    }))
+    await refreshActiveModelCapabilities('google', 'gemini-2.5-flash')
+    expect(canDisableThinkingBudget(activeModelCapabilities())).toBe(true)
   })
 })
