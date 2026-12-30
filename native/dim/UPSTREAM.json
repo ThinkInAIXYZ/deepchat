@@ -2,7 +2,7 @@
   "repo": "https://github.com/arcships/dim",
   "commit": "a2fd489757799c47a45984e0e28ba1e5d5bafa78",
   "version": "0.1.0-alpha.44",
-  "syncedAt": "2026-12-30T17:45:52.216339+00:00",
+  "syncedAt": "2026-12-30T17:51:46.819209+00:00",
   "crates": [
     "dim-agent-types",
     "dim-agent-runtime",
@@ -33,7 +33,8 @@
   "patches": [
     "patches/0001-detach-app-server-dev-deps.patch",
     "patches/0002-snapshot-child-delay-before-notifying.patch",
-    "patches/0003-use-platform-native-test-fixtures.patch"
+    "patches/0003-use-platform-native-test-fixtures.patch",
+    "patches/0004-isolate-batch-pagination-fixture.patch"
   ],
   "sha256": {
     "LICENSE": "39100788d88143503514bc617369f1d1c7c0265c3f8742171e6af9701b0511b0",
@@ -229,7 +230,7 @@
     "crates/dim-agent-capabilities/src/workspace_tools/tool_executor/read.rs": "892732752b63fceab356b05bcbc09ac9c7706947998b5ad87718b93bc3f8d097",
     "crates/dim-agent-capabilities/tests/agent_options_flow.rs": "634c7f8dbecda223fef0b28c59d332f8ab04125293eb0e3b3207cddf42b63732",
     "crates/dim-agent-capabilities/tests/background_stop_flow.rs": "e835d678d7dfe902076313399b11338c62605ec550eceeb460e4727b370a31e1",
-    "crates/dim-agent-capabilities/tests/branch_flow.rs": "7d350dae4602769f23b81b7250bec33582c49616fea387689f1c070a9719bf99",
+    "crates/dim-agent-capabilities/tests/branch_flow.rs": "a538d3eb8525d8c99e44dc9559fdea3eac164fd888f2fe7781a7bbe90b3369ce",
     "crates/dim-agent-capabilities/tests/capabilities_flow.rs": "e1dd65a9af6ea42c5a71f3fb5299d23b9aa8e34469e6e6f47bae440a03a3c43e",
     "crates/dim-agent-capabilities/tests/compaction_settings_flow.rs": "185e14e84648d0fa59102224d1f37701125a602ec3ad593a9c1b35711dad1dbd",
     "crates/dim-agent-capabilities/tests/context_flow.rs": "0537a6fedb9cc2f56713d9e3906116445af23bbf39907e6b5a0ed5b0acf5aeb5",
@@ -430,6 +431,7 @@
     "patches/0001-detach-app-server-dev-deps.patch": "c9a55615eb2d486d45cab379f972bf153195c498029c18e805ae31bcc9850c81",
     "patches/0002-snapshot-child-delay-before-notifying.patch": "c29abd87c35bb14bc51bee7c8eb52f78a31976485e7777bc0f05b4e4d183c7dd",
     "patches/0003-use-platform-native-test-fixtures.patch": "128676a93138f22644815d3aedd4c19ff1aa04bbb25ac966cd9422f80f3ac460",
+    "patches/0004-isolate-batch-pagination-fixture.patch": "952b08a0435e392a64cb2b3d3de62f928321f845d756b7e08c6a201f01f3e5a4",
     "patches/README.md": "9cbefb86086003fadbfd1cca2a9452f21d72da3203f402705886c05c4894e2eb",
     "tests/fixtures/permission-policy-cap.json": "beef11e1fb7bf94a2fb6e069403bd6c577a9d36a294f7f23b6d329b6b8ece028"
   }

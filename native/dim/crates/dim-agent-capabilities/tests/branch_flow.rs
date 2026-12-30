@@ -9530,14 +9530,17 @@ async fn a_tree_page_refuses_a_through_inside_a_batch() {
     let child = open_line(&session, "read the batch").await;
     soon(session.idle(&child)).await.unwrap();
     let timeline = probe.child_timeline.lock().unwrap().clone().unwrap();
-    let input = |text: &str| {
-        EventKind::InputMessage(InputMessageData::text(text, Some(InputMode::Append))).into()
+    // InputMessage can emit InputApplied between the two writes. Use passive
+    // events to test one atomic batch followed by exactly one more event.
+    let fact = |name: &str| {
+        let event = ExtensionEvent::new("page", name, serde_json::Value::Null).unwrap();
+        EventKind::Extension(event).into()
     };
     let batch = timeline
-        .append_batch(vec![input("first"), input("second"), input("third")])
+        .append_batch(vec![fact("first"), fact("second"), fact("third")])
         .unwrap();
     let (inside, end) = (batch[0].sequence, batch[2].sequence);
-    let after_batch = timeline.append(input("fourth")).unwrap().sequence;
+    let after_batch = timeline.append(fact("fourth")).unwrap().sequence;
     let commands = session.session_service::<TimelineTree>().unwrap();
     let refused = |page: Result<Vec<Arc<AgentEvent>>>, ended: bool| {
         assert!(
