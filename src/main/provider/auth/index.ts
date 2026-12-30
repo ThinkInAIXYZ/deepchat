@@ -1,6 +1,6 @@
 import type { ProviderSettingsPort } from '@/provider/settings'
 import logger from '@shared/logger'
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, webContents, type WebContents } from 'electron'
 import * as http from 'http'
 import { URL } from 'url'
 import { createGitHubCopilotOAuth } from './githubCopilotOAuth'
@@ -24,6 +24,7 @@ export class OAuthService implements OAuthServicePort {
   private callbackServer: http.Server | null = null
   private callbackPort = 3000
   private readonly traceEngineAuth = new TraceEngineAuth()
+  private releaseTraceEngineOwner: () => void = () => {}
 
   constructor(
     private readonly providerSettings: Pick<
@@ -93,12 +94,22 @@ export class OAuthService implements OAuthServicePort {
     return getGlobalChatGPTAuth().dismissNotice(notice)
   }
 
-  async beginTraceEngineConnect(): Promise<string> {
-    return this.traceEngineAuth.begin()
+  async beginTraceEngineConnect(webContentsId: number): Promise<string> {
+    const owner = webContents.fromId(webContentsId)
+    if (!owner || owner.isDestroyed()) throw new Error('The window that asked has closed.')
+    const release = this.cancelTraceEngineConnectWith(owner)
+    try {
+      return await this.traceEngineAuth.begin()
+    } catch (error) {
+      release()
+      throw error
+    }
   }
 
   async finishTraceEngineConnect(providerId: string): Promise<boolean> {
-    const connection = await this.traceEngineAuth.waitForApproval()
+    // Kept from before the wait: a newer request may have replaced it by the end.
+    const release = this.releaseTraceEngineOwner
+    const connection = await this.traceEngineAuth.waitForApproval().finally(release)
     if (!connection) return false
     const provider = this.providerSettings.getProviderById(providerId)
     if (provider?.id !== 'trace-engine') throw new Error(`Provider ${providerId} not found`)
@@ -107,7 +118,25 @@ export class OAuthService implements OAuthServicePort {
   }
 
   cancelTraceEngineConnect(): void {
+    this.releaseTraceEngineOwner()
     this.traceEngineAuth.cancel()
+  }
+
+  /** Closing or reloading the window skips Vue's unmount, so the request is also tied to it here. */
+  private cancelTraceEngineConnectWith(owner: WebContents): () => void {
+    this.releaseTraceEngineOwner()
+    const cancel = () => this.cancelTraceEngineConnect()
+    const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+      if (details.isMainFrame && !details.isSameDocument) cancel()
+    }
+    owner.once('destroyed', cancel)
+    owner.on('did-start-navigation', onNavigation)
+    const release = () => {
+      owner.removeListener('destroyed', cancel)
+      owner.removeListener('did-start-navigation', onNavigation)
+    }
+    this.releaseTraceEngineOwner = release
+    return release
   }
 
   async getXaiGrokStatus(): Promise<XaiGrokAuthStatus> {

@@ -1,8 +1,10 @@
+import { EventEmitter } from 'node:events'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { webContents } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OAuthService } from '@/provider/auth'
 import { TraceEngineAuth } from '@/provider/auth/traceEngine'
@@ -127,7 +129,7 @@ describe('Trace Engine connection', () => {
     await expect(waiting).resolves.toBeNull()
   })
 
-  it('saves the connection on the Trace Engine provider only', async () => {
+  describe('from a settings window', () => {
     const provider: LLM_PROVIDER = {
       id: 'trace-engine',
       name: 'Trace Engine',
@@ -136,24 +138,96 @@ describe('Trace Engine connection', () => {
       baseUrl: 'http://127.0.0.1:47631/v1',
       enable: true
     }
-    const setProviderById = vi.fn()
-    const service = new OAuthService(
-      { getProviderById: (id) => ({ ...provider, id }), setProviderById },
-      vi.fn()
-    )
+    let windows: Map<number, EventEmitter>
+    let setProviderById: ReturnType<typeof vi.fn>
+    let service: OAuthService
 
-    tokenReplies = [approved()]
-    await service.beginTraceEngineConnect()
-    await expect(service.finishTraceEngineConnect('openai')).rejects.toThrow()
-    expect(setProviderById).not.toHaveBeenCalled()
+    beforeEach(() => {
+      windows = new Map(
+        [1, 2].map((id) => [id, Object.assign(new EventEmitter(), { isDestroyed: () => false })])
+      )
+      vi.mocked(webContents.fromId).mockImplementation(
+        (id) => windows.get(id) as unknown as Electron.WebContents
+      )
+      setProviderById = vi.fn()
+      service = new OAuthService(
+        { getProviderById: (id) => ({ ...provider, id }), setProviderById },
+        vi.fn()
+      )
+    })
 
-    tokenReplies = [approved()]
-    await service.beginTraceEngineConnect()
-    await expect(service.finishTraceEngineConnect('trace-engine')).resolves.toBe(true)
-    expect(setProviderById).toHaveBeenCalledWith('trace-engine', {
-      ...provider,
-      apiKey: 'issued-key',
-      baseUrl: `http://127.0.0.1:${port}/v1`
+    afterEach(() => {
+      vi.mocked(webContents.fromId).mockReset()
+    })
+
+    const tokenRequests = () => requests.filter(({ url }) => url === '/oauth/token')
+
+    it('saves the connection on the Trace Engine provider only', async () => {
+      tokenReplies = [approved()]
+      await service.beginTraceEngineConnect(1)
+      await expect(service.finishTraceEngineConnect('openai')).rejects.toThrow()
+      expect(setProviderById).not.toHaveBeenCalled()
+
+      tokenReplies = [approved()]
+      await service.beginTraceEngineConnect(1)
+      await expect(service.finishTraceEngineConnect('trace-engine')).resolves.toBe(true)
+      expect(setProviderById).toHaveBeenCalledWith('trace-engine', {
+        ...provider,
+        apiKey: 'issued-key',
+        baseUrl: `http://127.0.0.1:${port}/v1`
+      })
+      expect(windows.get(1)?.eventNames()).toEqual([])
+    })
+
+    it.each([
+      ['closes', 'destroyed', undefined],
+      ['reloads', 'did-start-navigation', { isMainFrame: true, isSameDocument: false }]
+    ])('writes nothing when the window %s before a late approval', async (_, event, details) => {
+      let approveLate = () => {}
+      await service.beginTraceEngineConnect(1)
+      server.prependListener('request', (_request, response) => {
+        const [status, body] = approved()
+        approveLate = () => response.writeHead(status).end(JSON.stringify(body))
+      })
+      const finishing = service.finishTraceEngineConnect('trace-engine')
+      await vi.waitFor(() => expect(tokenRequests()).toHaveLength(1))
+
+      windows.get(1)?.emit(event, details)
+      approveLate()
+
+      await expect(finishing).resolves.toBe(false)
+      expect(setProviderById).not.toHaveBeenCalled()
+      expect(windows.get(1)?.eventNames()).toEqual([])
+    })
+
+    it('stops when the window closes before the code arrives', async () => {
+      const starting = service.beginTraceEngineConnect(1)
+      windows.get(1)?.emit('destroyed')
+      await expect(starting).rejects.toThrow()
+      await expect(service.finishTraceEngineConnect('trace-engine')).resolves.toBe(false)
+      expect(tokenRequests()).toHaveLength(0)
+    })
+
+    it('keeps waiting when the settings page changes section', async () => {
+      await service.beginTraceEngineConnect(1)
+      windows.get(1)?.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+      tokenReplies = [approved()]
+      await expect(service.finishTraceEngineConnect('trace-engine')).resolves.toBe(true)
+    })
+
+    it('leaves a newer request alone when the earlier window closes', async () => {
+      await service.beginTraceEngineConnect(1)
+      const earlier = service.finishTraceEngineConnect('trace-engine')
+      await vi.waitFor(() => expect(tokenRequests()).toHaveLength(1))
+
+      await service.beginTraceEngineConnect(2)
+      await expect(earlier).resolves.toBe(false)
+      windows.get(1)?.emit('destroyed')
+      expect(windows.get(2)?.listenerCount('destroyed')).toBe(1)
+
+      tokenReplies = [approved()]
+      await expect(service.finishTraceEngineConnect('trace-engine')).resolves.toBe(true)
+      expect(setProviderById).toHaveBeenCalledTimes(1)
     })
   })
 })

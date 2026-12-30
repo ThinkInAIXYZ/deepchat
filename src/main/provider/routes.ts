@@ -700,10 +700,12 @@ export function createProviderRoutes(deps: {
         status: await oauthService.dismissChatGPTNotice(input.notice)
       })
     }),
-    routeEntry(oauthTraceEngineBeginConnectRoute, async (rawInput) => {
+    routeEntry(oauthTraceEngineBeginConnectRoute, async (rawInput, context) => {
       oauthTraceEngineBeginConnectRoute.input.parse(rawInput)
       return oauthTraceEngineBeginConnectRoute.output.parse({
-        userCode: await oauthService.beginTraceEngineConnect()
+        userCode: await oauthService.beginTraceEngineConnect(
+          requireRendererCaller(context).webContentsId
+        )
       })
     }),
     routeEntry(oauthTraceEngineFinishConnectRoute, async (rawInput) => {
