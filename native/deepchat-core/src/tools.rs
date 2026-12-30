@@ -5453,7 +5453,7 @@ mod tests {
         let svc = make_test_tools(tmp.path());
 
         // Set up versioned managed `uv` at `<userData>/toolchains/uv/0.13.5/`
-        let uv_ver_dir = tmp.path().join("toolchains/uv/0.13.5");
+        let uv_ver_dir = tmp.path().join("toolchains").join("uv").join("0.13.5");
         write_exec_script(
             &uv_ver_dir.join(uv_exe_name()),
             "#!/bin/sh\necho 'uv 0.13.5 (test)'\n",
@@ -5461,7 +5461,7 @@ mod tests {
         write_exec_script(&uv_ver_dir.join(uvx_exe_name()), "#!/bin/sh\necho uvx\n");
 
         // Set up legacy unversioned `cloudflared` at `<userData>/toolchains/cloudflared/`
-        let cf_legacy = tmp.path().join("toolchains/cloudflared");
+        let cf_legacy = tmp.path().join("toolchains").join("cloudflared");
         write_exec_script(
             &cf_legacy.join(cloudflared_exe_name()),
             "#!/bin/sh\necho 'cloudflared version 2026.10.3 (built test)'\n",

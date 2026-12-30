@@ -315,11 +315,13 @@ impl DeepChatCore {
         {
             let config_for_tools = Arc::clone(&config);
             let default_ws = config.default_chat_workspace_path();
-            let default_ws_canon =
-                std::fs::canonicalize(&default_ws).unwrap_or_else(|_| default_ws.clone());
+            // These roots may not exist until the first turn. Normalize their existing
+            // ancestors too so Windows uses the same path prefix as the resolved target.
+            let default_ws_canon = tools::normalize_path_for_boundary(&default_ws)
+                .unwrap_or_else(|_| default_ws.clone());
             let artifacts_root = storage.user_data_dir.join("artifacts");
-            let artifacts_canon =
-                std::fs::canonicalize(&artifacts_root).unwrap_or_else(|_| artifacts_root.clone());
+            let artifacts_canon = tools::normalize_path_for_boundary(&artifacts_root)
+                .unwrap_or_else(|_| artifacts_root.clone());
             let checker: tools::WorkspaceBoundaryChecker =
                 Arc::new(move |target: &std::path::Path| {
                     let canon =
