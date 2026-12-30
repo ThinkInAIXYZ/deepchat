@@ -240,6 +240,8 @@ pub(crate) struct ActiveTurn {
 struct RunRecord {
     run_id: String,
     session_id: String,
+    provider_id: String,
+    model_id: String,
     created_at: i64,
     last_message_id: String,
     terminal: Option<(&'static str, i64)>,
@@ -833,6 +835,8 @@ impl ChatService {
                 RunRecord {
                     run_id: request_id.clone(),
                     session_id: session_id.to_owned(),
+                    provider_id: output.provider_id.clone(),
+                    model_id: output.model_id.clone(),
                     created_at,
                     last_message_id: assistant_msg_id.clone(),
                     terminal: None,
@@ -1417,30 +1421,23 @@ impl ChatService {
             .map(|r| r.session_id.clone())
             .unwrap_or_else(|| run_id.to_string());
 
-        let sess = self.sessions.get_session(&sid)?;
-        let (agent_id, title, status, provider_id, model_id, created_at, updated_at) =
-            if let Some(s) = sess {
-                (
-                    s["agentId"].as_str().unwrap_or("deepchat").to_string(),
-                    s["title"].as_str().unwrap_or("Run").to_string(),
-                    s["status"].as_str().unwrap_or("idle").to_string(),
-                    s["providerId"].as_str().unwrap_or("").to_string(),
-                    s["modelId"].as_str().unwrap_or("").to_string(),
-                    s["createdAt"].as_i64().unwrap_or_else(now_ms),
-                    s["updatedAt"].as_i64().unwrap_or_else(now_ms),
-                )
-            } else {
-                let now = now_ms();
-                (
-                    "deepchat".into(),
-                    "Run".into(),
-                    "idle".into(),
-                    String::new(),
-                    String::new(),
-                    rec_opt.as_ref().map(|r| r.created_at).unwrap_or(now),
-                    now,
-                )
-            };
+        let session = self.sessions.get_session(&sid)?.unwrap_or(Value::Null);
+        let agent_id = session["agentId"].as_str().unwrap_or("deepchat");
+        let title = session["title"].as_str().unwrap_or("Run");
+        let status = session["status"].as_str().unwrap_or("idle");
+        let (provider_id, model_id) = match &rec_opt {
+            Some(run) => (run.provider_id.as_str(), run.model_id.as_str()),
+            None => (
+                session["providerId"].as_str().unwrap_or_default(),
+                session["modelId"].as_str().unwrap_or_default(),
+            ),
+        };
+        let created_at = rec_opt
+            .as_ref()
+            .map(|run| run.created_at)
+            .or_else(|| session["createdAt"].as_i64())
+            .unwrap_or_else(now_ms);
+        let updated_at = session["updatedAt"].as_i64().unwrap_or_else(now_ms);
 
         let awaiting = self
             .pending_interactions
@@ -1493,11 +1490,11 @@ impl ChatService {
             "sessionId": sid,
             "agentId": agent_id,
             "title": title,
-            "status": terminal.map_or(status.as_str(), |(status, _)| status),
+            "status": terminal.map_or(status, |(status, _)| status),
             "phase": phase,
             "providerId": provider_id,
             "modelId": model_id,
-            "createdAt": rec_opt.as_ref().map_or(created_at, |r| r.created_at),
+            "createdAt": created_at,
             "updatedAt": terminal.map_or(updated_at, |(_, finished_at)| finished_at),
             "messages": messages,
             "nextCursor": page["nextCursor"],

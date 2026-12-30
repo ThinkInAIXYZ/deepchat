@@ -220,6 +220,32 @@ async fn reconnecting_to_a_finished_run_is_isolated_from_the_next_turn() {
     assert_eq!(first["phase"], "terminal");
     assert_eq!(first["messages"][1]["text"], "first answer");
 
+    assert_eq!(first["providerId"], "openai");
+    assert_eq!(first["modelId"], "gpt-4o");
+    let endpoint = core
+        .providers
+        .get_provider("openai")
+        .unwrap()
+        .unwrap()
+        .base_url;
+    core.providers
+        .upsert_provider(
+            &json!({"id":"other","name":"Other","apiType":"openai",
+            "enable":true,"custom":true,"baseUrl":endpoint}),
+            None,
+        )
+        .unwrap();
+    let changed = core
+        .handle_route(
+            "sessions.setModel",
+            &json!({"sessionId":sid,"providerId":"other","modelId":"gpt-4o-mini"}),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed["session"]["providerId"], "other");
+    assert_eq!(changed["session"]["modelId"], "gpt-4o-mini");
+
     core.handle_route(
         "chat.sendMessage",
         &json!({"sessionId":sid,"content":"next prompt"}),
