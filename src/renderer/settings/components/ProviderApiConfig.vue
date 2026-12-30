@@ -456,7 +456,9 @@ watch(
     keyStatusError.value = ''
     if (
       !storedApiKey ||
-      !['ppio', 'openrouter', 'deepseek', '302ai', 'cherryin', 'litellm'].includes(providerId)
+      !['ppio', 'openrouter', 'deepseek', '302ai', 'cherryin', 'litellm', 'aiapi-network'].includes(
+        providerId
+      )
     )
       return
     try {

@@ -33,6 +33,14 @@ describe('ModelIcon', () => {
     expect(wrapper.get('img').attributes('src')).not.toBe(icon)
   })
 
+  it('uses the AI API (aiapi.network) color mark for its provider ID', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const icon = (await import('@/assets/llm-icons/aiapi-network.svg?url')).default
+    const wrapper = mount(ModelIcon, { props: { modelId: 'aiapi-network', isDark: true } })
+    expect(wrapper.get('img').attributes('src')).toBe(icon)
+    expect(wrapper.get('img').classes()).not.toContain('invert')
+  })
+
   it('uses the TopxAI icon for its provider ID', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const icon = (await import('@/assets/llm-icons/topxai.svg?url')).default
