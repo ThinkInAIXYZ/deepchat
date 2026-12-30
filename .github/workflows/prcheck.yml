@@ -67,6 +67,9 @@ jobs:
   test-nsh:
     if: *check-pr
     runs-on: ubuntu-24.04
+    env:
+      # Match the workspace's nsh-core and QuickJS ABI.
+      NSH_VERSION: v0.10.1
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
