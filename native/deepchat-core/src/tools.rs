@@ -4271,7 +4271,7 @@ fn kill_process_tree(pid: u32) {
     // Send SIGKILL to negative PGID so child & grandchildren exit cleanly.
     let pgid = format!("-{pid}");
     let _ = std::process::Command::new("kill")
-        .args(["-9", &pgid])
+        .args(["-9", "--", &pgid])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
