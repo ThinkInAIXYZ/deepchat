@@ -7,6 +7,7 @@ export interface IconProps {
   name: IconName
   size?: number
   color?: string
+  testID?: string
   class?: string
   style?: StyleProp<ImageStyle>
 }
@@ -15,6 +16,7 @@ export function Icon(props: IconProps) {
   const size = () => props.size ?? 16
   return (
     <Image
+      testID={props.testID}
       src={ICON_ASSETS[props.name]}
       class={props.class}
       style={[
