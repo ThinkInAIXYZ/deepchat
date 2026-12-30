@@ -1472,6 +1472,7 @@
     "disconnected": "Verbindung erfolgreich getrennt",
     "disconnectFailed": "Trennen der Verbindung fehlgeschlagen",
     "keyStatus": {
+      "accountBalance": "Kontostand",
       "usage": "Verwendet",
       "remaining": "Verbleibendes Kontingent"
     },

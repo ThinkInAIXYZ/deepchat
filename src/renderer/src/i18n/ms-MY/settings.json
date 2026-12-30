@@ -1472,6 +1472,7 @@
     "disconnected": "Berjaya diputuskan",
     "disconnectFailed": "Gagal memutuskan sambungan",
     "keyStatus": {
+      "accountBalance": "Baki akaun",
       "usage": "Sudah digunakan",
       "remaining": "baki yang tinggal"
     },

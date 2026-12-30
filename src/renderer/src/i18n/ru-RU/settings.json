@@ -1026,6 +1026,7 @@
     "disconnected": "Отключено успешно",
     "disconnectFailed": "Не удалось отключить",
     "keyStatus": {
+      "accountBalance": "Баланс счёта",
       "remaining": "Оставшаяся сумма",
       "usage": "Использовал"
     },

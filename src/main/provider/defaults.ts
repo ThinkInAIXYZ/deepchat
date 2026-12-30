@@ -9,6 +9,9 @@ export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
 export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
 export const AINESTRA_BASE_URL = 'https://api.ainestracloud.com/v1'
 export const BEATAPI_BASE_URL = 'https://api.beatapi.io/v1'
+export const TOKENDANCE_BASE_URL = 'https://tokendance.space/gateway/v1'
+// TokenDance matches the full app URL, including any trailing slash, across keys and requests.
+export const TOKENDANCE_APP_URL = 'https://deepchatai.cn'
 export const GUTSVERSE_BASE_URL = 'https://api.gutsverse.com/v1'
 export const SCENEPOND_BASE_URL = 'https://open.scenepond.ai/v1'
 export const DROPROUTER_BASE_URL = 'https://droprouter.com/v1'
@@ -536,6 +539,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://openrouter.ai/settings/keys',
       docs: 'https://openrouter.ai/docs/quick-start',
       models: 'https://openrouter.ai/docs/models'
+    }
+  },
+  {
+    id: 'tokendance',
+    name: 'TokenDance',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: TOKENDANCE_BASE_URL,
+    websites: {
+      official: 'https://tokendance.space',
+      apiKey: 'https://tokendance.space/keys',
+      docs: 'https://tokendance.space/docs/quickstart',
+      models: 'https://tokendance.space/models'
     }
   },
   {

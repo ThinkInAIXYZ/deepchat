@@ -1367,6 +1367,7 @@
     "disconnected": "مۇۋەپپەقىيەتلىك ئۈزۈلدى.",
     "disconnectFailed": "ئۈزۈلۈش مەغلۇپ بولدى",
     "keyStatus": {
+      "accountBalance": "ھېسابات قالدۇقى",
       "remaining": "چېكى",
       "usage": "ئىشلىتىلدى."
     },

@@ -260,7 +260,11 @@
             {{ t('settings.provider.keyStatus.usage') }}: {{ keyStatus.usage }}
           </span>
           <span v-if="keyStatus.limit_remaining !== undefined">
-            {{ t('settings.provider.keyStatus.remaining') }}: {{ keyStatus.limit_remaining }}
+            {{
+              provider.id === 'tokendance'
+                ? t('settings.provider.keyStatus.accountBalance')
+                : t('settings.provider.keyStatus.remaining')
+            }}: {{ keyStatus.limit_remaining }}
           </span>
         </div>
       </div>
@@ -456,7 +460,9 @@ watch(
     keyStatusError.value = ''
     if (
       !storedApiKey ||
-      !['ppio', 'openrouter', 'deepseek', '302ai', 'cherryin', 'litellm'].includes(providerId)
+      !['ppio', 'openrouter', 'deepseek', '302ai', 'cherryin', 'litellm', 'tokendance'].includes(
+        providerId
+      )
     )
       return
     try {

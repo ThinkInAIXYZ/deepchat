@@ -91,6 +91,7 @@ import kunavoIcon from '@/assets/llm-icons/kunavo.svg?url'
 import hopbaseIcon from '@/assets/llm-icons/hopbase.svg?url'
 import scrokroadIcon from '@/assets/llm-icons/scrokroad.svg?url'
 import beatapiIcon from '@/assets/llm-icons/beatapi.svg?url'
+import tokendanceIcon from '@/assets/llm-icons/tokendance.svg?url'
 import gutsverseIcon from '@/assets/llm-icons/gutsverse.svg?url'
 import ainestraIcon from '@/assets/llm-icons/ainestra.svg?url'
 import xinduIcon from '@/assets/llm-icons/xindu.svg?url'
@@ -303,6 +304,7 @@ export const modelIcons = {
   hopbase: hopbaseIcon,
   scrokroad: scrokroadIcon,
   beatapi: beatapiIcon,
+  tokendance: tokendanceIcon,
   gutsverse: gutsverseIcon,
   ainestra: ainestraIcon,
   xindu: xinduIcon,
@@ -481,6 +483,7 @@ const monoIconUrls = new Set<string>([
   anonrouterIcon,
   amuxaiIcon,
   beatapiIcon,
+  tokendanceIcon,
   gutsverseIcon,
   ainestraIcon,
   scenepondIcon,

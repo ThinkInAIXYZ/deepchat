@@ -1367,6 +1367,7 @@
     "disconnected": "تم قطع الاتصال بنجاح",
     "disconnectFailed": "تعذّر قطع الاتصال",
     "keyStatus": {
+      "accountBalance": "رصيد الحساب",
       "remaining": "الحصة المتبقية",
       "usage": "المستخدَم"
     },

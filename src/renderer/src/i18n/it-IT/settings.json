@@ -1472,6 +1472,7 @@
     "disconnected": "Disconnessione riuscita",
     "disconnectFailed": "Disconnessione non riuscita",
     "keyStatus": {
+      "accountBalance": "Saldo del conto",
       "usage": "Usato",
       "remaining": "Quota rimanente"
     },

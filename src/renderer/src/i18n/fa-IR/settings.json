@@ -1026,6 +1026,7 @@
     "disconnected": "جدا شدن موفق",
     "disconnectFailed": "جدا شدن ناموفق",
     "keyStatus": {
+      "accountBalance": "موجودی حساب",
       "remaining": "مقدار باقی مانده",
       "usage": "مورد استفاده"
     },

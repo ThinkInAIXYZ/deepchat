@@ -947,6 +947,7 @@
     "disconnected": "Forbindelsen blev afbrudt",
     "disconnectFailed": "Afbrydelse mislykkedes",
     "keyStatus": {
+      "accountBalance": "Kontosaldo",
       "remaining": "Tilbageværende kvote",
       "usage": "Brugt"
     },

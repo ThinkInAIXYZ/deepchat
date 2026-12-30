@@ -1026,6 +1026,7 @@
     "disconnected": "已成功斷開連接",
     "disconnectFailed": "斷開連接失敗",
     "keyStatus": {
+      "accountBalance": "帳戶餘額",
       "remaining": "剩餘額度",
       "usage": "已使用"
     },

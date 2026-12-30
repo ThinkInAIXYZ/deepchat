@@ -283,6 +283,16 @@ describe('ProviderApiConfig', () => {
     expect(wrapper.findComponent({ name: 'GrokOAuth' }).exists()).toBe(false)
   })
 
+  it('labels TokenDance funds as the account balance, separate from a key quota', async () => {
+    const { wrapper, providerClient } = await setup()
+    providerClient.getKeyStatus.mockResolvedValueOnce({ limit_remaining: '¥0.162811' })
+    await wrapper.setProps({ provider: createProvider({ id: 'tokendance', apiKey: 'test-key' }) })
+    await flushPromises()
+    expect(providerClient.getKeyStatus).toHaveBeenCalledWith('tokendance')
+    expect(wrapper.text()).toContain('settings.provider.keyStatus.accountBalance')
+    expect(wrapper.text()).toContain('¥0.162811')
+  })
+
   it('redacts key-status failures and clears them after credentials change', async () => {
     const { wrapper, providerClient } = await setup(createProvider({ apiKey: '' }))
     providerClient.getKeyStatus.mockRejectedValueOnce(

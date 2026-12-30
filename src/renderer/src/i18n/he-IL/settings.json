@@ -1026,6 +1026,7 @@
     "disconnected": "נותק בהצלחה",
     "disconnectFailed": "הניתוק נכשל",
     "keyStatus": {
+      "accountBalance": "יתרת החשבון",
       "remaining": "מכסה נותרת",
       "usage": "בשימוש"
     },

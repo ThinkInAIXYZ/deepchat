@@ -1472,6 +1472,7 @@
     "disconnected": "已成功断开连接",
     "disconnectFailed": "断开连接失败",
     "keyStatus": {
+      "accountBalance": "账户余额",
       "usage": "已使用",
       "remaining": "剩余额度"
     },

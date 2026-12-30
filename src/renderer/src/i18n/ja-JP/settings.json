@@ -1026,6 +1026,7 @@
     "disconnected": "切断成功",
     "disconnectFailed": "切断失敗",
     "keyStatus": {
+      "accountBalance": "アカウント残高",
       "remaining": "残りの金額",
       "usage": "使用済み"
     },

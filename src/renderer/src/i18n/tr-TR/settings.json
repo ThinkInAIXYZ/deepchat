@@ -1472,6 +1472,7 @@
     "disconnected": "Bağlantı başarıyla kesildi",
     "disconnectFailed": "Bağlantı kesilemedi",
     "keyStatus": {
+      "accountBalance": "Hesap bakiyesi",
       "usage": "Kullanılmış",
       "remaining": "Kalan Kota"
     },

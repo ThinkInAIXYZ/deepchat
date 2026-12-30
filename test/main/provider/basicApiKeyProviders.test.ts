@@ -2321,6 +2321,78 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('checks TokenDance keys independently of the public catalog and account balance', async () => {
+    const preset = DEFAULT_PROVIDERS.find(({ id }) => id === 'tokendance')!
+    expect(preset).toMatchObject({
+      apiType: 'openai-completions',
+      baseUrl: 'https://tokendance.space/gateway/v1'
+    })
+    const provider = new AiSdkProvider({ ...preset, apiKey: 'test-key' }, createProviderSettings())
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: [
+            { id: 'deepseek-v4.1-flash', supported_protocols: ['openai:chat-completions'] },
+            { id: 'mimo-v2.5-tts-voiceclone', supported_protocols: ['openai:chat-completions'] },
+            { id: 'image', supported_protocols: ['openai:images'] },
+            { id: 'unknown', supported_protocols: null }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(new Response('secret echo', { status: 401 }))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({ effective_rpm: 60 }))
+      .mockResolvedValueOnce(Response.json({ balance: { balance: 162811, credits: 1000000 } }))
+      .mockResolvedValueOnce(Response.json({ balance: { balance: 0 } }))
+      .mockResolvedValueOnce(Response.json({ balance: {} }))
+    global.fetch = fetchMock
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-v4.1-flash', providerId: 'tokendance' })
+    ])
+    expect(fetchMock.mock.calls[0][0]).toBe('https://tokendance.space/gateway/v1/models')
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-App-URL')).toBe(
+      'https://deepchatai.cn'
+    )
+    await expect(provider.check()).resolves.toEqual({
+      isOk: false,
+      errorMsg: 'TokenDance account request failed (HTTP 401)'
+    })
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    await expect(provider.check()).resolves.toMatchObject({ isOk: true })
+    await expect(provider.getKeyStatus()).resolves.toEqual({ limit_remaining: '¥0.162811' })
+    await expect(provider.getKeyStatus()).resolves.toEqual({ limit_remaining: '¥0' })
+    await expect(provider.getKeyStatus()).rejects.toThrow('Invalid TokenDance account balance')
+    for (const path of ['key', 'user/balance']) {
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://tokendance.space/portal/api/v1/${path}`,
+        expect.objectContaining({
+          method: 'GET',
+          redirect: 'error',
+          headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+        })
+      )
+    }
+  })
+
+  it('does not send custom gateway credentials to the TokenDance portal', async () => {
+    const preset = DEFAULT_PROVIDERS.find(({ id }) => id === 'tokendance')!
+    const provider = new AiSdkProvider(
+      { ...preset, apiKey: 'test-key', baseUrl: 'https://proxy.test/v1' },
+      createProviderSettings()
+    )
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [] }))
+    global.fetch = fetchMock
+    await provider.fetchModels({ suppressErrors: false })
+    expect(fetchMock.mock.calls[0][0]).toBe('https://proxy.test/v1/models')
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-App-URL')).toBe(
+      'https://deepchatai.cn'
+    )
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    await expect(provider.getKeyStatus()).rejects.toThrow('official gateway')
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
   it.each([
     ['', 'https://api.gutsverse.com/v1'],
     ['https://proxy.test/gutsverse/v1/', 'https://proxy.test/gutsverse/v1']

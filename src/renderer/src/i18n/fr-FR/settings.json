@@ -1026,6 +1026,7 @@
     "disconnected": "Déconnecté avec succès",
     "disconnectFailed": "Échec de la déconnexion",
     "keyStatus": {
+      "accountBalance": "Solde du compte",
       "remaining": "Montant restant",
       "usage": "Utilisé"
     },

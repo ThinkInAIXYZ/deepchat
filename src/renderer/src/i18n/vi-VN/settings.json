@@ -1367,6 +1367,7 @@
     "disconnected": "Đã ngắt kết nối thành công",
     "disconnectFailed": "Ngắt kết nối không thành công",
     "keyStatus": {
+      "accountBalance": "Số dư tài khoản",
       "remaining": "Hạn ngạch còn lại",
       "usage": "đã qua sử dụng"
     },

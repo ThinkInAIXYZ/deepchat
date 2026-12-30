@@ -1367,6 +1367,7 @@
     "disconnected": "Disconnected successfully",
     "disconnectFailed": "Disconnect failed",
     "keyStatus": {
+      "accountBalance": "Account balance",
       "remaining": "Remaining Quota",
       "usage": "Used"
     },

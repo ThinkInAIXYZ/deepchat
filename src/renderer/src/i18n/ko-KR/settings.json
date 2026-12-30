@@ -1026,6 +1026,7 @@
     "disconnected": "성공적으로 연결 해제됨",
     "disconnectFailed": "연결 해제 실패",
     "keyStatus": {
+      "accountBalance": "계정 잔액",
       "remaining": "나머지 금액",
       "usage": "사용된"
     },

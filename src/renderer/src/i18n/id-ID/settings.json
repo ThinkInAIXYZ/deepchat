@@ -1472,6 +1472,7 @@
     "disconnected": "Berhasil terputus",
     "disconnectFailed": "Pemutusan sambungan gagal",
     "keyStatus": {
+      "accountBalance": "Saldo akun",
       "usage": "Sudah digunakan",
       "remaining": "sisa saldo"
     },

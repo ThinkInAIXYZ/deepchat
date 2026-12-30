@@ -1367,6 +1367,7 @@
     "disconnected": "Rozłączono pomyślnie",
     "disconnectFailed": "Rozłączenie nie powiodło się",
     "keyStatus": {
+      "accountBalance": "Saldo konta",
       "remaining": "Pozostały limit",
       "usage": "Używany"
     },

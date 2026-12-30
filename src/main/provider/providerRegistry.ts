@@ -7,6 +7,8 @@ import {
   ASSETFEED_BASE_URL,
   BEATAPI_BASE_URL,
   FLUENCE_BASE_URL,
+  TOKENDANCE_APP_URL,
+  TOKENDANCE_BASE_URL,
   GUTSVERSE_BASE_URL,
   HEABSY_BASE_URL,
   HOPBASE_BASE_URL,
@@ -90,6 +92,7 @@ export type AiSdkKeyStatusStrategy =
   | 'genmagic'
   | 'uberllm'
   | 'amuxai'
+  | 'tokendance'
   | 'gutsverse'
 
 export type AiSdkCheckStrategy =
@@ -97,6 +100,7 @@ export type AiSdkCheckStrategy =
   | 'key-status'
   | 'generate-text'
   | 'vertex-credentials'
+  | 'tokendance-key'
   | 'embed-probe'
 
 export type AiSdkCredentialStrategy = 'none' | 'api-key' | 'anthropic' | 'vertex' | 'bedrock'
@@ -988,6 +992,20 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: BEATAPI_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'tokendance',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: TOKENDANCE_BASE_URL,
+      defaultHeadersPatch: {
+        'X-App-URL': TOKENDANCE_APP_URL
+      },
+      checkStrategy: 'tokendance-key',
+      keyStatusStrategy: 'tokendance',
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
