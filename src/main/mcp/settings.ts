@@ -743,6 +743,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://api.battle.training/mcp'
+    },
+    'prefectures-japan-trip': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Prefectures Japan Trip MCP: 23 read-only Japan travel tools covering weather averages, cherry blossom odds, 2027 holidays, visas, entry/return customs, rail passes, airport transfers, ATM fees, hotel tax, and packaged food labels. No account or API key required; tool inputs are sent to prefecturestea.com. Docs: https://www.prefecturestea.com/japan-trip-connector',
+      icons: '🗾',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://www.prefecturestea.com/mcp/japan-trip'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
