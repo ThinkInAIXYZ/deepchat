@@ -117,6 +117,11 @@ const rejections: Record<
   'llama-stream': [200, { code: 400, type: 'exceed_context_size_error' }, 'compact'],
   'summary-rate-limit': [400, { code: 'context_length_exceeded' }, 'compact'],
   'rate-limit': [429, { code: 'context_length_exceeded', type: 'invalid_request_error' }, 'retry'],
+  'mixed-rate-limit': [
+    200,
+    { code: 1261, type: 'rate_limit_error', metadata: { error_type: 'overloaded_error' } },
+    'retry'
+  ],
   'output-limit': [400, { code: 'context_length_exceeded', type: 'max_tokens_exceeded' }, 'fail'],
   'image-limit': [400, { code: 1261, type: 'too_many_images' }, 'fail'],
   quota: [200, { code: 'insufficient_quota', type: 'exceed_context_size_error' }, 'fail'],
@@ -472,9 +477,19 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each(cases)(
         const lastTurn = (events: HistoryEvent[]) =>
           events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
         if (rejection) {
+          const action = rejection[2]
+          let retry: unknown
+          if (mode === 'mixed-rate-limit') {
+            const observer = await supervisor.openConnection()
+            await observer.call('session.attach', { sessionId: ref.sessionId })
+            observer.on('notification', ({ method, params }) => {
+              if (method === 'session.model.progress' && params.retry) retry = params.retry
+            })
+          }
           await send('x'.repeat(30_000))
           await send('y'.repeat(3_000))
-          const action = rejection[2]
+          if (mode === 'mixed-rate-limit')
+            expect(retry).toMatchObject({ attempt: 2, kind: 'rate_limited' })
           const flow = requests.filter(({ kind }) => kind !== 'title').map(({ kind }) => kind)
           expect(flow).toEqual([
             'main',

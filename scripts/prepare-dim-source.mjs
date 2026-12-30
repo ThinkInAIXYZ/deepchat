@@ -1072,10 +1072,14 @@ for (const [before, after] of [
 }
 // Accept exact overflow-only and usage-only outputs on upgrade. Never use
 // working tree files as inputs to the patch chain.
-const previousOutputs = new Map([
+const previousOutputs = [
   [
     'crates/dim-agent-aimux/src/stream.rs',
     '15e68936d8f0a518ec65150b8ebe1933dfbbb22550306ea2fc8bf3f3c1848b90'
+  ],
+  [
+    'crates/dim-agent-aimux/src/stream.rs',
+    'd7a4ad6446230ea589e26d43a66d99886472dbc4d4bab5ee698421228788db71'
   ],
   [
     'crates/dim-agent-capabilities/src/context_policy.rs',
@@ -1101,7 +1105,7 @@ const previousOutputs = new Map([
     'crates/dim-agent-capabilities/src/output.rs',
     'd65ea6571a2215d3c5b2d69608b20cf3fd83991731eeffc43f1ea12ce1b80d8f'
   ]
-])
+]
 const overflowPatches = []
 const stage = await mkdtemp(path.join(tmpdir(), 'deepchat-dim-patches-'))
 try {
@@ -1114,8 +1118,9 @@ try {
     const base = file === agentLoopFile ? agentLoopExpected : file === usageFile ? usageExpected : original
     await mkdir(path.dirname(path.join(stage, file)), { recursive: true })
     await writeFile(path.join(stage, file), base)
-    sources.set(file, new Set([digest(original), digest(base), previousOutputs.get(file)]))
+    sources.set(file, new Set([digest(original), digest(base)]))
   }
+  for (const [file, sha256] of previousOutputs) sources.get(file).add(sha256)
 
   // Verify the stream retry layer before applying #3350 and #3363 over it.
   const apply = ['-c', 'core.autocrlf=false', 'apply', '--no-index']

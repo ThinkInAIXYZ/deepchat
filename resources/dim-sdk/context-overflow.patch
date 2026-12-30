@@ -24,7 +24,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 diff --git a/crates/dim-agent-aimux/src/stream.rs b/crates/dim-agent-aimux/src/stream.rs
-index 55cf2a00c..3f1399e88 100644
+index 55cf2a00c..d4dea966f 100644
 --- a/crates/dim-agent-aimux/src/stream.rs
 +++ b/crates/dim-agent-aimux/src/stream.rs
 @@ -373,5 +373,25 @@ fn classify(failure: &AiMuxError) -> (HostErrorKind, ModelFailureFacts) {
@@ -66,7 +66,7 @@ index 55cf2a00c..3f1399e88 100644
 +                structured_overflow: false,
                  reason: reason_of(failure),
                  status: None,
-@@ -494,2 +516,42 @@ fn source_diagnosis(cause: &ErrorCause) -> Option<String> {
+@@ -494,2 +516,44 @@ fn source_diagnosis(cause: &ErrorCause) -> Option<String> {
 +// Both summary splitting and main-request recovery consume this classification.
 +// A generic invalid_request_error is only an envelope, unlike a specific denial.
 +fn overflow_kind<'a>(
@@ -92,7 +92,9 @@ index 55cf2a00c..3f1399e88 100644
 +                if let Some(kind) = permanent_kind(signal) {
 +                    return kind;
 +                }
-+                if let Some(transient) = transient_kind(signal) {
++                if kind != Kind::RateLimited
++                    && let Some(transient) = transient_kind(signal)
++                {
 +                    kind = transient;
 +                }
 +            }

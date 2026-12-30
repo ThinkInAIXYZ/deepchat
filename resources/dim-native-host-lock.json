@@ -144,7 +144,7 @@
     },
     {
       "path": "crates/dim-agent-aimux/src/stream.rs",
-      "sha256": "d7a4ad6446230ea589e26d43a66d99886472dbc4d4bab5ee698421228788db71"
+      "sha256": "b430c12b6047402cd51dd9890df525ef6aafc1356f36ecd21c8a583ab7671e10"
     },
     {
       "path": "crates/dim-agent-capabilities/src/agent_loop.rs",
