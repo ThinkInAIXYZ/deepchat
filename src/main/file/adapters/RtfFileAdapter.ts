@@ -1,5 +1,6 @@
 import fs from 'fs/promises'
 import { TextFileAdapter } from './TextFileAdapter'
+import { tableCellText } from './tableCell'
 
 export class RtfFileAdapter extends TextFileAdapter {
   private readonly rtfSizeLimit: number
@@ -116,7 +117,7 @@ function stripRtfToText(content: string): string {
   }
   const endCell = () => {
     flush()
-    cells.push(trimLines(out.trim()))
+    cells.push(tableCellText([trimLines(out.trim())]))
     out = ''
   }
   const endRow = () => {
