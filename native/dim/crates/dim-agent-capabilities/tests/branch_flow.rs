@@ -9057,6 +9057,13 @@ async fn a_tool_line_ends_itself_and_main_learns_it_from_the_roster() {
             .any(|event| matches!(&event.kind, EventKind::BranchEnd(data)
         if matches!(data.source, BranchSource::Tool { .. }) && data.ancestor.is_none()))
     );
+    // The parent can publish BranchEnded before the child leaves the live tree.
+    soon(async {
+        while session.ended_head(&child).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert!(branch_events(&session, &child, ..).await.is_err());
     assert_eq!(
         call(
