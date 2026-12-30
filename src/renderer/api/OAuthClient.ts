@@ -61,6 +61,22 @@ export function createOAuthClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     })
   }
 
+  async function beginTraceEngineConnect(): Promise<string> {
+    const result = await bridge.invoke(routes.oauthTraceEngineBeginConnectRoute.name, {})
+    return result.userCode
+  }
+
+  async function finishTraceEngineConnect(providerId: string): Promise<boolean> {
+    const result = await bridge.invoke(routes.oauthTraceEngineFinishConnectRoute.name, {
+      providerId
+    })
+    return result.success
+  }
+
+  async function cancelTraceEngineConnect(): Promise<void> {
+    await bridge.invoke(routes.oauthTraceEngineCancelConnectRoute.name, {})
+  }
+
   async function getXaiGrokStatus(): Promise<XaiGrokAuthStatus> {
     const result = await bridge.invoke(routes.oauthXaiGrokGetStatusRoute.name, {})
     return result.status
@@ -97,6 +113,9 @@ export function createOAuthClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     logoutChatGPT,
     dismissChatGPTNotice,
     onChatGPTStatusChanged,
+    beginTraceEngineConnect,
+    finishTraceEngineConnect,
+    cancelTraceEngineConnect,
     getXaiGrokStatus,
     startXaiGrokDeviceLogin,
     cancelXaiGrokLogin,

@@ -196,6 +196,12 @@
       <p v-if="isGrokOAuthAvailable" class="border-t pt-3 text-xs text-muted-foreground">
         {{ t('settings.provider.xaiGrokApiKeyAlternative') }}
       </p>
+      <TraceEngineConnect
+        v-if="provider.id === 'trace-engine'"
+        :provider="provider"
+        @auth-success="emit('oauth-success')"
+        @auth-error="emit('oauth-error', $event)"
+      />
       <div class="flex flex-col gap-2">
         <div class="flex flex-wrap items-baseline justify-between gap-2">
           <span class="text-sm font-medium">API Key</span>
@@ -303,6 +309,7 @@ import { Icon } from '@iconify/vue'
 import GitHubCopilotOAuth from './GitHubCopilotOAuth.vue'
 import ChatGPTAuth from './ChatGPTAuth.vue'
 import GrokOAuth from './GrokOAuth.vue'
+import TraceEngineConnect from './TraceEngineConnect.vue'
 import { createProviderClient } from '@api/ProviderClient'
 import { useModelCheckStore } from '@/stores/modelCheck'
 import type { LLM_PROVIDER, KeyStatus } from '@shared/types/provider'

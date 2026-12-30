@@ -37,6 +37,9 @@ import {
   oauthChatGPTLogoutRoute,
   oauthChatGPTReopenBrowserRoute,
   oauthChatGPTStartLoginRoute,
+  oauthTraceEngineBeginConnectRoute,
+  oauthTraceEngineCancelConnectRoute,
+  oauthTraceEngineFinishConnectRoute,
   oauthXaiGrokCancelLoginRoute,
   oauthXaiGrokGetStatusRoute,
   oauthXaiGrokLogoutRoute,
@@ -696,6 +699,25 @@ export function createProviderRoutes(deps: {
       return oauthChatGPTDismissNoticeRoute.output.parse({
         status: await oauthService.dismissChatGPTNotice(input.notice)
       })
+    }),
+    routeEntry(oauthTraceEngineBeginConnectRoute, async (rawInput, context) => {
+      oauthTraceEngineBeginConnectRoute.input.parse(rawInput)
+      return oauthTraceEngineBeginConnectRoute.output.parse({
+        userCode: await oauthService.beginTraceEngineConnect(
+          requireRendererCaller(context).webContentsId
+        )
+      })
+    }),
+    routeEntry(oauthTraceEngineFinishConnectRoute, async (rawInput) => {
+      const input = oauthTraceEngineFinishConnectRoute.input.parse(rawInput)
+      return oauthTraceEngineFinishConnectRoute.output.parse({
+        success: await oauthService.finishTraceEngineConnect(input.providerId)
+      })
+    }),
+    routeEntry(oauthTraceEngineCancelConnectRoute, async (rawInput) => {
+      oauthTraceEngineCancelConnectRoute.input.parse(rawInput)
+      oauthService.cancelTraceEngineConnect()
+      return oauthTraceEngineCancelConnectRoute.output.parse({})
     }),
     routeEntry(oauthXaiGrokGetStatusRoute, async (rawInput) => {
       oauthXaiGrokGetStatusRoute.input.parse(rawInput)

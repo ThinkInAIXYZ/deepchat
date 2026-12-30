@@ -54,6 +54,7 @@ import requestyColorIcon from '@/assets/llm-icons/requesty.png?url'
 import litellmColorIcon from '@/assets/llm-icons/litellm.svg?url'
 import rapidMlxIcon from '@/assets/llm-icons/rapid-mlx.svg?url'
 import dory2MetalIcon from '@/assets/llm-icons/dory2-metal.svg?url'
+import traceEngineIcon from '@/assets/llm-icons/trace-engine.svg?url'
 import openllmIcon from '@/assets/llm-icons/openllm.svg?url'
 import opperColorIcon from '@/assets/llm-icons/opper.svg?url'
 import trustedrouterIcon from '@/assets/llm-icons/trustedrouter.svg?url'
@@ -264,6 +265,7 @@ export const modelIcons = {
   litellm: litellmColorIcon,
   'rapid-mlx': rapidMlxIcon,
   'dory2-metal': dory2MetalIcon,
+  'trace-engine': traceEngineIcon,
   openllm: openllmIcon,
   opper: opperColorIcon,
   trustedrouter: trustedrouterIcon,
@@ -481,7 +483,8 @@ const monoIconUrls = new Set<string>([
   voightIcon,
   spicyapiIcon,
   haryaiIcon,
-  oaklmIcon
+  oaklmIcon,
+  traceEngineIcon
 ])
 
 export const isMonoModelIconUrl = (iconUrl: string): boolean => monoIconUrls.has(iconUrl)
