@@ -26,7 +26,7 @@ import {
   subscribeAgentsChangedEvents
 } from '../../stores/projectStore'
 import { sidePanelOpen, toggleSidePanel } from '../../stores/uiLayoutStore'
-import { DropdownMenu, Icon, Skeleton, tr, type DropdownItem, type IconName } from '../../ui'
+import { DropdownMenu, Icon, Skeleton, tr, type DropdownItem } from '../../ui'
 import { ChatComposer } from '../composer/ChatComposer'
 
 /**
@@ -82,13 +82,15 @@ export function NewThreadView() {
     {
       id: '__chats__',
       label: tr('chat.sidebar.chats'),
-      icon: !selectedProjectPath() ? 'check' : 'message-square',
+      icon: 'message-square',
+      selected: !selectedProjectPath(),
       onSelect: () => selectProject(null)
     },
     ...projects().map((proj) => ({
       id: proj.path,
       label: proj.name,
-      icon: (selectedProjectPath() === proj.path ? 'check' : 'folder') as IconName,
+      icon: 'folder' as const,
+      selected: selectedProjectPath() === proj.path,
       onSelect: () => selectProject(proj.path)
     })),
     {
@@ -106,7 +108,8 @@ export function NewThreadView() {
     enabledAgents().map((agent) => ({
       id: agent.id,
       label: agent.name,
-      icon: (selectedAgentId() === agent.id ? 'check' : 'bot') as IconName,
+      ...(agent.type === 'deepchat' ? { image: logoDark } : { icon: 'bot' as const }),
+      selected: selectedAgentId() === agent.id,
       onSelect: () => selectedAgentId.set(agent.id)
     }))
 
@@ -151,6 +154,8 @@ export function NewThreadView() {
               <DropdownMenu
                 placement="bottom"
                 align="start"
+                popupTestID="new-thread-project-menu"
+                itemTestIDPrefix="new-thread-project-option"
                 items={workspaceMenuItems()}
                 trigger={
                   <View
@@ -159,7 +164,8 @@ export function NewThreadView() {
                     style={{ borderCurve: 'continuous' }}
                   >
                     <Icon
-                      name="folder"
+                      testID={`new-thread-project-icon-${selectedProject() ? 'folder' : 'message-square'}`}
+                      name={selectedProject() ? 'folder' : 'message-square'}
                       size={14}
                       color={token('muted-foreground')}
                       class={projectsLoaded() ? undefined : 'opacity-45'}
@@ -195,11 +201,23 @@ export function NewThreadView() {
                     class="h-7 px-2 rounded-md flex-row items-center gap-1.5 transition-colors duration-150 hover:bg-accent"
                     style={{ borderCurve: 'continuous' }}
                   >
-                    <Image
-                      src={logoDark}
-                      style={{ width: 14, height: 14 }}
-                      class={projectsLoaded() ? 'rounded-sm' : 'rounded-sm opacity-55'}
-                    />
+                    <If when={selectedAgent().type === 'deepchat'}>
+                      <Image
+                        testID="new-thread-agent-image"
+                        src={logoDark}
+                        style={{ width: 14, height: 14 }}
+                        class={projectsLoaded() ? 'rounded-sm' : 'rounded-sm opacity-55'}
+                      />
+                    </If>
+                    <If when={selectedAgent().type !== 'deepchat'}>
+                      <Icon
+                        testID="new-thread-agent-icon-bot"
+                        name="bot"
+                        size={14}
+                        color={token('muted-foreground')}
+                        class={projectsLoaded() ? undefined : 'opacity-45'}
+                      />
+                    </If>
                     <If when={!projectsLoaded()}>
                       <Skeleton width={52} height={11} class="rounded-full" />
                     </If>

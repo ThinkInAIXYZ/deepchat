@@ -726,8 +726,13 @@ export function ChatView() {
       >
         <View class="gap-1.5">
           <BaseButton
+            selected={!showProjectBreadcrumb()}
             onPress={() => void handleMoveToDir(defaultChatWorkspacePath() || null)}
-            class="w-full flex-row items-center justify-between px-3 py-2 rounded-md hover:bg-accent"
+            class={
+              !showProjectBreadcrumb()
+                ? 'w-full flex-row items-center justify-between px-3 py-2 rounded-md bg-accent'
+                : 'w-full flex-row items-center justify-between px-3 py-2 rounded-md hover:bg-accent focus-visible:bg-accent'
+            }
           >
             <View class="flex-row items-center gap-2">
               <Icon name="message-square" size={14} color={token('muted-foreground')} />
@@ -738,23 +743,31 @@ export function ChatView() {
             </If>
           </BaseButton>
           <Each of={projects()}>
-            {(proj) => (
-              <BaseButton
-                onPress={() => void handleMoveToDir(proj().path)}
-                class="w-full flex-row items-center justify-between px-3 py-2 rounded-md hover:bg-accent"
-              >
-                <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                  <Icon name="folder" size={14} color={token('muted-foreground')} />
-                  <View class="flex-1 min-w-0">
-                    <Text class="text-sm text-foreground truncate">{proj().name}</Text>
-                    <Text class="text-xs text-muted-foreground truncate">{proj().path}</Text>
+            {(proj) => {
+              const isSelected = () => session()?.projectDir === proj().path
+              return (
+                <BaseButton
+                  selected={isSelected()}
+                  onPress={() => void handleMoveToDir(proj().path)}
+                  class={
+                    isSelected()
+                      ? 'w-full flex-row items-center justify-between px-3 py-2 rounded-md bg-accent'
+                      : 'w-full flex-row items-center justify-between px-3 py-2 rounded-md hover:bg-accent focus-visible:bg-accent'
+                  }
+                >
+                  <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                    <Icon name="folder" size={14} color={token('muted-foreground')} />
+                    <View class="flex-1 min-w-0">
+                      <Text class="text-sm text-foreground truncate">{proj().name}</Text>
+                      <Text class="text-xs text-muted-foreground truncate">{proj().path}</Text>
+                    </View>
                   </View>
-                </View>
-                <If when={session()?.projectDir === proj().path}>
-                  <Icon name="check" size={14} color={token('primary')} />
-                </If>
-              </BaseButton>
-            )}
+                  <If when={isSelected()}>
+                    <Icon name="check" size={14} color={token('primary')} />
+                  </If>
+                </BaseButton>
+              )
+            }}
           </Each>
         </View>
       </Dialog>

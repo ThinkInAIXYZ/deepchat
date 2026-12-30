@@ -1,4 +1,14 @@
-import { Scroll, signal, Text, token, View, type StyleProp, type ViewStyle } from 'nsh'
+import {
+  Scroll,
+  signal,
+  Text,
+  token,
+  View,
+  type InputRef,
+  type StyleProp,
+  type ViewRef,
+  type ViewStyle
+} from 'nsh'
 import { Button as BaseButton, type SelectItem } from 'nsh/base'
 import { Icon } from './Icon'
 import { tr } from './i18n'
@@ -26,6 +36,9 @@ export function Select(props: SelectProps) {
   const searchQuery = signal('')
   const triggerWidth = signal(176)
   const ownValue = signal<string | null>(props.defaultValue ?? null)
+  const activeValue = signal<string | null>(null)
+  const optionRefs = new Map<string, ViewRef>()
+  let searchRef: InputRef | null = null
 
   const currentValue = () => (props.value !== undefined ? (props.value ?? null) : ownValue())
 
@@ -43,6 +56,45 @@ export function Select(props: SelectProps) {
     )
   }
 
+  const effectiveHighlightedValue = () => {
+    const items = filteredItems()
+    const active = activeValue()
+    if (active != null && items.some((item) => item.value === active && !item.disabled)) {
+      return active
+    }
+    const sel = currentValue()
+    if (sel != null && items.some((item) => item.value === sel && !item.disabled)) {
+      return sel
+    }
+    return null
+  }
+
+  const moveHighlight = (direction: 'next' | 'prev' | 'first' | 'last') => {
+    const enabled = filteredItems().filter((item) => !item.disabled)
+    if (enabled.length === 0) return
+    let target: SelectItem
+    if (direction === 'first') {
+      target = enabled[0]
+    } else if (direction === 'last') {
+      target = enabled[enabled.length - 1]
+    } else {
+      const current = effectiveHighlightedValue()
+      const idx = current != null ? enabled.findIndex((item) => item.value === current) : -1
+      const delta = direction === 'next' ? 1 : -1
+      const nextIdx =
+        idx < 0
+          ? direction === 'next'
+            ? 0
+            : enabled.length - 1
+          : (idx + delta + enabled.length) % enabled.length
+      target = enabled[nextIdx]
+    }
+    activeValue.set(target.value)
+    const ref = optionRefs.get(target.value)
+    ref?.reveal({ vertical: 'nearest', animated: false })
+    ref?.focus()
+  }
+
   const displayLabel = () => selectedItem()?.title ?? props.placeholder ?? 'Select...'
   const isPlaceholder = () => !selectedItem()
   const popupTestID = () => (props.testID ? `${props.testID}-popup` : 'select-dropdown-popup')
@@ -54,6 +106,9 @@ export function Select(props: SelectProps) {
     if (props.value === undefined) {
       ownValue.set(item.value)
     }
+    activeValue.set(null)
+    optionRefs.clear()
+    searchRef = null
     open.set(false)
     searchQuery.set('')
     props.onChange?.(item.value)
@@ -88,9 +143,25 @@ export function Select(props: SelectProps) {
         }}
         onOpenChange={(next) => {
           if (props.disabled) return
-          open.set(next)
+          activeValue.set(null)
           if (!next) {
+            optionRefs.clear()
             searchQuery.set('')
+            searchRef = null
+          }
+          open.set(next)
+        }}
+        onOpen={() => {
+          const sel = currentValue()
+          const selRef = sel != null ? optionRefs.get(sel) : undefined
+          selRef?.reveal({ vertical: 'nearest', animated: false })
+          if (props.searchable && searchRef) {
+            searchRef.focus()
+          } else if (
+            selRef &&
+            filteredItems().some((item) => item.value === sel && !item.disabled)
+          ) {
+            selRef.focus()
           }
         }}
         trigger={
@@ -115,17 +186,36 @@ export function Select(props: SelectProps) {
           </View>
         }
       >
-        <View class="gap-1">
+        <View
+          class="gap-1"
+          onKeyDown={(ev) => {
+            if (ev.key === 'ArrowDown') {
+              moveHighlight('next')
+            } else if (ev.key === 'ArrowUp') {
+              moveHighlight('prev')
+            } else if (!props.searchable && ev.key === 'Home') {
+              moveHighlight('first')
+            } else if (!props.searchable && ev.key === 'End') {
+              moveHighlight('last')
+            }
+          }}
+        >
           <If when={Boolean(props.searchable)}>
             <Input
               testID={searchTestID()}
+              inputRef={(r) => {
+                searchRef = r
+              }}
               value={searchQuery()}
               placeholder={tr('chat.sidebar.searchCommand')}
-              onChange={(v) => searchQuery.set(v)}
+              onChange={(v) => {
+                searchQuery.set(v)
+                activeValue.set(null)
+              }}
             />
           </If>
           <Scroll testID={listTestID()} role="listbox" style={{ maxHeight: 256 }}>
-            <View class="gap-0.5">
+            <View class="gap-0.5" onMouseLeave={() => activeValue.set(null)}>
               <If when={filteredItems().length === 0}>
                 <View class="px-2.5 py-3 items-center">
                   <Text class="text-xs text-muted-foreground">{tr('common.noContent')}</Text>
@@ -141,6 +231,7 @@ export function Select(props: SelectProps) {
                     return filteredItems()[idx - 1]?.group !== group
                   }
                   const isSelected = () => currentValue() === item().value
+                  const isHighlighted = () => effectiveHighlightedValue() === item().value
                   return (
                     <View class="gap-0.5">
                       <If when={showGroup()}>
@@ -149,15 +240,23 @@ export function Select(props: SelectProps) {
                         </Text>
                       </If>
                       <BaseButton
+                        ref={(r) => {
+                          optionRefs.set(item().value, r)
+                        }}
                         testID={props.testID ? `${props.testID}-option-${item().value}` : undefined}
                         role="option"
                         disabled={item().disabled}
                         selected={isSelected()}
+                        onMouseEnter={() => {
+                          if (!item().disabled) {
+                            activeValue.set(item().value)
+                          }
+                        }}
                         onPress={() => handleSelect(item())}
                         class={
-                          isSelected()
+                          isHighlighted()
                             ? 'w-full flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-accent disabled:opacity-45'
-                            : 'w-full flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-md hover:bg-accent focus:bg-accent disabled:opacity-45'
+                            : 'w-full flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-md hover:bg-accent focus-visible:bg-accent disabled:opacity-45'
                         }
                       >
                         <Text class="text-sm text-popover-foreground flex-1 truncate">

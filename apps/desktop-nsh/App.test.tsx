@@ -1706,3 +1706,106 @@ test('opens new-thread-agent-selector reliably across 6+ Escape cycles and selec
   await app.waitUntil(() => app.shows('id:new-thread-agent-selector >> text:QA Agent'))
   expect(app.shows('id:new-thread-view')).toBe(true)
 })
+
+test('highlights the selected option on open and preserves inside/outside icon parity across menus and selects', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800,
+    storage: {
+      'deepchat.nsh.test.seedAcpAgent': '1'
+    }
+  })
+
+  // 1. Composer permission dropdown: select Full access (index 2), reopen, verify highlight & icon parity
+  await app.press('id:composer-permission-btn')
+  await app.waitUntil(() => app.shows('id:composer-permission-popover'))
+  await app.press('id:permission-option-full_access')
+  await app.waitUntil(() => !app.shows('id:composer-permission-popover'))
+  expect(app.shows('id:composer-permission-icon-shield-alert')).toBe(true)
+
+  await app.press('id:composer-permission-btn')
+  await app.waitUntil(() => app.shows('id:composer-permission-popover'))
+
+  // Selected item (full_access) is highlighted; item 0 (default) & item 1 (auto_approve) are NOT
+  expect(app.accessibility('id:permission-option-full_access')?.selected).toBe(true)
+  expect(app.accessibility('id:permission-option-default')?.selected).toBe(false)
+  expect(app.viewStyle('id:permission-option-full_access')?.backgroundColor).toBeTruthy()
+  expect(app.viewStyle('id:permission-option-default')?.backgroundColor).toBeFalsy()
+  expect(app.viewStyle('id:permission-option-auto_approve')?.backgroundColor).toBeFalsy()
+
+  // Inside menu preserves each option's own icon alongside the right-side check
+  expect(app.shows('id:permission-option-default-icon-shield')).toBe(true)
+  expect(app.shows('id:permission-option-auto_approve-icon-shield-check')).toBe(true)
+  expect(app.shows('id:permission-option-full_access-icon-shield-alert')).toBe(true)
+  expect(app.shows('id:permission-option-full_access-selected-check')).toBe(true)
+  expect(app.shows('id:permission-option-default-selected-check')).toBe(false)
+
+  // Hover moves the active highlight cleanly while keeping the selected checkmark
+  await app.hover('id:permission-option-default')
+  await app.waitUntil(() => Boolean(app.viewStyle('id:permission-option-default')?.backgroundColor))
+  expect(app.viewStyle('id:permission-option-full_access')?.backgroundColor).toBeFalsy()
+  expect(app.shows('id:permission-option-full_access-selected-check')).toBe(true)
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:composer-permission-popover'))
+
+  // 2. Sibling composer thinking effort picker: switch to reasoning model, select non-first item
+  await app.press('id:composer-model-select')
+  await app.waitUntil(() => app.shows('id:composer-model-popover'))
+  await app.press('id:model-option-anthropic-claude-sonnet-4-5')
+  await app.waitUntil(() => !app.shows('id:composer-model-popover'))
+  await app.waitUntil(() => app.shows('id:composer-thinking-btn'))
+
+  await app.press('id:composer-thinking-btn')
+  await app.waitUntil(() => app.shows('id:composer-thinking-popover'))
+  await app.press('id:thinking-option-high')
+  await app.waitUntil(() => !app.shows('id:composer-thinking-popover'))
+
+  await app.press('id:composer-thinking-btn')
+  await app.waitUntil(() => app.shows('id:composer-thinking-popover'))
+  expect(app.accessibility('id:thinking-option-high')?.selected).toBe(true)
+  expect(app.accessibility('id:thinking-option-low')?.selected).toBe(false)
+  expect(app.viewStyle('id:thinking-option-high')?.backgroundColor).toBeTruthy()
+  expect(app.viewStyle('id:thinking-option-low')?.backgroundColor).toBeFalsy()
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:composer-thinking-popover'))
+
+  // 3. New thread agent dropdown: selecting non-first ACP agent matches trigger icon and highlight
+  await app.press('id:new-thread-agent-selector')
+  await app.waitUntil(() => app.shows('id:new-thread-agent-option-qa-agent'))
+  expect(app.shows('id:new-thread-agent-option-deepchat-image')).toBe(true)
+  expect(app.shows('id:new-thread-agent-option-qa-agent-icon-bot')).toBe(true)
+  await app.press('id:new-thread-agent-option-qa-agent')
+  await app.waitUntil(() => !app.shows('id:new-thread-agent-menu'))
+  expect(app.shows('id:new-thread-agent-icon-bot')).toBe(true)
+
+  await app.press('id:new-thread-agent-selector')
+  await app.waitUntil(() => app.shows('id:new-thread-agent-menu'))
+  expect(app.accessibility('id:new-thread-agent-option-qa-agent')?.selected).toBe(true)
+  expect(app.accessibility('id:new-thread-agent-option-deepchat')?.selected).toBe(false)
+  expect(app.viewStyle('id:new-thread-agent-option-qa-agent')?.backgroundColor).toBeTruthy()
+  expect(app.viewStyle('id:new-thread-agent-option-deepchat')?.backgroundColor).toBeFalsy()
+  expect(app.shows('id:new-thread-agent-option-qa-agent-icon-bot')).toBe(true)
+  expect(app.shows('id:new-thread-agent-option-qa-agent-selected-check')).toBe(true)
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:new-thread-agent-menu'))
+
+  // 4. Shared Select primitive: selected non-first option is highlighted on open
+  await app.press('id:sidebar-settings-btn')
+  await app.waitUntil(() => app.windowIds().includes('settings'))
+  await app.waitUntil(() => app.shows('id:settings-nav-common'))
+  await app.press('id:settings-nav-common')
+  await app.waitUntil(() => app.shows('id:settings-theme-select'))
+  await app.press('id:settings-theme-select')
+  await app.waitUntil(() => app.shows('id:settings-theme-select-option-dark'))
+  await app.press('id:settings-theme-select-option-dark')
+  await app.waitUntil(() => !app.shows('id:settings-theme-select-popup'))
+
+  await app.press('id:settings-theme-select')
+  await app.waitUntil(() => app.shows('id:settings-theme-select-popup'))
+  expect(app.accessibility('id:settings-theme-select-option-dark')?.selected).toBe(true)
+  expect(app.accessibility('id:settings-theme-select-option-system')?.selected).toBe(false)
+  expect(app.viewStyle('id:settings-theme-select-option-dark')?.backgroundColor).toBeTruthy()
+  expect(app.viewStyle('id:settings-theme-select-option-system')?.backgroundColor).toBeFalsy()
+  await app.keyboard.press('Escape')
+})

@@ -8,7 +8,8 @@ import {
   token,
   View,
   WebView,
-  type InputRef
+  type InputRef,
+  type ViewRef
 } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { currentWindow, windowState, type WindowRef } from 'nsh/desktop'
@@ -277,12 +278,18 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   const modelPopoverOpen = signal(false)
   const modelSearch = signal('')
   const modelScrollMaxHeight = signal(computeInitialModelScrollMax())
+  const hoveredModelKey = signal<string | null>(null)
   const thinkPopoverOpen = signal(false)
+  const hoveredThinkingId = signal<string | null>(null)
   const configOpen = signal(false)
   const configScrollMaxHeight = signal(computeInitialConfigScrollMax())
   const voice = createVoiceInput((text) => props.onInsertVoiceTranscript?.(text))
   const openAcpOptionId = signal<string | null>(null)
+  const hoveredAcpChoice = signal<string | null>(null)
   let modelSearchRef: InputRef | null = null
+  let selectedModelRef: ViewRef | null = null
+  const thinkingOptionRefs = new Map<string, ViewRef>()
+  const acpOptionRefs = new Map<string, ViewRef>()
 
   // Re-clamp open popovers immediately when the window shrinks so they stay above the composer.
   let lastWindowHeight = getKnownWindowHeight()
@@ -447,19 +454,36 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     return tr('chat.permissionMode.fullAccess')
   }
 
-  const permissionModeIcon = () => {
-    const mode = permissionMode()
+  const selectedThinkingOptionId = () => {
+    if (allowedEffortOptions().length > 0) return thinkingEffort()
+    if (activeModelCapabilities().supportsThinkingBudget) {
+      const budget = thinkingBudgetSetting()
+      if (budget === 0 || budget === null) return 'budget-off'
+      if (budget === -1) return 'budget-auto'
+    }
+    return null
+  }
+
+  const effectiveThinkingHighlightId = () => hoveredThinkingId() ?? selectedThinkingOptionId()
+
+  const effectiveModelHighlightKey = () =>
+    hoveredModelKey() ?? `${selectedProviderId()}:${selectedModelId()}`
+
+  const permissionModeIconFor = (mode: PermissionModeOption) => {
     if (mode === 'full_access') return 'shield-alert' as const
     if (mode === 'auto_approve') return 'shield-check' as const
     return 'shield' as const
   }
 
-  const permissionModeIconColor = () => {
-    const mode = permissionMode()
+  const permissionModeIconColorFor = (mode: PermissionModeOption) => {
     if (mode === 'full_access') return token('warning')
     if (mode === 'auto_approve') return token('foreground')
     return token('muted-foreground')
   }
+
+  const permissionModeIcon = () => permissionModeIconFor(permissionMode())
+
+  const permissionModeIconColor = () => permissionModeIconColorFor(permissionMode())
 
   const voiceViewId = `composer-voice-${Math.random().toString(36).slice(2)}`
   let recorderRegistered = false
@@ -570,7 +594,16 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                     open={openAcpOptionId() === opt().id}
                     placement="top"
                     align="start"
-                    onOpenChange={(open) => openAcpOptionId.set(open ? opt().id : null)}
+                    onOpenChange={(open) => {
+                      hoveredAcpChoice.set(null)
+                      if (!open) acpOptionRefs.clear()
+                      openAcpOptionId.set(open ? opt().id : null)
+                    }}
+                    onOpen={() => {
+                      const selRef = acpOptionRefs.get(`${opt().id}:${String(opt().currentValue)}`)
+                      selRef?.reveal({ vertical: 'nearest', animated: false })
+                      selRef?.focus()
+                    }}
                     trigger={
                       <View
                         testID={`acp-option-trigger-${opt().id}`}
@@ -595,7 +628,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                       </View>
                     }
                   >
-                    <View class="w-64 gap-1">
+                    <View class="w-64 gap-1" onMouseLeave={() => hoveredAcpChoice.set(null)}>
                       <Text class="px-2 py-1 text-xs font-semibold text-muted-foreground">
                         {opt().label}
                       </Text>
@@ -609,7 +642,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                               !opt().currentValue
                             )
                           }}
-                          class="w-full flex-row items-center justify-between px-2 py-1.5 rounded-md hover:bg-accent"
+                          class="w-full flex-row items-center justify-between px-2 py-1.5 rounded-md hover:bg-accent focus-visible:bg-accent"
                         >
                           <Text class="text-xs text-popover-foreground">
                             {opt().currentValue ? 'Disable' : 'Enable'}
@@ -619,30 +652,46 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                       <If when={opt().type === 'select'}>
                         <Scroll style={{ maxHeight: 220 }}>
                           <Each of={opt().options ?? []}>
-                            {(choice) => (
-                              <BaseButton
-                                onPress={() => {
-                                  openAcpOptionId.set(null)
-                                  void setAcpComposerOption(
-                                    activeSessionId(),
-                                    opt().id,
-                                    choice().value
-                                  )
-                                }}
-                                class={
-                                  String(opt().currentValue) === choice().value
-                                    ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
-                                    : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
-                                }
-                              >
-                                <Text class="text-xs text-popover-foreground flex-1 truncate">
-                                  {choice().label || choice().value}
-                                </Text>
-                                <If when={String(opt().currentValue) === choice().value}>
-                                  <Icon name="check" size={13} color={token('foreground')} />
-                                </If>
-                              </BaseButton>
-                            )}
+                            {(choice) => {
+                              const isSelected = () => String(opt().currentValue) === choice().value
+                              const choiceKey = () => `${opt().id}:${choice().value}`
+                              const isHighlighted = () =>
+                                (hoveredAcpChoice() ??
+                                  `${opt().id}:${String(opt().currentValue)}`) === choiceKey()
+                              return (
+                                <BaseButton
+                                  ref={(r) => {
+                                    acpOptionRefs.set(choiceKey(), r)
+                                  }}
+                                  testID={`acp-option-${opt().id}-${choice().value}`}
+                                  role="option"
+                                  selected={isSelected()}
+                                  onMouseEnter={() => hoveredAcpChoice.set(choiceKey())}
+                                  onPress={() => {
+                                    hoveredAcpChoice.set(null)
+                                    acpOptionRefs.clear()
+                                    openAcpOptionId.set(null)
+                                    void setAcpComposerOption(
+                                      activeSessionId(),
+                                      opt().id,
+                                      choice().value
+                                    )
+                                  }}
+                                  class={
+                                    isHighlighted()
+                                      ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
+                                      : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent focus-visible:bg-accent'
+                                  }
+                                >
+                                  <Text class="text-xs text-popover-foreground flex-1 truncate">
+                                    {choice().label || choice().value}
+                                  </Text>
+                                  <If when={isSelected()}>
+                                    <Icon name="check" size={13} color={token('foreground')} />
+                                  </If>
+                                </BaseButton>
+                              )
+                            }}
                           </Each>
                         </Scroll>
                       </If>
@@ -661,6 +710,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             placement="top"
             align="start"
             onOpenChange={(open) => {
+              hoveredModelKey.set(null)
               if (open) {
                 modelSearch.set('')
                 modelScrollMaxHeight.set(computeInitialModelScrollMax())
@@ -669,10 +719,12 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               if (!open) {
                 modelSearch.set('')
                 modelSearchRef = null
+                selectedModelRef = null
               }
             }}
             onOpen={() => {
               modelSearchRef?.focus()
+              selectedModelRef?.reveal({ vertical: 'nearest', animated: false })
             }}
             onPosition={(ev) => {
               const current = modelScrollMaxHeight()
@@ -756,42 +808,53 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                     </Text>
                   </View>
                 </If>
-                <Each of={filteredGroups()}>
-                  {(group) => (
-                    <View class="mb-2 gap-0.5">
-                      <View class="px-2 py-1 flex-row items-center gap-1.5">
-                        <ProviderIcon providerId={group().id} size={13} />
-                        <Text class="text-xs font-medium text-muted-foreground truncate flex-1">
-                          {group().name}
-                        </Text>
+                <View onMouseLeave={() => hoveredModelKey.set(null)}>
+                  <Each of={filteredGroups()}>
+                    {(group) => (
+                      <View class="mb-2 gap-0.5">
+                        <View class="px-2 py-1 flex-row items-center gap-1.5">
+                          <ProviderIcon providerId={group().id} size={13} />
+                          <Text class="text-xs font-medium text-muted-foreground truncate flex-1">
+                            {group().name}
+                          </Text>
+                        </View>
+                        <Each of={group().models}>
+                          {(model) => {
+                            const modelKey = () => `${group().id}:${model().id}`
+                            const isSelected = () =>
+                              selectedProviderId() === group().id &&
+                              selectedModelId() === model().id
+                            const isHighlighted = () => effectiveModelHighlightKey() === modelKey()
+                            return (
+                              <BaseButton
+                                ref={(r) => {
+                                  if (isSelected()) selectedModelRef = r
+                                }}
+                                testID={`model-option-${group().id}-${model().id}`}
+                                role="option"
+                                selected={isSelected()}
+                                onMouseEnter={() => hoveredModelKey.set(modelKey())}
+                                onPress={() => handleSelectModel(group().id, model().id)}
+                                class={
+                                  isHighlighted()
+                                    ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
+                                    : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent focus-visible:bg-accent'
+                                }
+                              >
+                                <Text class="text-xs font-medium text-popover-foreground flex-1 truncate">
+                                  {model().name}
+                                </Text>
+                                <If when={isSelected()}>
+                                  <Icon name="check" size={13} color={token('foreground')} />
+                                </If>
+                              </BaseButton>
+                            )
+                          }}
+                        </Each>
                       </View>
-                      <Each of={group().models}>
-                        {(model) => {
-                          const isSelected = () =>
-                            selectedProviderId() === group().id && selectedModelId() === model().id
-                          return (
-                            <BaseButton
-                              testID={`model-option-${group().id}-${model().id}`}
-                              onPress={() => handleSelectModel(group().id, model().id)}
-                              class={
-                                isSelected()
-                                  ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
-                                  : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
-                              }
-                            >
-                              <Text class="text-xs font-medium text-popover-foreground flex-1 truncate">
-                                {model().name}
-                              </Text>
-                              <If when={isSelected()}>
-                                <Icon name="check" size={13} color={token('foreground')} />
-                              </If>
-                            </BaseButton>
-                          )
-                        }}
-                      </Each>
-                    </View>
-                  )}
-                </Each>
+                    )}
+                  </Each>
+                </View>
               </Scroll>
             </View>
           </Popover>
@@ -801,7 +864,17 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               open={thinkPopoverOpen()}
               placement="top"
               align="start"
-              onOpenChange={(open) => thinkPopoverOpen.set(open)}
+              onOpenChange={(open) => {
+                hoveredThinkingId.set(null)
+                if (!open) thinkingOptionRefs.clear()
+                thinkPopoverOpen.set(open)
+              }}
+              onOpen={() => {
+                const selectedId = selectedThinkingOptionId()
+                if (selectedId) {
+                  thinkingOptionRefs.get(selectedId)?.focus()
+                }
+              }}
               trigger={
                 <View
                   testID="composer-thinking-btn"
@@ -833,30 +906,44 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 </View>
               }
             >
-              <View testID="composer-thinking-popover" class="w-56 gap-1">
+              <View
+                testID="composer-thinking-popover"
+                class="w-56 gap-1"
+                onMouseLeave={() => hoveredThinkingId.set(null)}
+              >
                 <If when={allowedEffortOptions().length > 0}>
                   <Text class="px-2 py-1 text-xs font-semibold text-muted-foreground">
                     {tr('settings.model.modelConfig.reasoningEffort.label')}
                   </Text>
                   <Each of={allowedEffortOptions()}>
-                    {(opt) => (
-                      <BaseButton
-                        testID={`thinking-option-${opt().value}`}
-                        onPress={() => handleSelectEffort(opt().value)}
-                        class={
-                          thinkingEffort() === opt().value
-                            ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
-                            : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
-                        }
-                      >
-                        <Text class="text-xs text-popover-foreground flex-1 truncate">
-                          {tr(opt().labelKey)}
-                        </Text>
-                        <If when={thinkingEffort() === opt().value}>
-                          <Icon name="check" size={13} color={token('foreground')} />
-                        </If>
-                      </BaseButton>
-                    )}
+                    {(opt) => {
+                      const isSelected = () => thinkingEffort() === opt().value
+                      const isHighlighted = () => effectiveThinkingHighlightId() === opt().value
+                      return (
+                        <BaseButton
+                          ref={(r) => {
+                            thinkingOptionRefs.set(opt().value, r)
+                          }}
+                          testID={`thinking-option-${opt().value}`}
+                          role="option"
+                          selected={isSelected()}
+                          onMouseEnter={() => hoveredThinkingId.set(opt().value)}
+                          onPress={() => handleSelectEffort(opt().value)}
+                          class={
+                            isHighlighted()
+                              ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
+                              : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent focus-visible:bg-accent'
+                          }
+                        >
+                          <Text class="text-xs text-popover-foreground flex-1 truncate">
+                            {tr(opt().labelKey)}
+                          </Text>
+                          <If when={isSelected()}>
+                            <Icon name="check" size={13} color={token('foreground')} />
+                          </If>
+                        </BaseButton>
+                      )
+                    }}
                   </Each>
                 </If>
                 <If
@@ -870,12 +957,18 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   </Text>
                   <If when={thinkingBudgetSliderSpec().canDisable}>
                     <BaseButton
+                      ref={(r) => {
+                        thinkingOptionRefs.set('budget-off', r)
+                      }}
                       testID="thinking-budget-off"
+                      role="option"
+                      selected={thinkingBudgetSetting() === 0 || thinkingBudgetSetting() === null}
+                      onMouseEnter={() => hoveredThinkingId.set('budget-off')}
                       onPress={() => handleSelectThinkingBudget(0, true)}
                       class={
-                        thinkingBudgetSetting() === 0 || thinkingBudgetSetting() === null
+                        effectiveThinkingHighlightId() === 'budget-off'
                           ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
-                          : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
+                          : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent focus-visible:bg-accent'
                       }
                     >
                       <Text class="text-xs text-popover-foreground flex-1 truncate">
@@ -888,12 +981,18 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   </If>
                   <If when={thinkingBudgetSliderSpec().supportsAuto}>
                     <BaseButton
+                      ref={(r) => {
+                        thinkingOptionRefs.set('budget-auto', r)
+                      }}
                       testID="thinking-budget-auto"
+                      role="option"
+                      selected={thinkingBudgetSetting() === -1}
+                      onMouseEnter={() => hoveredThinkingId.set('budget-auto')}
                       onPress={() => handleSelectThinkingBudget(-1, true)}
                       class={
-                        thinkingBudgetSetting() === -1
+                        effectiveThinkingHighlightId() === 'budget-auto'
                           ? 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-accent'
-                          : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent'
+                          : 'w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-accent focus-visible:bg-accent'
                       }
                     >
                       <Text class="text-xs text-popover-foreground flex-1 truncate">
@@ -1181,23 +1280,31 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         <DropdownMenu
           placement="top"
           align="end"
+          popupTestID="composer-permission-popover"
+          itemTestIDPrefix="permission-option"
           items={[
             {
               id: 'default',
               label: tr('chat.permissionMode.default'),
-              icon: permissionMode() === 'default' ? 'check' : 'shield',
+              icon: permissionModeIconFor('default'),
+              iconColor: permissionModeIconColorFor('default'),
+              selected: permissionMode() === 'default',
               onSelect: () => handleSelectPermissionMode('default')
             },
             {
               id: 'auto_approve',
               label: tr('chat.permissionMode.autoApprove'),
-              icon: permissionMode() === 'auto_approve' ? 'check' : 'shield-check',
+              icon: permissionModeIconFor('auto_approve'),
+              iconColor: permissionModeIconColorFor('auto_approve'),
+              selected: permissionMode() === 'auto_approve',
               onSelect: () => handleSelectPermissionMode('auto_approve')
             },
             {
               id: 'full_access',
               label: tr('chat.permissionMode.fullAccess'),
-              icon: permissionMode() === 'full_access' ? 'check' : 'shield-alert',
+              icon: permissionModeIconFor('full_access'),
+              iconColor: permissionModeIconColorFor('full_access'),
+              selected: permissionMode() === 'full_access',
               onSelect: () => handleSelectPermissionMode('full_access')
             }
           ]}
@@ -1216,7 +1323,12 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   : { borderCurve: 'continuous' as const }
               }
             >
-              <Icon name={permissionModeIcon()} size={15} color={permissionModeIconColor()} />
+              <Icon
+                testID={`composer-permission-icon-${permissionModeIcon()}`}
+                name={permissionModeIcon()}
+                size={15}
+                color={permissionModeIconColor()}
+              />
             </View>
           }
         />

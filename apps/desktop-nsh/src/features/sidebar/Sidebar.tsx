@@ -1,5 +1,6 @@
-import { Scroll, signal, Text, token, View } from 'nsh'
+import { Image, Scroll, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, Collapsible, Tooltip as BaseTooltip } from 'nsh/base'
+import logoDark from '../../../assets/logo-dark.png'
 import {
   cycleThemePreference,
   nativeMaterialEnabled,
@@ -114,17 +115,22 @@ export function Sidebar() {
     startNewThread(projectDir)
   }
 
-  const activeFilterLabel = () => {
+  const activeFilterAgent = () => {
     const id = filterAgentId()
-    if (!id) return tr('chat.sidebar.allAgents')
-    return enabledAgents().find((a) => a.id === id)?.name ?? tr('chat.sidebar.allAgents')
+    if (!id) return null
+    return enabledAgents().find((a) => a.id === id) ?? null
+  }
+
+  const activeFilterLabel = () => {
+    return activeFilterAgent()?.name ?? tr('chat.sidebar.allAgents')
   }
 
   const agentFilterItems = (): DropdownItem[] => [
     {
       id: '__all__',
       label: tr('chat.sidebar.allAgents'),
-      icon: filterAgentId() === null ? 'check' : 'layers',
+      icon: 'layers',
+      selected: filterAgentId() === null,
       onSelect: () => {
         void setAgentFilterAndReload(null)
       }
@@ -132,7 +138,8 @@ export function Sidebar() {
     ...enabledAgents().map((agent) => ({
       id: agent.id,
       label: agent.name,
-      icon: (filterAgentId() === agent.id ? 'check' : 'bot') as IconName,
+      ...(agent.type === 'deepchat' ? { image: logoDark } : { icon: 'bot' as const }),
+      selected: filterAgentId() === agent.id,
       onSelect: () => {
         void setAgentFilterAndReload(agent.id)
       }
@@ -392,6 +399,8 @@ export function Sidebar() {
           <View class="px-2.5 pb-2 pt-0.5 gap-1">
             <DropdownMenu
               align="start"
+              popupTestID="sidebar-agent-filter-menu"
+              itemTestIDPrefix="sidebar-agent-filter-option"
               items={agentFilterItems()}
               trigger={
                 <View
@@ -400,7 +409,15 @@ export function Sidebar() {
                   class="h-8 w-full flex-row items-center justify-between px-2 rounded-lg hover:bg-sidebar-accent"
                 >
                   <View class="flex-row items-center gap-2 flex-1">
-                    <Icon name="layers" size={15} color={token('muted-foreground')} />
+                    <If when={!activeFilterAgent()}>
+                      <Icon name="layers" size={15} color={token('muted-foreground')} />
+                    </If>
+                    <If when={activeFilterAgent()?.type === 'deepchat'}>
+                      <Image src={logoDark} style={{ width: 15, height: 15 }} class="rounded-sm" />
+                    </If>
+                    <If when={activeFilterAgent()?.type === 'acp'}>
+                      <Icon name="bot" size={15} color={token('muted-foreground')} />
+                    </If>
                     <Text class="text-sm font-medium text-sidebar-foreground truncate">
                       {activeFilterLabel()}
                     </Text>
