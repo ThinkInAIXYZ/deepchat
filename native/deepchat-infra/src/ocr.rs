@@ -320,42 +320,76 @@ impl EncryptedOcrCache {
 }
 
 /// RAII temp directory guard guaranteeing cleanup even on panic/cancellation.
-struct TempDirGuard(PathBuf);
+struct TempDirGuard {
+    path: PathBuf,
+    _lease: std::fs::File,
+}
 
 impl TempDirGuard {
     fn create() -> Result<Self, String> {
-        let dir =
-            std::env::temp_dir().join(format!("{OCR_TEMP_PREFIX}{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create OCR temp dir: {e}"))?;
+        Self::create_in(&std::env::temp_dir())
+            .map_err(|e| format!("failed to create OCR temp dir: {e}"))
+    }
+
+    fn create_in(root: &Path) -> std::io::Result<Self> {
+        let path = root.join(format!("{OCR_TEMP_PREFIX}{}", Uuid::new_v4().simple()));
+        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
         }
-        Ok(Self(dir))
+        builder.create(&path)?;
+        let acquire = || -> std::io::Result<std::fs::File> {
+            let lease = std::fs::File::create_new(path.join(".lease"))?;
+            lease.lock()?;
+            // Publish the marker only after locking, so a concurrent startup cannot win the race.
+            lease.set_len(1)?;
+            Ok(lease)
+        };
+        let lease = acquire().inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&path);
+        })?;
+        Ok(Self {
+            path,
+            _lease: lease,
+        })
     }
 
     fn path(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
 /// Cleans up any stale `deepchat-rust-ocr-*` directories left behind after an unclean crash.
 pub fn cleanup_stale_ocr_temp_dirs() {
-    let tmp = std::env::temp_dir();
-    let Ok(entries) = std::fs::read_dir(&tmp) else {
+    cleanup_ocr_dirs_in(&std::env::temp_dir());
+}
+
+fn cleanup_ocr_dirs_in(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str.starts_with(OCR_TEMP_PREFIX) {
+        if name_str
+            .strip_prefix(OCR_TEMP_PREFIX)
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Ok(lease) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(entry.path().join(".lease"))
+            && lease.metadata().is_ok_and(|meta| meta.len() == 1)
+            && lease.try_lock().is_ok()
+        {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -1435,8 +1469,12 @@ fn read_ocr_input_bytes(params: &Value) -> Result<Vec<u8>, String> {
 #[cfg(target_os = "macos")]
 fn run_dim_ocr_helper(
     input_path: &Path,
-    artifacts_dir: &Path,
+    work_dir: &TempDirGuard,
 ) -> Result<dim_ocr::Document, String> {
+    // Dim requires an empty artifact directory, separate from the workspace lease and input.
+    let artifacts_dir = work_dir.path().join("artifacts");
+    std::fs::create_dir(&artifacts_dir)
+        .map_err(|e| format!("failed to create OCR artifacts dir: {e}"))?;
     let args = vec![
         OsString::from("--input"),
         input_path.as_os_str().to_os_string(),
@@ -1479,8 +1517,7 @@ fn run_dim_ocr_on_path(input_path: &Path) -> Result<dim_ocr::Document, String> {
                 input_path.display()
             )
         })?;
-        let artifacts_dir = TempDirGuard::create()?;
-        run_dim_ocr_helper(&canonical, artifacts_dir.path())
+        run_dim_ocr_helper(&canonical, &TempDirGuard::create()?)
     }
 }
 
@@ -1495,18 +1532,35 @@ fn run_dim_ocr_on_bytes(bytes: &[u8], file_name: &str) -> Result<dim_ocr::Docume
     {
         let work_dir = TempDirGuard::create()?;
         let input_path = work_dir.path().join(file_name);
-        let artifacts_dir = work_dir.path().join("artifacts");
-        std::fs::create_dir_all(&artifacts_dir)
-            .map_err(|e| format!("failed to create OCR artifacts dir: {e}"))?;
         std::fs::write(&input_path, bytes)
             .map_err(|e| format!("failed to write OCR temp input: {e}"))?;
-        run_dim_ocr_helper(&input_path, &artifacts_dir)
+        run_dim_ocr_helper(&input_path, &work_dir)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_only_reclaims_abandoned_ocr_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let live = TempDirGuard::create_in(tmp.path()).unwrap();
+        let stale = TempDirGuard::create_in(tmp.path()).unwrap();
+        stale._lease.unlock().unwrap();
+        let creating = tmp
+            .path()
+            .join(format!("{OCR_TEMP_PREFIX}{}", Uuid::new_v4().simple()));
+        std::fs::create_dir(&creating).unwrap();
+        std::fs::File::create_new(creating.join(".lease")).unwrap();
+        cleanup_ocr_dirs_in(tmp.path());
+        assert!(live.path().is_dir());
+        assert!(creating.is_dir());
+        assert!(!stale.path().exists());
+        let path = live.path().to_owned();
+        drop(live);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn encrypted_ocr_cache_roundtrip_and_clear() {

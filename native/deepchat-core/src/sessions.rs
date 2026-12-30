@@ -2049,10 +2049,19 @@ impl SessionService {
                 Some((|| {
                     let now = now_ms();
                     with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        conn.execute(
+                        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                        // Legacy sessions can carry a removed provider's 8K default. Clear only
+                        // that inherited window on replacement, so the new model supplies its own.
+                        tx.execute(
                             "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
                              VALUES (?1, ?2, ?3, 'full_access')
-                             ON CONFLICT(id) DO UPDATE SET provider_id = excluded.provider_id, model_id = excluded.model_id",
+                             ON CONFLICT(id) DO UPDATE SET
+                               context_length = CASE
+                                 WHEN context_length = 8192 AND provider_id IS NOT excluded.provider_id
+                                   AND excluded.provider_id != '' AND excluded.model_id != ''
+                                   AND NOT EXISTS (SELECT 1 FROM providers WHERE id = deepchat_sessions.provider_id)
+                                 THEN NULL ELSE context_length END,
+                               provider_id = excluded.provider_id, model_id = excluded.model_id",
                             params![sid, pid, mid],
                         )
                         .map_err(|e| e.to_string())?;
@@ -2060,15 +2069,13 @@ impl SessionService {
                             && !pid.is_empty()
                             && !mid.is_empty()
                         {
-                            reconcile_session_generation_settings_for_model(
-                                conn, sid, p, pid, mid,
-                            )?;
+                            reconcile_session_generation_settings_for_model(&tx, sid, p, pid, mid)?;
                         }
-                        let _ = conn.execute(
+                        tx.execute(
                             "UPDATE new_sessions SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
                             params![now, sid],
-                        );
-                        Ok(())
+                        ).map_err(|e| e.to_string())?;
+                        tx.commit().map_err(|e| e.to_string())
                     })?;
                     self.emit(
                         "sessions.updated",
@@ -11969,6 +11976,56 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn replacing_a_removed_provider_releases_only_the_legacy_context_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(tmp.path());
+        for (provider, limit, expected) in [
+            ("removed", 8_192, None),
+            ("removed", 32_768, Some(32_768)),
+            ("openai", 8_192, Some(8_192)),
+        ] {
+            let sid = core
+                .sessions
+                .create_session("deepchat", "Legacy", None, provider, "gpt-4o", false)
+                .unwrap()["id"]
+                .clone();
+            core.handle_route(
+                "sessions.updateGenerationSettings",
+                &json!({
+                    "sessionId":sid, "settings":{"contextLength":limit, "maxTokens":4096}
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+            core.handle_route(
+                "sessions.setModel",
+                &json!({
+                    "sessionId":sid, "providerId":"openai", "modelId":"gpt-4o"
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+            let result = core
+                .handle_route(
+                    "sessions.getGenerationSettings",
+                    &json!({"sessionId":sid}),
+                    1,
+                )
+                .await
+                .unwrap();
+            let actual = result["settings"]["contextLength"].as_i64().unwrap();
+            if let Some(expected) = expected {
+                assert_eq!(actual, expected);
+            } else {
+                assert!(actual > 8192);
+            }
+            assert_eq!(result["settings"]["maxTokens"], 4096);
+        }
     }
 
     #[tokio::test]

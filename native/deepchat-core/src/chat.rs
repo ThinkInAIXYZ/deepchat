@@ -12,7 +12,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast, oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(crate) mod dim;
@@ -241,6 +241,18 @@ struct RunRecord {
     session_id: String,
     created_at: i64,
     cursor_seq: u64,
+    updates: broadcast::Sender<(u64, String, Value)>,
+}
+
+impl RunRecord {
+    fn publish(&mut self, name: &str, data: &Value) {
+        self.cursor_seq += 1;
+        if self.updates.receiver_count() > 0 {
+            let _ = self
+                .updates
+                .send((self.cursor_seq, name.to_owned(), data.clone()));
+        }
+    }
 }
 
 // Shared output destination. Execution state belongs to Dim or the ACP peer.
@@ -287,6 +299,27 @@ impl ChatService {
     ) -> Self {
         let tasks = TaskTracker::new();
         let remembered = Arc::new(Mutex::new(HashMap::new()));
+        let run_records = Arc::new(Mutex::new(HashMap::<String, RunRecord>::new()));
+        let records = run_records.clone();
+        // Mirror only events carrying the detached turn's identity. Dim owns the turn.
+        let events: CoreEventSink = Arc::new(move |name, payload| {
+            if matches!(
+                name.as_str(),
+                "chat.stream.updated"
+                    | "chat.stream.completed"
+                    | "chat.stream.failed"
+                    | "runs.turn.failed"
+                    | "runs.cancel.requested"
+            ) && let Some(id) = payload["requestId"]
+                .as_str()
+                .or_else(|| payload["runId"].as_str())
+                && let Ok(mut runs) = records.lock()
+                && let Some(run) = runs.get_mut(id)
+            {
+                run.publish(&name, &payload);
+            }
+            events(name, payload);
+        });
         let dim = dim::Runtime::new(
             sessions.clone(),
             providers.clone(),
@@ -306,7 +339,7 @@ impl ChatService {
             active_turns: Arc::new(Mutex::new(HashMap::new())),
             pending_interactions: Arc::new(Mutex::new(HashMap::new())),
             resolved_child_approvals: Arc::new(Mutex::new(HashMap::new())),
-            run_records: Arc::new(Mutex::new(HashMap::new())),
+            run_records,
             acp_turn_runner: RwLock::new(None),
         }
     }
@@ -1270,6 +1303,7 @@ impl ChatService {
                     session_id: sid.clone(),
                     created_at,
                     cursor_seq: 1,
+                    updates: broadcast::channel(16).0,
                 },
             );
         }
@@ -1753,25 +1787,53 @@ impl ChatService {
     }
 
     fn handle_events_subscribe(&self, input: &Value) -> Result<Value, String> {
-        let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
-        let safe_prefix = sanitize_cursor_prefix(run_id);
-        let seq = self
-            .run_records
-            .lock()
-            .ok()
-            .and_then(|mut g| {
-                g.get_mut(run_id).map(|r| {
-                    r.cursor_seq += 1;
-                    r.cursor_seq
-                })
-            })
-            .unwrap_or(0);
-        // Must strictly match `/^[A-Za-z0-9_-]+:(?:0|[1-9][0-9]*)$/`!
-        let cursor = format!("{safe_prefix}:{seq}");
-        Ok(json!({
-            "runId": run_id,
-            "lastCursor": cursor,
-        }))
+        let run_id = input["runId"].as_str().ok_or("Missing runId")?;
+        let runs = self.run_records.lock().map_err(|e| e.to_string())?;
+        let record = runs.get(run_id).ok_or("Unknown runId")?;
+        let cursor = format!("{}:{}", sanitize_cursor_prefix(run_id), record.cursor_seq);
+        Ok(json!({"runId": run_id, "lastCursor": cursor}))
+    }
+
+    pub(crate) async fn watch_run(
+        &self,
+        input: &Value,
+        tx: tokio::sync::mpsc::UnboundedSender<Value>,
+    ) -> Result<Value, String> {
+        let run_id = input["runId"].as_str().ok_or("Missing runId")?;
+        let prefix = sanitize_cursor_prefix(run_id);
+        let mut resume = input["cursor"].as_str();
+        let query = json!({"runId":run_id, "limit":input["messageLimit"]});
+        loop {
+            // Subscribe before reading the snapshot so a simultaneous completion cannot be lost.
+            let (seq, mut updates) = {
+                let runs = self.run_records.lock().map_err(|e| e.to_string())?;
+                let record = runs.get(run_id).ok_or("Unknown runId")?;
+                (record.cursor_seq, record.updates.subscribe())
+            };
+            let cursor = format!("{prefix}:{seq}");
+            let run = self.handle_runs_get(&query)?;
+            if resume.take() != Some(cursor.as_str()) {
+                tx.send(json!({
+                    "event":"runs.snapshot", "runId":run_id, "cursor":cursor,
+                    "data":{"cursor":cursor,"run":run},
+                }))
+                .map_err(|_| "Run stream closed")?;
+            }
+            if run["phase"] == "terminal" {
+                return Ok(json!({"runId":run_id, "lastCursor":cursor}));
+            }
+
+            // A lagged reader recovers from the same bounded public snapshot as a reconnect.
+            while let Ok((seq, name, data)) = updates.recv().await {
+                if name == "runs.snapshot" {
+                    break;
+                }
+                tx.send(json!({
+                    "event":name, "runId":run_id, "cursor":format!("{prefix}:{seq}"), "data":data,
+                }))
+                .map_err(|_| "Run stream closed")?;
+            }
+        }
     }
 }
 
@@ -1829,6 +1891,11 @@ impl DesktopTurn {
             turns.remove(&self.sid);
         }
         self.sessions.finish_active_run(&self.turn.request_id);
+        if let Ok(mut runs) = self.run_records.lock()
+            && let Some(record) = runs.get_mut(&self.turn.request_id)
+        {
+            record.publish("runs.snapshot", &Value::Null);
+        }
     }
 
     pub(crate) fn snapshot(&self, blocks: Vec<Value>) {
@@ -1897,12 +1964,6 @@ impl DesktopTurn {
             && let Some(title) = acp_title
         {
             let _ = sessions.update_session_title(sid, title);
-        }
-
-        if let Ok(mut g) = self.run_records.lock()
-            && let Some(rec) = g.get_mut(req_id)
-        {
-            rec.cursor_seq += 1;
         }
 
         if let Some(err_msg) = failure_error {
