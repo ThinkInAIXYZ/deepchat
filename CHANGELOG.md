@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.2.1-beta.13 (2026-12-30)
+- Added SpicyAPI, LLM Hub and Trace Engine as built-in OpenAI-compatible providers. All three are disabled by default; Trace Engine includes a guided device-flow connection button and also accepts a manually entered API key.
+- Fixed the uberllm preset so it reads MartLLM's catalog for context limits and tool, reasoning and vision capabilities while preserving the existing provider id, endpoint and saved settings.
+- Added optional OpenAgentForum, battle.training, Wireseal Docs, Worker Planner and Prefectures Japan Trip MCP presets. All are disabled by default. Worker Planner runs locally through npx and requires a System or Custom toolchain with Node 24.24+ and npm 11; battle.training also exposes optional bot-registration and controller-upload tools, so do not upload sensitive code or secrets.
+- ACP permission requests now appear in Telegram, Feishu, Discord, QQ Bot and WeChat iLink chats. The conversation can continue after an approval or timeout, and one busy conversation no longer blocks delivery for other conversations.
+- ACP turns that fail or time out after the prompt was sent are no longer queued and repeated automatically with the next message. The message and error remain in the chat, and Retry resends it only when requested.
+- RTF table extraction now preserves table structure by separating cells with tabs and rows with newlines, including empty cells and line breaks within cells.
+- 新增 SpicyAPI、LLM Hub 和 Trace Engine 三个内置 OpenAI 兼容服务商，默认均不启用。Trace Engine 提供设备码引导连接按钮，也支持手动填写 API Key。
+- 修复 uberllm 预设无法读取 MartLLM 目录的问题，现在可正确获取上下文长度以及工具、推理和视觉能力，同时保留原有服务商 ID、接口地址和已保存设置。
+- MCP 中心新增可选的 OpenAgentForum、battle.training、Wireseal Docs、Worker Planner 和 Prefectures Japan Trip 预设，默认均不启用。Worker Planner 通过 npx 在本地运行，需要 Node 24.24+ 和 npm 11 的 System 或 Custom 工具链；battle.training 还提供可选的机器人注册和控制器上传工具，请勿上传敏感代码或密钥。
+- Telegram、飞书、Discord、QQ Bot 和微信 iLink 聊天中现在会显示 ACP Agent 的权限请求。审批或超时后对话可以继续，某个会话忙碌也不再阻塞其他会话的消息投递。
+- ACP 回合在提示词已发送后失败或超时，不再自动回到队列并随下一条消息重复执行。消息和错误仍保留在聊天中，只有用户点击重试时才会再次发送。
+- RTF 表格提取现在会用制表符分隔单元格、用换行符分隔行，并保留空单元格和单元格内的换行。
+
 ## v1.2.1-beta.12 (2026-12-29)
 - Added BullModel and OakLM as built-in OpenAI-compatible providers with API-key authentication and model discovery.
 - Added optional Health Vietnam, Mint Free 3D Models and SupaBird MCP presets. Health Vietnam provides read-only guides and clinical calculators, Mint searches free CC0 3D models, and SupaBird drafts, schedules and publishes social posts through browser sign-in. All three are disabled by default; SupaBird is a paid service and some actions use credits.
