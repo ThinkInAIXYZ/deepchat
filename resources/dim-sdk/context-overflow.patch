@@ -1,5 +1,6 @@
 Backport of https://github.com/arcships/dim/pull/3350 (0396c0096e4ba0baf4bd3882386f917006dc6bbc)
 Apply after the stream retry patch and input cancellation on 0.1.0-alpha.23. Remove when the pin provides equivalent recovery.
+DeepChat #2866 extends the provider classifier for structured HTTP and stream errors.
 MIT License
 
 Copyright (c) 2026 arcships
@@ -23,44 +24,93 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 diff --git a/crates/dim-agent-aimux/src/stream.rs b/crates/dim-agent-aimux/src/stream.rs
-index 55cf2a00c..446504fb8 100644
+index 55cf2a00c..d4dea966f 100644
 --- a/crates/dim-agent-aimux/src/stream.rs
 +++ b/crates/dim-agent-aimux/src/stream.rs
-@@ -373,5 +373,7 @@ fn classify(failure: &AiMuxError) -> (HostErrorKind, ModelFailureFacts) {
+@@ -373,5 +373,25 @@ fn classify(failure: &AiMuxError) -> (HostErrorKind, ModelFailureFacts) {
                  provider_code.as_deref(),
              ];
 -            let kind = classify_kind(origin, detail.status_code, &codes);
-+            let permanent = codes.iter().flatten().find_map(|code| permanent_kind(code));
-+            let kind =
-+                permanent.unwrap_or_else(|| classify_fallback(origin, detail.status_code, &codes));
++            let metadata_type = view
++                .and_then(|error| error.pointer("/metadata/error_type"))
++                .and_then(Value::as_str)
++                .and_then(normalize);
++            let numeric_code = view
++                .and_then(|error| error.get("code"))
++                .and_then(Value::as_u64);
++            let overflow = numeric_code == Some(1261)
++                || code.as_deref() == Some("1261")
++                || error_type.as_deref() == Some("exceed_context_size_error")
++                || metadata_type.as_deref() == Some("context_length_exceeded")
++                || codes
++                    .iter()
++                    .flatten()
++                    .any(|code| permanent_kind(code) == Some(ModelFailureKind::ContextTooLong));
++            let kind = if overflow {
++                let signals = codes.into_iter().flatten().chain(metadata_type.as_deref());
++                overflow_kind(origin, detail.status_code, signals)
++            } else {
++                classify_kind(origin, detail.status_code, &codes)
++            };
              let chain = cause_chain(detail);
              let reason = if origin == ApiCallErrorOrigin::Transport {
-@@ -391,4 +393,5 @@ fn classify(failure: &AiMuxError) -> (HostErrorKind, ModelFailureFacts) {
+@@ -391,4 +411,5 @@ fn classify(failure: &AiMuxError) -> (HostErrorKind, ModelFailureFacts) {
              let facts = ModelFailureFacts {
                  kind,
-+                structured_overflow: permanent == Some(ModelFailureKind::ContextTooLong),
++                structured_overflow: overflow && kind == ModelFailureKind::ContextTooLong,
                  reason,
                  status: detail.status_code,
-@@ -440,4 +443,5 @@ fn classify(failure: &AiMuxError) -> (HostErrorKind, ModelFailureFacts) {
+@@ -440,4 +461,5 @@ fn classify(failure: &AiMuxError) -> (HostErrorKind, ModelFailureFacts) {
              let facts = ModelFailureFacts {
                  kind,
 +                structured_overflow: false,
                  reason: reason_of(failure),
                  status: None,
-@@ -493,12 +497,9 @@ fn source_diagnosis(cause: &ErrorCause) -> Option<String> {
-
+@@ -494,2 +516,44 @@ fn source_diagnosis(cause: &ErrorCause) -> Option<String> {
++// Both summary splitting and main-request recovery consume this classification.
++// A generic invalid_request_error is only an envelope, unlike a specific denial.
++fn overflow_kind<'a>(
++    origin: ApiCallErrorOrigin,
++    status: Option<u16>,
++    signals: impl Iterator<Item = &'a str>,
++) -> ModelFailureKind {
++    use ModelFailureKind as Kind;
++    let mut kind = Kind::ContextTooLong;
++    for signal in signals {
++        match signal {
++            "invalid_request_error" | "context_length_exceeded" | "context_too_long" => continue,
++            "401" | "403" | "permission_denied" => return Kind::AuthRejected,
++            "402" => return Kind::QuotaExhausted,
++            "content_filter" | "content_filter_error" => return Kind::ContentFiltered,
++            "image_too_large"
++            | "too_many_images"
++            | "image_limit_exceeded"
++            | "max_output_tokens_exceeded"
++            | "output_limit_exceeded" => return Kind::InvalidRequest,
++            "429" => kind = Kind::RateLimited,
++            _ => {
++                if let Some(kind) = permanent_kind(signal) {
++                    return kind;
++                }
++                if kind != Kind::RateLimited
++                    && let Some(transient) = transient_kind(signal)
++                {
++                    kind = transient;
++                }
++            }
++        }
++    }
++    if origin == ApiCallErrorOrigin::Transport {
++        return Kind::Network;
++    }
++    if !matches!(status, None | Some(200..=299 | 400 | 413 | 422)) {
++        return status_kind(status);
++    }
++    kind
++}
++
  /// The user-facing kind, from the origin, status and normalized codes only.
--fn classify_kind(
-+fn classify_fallback(
-     origin: ApiCallErrorOrigin,
-     status: Option<u16>,
-     codes: &[Option<&str>],
- ) -> ModelFailureKind {
--    if let Some(kind) = codes.iter().flatten().find_map(|code| permanent_kind(code)) {
--        return kind;
--    }
-     if origin != ApiCallErrorOrigin::StreamEvent && matches!(status, Some(409 | 501 | 505)) {
-         // These statuses were never retried, whatever code came with them.
+ fn classify_kind(
 diff --git a/crates/dim-agent-capabilities/src/agent_loop.rs b/crates/dim-agent-capabilities/src/agent_loop.rs
 index ae9355547..18004896a 100644
 --- a/crates/dim-agent-capabilities/src/agent_loop.rs
