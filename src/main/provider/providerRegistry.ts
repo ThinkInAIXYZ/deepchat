@@ -20,6 +20,7 @@ import {
   SPICYAPI_BASE_URL,
   HARYAI_BASE_URL,
   LLMHUB_BASE_URL,
+  NODECODE_BASE_URL,
   OAKLM_BASE_URL,
   SCROKROAD_BASE_URL,
   XINDU_BASE_URL,
@@ -47,6 +48,7 @@ export type AiSdkModelSourceStrategy =
   | 'genmagic'
   | 'assetfeed'
   | 'lazu'
+  | 'nodecode'
   | 'uncensoredlabs'
   | 'impact-relay'
   | 'wiro'
@@ -1100,6 +1102,16 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       modelSource: 'openrouter',
       defaultBaseUrl: OAKLM_BASE_URL,
       credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'nodecode',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: NODECODE_BASE_URL,
+      credentialStrategy: 'api-key',
+      modelSource: 'nodecode',
       embeddingStrategy: 'none'
     })
   ],

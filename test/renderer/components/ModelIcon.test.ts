@@ -21,6 +21,18 @@ describe('ModelIcon', () => {
     providerStore.providers = []
   })
 
+  it('uses the Nodecode mark for the provider and Cyber v1 only', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const icon = (await import('@/assets/llm-icons/nodecode.svg?url')).default
+    const wrapper = mount(ModelIcon, { props: { modelId: 'Nodecode', isDark: true } })
+    expect(wrapper.get('img').attributes('src')).toBe(icon)
+    expect(wrapper.get('img').classes()).not.toContain('invert')
+    await wrapper.setProps({ modelId: 'nodecode-cyber-v1' })
+    expect(wrapper.get('img').attributes('src')).toBe(icon)
+    await wrapper.setProps({ modelId: 'other-nodecode-model' })
+    expect(wrapper.get('img').attributes('src')).not.toBe(icon)
+  })
+
   it('uses the TopxAI icon for its provider ID', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const icon = (await import('@/assets/llm-icons/topxai.svg?url')).default

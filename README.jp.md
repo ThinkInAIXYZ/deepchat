@@ -675,6 +675,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <img src="./src/renderer/src/assets/llm-icons/llmhub.svg" width="50" height="50" alt="LLM Hub Icon"><br/>
       <a href="https://www.llmhub.com.cn/">LLM Hub</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/nodecode.svg" width="50" height="50" alt="Nodecode Icon"><br/>
+      <a href="https://nodecode.ai/cyber">Nodecode</a>
+    </td>
   </tr>
 
 </table>

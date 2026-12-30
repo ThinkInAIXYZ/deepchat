@@ -16,6 +16,8 @@ export const VOIGHT_BASE_URL = 'https://gateway.voight.xyz/v1'
 export const SPICYAPI_BASE_URL = 'https://api.spicyapi.ai/v1'
 export const HARYAI_BASE_URL = 'https://api.haryai.com/v1'
 export const LLMHUB_BASE_URL = 'https://api.llmhub.com.cn/v1'
+export const NODECODE_BASE_URL = 'https://api.nodecode.ai/v1'
+export const NODECODE_CYBER_MODEL_ID = 'nodecode-cyber-v1'
 export const OAKLM_BASE_URL = 'https://api.oaklm.com/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
@@ -1125,6 +1127,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://oaklm.com/#keys',
       docs: 'https://oaklm.com/docs',
       models: 'https://oaklm.com/models'
+    }
+  },
+  {
+    id: 'nodecode',
+    name: 'Nodecode',
+    baseUrl: NODECODE_BASE_URL,
+    websites: {
+      official: 'https://nodecode.ai',
+      apiKey: 'https://nodecode.ai/account/keys',
+      docs: 'https://nodecode.ai/docs/cyber',
+      models: 'https://nodecode.ai/cyber'
     }
   },
   {
