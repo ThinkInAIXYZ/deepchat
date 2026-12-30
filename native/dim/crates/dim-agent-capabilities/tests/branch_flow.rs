@@ -258,6 +258,8 @@ impl DynPlugin for ProbePlugin {
                 }
             } else {
                 *probe.child_timeline.lock().unwrap() = Some(timeline.clone());
+                // Snapshot the gate before the test can observe entry and release the build.
+                let delay_child = probe.delay_child.load(Ordering::SeqCst);
                 probe.child_builds.fetch_add(1, Ordering::SeqCst);
                 let cleanups = probe.child_cleanups.clone();
                 ctx.effect(|| async move {
@@ -265,7 +267,7 @@ impl DynPlugin for ProbePlugin {
                     Ok(())
                 })?;
                 probe.child_entered.notify_one();
-                if probe.delay_child.load(Ordering::SeqCst) {
+                if delay_child {
                     tokio::select! {
                         _ = probe.child_release.notified() => {}
                         _ = ctx.cancelled() => {}
