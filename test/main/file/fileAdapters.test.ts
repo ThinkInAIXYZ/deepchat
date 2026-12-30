@@ -341,6 +341,47 @@ describe('file adapters', () => {
     expect(content).toBe('Hello\nWorld')
   })
 
+  it('keeps values in separate cells and rows when reading an RTF table', async () => {
+    const rtf = String.raw`{\rtf1\ansi
+\trowd\cellx1800\cellx3600\pard\intbl Qty\cell Price\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl 2\cell 10\cell\row}`
+    const adapter = new RtfFileAdapter(await createTempFile('prices.rtf', rtf), 1024)
+
+    expect(await adapter.getContent()).toBe('Qty\tPrice\n2\t10')
+    expect(await adapter.getLLMContent()).toContain('Qty\tPrice\n2\t10')
+  })
+
+  it('keeps the column of a value after an empty first cell in an RTF table', async () => {
+    const rtf = String.raw`{\rtf1\ansi Before\par
+\trowd\cellx1800\cellx3600\pard\intbl\cell Price\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl Qty\cell\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl\cell 10\cell\row
+\pard  After}`
+    const adapter = new RtfFileAdapter(await createTempFile('gaps.rtf', rtf), 1024)
+
+    expect(await adapter.getContent()).toBe('Before\n\tPrice\nQty\n\t10\nAfter')
+  })
+
+  it('keeps the column of a value after a line break inside an RTF table cell', async () => {
+    const rtf = String.raw`{\rtf1\ansi
+\trowd\cellx1800\cellx3600\pard\intbl\cell Price\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl 2\cell\line 10\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl 2\line 10\cell\cell\row}`
+    const adapter = new RtfFileAdapter(await createTempFile('breaks.rtf', rtf), 1024)
+
+    expect(await adapter.getContent()).toBe('\tPrice\n2\t10\n2\n10')
+    expect(await adapter.getLLMContent()).toContain('\tPrice\n2\t10\n2\n10')
+  })
+
+  it('reads an RTF table cell with long padding in one pass', async () => {
+    const padding = ' '.repeat(100_000)
+    const rtf = String.raw`{\rtf1\ansi\trowd\cellx1800\cellx3600\pard\intbl Qty${padding}\cell 10\cell\row}`
+    const adapter = new RtfFileAdapter(await createTempFile('padded.rtf', rtf), 1024 * 1024)
+
+    // Takes milliseconds, or many seconds if every space starts a new scan
+    expect(await adapter.getContent()).toBe('Qty\t10')
+  }, 2000)
+
   // Header block as written by macOS TextEdit: \pardirnatural and \partightenfactor
   // start with "par", and every paragraph ends with a backslash before the newline.
   it('extracts RTF written by TextEdit without control-word residue', async () => {

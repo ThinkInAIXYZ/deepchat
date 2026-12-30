@@ -80,7 +80,18 @@ function codePageEncoding(codePage: number): string {
   return CODE_PAGE_ENCODINGS[codePage] ?? 'windows-1252'
 }
 
+// Drops the spaces and tabs around line breaks. A match can only begin where a run of them
+// begins, so long padding without a line break is scanned once
+function trimLines(text: string): string {
+  return text.replace(/(?<![ \t])[ \t]*\n[ \t\n]*/g, (run) => run.replace(/[ \t]+/g, ''))
+}
+
 function stripRtfToText(content: string): string {
+  // Finished paragraphs and table rows
+  let text = ''
+  // Finished cells of the current table row
+  const cells: string[] = []
+  // Text after them
   let out = ''
   // Raw bytes of the current text run; decoded as UTF-8 when the run ends
   const run: number[] = []
@@ -96,6 +107,23 @@ function stripRtfToText(content: string): string {
       out += decoder.decode()
       halfCharacter = false
     }
+  }
+  const endParagraphs = () => {
+    flush()
+    const lines = trimLines(`\n${out}`).slice(1)
+    text += text ? lines : lines.trimStart()
+    out = ''
+  }
+  const endCell = () => {
+    flush()
+    cells.push(trimLines(out.trim()))
+    out = ''
+  }
+  const endRow = () => {
+    endCell()
+    while (cells.at(-1) === '') cells.pop()
+    text += `${cells.join('\t')}\n`
+    cells.length = 0
   }
   let documentCodePage = 1252
   let defaultFont = 0
@@ -198,6 +226,13 @@ function stripRtfToText(content: string): string {
         } else if (word[1] === 'tab') {
           flush()
           out += '\t'
+        } else if (word[1] === 'trowd') {
+          // Word repeats the row definition after the cells
+          if (cells.length === 0) endParagraphs()
+        } else if (word[1] === 'cell') {
+          endCell()
+        } else if (word[1] === 'row') {
+          endRow()
         } else if (word[1] === 'u' && word[2] !== undefined) {
           const value = Number.parseInt(word[2], 10)
           flush()
@@ -266,10 +301,11 @@ function stripRtfToText(content: string): string {
     }
   }
 
-  flush()
-  return out
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n[ \t]+/g, '\n')
+  if (cells.length > 0) endRow()
+  else endParagraphs()
+  // A tab at the start stands for an empty first cell
+  return text
     .replace(/\n{3,}/g, '\n\n')
-    .trim()
+    .replace(/^\s*\n/, '')
+    .trimEnd()
 }
