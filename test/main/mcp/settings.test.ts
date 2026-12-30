@@ -351,6 +351,23 @@ describe('McpSettings', () => {
     expect(servers.feedmcp.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled AskPull preset with an API key placeholder', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.askpull).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://mcp.askpull.app/mcp',
+      customHeaders: { Authorization: 'Bearer YOUR_ASKPULL_API_KEY' },
+      enabled: false
+    })
+  })
+
   it('adds the disabled Taskade preset with browser sign-in for existing users', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()

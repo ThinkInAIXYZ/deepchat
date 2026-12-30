@@ -539,6 +539,20 @@ const DEFAULT_MCP_SERVERS = {
       type: 'http' as MCPServerType,
       baseUrl: 'https://api.feedmcp.com/mcp/login'
     },
+    askpull: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'AskPull MCP: ask AI platforms a question and read their answers with sources and citations, including Doubao, DeepSeek, Yuanbao, Qwen, Kimi, ERNIE, ChatGPT, Gemini, Perplexity and Google AI Overviews. It also works out how often a brand is mentioned or a site is cited, and repeats questions daily or weekly. Requires an AskPull API key from https://askpull.app/console#/keys. Set the Authorization header to Bearer YOUR_ASKPULL_API_KEY. Questions are passed to the platforms through third-party service providers or official APIs, so leave out confidential data. Valid answers and data lookups are billed to your AskPull balance and need a price limit; quotes, reports and failed captures are free, and new accounts get $0.20 of trial credit. Docs: https://askpull.app/en/docs/mcp',
+      icons: '💬',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.askpull.app/mcp',
+      customHeaders: {
+        Authorization: 'Bearer YOUR_ASKPULL_API_KEY'
+      }
+    },
     makersmcp: {
       command: 'npx',
       args: ['-y', 'makersmcp@0.2.12'],
