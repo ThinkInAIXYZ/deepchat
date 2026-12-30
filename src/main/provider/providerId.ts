@@ -10,7 +10,8 @@ const PROVIDER_ID_ALIASES: Record<string, string> = {
   'aws-bedrock': 'amazon-bedrock',
   ppio: 'ppinfra',
   fireworks: 'fireworks-ai',
-  'minimax-global': 'minimax'
+  'minimax-global': 'minimax',
+  uberllm: 'martllm'
 }
 
 export const resolveProviderId = (providerId: string | undefined): string | undefined => {
