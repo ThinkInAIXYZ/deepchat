@@ -89,6 +89,64 @@ describe('basic API-key provider registrations', () => {
     global.fetch = originalFetch
   })
 
+  it('checks the Nodecode key and discovers only Cyber v1 with its advertised limits', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'nodecode')!
+    expect(defaults).toMatchObject({
+      name: 'Nodecode',
+      enable: false,
+      apiType: 'openai-completions',
+      apiKey: '',
+      baseUrl: 'https://api.nodecode.ai/v1',
+      websites: { apiKey: 'https://nodecode.ai/account/keys' }
+    })
+    expect(resolveAiSdkProviderDefinition(defaults)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      credentialStrategy: 'api-key',
+      checkStrategy: 'fetch-models',
+      modelSource: 'nodecode',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        data: [
+          { id: 'nodecode-decide-v1', kind: 'chat' },
+          { id: 'nodecode-image-v1', kind: 'image' },
+          {
+            id: 'nodecode-cyber-v1',
+            kind: 'chat',
+            context_length: 1048576,
+            max_output_tokens: 131072
+          }
+        ]
+      })
+    )
+    global.fetch = fetchMock
+    const missingKey = new AiSdkProvider(defaults, createProviderSettings())
+    expect(await missingKey.check()).toMatchObject({ isOk: false, errorMsg: 'Missing API key' })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const provider = new AiSdkProvider(
+      { ...defaults, apiKey: 'test-key' },
+      createProviderSettings()
+    )
+    expect(await provider.fetchModels({ suppressErrors: false })).toEqual([
+      expect.objectContaining({
+        id: 'nodecode-cyber-v1',
+        providerId: 'nodecode',
+        contextLength: 1048576,
+        maxTokens: 131072
+      })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.nodecode.ai/v1/models',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'invalid key' }, { status: 401 }))
+    expect(await provider.check()).toMatchObject({ isOk: false })
+  })
+
   it('loads Fireworks catalog identities and rejects a missing key without network access', async () => {
     const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'fireworks')!
     expect(defaults.baseUrl).toBe('https://api.fireworks.ai/inference/v1')

@@ -23,6 +23,7 @@ import { isTrustedXaiApiEndpoint } from '../../provider/auth/xaiGrok/constants'
 import { providerDbLoader } from '../../provider/providerDbLoader'
 import { BaseLLMProvider } from '../baseProvider'
 import { isOpenCodeGoAnthropicRoute, resolveCapabilityFamilyHint } from '../capabilityIdentity'
+import { NODECODE_CYBER_MODEL_ID } from '../defaults'
 import { modelCapabilities } from '../modelCapabilities'
 import { getGlobalChatGPTAuth } from '../../provider/auth/chatgpt'
 import { CHATGPT_API_BASE_URL } from '../../provider/auth/chatgpt/constants'
@@ -1336,6 +1337,13 @@ export class AiSdkProvider extends BaseLLMProvider {
         return this.fetchGenMagicModels()
       case 'lazu':
         return this.fetchLazuModels()
+      case 'nodecode': {
+        // The catalog is public without a key, but rejects invalid Bearer credentials.
+        if (!this.provider.apiKey?.trim()) throw new Error('Missing API key')
+        const models = await this.fetchCapabilityCatalogModels()
+        // The catalog also includes an image generator and a classifier marked as chat.
+        return models.filter((model) => model.id === NODECODE_CYBER_MODEL_ID)
+      }
       case 'impact-relay':
       case 'uncensoredlabs':
         return this.fetchCapabilityCatalogModels()
