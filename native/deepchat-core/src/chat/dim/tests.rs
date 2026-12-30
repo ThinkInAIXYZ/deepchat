@@ -1952,6 +1952,36 @@ async fn dim_recall_reads_compacted_turns_and_respects_session_preferences() {
 }
 
 #[tokio::test]
+async fn rate_limit_with_an_overflow_code_retries_without_compacting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    provider(&core, move |body, _| {
+        let mut log = log.lock().unwrap();
+        log.push(body["messages"].clone());
+        if log.len() == 1 {
+            let error = json!({"error":{"message":"busy","code":"context_length_exceeded"}});
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "0")],
+                axum::Json(error),
+            )
+                .into_response();
+        }
+        reply(json!({"content":"Recovered"}), 23, 2)
+    })
+    .await;
+    let sid = session(&core, "Rate limit");
+    let answer = send(&core, &sid, "Keep this message").await;
+    core.shutdown_async().await;
+    assert_eq!(answer["status"], "sent", "{answer}");
+    let log = requests.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0], log[1]);
+}
+
+#[tokio::test]
 async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repeating_the_tool() {
     for overflow in [false, true] {
         let tmp = tempfile::tempdir().unwrap();

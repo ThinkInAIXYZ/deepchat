@@ -502,6 +502,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./apps/desktop-nsh/assets/llm-icons/dory2-metal.svg" width="50" height="50" alt="dory2-metal Icon"><br/>
       <a href="https://github.com/maralski/dory2-metal">dory2-metal</a>
     </td>
+    <td>
+      <img src="./apps/desktop-nsh/assets/llm-icons/trace-engine.svg" width="50" height="50" alt="Trace Engine Icon"><br/>
+      <a href="https://yourtraceapp.com/engine">Trace Engine</a>
+    </td>
   </tr>
 
   <tr align="center">
@@ -664,6 +668,16 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
     <td>
       <img src="./apps/desktop-nsh/assets/llm-icons/oaklm.svg" width="50" height="50" alt="OakLM Icon"><br/>
       <a href="https://oaklm.com">OakLM</a>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <img src="./apps/desktop-nsh/assets/llm-icons/llmhub.svg" width="50" height="50" alt="LLM Hub Icon"><br/>
+      <a href="https://www.llmhub.com.cn/">LLM Hub</a>
+    </td>
+    <td>
+      <img src="./apps/desktop-nsh/assets/llm-icons/nodecode.svg" width="50" height="50" alt="Nodecode Icon"><br/>
+      <a href="https://nodecode.ai/cyber">Nodecode</a>
     </td>
   </tr>
 

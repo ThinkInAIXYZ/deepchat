@@ -479,7 +479,7 @@ impl NativeLlmEngine {
                     &mut usage,
                     &mut finish_reason,
                     on_chunk,
-                );
+                )?;
             }
         }
         if let Some(rem) = line_buf.flush_remaining() {
@@ -494,7 +494,7 @@ impl NativeLlmEngine {
                 &mut usage,
                 &mut finish_reason,
                 on_chunk,
-            );
+            )?;
         }
         validate_stream(&finish_reason, &tool_calls)?;
         for call in &tool_calls {
@@ -607,7 +607,7 @@ impl NativeLlmEngine {
                     &mut finish_reason,
                     &mut tool_acc,
                     on_chunk,
-                );
+                )?;
             }
         }
         if let Some(rem) = line_buf.flush_remaining() {
@@ -622,7 +622,7 @@ impl NativeLlmEngine {
                 &mut finish_reason,
                 &mut tool_acc,
                 on_chunk,
-            );
+            )?;
         }
         let mut idxs: Vec<usize> = tool_acc.keys().copied().collect();
         idxs.sort_unstable();
@@ -726,7 +726,7 @@ impl NativeLlmEngine {
             line_buf.push(&bytes);
             while let Some(line) = line_buf.next_line() {
                 if let Some(data) = line.trim().strip_prefix("data:")
-                    && let Some(val) = stream_frame(data.trim(), &mut finish_reason)
+                    && let Some(val) = stream_frame(data.trim(), &mut finish_reason)?
                 {
                     if first_event_ms.is_none() {
                         first_event_ms = Some(started.elapsed().as_millis() as u64);
@@ -1444,50 +1444,46 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-pub(crate) fn context_overflow(error: &str) -> bool {
-    let Some((status, body)) = error.split_once(": ") else {
-        return false;
-    };
-    if !status.ends_with(" HTTP 400") && !status.ends_with(" HTTP 422") {
-        return false;
-    }
-    let Ok(value) = serde_json::from_str::<Value>(body) else {
-        return false;
-    };
-    matches!(
-        value.pointer("/error/code").and_then(Value::as_str),
-        Some("context_length_exceeded" | "context_window_exceeded")
-    )
-}
-
+// Preserve the structured signals consumed by Dim even when the message or
+// nested provider response is larger than the desktop diagnostic limit.
 fn provider_error_body(body: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(body)
-        && let Some(code) = value.pointer("/error/code").and_then(Value::as_str)
-        && matches!(code, "context_length_exceeded" | "context_window_exceeded")
-    {
-        let message = value
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        return json!({"error": {"code": code, "message": message.chars().take(300).collect::<String>()}}).to_string();
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        let error = value
+            .pointer("/response/error")
+            .or_else(|| value.get("error"))
+            .unwrap_or(&value);
+        if error.is_object() {
+            let signal = |value: &Value| match value {
+                Value::String(s) if s.len() <= 128 => value.clone(),
+                Value::Number(_) => value.clone(),
+                _ => Value::Null,
+            };
+            return json!({"error": {
+                "code": signal(&error["code"]),
+                "type": signal(&error["type"]),
+                "metadata": {"error_type": signal(&error["metadata"]["error_type"])},
+                "message": error["message"].as_str().unwrap_or("").chars().take(300).collect::<String>()
+            }}).to_string();
+        }
     }
     body.chars().take(400).collect()
 }
 
-fn stream_frame(data: &str, reason: &mut String) -> Option<Value> {
+fn stream_frame(data: &str, reason: &mut String) -> Result<Option<Value>, String> {
     if data.is_empty() || matches!(reason.as_str(), "error" | "content_filter" | "incomplete") {
-        return None;
+        return Ok(None);
     }
     match serde_json::from_str::<Value>(data) {
         Ok(frame)
-            if frame["error"].is_null()
-                && !matches!(frame["type"].as_str(), Some("response.failed" | "error")) =>
+            if !frame["error"].is_null()
+                || matches!(frame["type"].as_str(), Some("response.failed" | "error")) =>
         {
-            Some(frame)
+            Err(format!("Provider HTTP 200: {}", provider_error_body(data)))
         }
-        _ => {
+        Ok(frame) => Ok(Some(frame)),
+        Err(_) => {
             *reason = "error".into();
-            None
+            Ok(None)
         }
     }
 }
@@ -1535,21 +1531,21 @@ fn process_azure_sse_line<F: FnMut(LlmStreamChunk)>(
     finish_reason: &mut String,
     tool_acc: &mut HashMap<usize, ToolCallPayload>,
     on_chunk: &mut F,
-) {
+) -> Result<(), String> {
     let trimmed = line.trim();
     let Some(data) = trimmed.strip_prefix("data:") else {
-        return;
+        return Ok(());
     };
     let data = data.trim();
     if data == "[DONE]" && finish_reason.is_empty() {
         *finish_reason = "complete".into();
-        return;
+        return Ok(());
     }
     if data.is_empty() || data == "[DONE]" {
-        return;
+        return Ok(());
     }
-    let Some(val) = stream_frame(data, finish_reason) else {
-        return;
+    let Some(val) = stream_frame(data, finish_reason)? else {
+        return Ok(());
     };
     if first_event_ms.is_none() {
         *first_event_ms = Some(started.elapsed().as_millis() as u64);
@@ -1629,6 +1625,7 @@ fn process_azure_sse_line<F: FnMut(LlmStreamChunk)>(
             *finish_reason = map_finish_reason(fr);
         }
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1643,9 +1640,9 @@ fn process_ollama_ndjson_line<F: FnMut(LlmStreamChunk)>(
     usage: &mut TokenUsage,
     finish_reason: &mut String,
     on_chunk: &mut F,
-) {
-    let Some(val) = stream_frame(line.trim(), finish_reason) else {
-        return;
+) -> Result<(), String> {
+    let Some(val) = stream_frame(line.trim(), finish_reason)? else {
+        return Ok(());
     };
     if first_event_ms.is_none() {
         *first_event_ms = Some(started.elapsed().as_millis() as u64);
@@ -1707,6 +1704,7 @@ fn process_ollama_ndjson_line<F: FnMut(LlmStreamChunk)>(
         usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
         on_chunk(LlmStreamChunk::Usage(usage.clone()));
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1742,7 +1740,8 @@ mod tests {
                         &mut reason,
                         &mut active,
                         &mut emit,
-                    );
+                    )
+                    .unwrap();
                 } else {
                     process_ollama_ndjson_line(
                         line,
@@ -1755,7 +1754,8 @@ mod tests {
                         &mut usage,
                         &mut reason,
                         &mut emit,
-                    );
+                    )
+                    .unwrap();
                 }
                 assert_eq!(
                     validate_stream(&reason, &calls).is_ok(),
@@ -1782,12 +1782,6 @@ mod tests {
             arguments: "{".into(),
         };
         assert!(validate_stream("tool_use", &[partial]).is_err());
-        assert!(!context_overflow(
-            r#"Provider HTTP 413: {"error":{"code":"context_length_exceeded"}}"#
-        ));
-        assert!(!context_overflow(
-            "Provider HTTP 400: context_length_exceeded"
-        ));
     }
 
     fn base_params() -> EffectiveGenerationParams {

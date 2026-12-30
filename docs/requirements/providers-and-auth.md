@@ -18,7 +18,9 @@
 
 ## 内置服务商与升级
 
-- 原生桌面新建资料库时预置 143 个服务商。`github`、`straico`、`runinfra`、`daoxe`、`onomeo` 不在默认清单中。已有资料库中的记录不会因缺少预置项而删除。保留记录不保证远端服务仍可连接。
+- 原生桌面新建资料库时预置 146 个服务商。`github`、`straico`、`runinfra`、`daoxe`、`onomeo` 不在默认清单中。已有资料库中的记录不会因缺少预置项而删除。保留记录不保证远端服务仍可连接。
+- LLM Hub 只导入声明支持 OpenAI 聊天且不属于 Gemini 图像生成的模型。Nodecode 需要密钥，只导入 Cyber v1 并保留上下文及输出上限。MartLLM 沿用已有服务商标识和用户配置，按 MartLLM 的目录解析模型能力。
+- Trace Engine 在本机展示配对码，用户确认后仅允许已授权的本机地址使用凭证。取消请求或关闭设置时停止等待，不覆盖当前连接。
 - `bullmodel` 和 `oaklm` 初始关闭，使用 API 密钥和 OpenAI 兼容聊天协议。两者用受认证的模型列表校验密钥。OakLM 的列表还提供模型名称、上下文和输出上限、工具与多模态能力。两者不提供嵌入接口。
 - `haryai` 初始关闭。验证密钥和获取模型均以 Bearer 认证请求 `GET /v1/models`，仅导入 `model_type=text` 的记录，保留名称、上下文长度和视觉能力。
 - `spicyapi` 初始关闭，采用 OpenAI 兼容聊天协议，以 Bearer 认证请求 `GET /v1/models`。只导入 `task=chat` 的模型，缺少任务类型时才按 `modality=text` 或模型标识以 `/chat` 结尾判断。

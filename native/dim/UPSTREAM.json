@@ -2,7 +2,7 @@
   "repo": "https://github.com/arcships/dim",
   "commit": "a2fd489757799c47a45984e0e28ba1e5d5bafa78",
   "version": "0.1.0-alpha.44",
-  "syncedAt": "2026-12-29T14:20:50Z",
+  "syncedAt": "2026-12-30T19:30:43.762494+00:00",
   "crates": [
     "dim-agent-types",
     "dim-agent-runtime",
@@ -31,7 +31,8 @@
     "tests/fixtures/permission-policy-cap.json"
   ],
   "patches": [
-    "patches/0001-detach-app-server-dev-deps.patch"
+    "patches/0001-detach-app-server-dev-deps.patch",
+    "patches/0002-prioritize-specific-model-failures.patch"
   ],
   "sha256": {
     "LICENSE": "39100788d88143503514bc617369f1d1c7c0265c3f8742171e6af9701b0511b0",
@@ -48,7 +49,7 @@
     "crates/dim-agent-aimux/src/plugin.rs": "9ff076f576a8afebfeb99fefc958de0eb772297d3688d7ebda6ba896bcae6296",
     "crates/dim-agent-aimux/src/recording.rs": "5f622e2b457a312fefaa30f288594fd8b726d90ba977022aba6398c0bbe3e58f",
     "crates/dim-agent-aimux/src/request.rs": "809c85e81a7cdd7c06b0738d6606437f3c0232ee8450f1f420923c479e0f4da0",
-    "crates/dim-agent-aimux/src/stream.rs": "20104086c6e525538a761a4cf8c9157b67d370e96d8ab5b9d0890901e30595a2",
+    "crates/dim-agent-aimux/src/stream.rs": "18f46ad010242bad858e6fd8bd137c1693dd1139214ac022be7cd794310f84bb",
     "crates/dim-agent-aimux/src/driver/budget.rs": "2d47c0500e3c8d2e41f64898419577feb26d279eafb2f0d6567a40b49adc4ebb",
     "crates/dim-agent-aimux/src/driver/tests.rs": "9da4dd04f05f74b45712211fc5511d016a417ed7866d10566df1040aabaf7667",
     "crates/dim-agent-aimux/src/driver/tests/usage.rs": "95ca36e4e9b286a0c27ad799b4a04fd2e5082895031fb1c670ec1e8071c6f89a",
@@ -425,7 +426,8 @@
     "crates/dim-ocr/tests/fixtures/scanned.pdf": "f9846e25d3dc26e13a4ee8febbb8ab5921f8eb02bae6e351bb6c5912c883d404",
     "crates/dim-session-title/Cargo.toml": "fb8ace367c60f7e48a63b69dab30d6fb4ef25b813793ca9d18f35432f46ba9b1",
     "crates/dim-session-title/src/lib.rs": "8c2f55a4a0d0091093276f541a27df9d97716bcb56b7eb80b8fc45d379b4df57",
-    "patches/0001-detach-app-server-dev-deps.patch": "ca244ae61d62e89383317cd33fd26e9bf7509876b4e9ffe3fbcb9556e1a9d709",
+    "patches/0001-detach-app-server-dev-deps.patch": "c9a55615eb2d486d45cab379f972bf153195c498029c18e805ae31bcc9850c81",
+    "patches/0002-prioritize-specific-model-failures.patch": "209b7288ca64ea73bae790914ed24bfe29ce352db7527e90303ab00660999e3e",
     "patches/README.md": "9cbefb86086003fadbfd1cca2a9452f21d72da3203f402705886c05c4894e2eb",
     "tests/fixtures/permission-policy-cap.json": "beef11e1fb7bf94a2fb6e069403bd6c577a9d36a294f7f23b6d329b6b8ece028"
   }

@@ -44,9 +44,11 @@ const OLD_MARTLLM_DESCRIPTION: &str = "MCPEmails: search, read, organize, draft,
 const OLD_LOOPLING_DESCRIPTION: &str = "loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp";
 const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "feedmcp",
+    "askpull",
     "makersmcp",
     "claude-mem",
     "studio-router",
+    "primitive-worker-planner",
     "magic-hour",
     "taskade",
     "questionpunk",
@@ -61,6 +63,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "wireseal-docs",
     "mint-free-3d-models",
     "openagentforum",
+    "prefectures-japan-trip",
     "battle-training",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
@@ -1158,6 +1161,21 @@ impl McpService {
                 }),
             ),
             (
+                "askpull",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "AskPull MCP: ask AI platforms a question and read their answers with sources and citations, including Doubao, DeepSeek, Yuanbao, Qwen, Kimi, ERNIE, ChatGPT, Gemini, Perplexity and Google AI Overviews. It also works out how often a brand is mentioned or a site is cited, and repeats questions daily or weekly. Requires an AskPull API key from https://askpull.app/console#/keys. Set the Authorization header to Bearer YOUR_ASKPULL_API_KEY. Questions are passed to the platforms through third-party service providers or official APIs, so leave out confidential data. Valid answers and data lookups are billed to your AskPull balance and need a price limit; quotes, reports and failed captures are free, and new accounts get $0.20 of trial credit. Docs: https://askpull.app/en/docs/mcp",
+                    "icons": "💬",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://mcp.askpull.app/mcp",
+                    "customHeaders": { "Authorization": "Bearer YOUR_ASKPULL_API_KEY" },
+                }),
+            ),
+            (
                 "makersmcp",
                 json!({
                     "command": "npx",
@@ -1198,6 +1216,22 @@ impl McpService {
                     "customHeaders": {
                         "Authorization": "Bearer YOUR_STUDIO_ROUTER_API_KEY"
                     },
+                }),
+            ),
+            (
+                "primitive-worker-planner",
+                json!({
+                    "command": "npx",
+                    "args": [
+                        "--workspaces=false", "--ignore-scripts", "--engine-strict", "--yes",
+                        "@primitivesystemsdev/first-worker@0.66.1", "--mcp"
+                    ],
+                    "env": {},
+                    "descriptions": "Requires npm 11 and Node 24.24+ on 24.x or 26.15.1+ on 26.x in Settings → Toolchains. npx can download and run Worker Planner locally. Use synthetic facts and timings to choose where a background job runs and how many workers meet a deadline. The planner reads no project files and starts no jobs. Your model provider may see tool inputs and results.",
+                    "icons": "⏱️",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "stdio",
                 }),
             ),
             (
@@ -1397,6 +1431,20 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://openagentforum.com/mcp",
+                }),
+            ),
+            (
+                "prefectures-japan-trip",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Prefectures Japan Trip MCP: 23 read-only Japan travel tools covering weather averages, cherry blossom odds, 2027 holidays, visas, entry/return customs, rail passes, airport transfers, ATM fees, hotel tax, and packaged food labels. No account or API key required; tool inputs are sent to prefecturestea.com. Docs: https://www.prefecturestea.com/japan-trip-connector",
+                    "icons": "🗾",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://www.prefecturestea.com/mcp/japan-trip",
                 }),
             ),
             (
@@ -10176,6 +10224,25 @@ done"#;
                 "external preset {name} must not set source=builtin"
             );
         }
+        assert_eq!(
+            configs["askpull"]["customHeaders"]["Authorization"],
+            "Bearer YOUR_ASKPULL_API_KEY"
+        );
+        assert_eq!(
+            configs["prefectures-japan-trip"]["baseUrl"],
+            "https://www.prefecturestea.com/mcp/japan-trip"
+        );
+        assert_eq!(
+            configs["primitive-worker-planner"]["args"],
+            json!([
+                "--workspaces=false",
+                "--ignore-scripts",
+                "--engine-strict",
+                "--yes",
+                "@primitivesystemsdev/first-worker@0.66.1",
+                "--mcp"
+            ])
+        );
         assert_eq!(
             configs["feedmcp"]["baseUrl"],
             "https://api.feedmcp.com/mcp/login"

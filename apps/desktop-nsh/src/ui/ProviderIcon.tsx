@@ -45,6 +45,9 @@ import dory2MetalIcon from '../../assets/llm-icons/dory2-metal.svg'
 import doubaoColorIcon from '../../assets/llm-icons/doubao-color.svg'
 import voightIcon from '../../assets/llm-icons/voight.svg'
 import oaklmIcon from '../../assets/llm-icons/oaklm.svg'
+import llmhubIcon from '../../assets/llm-icons/llmhub.svg'
+import nodecodeIcon from '../../assets/llm-icons/nodecode.svg'
+import traceEngineIcon from '../../assets/llm-icons/trace-engine.svg'
 import haryaiIcon from '../../assets/llm-icons/haryai.svg'
 import spicyapiIcon from '../../assets/llm-icons/spicyapi.svg'
 import sidehopIcon from '../../assets/llm-icons/sidehop.svg'
@@ -360,6 +363,10 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   infer: { src: inferIcon, mono: true },
   scenepond: { src: scenepondIcon, mono: true },
   oaklm: { src: oaklmIcon, mono: true },
+  llmhub: { src: llmhubIcon },
+  nodecode: { src: nodecodeIcon },
+  'trace-engine': { src: traceEngineIcon },
+  'nodecode-cyber-v1': { src: nodecodeIcon },
   haryai: { src: haryaiIcon, mono: true },
   spicyapi: { src: spicyapiIcon, mono: true },
   sidehop: { src: sidehopIcon },
@@ -377,6 +384,9 @@ const STRICT_PREFIX_ICON_KEYS = new Set([
   'droprouter',
   'voight',
   'spicyapi',
+  'llmhub',
+  'nodecode',
+  'nodecode-cyber-v1',
   'haryai',
   'oaklm'
 ])

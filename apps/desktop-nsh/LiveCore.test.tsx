@@ -42,6 +42,7 @@ const SKIP_AUTO_ROUTES = new Set([
   'oauth.chatgpt.startLogin',
   'oauth.chatgpt.reopenBrowser',
   'oauth.chatgpt.logout',
+  'oauth.traceEngine.beginConnect',
   'oauth.xaiGrok.startDeviceLogin',
   'oauth.xaiGrok.logout',
   'oauth.githubCopilot.startLogin',
@@ -109,6 +110,15 @@ test('boots live Rust DeepChatCore with full contract parity, core workflows, an
     // 2. Providers, capabilities, and credential hygiene (S01)
     const provs = await bridge.invoke('providers.list', {})
     expect(provs.providers.length).toBeGreaterThanOrEqual(20)
+    for (const id of ['llmhub', 'nodecode', 'trace-engine']) {
+      const provider = provs.providers.find((item) => item.id === id)
+      expect(provider?.enable).toBe(false)
+      expect(provider?.apiKey).toBe('')
+    }
+    const trace = await bridge.invoke('oauth.traceEngine.finishConnect', {
+      providerId: 'trace-engine'
+    })
+    expect(trace.success).toBe(false)
     const caps = await bridge.invoke('models.getCapabilities', {
       providerId: 'openai',
       modelId: 'gpt-4o'

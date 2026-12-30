@@ -4730,6 +4730,8 @@
       "tokenInvalid": "token geçersiz",
       "tokenValid": "token geçerlidir",
       "totalServers": "Toplam Sunucular",
+      "traceEngineApprove": "Trace Engine'in bu kodu gösterdiğini kontrol edin, ardından isteği orada onaylayın.",
+      "traceEngineConnect": "Trace'e bağlan",
       "tts": {
         "agentId": {
           "helper": "Gerçek zamanlı sesli aramalar için gereklidir.",

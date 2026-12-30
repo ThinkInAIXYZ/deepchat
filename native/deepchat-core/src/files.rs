@@ -516,6 +516,45 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
+    // Trim paragraphs independently of table delimiters. The leading tab of
+    // a row is significant when its first cell is empty.
+    let mut text = String::new();
+    let mut cells = Vec::new();
+    let end_paragraphs = |out: &mut String, text: &mut String| {
+        for (i, line) in out.split('\n').enumerate() {
+            if i > 0 {
+                text.push('\n');
+            }
+            text.push_str(line.trim_matches([' ', '\t']));
+        }
+        out.clear();
+    };
+    let end_cell = |out: &mut String, cells: &mut Vec<String>| {
+        let mut cell = String::new();
+        let mut separator = false;
+        for ch in out.trim().chars() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                separator = true;
+            } else if !separator || ch != ' ' {
+                if separator && !cell.ends_with(' ') {
+                    cell.push(' ');
+                }
+                separator = false;
+                cell.push(ch);
+            }
+        }
+        cells.push(cell);
+        out.clear();
+    };
+    let end_row = |out: &mut String, cells: &mut Vec<String>, text: &mut String| {
+        end_cell(out, cells);
+        while cells.last().is_some_and(String::is_empty) {
+            cells.pop();
+        }
+        text.push_str(&cells.join("\t"));
+        text.push('\n');
+        cells.clear();
+    };
     let mut out = String::new();
     let mut run: Vec<u8> = Vec::new();
     let mut current_encoding: &'static encoding_rs::Encoding = encoding_rs::WINDOWS_1252;
@@ -817,6 +856,23 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                         );
                         out.push('\u{2014}');
                     }
+                    "trowd" | "cell" | "row" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        match word {
+                            // Word may repeat the row definition after writing its cells.
+                            "trowd" if cells.is_empty() => end_paragraphs(&mut out, &mut text),
+                            "cell" => end_cell(&mut out, &mut cells),
+                            "row" => end_row(&mut out, &mut cells, &mut text),
+                            _ => {}
+                        }
+                    }
                     "par" | "line" => {
                         flush(
                             &mut out,
@@ -1035,12 +1091,16 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
         &mut pending_high_surrogate,
     );
 
-    let re_trail = Regex::new(r"[ \t]+\n").unwrap();
-    let re_lead = Regex::new(r"\n[ \t]+").unwrap();
-    let re_multi = Regex::new(r"\n{3,}").unwrap();
-    let step1 = re_trail.replace_all(&out, "\n");
-    let step2 = re_lead.replace_all(&step1, "\n");
-    re_multi.replace_all(&step2, "\n\n").trim().to_string()
+    if cells.is_empty() {
+        end_paragraphs(&mut out, &mut text);
+    } else {
+        end_row(&mut out, &mut cells, &mut text);
+    }
+    let text = text.trim_start_matches('\n').trim_end();
+    Regex::new(r"\n{3,}")
+        .unwrap()
+        .replace_all(text, "\n\n")
+        .into_owned()
 }
 
 fn parse_word_heading_level(raw: &str) -> Option<usize> {
@@ -4543,6 +4603,25 @@ mod tests {
         }
         let docx_doc = extract_document(&docx_path).unwrap();
         assert_eq!(docx_doc.text, "Intro\n# Opening\nDetails\n## Next");
+    }
+
+    #[test]
+    fn rtf_rows_preserve_empty_columns_and_normalize_cell_content() {
+        let rtf = br"{\rtf1\ansi
+\trowd\cellx1800\cellx3600\pard\intbl\cell Price\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl 2\cell\line 10\cell\trowd\row
+\trowd\cellx1800\cellx3600\pard\intbl 2\line 10\cell 20\cell\row
+\trowd\cellx1800\cellx3600\pard\intbl 3\tab 15\cell 30\cell\row
+\pard Total\tab 60\par}";
+        assert_eq!(
+            extract_rtf(rtf),
+            "\tPrice\n2\t10\n2 10\t20\n3 15\t30\nTotal\t60"
+        );
+        let padded = format!(
+            r"{{\rtf1 Before\par\trowd Qty{}\cell 10\cell}}",
+            " ".repeat(100_000)
+        );
+        assert_eq!(extract_rtf(padded.as_bytes()), "Before\nQty\t10");
     }
 
     #[test]

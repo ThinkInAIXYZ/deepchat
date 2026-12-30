@@ -1509,6 +1509,8 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok disambungkan",
+    "traceEngineConnect": "Sambung Trace",
+    "traceEngineApprove": "Pastikan Trace Engine memaparkan kod ini, kemudian luluskan permintaan di sana.",
     "xaiGrokNotConnected": "xAI Grok tidak disambungkan",
     "xaiGrokPendingDevice": "Menunggu kebenaran peranti",
     "xaiGrokDisabled": "OAuth xAI Grok dinyahdayakan",

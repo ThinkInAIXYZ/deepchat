@@ -1,5 +1,5 @@
---- a/native/dim/crates/dim-session-title/Cargo.toml
-+++ b/native/dim/crates/dim-session-title/Cargo.toml
+--- a/crates/dim-session-title/Cargo.toml
++++ b/crates/dim-session-title/Cargo.toml
 @@ -7,10 +7,6 @@
  description = "Session-owned automatic titles and manual rename as a rutis plugin"
  autotests = false
@@ -20,8 +20,8 @@
  axum = { workspace = true, features = ["json"] }
  futures-util.workspace = true
  uuid.workspace = true
---- a/native/dim/crates/dim-modality/Cargo.toml
-+++ b/native/dim/crates/dim-modality/Cargo.toml
+--- a/crates/dim-modality/Cargo.toml
++++ b/crates/dim-modality/Cargo.toml
 @@ -9,10 +9,6 @@
  description = "Modality: the process owner of the non-conversational multimodal surface"
  autotests = false
@@ -41,8 +41,8 @@
  futures-util.workspace = true
  serde_json.workspace = true
  tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
---- a/native/dim/crates/dim-modality/src/engine.rs
-+++ b/native/dim/crates/dim-modality/src/engine.rs
+--- a/crates/dim-modality/src/engine.rs
++++ b/crates/dim-modality/src/engine.rs
 @@ -3385,9 +3385,6 @@
  }
  
@@ -62,8 +62,8 @@
          let names = Names::check(&catalog, &[], None);
          let files = root.plugin(PluginFilesPlugin::new(&names, 0).unwrap());
          let cancel = CancellationToken::new();
---- a/native/dim/crates/dim-modality-aimux/Cargo.toml
-+++ b/native/dim/crates/dim-modality-aimux/Cargo.toml
+--- a/crates/dim-modality-aimux/Cargo.toml
++++ b/crates/dim-modality-aimux/Cargo.toml
 @@ -8,10 +8,6 @@
  description = "The built-in Modality adapter: media operations executed through aimux"
  autotests = false
@@ -83,8 +83,8 @@
  http = "1"
  serde_json.workspace = true
  sha2 = "0.10.9"
---- a/native/dim/crates/dim-image-understanding/Cargo.toml
-+++ b/native/dim/crates/dim-image-understanding/Cargo.toml
+--- a/crates/dim-image-understanding/Cargo.toml
++++ b/crates/dim-image-understanding/Cargo.toml
 @@ -21,7 +21,6 @@
  [dev-dependencies]
  dim-agent-capabilities = { workspace = true, features = ["testing"] }
@@ -93,8 +93,8 @@
  base64 = "0.22"
  uuid.workspace = true
  
---- a/native/dim/crates/dim-goal/Cargo.toml
-+++ b/native/dim/crates/dim-goal/Cargo.toml
+--- a/crates/dim-goal/Cargo.toml
++++ b/crates/dim-goal/Cargo.toml
 @@ -7,10 +7,6 @@
  description = "The operator's standing goal for a branch, as a rutis plugin"
  autotests = false
@@ -115,8 +115,8 @@
  futures-util.workspace = true
  tracing-subscriber.workspace = true
  rutis-loader.workspace = true
---- a/native/dim/crates/dim-agent-scheduler/Cargo.toml
-+++ b/native/dim/crates/dim-agent-scheduler/Cargo.toml
+--- a/crates/dim-agent-scheduler/Cargo.toml
++++ b/crates/dim-agent-scheduler/Cargo.toml
 @@ -9,10 +9,6 @@
  description = "Scheduled jobs: a native process owner and Session feature for Dim"
  autotests = false
@@ -141,8 +141,8 @@
  futures-util.workspace = true
  
  [lints]
---- a/native/dim/crates/dim-ocr/tests/contract.rs
-+++ b/native/dim/crates/dim-ocr/tests/contract.rs
+--- a/crates/dim-ocr/tests/contract.rs
++++ b/crates/dim-ocr/tests/contract.rs
 @@ -1,7 +1,7 @@
  use dim_ocr::{
 -    Document, DocumentText, HELPER_CONTRACT, HelperArguments, HelperErrorCode, MAX_ARTIFACT_BYTES,

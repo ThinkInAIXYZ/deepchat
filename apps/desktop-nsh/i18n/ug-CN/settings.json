@@ -1509,6 +1509,8 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok ئۇلاندى",
+    "traceEngineConnect": "Trace نى ئۇلاش",
+    "traceEngineApprove": "Trace Engine دا مۇشۇ كودنىڭ كۆرۈنگەنلىكىنى جەزملەشتۈرۈڭ، ئاندىن ئىلتىماسنى شۇ يەردە تەستىقلاڭ.",
     "xaiGrokNotConnected": "xAI Grok ئۇلانمىدى",
     "xaiGrokPendingDevice": "ئۈسكۈنە ھوقۇقىنى ساقلاش",
     "xaiGrokDisabled": "xAI Grok OAuth مېيىپ",

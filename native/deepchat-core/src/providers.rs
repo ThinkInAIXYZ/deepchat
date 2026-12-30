@@ -104,6 +104,9 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "scenepond",
     "droprouter",
     "voight",
+    "llmhub",
+    "nodecode",
+    "trace-engine",
     "oaklm",
     "haryai",
     "spicyapi",
@@ -184,6 +187,9 @@ const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
     "scenepond",
     "droprouter",
     "voight",
+    "llmhub",
+    "nodecode",
+    "trace-engine",
     "oaklm",
     "haryai",
     "sidehop",
@@ -1360,6 +1366,39 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
         "https://gateway.voight.xyz/v1",
     ),
     preset(
+        "llmhub",
+        "LLM Hub",
+        "openai-completions",
+        "https://api.llmhub.com.cn/v1",
+        "https://www.llmhub.com.cn/",
+        "https://www.llmhub.com.cn/keys",
+        "https://docs.llmhub.com.cn/395160172e0",
+        "https://www.llmhub.com.cn/pricing",
+        "https://api.llmhub.com.cn/v1",
+    ),
+    preset(
+        "nodecode",
+        "Nodecode",
+        "openai-completions",
+        "https://api.nodecode.ai/v1",
+        "https://nodecode.ai",
+        "https://nodecode.ai/account/keys",
+        "https://nodecode.ai/docs/cyber",
+        "https://nodecode.ai/cyber",
+        "https://api.nodecode.ai/v1",
+    ),
+    preset(
+        "trace-engine",
+        "Trace Engine",
+        "openai-completions",
+        "http://127.0.0.1:47631/v1",
+        "https://yourtraceapp.com/engine",
+        "https://github.com/YourTraceApps/trace-engine#connect-an-app",
+        "https://github.com/YourTraceApps/trace-engine#readme",
+        "https://github.com/YourTraceApps/trace-engine#what-it-does",
+        "http://127.0.0.1:47631/v1",
+    ),
+    preset(
         "oaklm",
         "OakLM",
         "openai-completions",
@@ -2127,6 +2166,7 @@ pub fn resolve_db_provider_id_alias(provider_id: &str) -> &str {
         "ppio" => "ppinfra",
         "fireworks" => "fireworks-ai",
         "minimax-global" => "minimax",
+        "uberllm" => "martllm",
         other => other,
     }
 }
@@ -4827,6 +4867,12 @@ impl ProviderCatalogService {
     }
 
     pub fn resolve_provider_secret(&self, provider: &ProviderRecord) -> String {
+        if provider.id == "trace-engine" && !provider.custom && provider.api_key.is_empty() {
+            return self
+                .oauth
+                .trace_engine_key(&provider.base_url)
+                .unwrap_or_default();
+        }
         self.oauth_session(provider)
             .map(|(_, tokens)| tokens.access_token)
             .unwrap_or_else(|| provider.api_key.clone())
@@ -4837,6 +4883,9 @@ impl ProviderCatalogService {
         provider: &ProviderRecord,
     ) -> Result<String, String> {
         let secret = self.resolve_provider_secret(provider);
+        if provider.id == "trace-engine" && secret.trim().is_empty() {
+            return Err("Connect to Trace Engine or enter an API key".into());
+        }
         if (provider.id == "github-copilot" || provider.api_type == "github-copilot")
             && !secret.is_empty()
         {
@@ -5156,7 +5205,21 @@ impl ProviderCatalogService {
         let now = now_ms();
 
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            conn.execute(
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            if id == "trace-engine"
+                && (explicit_key_action.is_some_and(|key| key != MASKED_API_KEY)
+                    || existing
+                        .as_ref()
+                        .is_some_and(|old| old.base_url != base_url)
+                    || !next_plain_key.is_empty())
+            {
+                tx.execute(
+                    "DELETE FROM oauth_sessions WHERE provider_id = ?1",
+                    params![id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.execute(
                 "INSERT INTO providers (id, name, api_type, api_key, base_url, enabled, custom, capability_provider_id, provider_json, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
                  ON CONFLICT(id) DO UPDATE SET
@@ -5183,7 +5246,7 @@ impl ProviderCatalogService {
                 ],
             )
             .map_err(|e| e.to_string())?;
-            Ok(())
+            tx.commit().map_err(|e| e.to_string())
         })?;
         self.ctx
             .emit("providers.changed", json!({ "providerIds": [id.clone()] }));
@@ -5205,24 +5268,24 @@ impl ProviderCatalogService {
         } else {
             Map::new()
         };
+        let configured = !self.resolve_provider_secret(p).is_empty();
         obj.insert("id".into(), json!(p.id));
         obj.insert("name".into(), json!(p.name));
         obj.insert("apiType".into(), json!(p.api_type));
         obj.insert(
             "apiKey".into(),
-            json!(if p.api_key.is_empty() {
-                ""
-            } else {
-                MASKED_API_KEY
-            }),
+            json!(
+                if p.api_key.is_empty() && !(p.id == "trace-engine" && configured) {
+                    ""
+                } else {
+                    MASKED_API_KEY
+                }
+            ),
         );
         obj.insert("baseUrl".into(), json!(p.base_url));
         obj.insert("enable".into(), json!(p.enable));
         obj.insert("custom".into(), json!(p.custom));
-        obj.insert(
-            "storedCredentialConfigured".into(),
-            json!(!self.resolve_provider_secret(p).is_empty()),
-        );
+        obj.insert("storedCredentialConfigured".into(), json!(configured));
         if let Some(cap) = &p.capability_provider_id {
             obj.insert("capabilityProviderId".into(), json!(cap));
         }
@@ -5470,9 +5533,14 @@ impl ProviderCatalogService {
             .map(|k| k.trim().to_ascii_lowercase())
             .filter(|k| !k.is_empty())
             .collect();
-        let client = self
-            .ctx
-            .http_client_builder(timeout_secs)?
+        let builder = if p.id == "trace-engine" && is_loopback_http_url(url) {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(timeout_secs))
+                .no_proxy()
+        } else {
+            self.ctx.http_client_builder(timeout_secs)?
+        };
+        let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "Cannot initialize provider client")?;
@@ -7072,6 +7140,22 @@ impl ProviderCatalogService {
             if model_id.is_empty() || seen.contains(model_id) {
                 continue;
             }
+            if pid_lower == "nodecode" && model_id != "nodecode-cyber-v1" {
+                continue;
+            }
+            if pid_lower == "llmhub" {
+                static IMAGE_ROUTES: OnceLock<Regex> = OnceLock::new();
+                let image = IMAGE_ROUTES.get_or_init(|| {
+                    Regex::new(r"(?i)^gemini-(?:.*-image|nano-banana)(?:-|$)").unwrap()
+                });
+                if !item["supported_endpoint_types"]
+                    .as_array()
+                    .is_some_and(|types| types.iter().any(|t| t == "openai"))
+                    || image.is_match(model_id)
+                {
+                    continue;
+                }
+            }
             if pid_lower == "haryai" {
                 if item["model_type"] != "text" {
                     continue;
@@ -7233,7 +7317,10 @@ impl ProviderCatalogService {
             } else {
                 "default"
             };
-            let display_name = if matches!(pid_lower.as_str(), "impact-relay" | "uncensoredlabs") {
+            let display_name = if matches!(
+                pid_lower.as_str(),
+                "impact-relay" | "uncensoredlabs" | "nodecode"
+            ) {
                 item.get("display_name")
                     .or_else(|| item.get("name"))
                     .and_then(Value::as_str)
@@ -7264,6 +7351,7 @@ impl ProviderCatalogService {
                     | "obscurify"
                     | "demonroute"
                     | "impact-relay"
+                    | "nodecode"
                     | "uncensoredlabs"
                     | "wiro"
             ) {
@@ -7293,8 +7381,10 @@ impl ProviderCatalogService {
                     entry["functionCall"] = json!(ft);
                 }
             }
-            if matches!(pid_lower.as_str(), "impact-relay" | "uncensoredlabs")
-                && let Some(cap_arr) = item.get("capabilities").and_then(Value::as_array)
+            if matches!(
+                pid_lower.as_str(),
+                "impact-relay" | "uncensoredlabs" | "nodecode"
+            ) && let Some(cap_arr) = item.get("capabilities").and_then(Value::as_array)
             {
                 let cs: Vec<&str> = cap_arr.iter().filter_map(Value::as_str).collect();
                 entry["vision"] = json!(cs.iter().any(|c| *c == "images" || *c == "vision"));
@@ -7773,6 +7863,12 @@ impl ProviderCatalogService {
             return Err(format!("Provider not found: {provider_id}"));
         };
         let pid_lower = p.id.trim().to_ascii_lowercase();
+
+        if matches!(pid_lower.as_str(), "nodecode" | "llmhub" | "trace-engine")
+            && self.resolve_provider_secret(&p).trim().is_empty()
+        {
+            return Err("API key is required".into());
+        }
 
         // 19 provider-db-backed built-in providers use the bundled/cached provider-db catalog directly.
         if !p.custom && provider_db_backed_config(&pid_lower).is_some() {
@@ -8375,11 +8471,17 @@ impl ProviderCatalogService {
                     String::new()
                 };
                 let changed = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    conn.execute(
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                    if pid == "trace-engine" {
+                        tx.execute("DELETE FROM oauth_sessions WHERE provider_id=?1", params![pid]).map_err(|e| e.to_string())?;
+                    }
+                    let changed = tx.execute(
                         "UPDATE providers SET api_key = ?1, updated_at = ?2 WHERE id = ?3",
                         params![enc, now_ms(), pid],
                     )
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string())?;
+                    tx.commit().map_err(|e| e.to_string())?;
+                    Ok(changed)
                 })?;
                 if changed == 0 {
                     return Err(format!("provider not found: {pid}"));
@@ -13870,7 +13972,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 143);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 146);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -13983,8 +14085,8 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 89);
-        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 68);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 92);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 71);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
         assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 26);
@@ -13992,6 +14094,7 @@ mod tests {
 
     #[test]
     fn db_provider_aliases_fireworks_url_and_aihubmix_headers() {
+        assert_eq!(resolve_db_provider_id_alias("uberllm"), "martllm");
         assert_eq!(resolve_db_provider_id_alias("dashscope"), "alibaba-cn");
         assert_eq!(resolve_db_provider_id_alias("zhipu"), "zhipuai");
         assert_eq!(resolve_db_provider_id_alias("vertex"), "google-vertex");
@@ -14185,6 +14288,8 @@ mod tests {
         let providers = svc.list_providers_raw().unwrap();
         let preset = |id: &str| providers.iter().find(|p| p.id == id).unwrap();
         for (id, domain) in [
+            ("llmhub", "llmhub.com.cn"),
+            ("nodecode", "nodecode.ai"),
             ("haryai", "haryai.com"),
             ("oaklm", "oaklm.com"),
             ("bullmodel", "bullmodel.com"),
@@ -14202,6 +14307,40 @@ mod tests {
                 assert_eq!(check["isOk"], ok, "{id}");
             }
         }
+        let hub = svc
+            .discover_models_from_payload(
+                preset("llmhub"),
+                &json!({"data":[
+                    {"id":"qwen4-max", "supported_endpoint_types":["openai"]},
+                    {"id":"gpt-6-luna","supported_endpoint_types":["openai-response","openai"]},
+                    {"id":"other","supported_endpoint_types":["openai-response"]},
+                    {"id":"gemini-3-pro-image","supported_endpoint_types":["openai"]},
+                    {"id":"gemini-nano-banana-3","supported_endpoint_types":["openai"]},
+                    {"id":"unknown"}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(
+            hub.iter()
+                .map(|m| m["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["qwen4-max", "gpt-6-luna"]
+        );
+        let cyber = svc.discover_models_from_payload(preset("nodecode"), &json!({"data":[
+            {"id":"nodecode-decide-v1","kind":"chat"},
+            {"id":"nodecode-image-v1","kind":"image"},
+            {"id":"nodecode-cyber-v1","kind":"chat","context_length":1048576,"max_output_tokens":131072}
+        ]})).unwrap();
+        assert_eq!(cyber.len(), 1);
+        assert_eq!(cyber[0]["id"], "nodecode-cyber-v1");
+        assert_eq!(cyber[0]["contextLength"], 1048576);
+        assert_eq!(cyber[0]["maxTokens"], 131072);
+        assert!(
+            svc.refresh_remote_models("nodecode")
+                .await
+                .unwrap_err()
+                .contains("API key")
+        );
         srv.abort();
 
         let models = svc

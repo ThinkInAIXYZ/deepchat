@@ -4730,6 +4730,8 @@
       "tokenInvalid": "Token er ugyldig",
       "tokenValid": "Token er gyldig",
       "totalServers": "Samlede servere",
+      "traceEngineApprove": "Kontrollér, at Trace Engine viser denne kode, og godkend derefter anmodningen der.",
+      "traceEngineConnect": "Forbind Trace",
       "tts": {
         "agentId": {
           "helper": "Kræves til realtidsopkald.",

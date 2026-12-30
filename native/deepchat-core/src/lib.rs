@@ -896,6 +896,7 @@ impl DeepChatCore {
     }
 
     pub fn shutdown(&self) {
+        self.oauth.cancel_trace_engine(None);
         self.chat.stop();
         self.cli.shutdown();
         self.scheduler.shutdown();
@@ -1229,7 +1230,7 @@ impl DeepChatCore {
         if let Some(res) = files::handle_file_route_with_ctx(route, input, &self.ctx) {
             return Some(res);
         }
-        if let Some(res) = self.oauth.handle_route(route, input).await {
+        if let Some(res) = self.oauth.handle_route(route, input, window_id).await {
             return Some(res);
         }
         if let Some(res) = self.providers.handle_route(route, input).await {
@@ -2191,6 +2192,21 @@ mod tests {
             .record_turn(&sid1, "rm -rf /", "rejected", &json!({}))
             .unwrap();
         assert!(!core.acp.can_retry_turn(&rej_turn, 0));
+        let partial_turn = core
+            .acp
+            .record_turn(
+                &sid1,
+                "one",
+                "error",
+                &json!({"promptSent":true,"text":"partial"}),
+            )
+            .unwrap();
+        assert!(!core.acp.can_retry_turn(&partial_turn, 0));
+        let unsent = core
+            .acp
+            .record_turn(&sid1, "two", "error", &json!({"promptSent":false}))
+            .unwrap();
+        assert!(core.acp.can_retry_turn(&unsent, 0));
         let pend_turn = core
             .acp
             .record_turn(&sid1, "ls", "interrupted", &json!({}))

@@ -955,7 +955,7 @@ pub(crate) async fn resolve_provider_connection_with_timeout(
     cancel: &CancellationToken,
 ) -> Result<ResolvedModelConnection, HostError> {
     let Some((source, tokens)) = providers.oauth_session(provider) else {
-        let secret = if provider.api_key.is_empty() {
+        let secret = if provider.api_key.is_empty() && provider.id != "trace-engine" {
             String::new()
         } else {
             providers
@@ -1446,10 +1446,15 @@ pub(crate) fn connection_for_provider_with_timeout(
     timeout_ms: Option<u64>,
 ) -> Result<ModelConnection, HostError> {
     let proxy = providers.proxy_settings();
-    let proxy_url = proxy
-        .custom_url()
-        .map_err(HostError::failed)?
-        .map(str::to_owned);
+    let proxy_url = if p.id == "trace-engine" && crate::providers::is_loopback_http_url(&p.base_url)
+    {
+        None
+    } else {
+        proxy
+            .custom_url()
+            .map_err(HostError::failed)?
+            .map(str::to_owned)
+    };
 
     if !can_route_via_aimux(p, model_id) {
         return Ok(desktop_connection(p, model_id, secret));

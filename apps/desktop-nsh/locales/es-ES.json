@@ -4730,6 +4730,8 @@
       "tokenInvalid": "El token no es válido",
       "tokenValid": "El token es válido",
       "totalServers": "Servidores totales",
+      "traceEngineApprove": "Comprueba que Trace Engine muestra este código y aprueba allí la solicitud.",
+      "traceEngineConnect": "Conectar Trace",
       "tts": {
         "agentId": {
           "helper": "Requerido para llamadas de voz en tiempo real.",

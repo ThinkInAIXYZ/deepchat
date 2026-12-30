@@ -4730,6 +4730,8 @@
       "tokenInvalid": "توکن نامعتبر است",
       "tokenValid": "توکن معتبر است",
       "totalServers": "مجموع کارسازها",
+      "traceEngineApprove": "بررسی کنید که Trace Engine همین کد را نشان می‌دهد، سپس درخواست را در آنجا تأیید کنید.",
+      "traceEngineConnect": "اتصال Trace",
       "tts": {
         "agentId": {
           "helper": "برای تماس‌های بلادرنگ لازم است.",

@@ -4730,6 +4730,8 @@
       "tokenInvalid": "མཚོན་རྟགས་གོ་མི་ཆོད་པ།",
       "tokenValid": "མཚོན་རྟགས་གོ་ཆོད་པ།",
       "totalServers": "ཞབས་ཞུའི་ཡོ་བྱད་བསྡོམས་གྲངས།",
+      "traceEngineApprove": "Trace Engine ནང་ཨང་རྟགས་འདི་མངོན་པ་གཏན་འཁེལ་བྱས་རྗེས། དེའི་ནང་རེ་ཞུ་ཆོག་མཆན་སྤྲོད་རོགས།",
+      "traceEngineConnect": "Trace སྦྲེལ་མཐུད།",
       "tts": {
         "agentId": {
           "helper": "དུས་ཐོག་ཁ་པར་ལ་ID འདི་དགོས།",

@@ -4730,6 +4730,8 @@
       "tokenInvalid": "ᠶᠢᠨ ᠲᠡᠮᠳᠡᠭ ᠬᠦᠴᠦᠨ ᠦᠭᠡᠢ",
       "tokenValid": "ᠶᠢᠨ ᠬᠦᠴᠦᠨ ᠲᠠᠢ ᠲᠡᠮᠳᠡᠭ",
       "totalServers": "ᠰᠧᠷᠸᠧᠷ ᠦᠨ ᠨᠡᠶᠢᠲᠡ ᠲᠣᠭ᠎ᠠ",
+      "traceEngineApprove": "Trace Engine ᠳᠡᠭᠡᠷ᠎ᠡ ᠡᠨᠡ ᠺᠣᠳ᠋ ᠢᠯᠡᠷᠡᠬᠦ ᠶᠢ ᠰᠢᠯᠭᠠᠵᠤ᠂ ᠲᠡᠨᠳᠡ ᠬᠦᠰᠡᠯᠲᠡ ᠶᠢ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠭᠡᠷᠡᠢ᠃",
+      "traceEngineConnect": "Trace ᠬᠣᠯᠪᠣᠬᠤ",
       "tts": {
         "agentId": {
           "helper": "ᠤᠨ ᠳᠠᠭᠤᠳᠠᠯᠲᠠ ᠳᠤ ᠡᠨᠡ ID ᠬᠡᠷᠡᠭ᠍ᠲᠡᠢ ᠃",

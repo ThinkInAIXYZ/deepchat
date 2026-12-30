@@ -1158,34 +1158,32 @@ impl AcpService {
         })
     }
 
-    /// Checks whether a turn can be retried after reconnect: rejected/refused/completed prompts
-    /// are NEVER replayed, and reconnect attempts are bounded to at-most-once (`<= 1`).
+    /// Reconnect can retry a pre-dispatch interruption once. A lost response
+    /// cannot prove that the peer did no work.
     pub fn can_retry_turn(&self, turn_id: &str, reconnect_attempts: u8) -> bool {
         if reconnect_attempts >= 1 {
             return false;
         }
-        let row: Option<(String, Option<String>)> =
-            with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                conn.query_row(
-                    "SELECT status, stop_reason FROM acp_turns WHERE id = ?1",
-                    params![turn_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| e.to_string())
-            })
-            .ok()
-            .flatten();
-        match row {
-            Some((st, stop_reason)) => {
-                !matches!(st.as_str(), "rejected" | "refused" | "completed")
-                    && !matches!(
-                        stop_reason.as_deref(),
-                        Some("rejected" | "refusal" | "refused")
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.query_row(
+                "SELECT status, stop_reason, json_extract(response_json, '$.promptSent')
+                 FROM acp_turns WHERE id = ?1",
+                params![turn_id],
+                |row| {
+                    let status: String = row.get(0)?;
+                    let stop: Option<String> = row.get(1)?;
+                    let sent: Option<bool> = row.get(2)?;
+                    Ok(
+                        !matches!(status.as_str(), "completed" | "rejected" | "refused")
+                            && !matches!(stop.as_deref(), Some("rejected" | "refusal" | "refused"))
+                            && (sent == Some(false)
+                                || (sent.is_none() && stop.as_deref() == Some("interrupted"))),
                     )
-            }
-            None => true,
-        }
+                },
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap_or(false)
     }
 
     fn registry_cache_path(&self) -> PathBuf {
@@ -3363,6 +3361,7 @@ impl AcpService {
         let mut pending_commands_update: Option<Vec<Value>> = None;
         let mut pending_config_update: Option<Value> = None;
         let mut evict_dead = false;
+        let mut prompt_sent = false;
 
         let outcome = {
             let mut sess = sess_arc.lock().await;
@@ -3421,6 +3420,8 @@ impl AcpService {
                     }
                 });
 
+                // Even a failed write may have delivered the prompt to the agent.
+                prompt_sent = true;
                 let send_res = send_acp_line(&mut sess.stdin, &prompt_req).await;
                 let mut accumulated = String::new();
 
@@ -3705,6 +3706,7 @@ impl AcpService {
             }
 
             let turn_payload = json!({
+                "promptSent": prompt_sent,
                 "text": outcome.text,
                 "status": outcome.status.as_str(),
                 "stopReason": outcome.stop_reason,

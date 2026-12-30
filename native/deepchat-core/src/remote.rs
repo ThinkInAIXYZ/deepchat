@@ -1979,13 +1979,29 @@ fn parse_markdown_table_row(line: &str) -> Option<Vec<String>> {
     if !trimmed.contains('|') {
         return None;
     }
-    let inner = if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() >= 2 {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        trimmed
-    };
-    let cells: Vec<String> = inner.split('|').map(|c| c.trim().to_string()).collect();
-    if cells.len() >= 2 { Some(cells) } else { None }
+    let opening = trimmed.starts_with('|');
+    let mut chars = trimmed
+        .strip_prefix('|')
+        .unwrap_or(trimmed)
+        .chars()
+        .peekable();
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if chars.next_if_eq(&'|').is_some() => cell.push('|'),
+            '\\' if chars.next_if_eq(&'\\').is_some() => cell.push_str(r"\\"),
+            '|' => {
+                cells.push(cell.trim().to_owned());
+                cell.clear();
+            }
+            _ => cell.push(ch),
+        }
+    }
+    if !opening || !cell.is_empty() {
+        cells.push(cell.trim().to_owned());
+    }
+    (!cells.is_empty()).then_some(cells)
 }
 
 fn is_markdown_table_separator(cells: &[String]) -> bool {
@@ -2066,6 +2082,7 @@ fn convert_markdown_tables_to_code_blocks(text: &str) -> String {
             .get(index + 1)
             .and_then(|l| parse_markdown_table_row(l));
         if let (Some(h), Some(s)) = (header, separator)
+            && h.len() >= 2
             && is_markdown_table_separator(&s)
         {
             let mut rows = vec![h];
@@ -2879,6 +2896,24 @@ mod tests {
         codes.insert("telegram".into(), pair);
         assert!(consume_pair_code("telegram", &mut codes, "ab3456"));
         assert!(!consume_pair_code("telegram", &mut codes, "AB3456"));
+    }
+
+    #[test]
+    fn telegram_tables_keep_escaped_pipes_and_short_rows() {
+        let html =
+            render_telegram_html("| Today | Qty |\n| --- | --- |\nCoffee \\| tea\n| Sleep | 2 |");
+        assert_eq!(
+            html,
+            "<pre>Today        | Qty\n-------------|----\nCoffee | tea |\nSleep        | 2</pre>"
+        );
+        assert_eq!(
+            parse_markdown_table_row(r"| Coffee | \|\|\|").unwrap(),
+            ["Coffee", "|||"]
+        );
+        assert_eq!(
+            parse_markdown_table_row(r"| a\\| b |").unwrap(),
+            [r"a\\", "b"]
+        );
     }
 
     #[test]

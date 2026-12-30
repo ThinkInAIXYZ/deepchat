@@ -1,3 +1,5 @@
+mod trace_engine;
+
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{
     decrypt_secret, encrypt_secret, get_app_setting, now_ms, set_app_setting, with_main_db,
@@ -96,6 +98,7 @@ pub struct OAuthManager {
     ctx: Arc<CoreRuntimeContext>,
     pending_flows: Arc<Mutex<HashMap<String, PendingOAuthFlow>>>,
     cancel_senders: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
+    trace_engine: Mutex<Option<trace_engine::Attempt>>,
     in_flight_refresh: Mutex<HashMap<String, Weak<RefreshFlight>>>,
     copilot_exchange: tokio::sync::Mutex<()>,
     copilot_session_cache: Mutex<Option<CachedCopilotSession>>,
@@ -113,6 +116,7 @@ impl OAuthManager {
             ctx,
             pending_flows: Arc::new(Mutex::new(HashMap::new())),
             cancel_senders: Arc::new(Mutex::new(HashMap::new())),
+            trace_engine: Mutex::new(None),
             in_flight_refresh: Mutex::new(HashMap::new()),
             copilot_session_cache: Mutex::new(None),
             copilot_exchange: tokio::sync::Mutex::new(()),
@@ -976,8 +980,21 @@ impl OAuthManager {
         Err("GitHub Copilot login timed out".into())
     }
 
-    pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
+    pub async fn handle_route(
+        &self,
+        route: &str,
+        input: &Value,
+        window_id: i32,
+    ) -> Option<Result<Value, String>> {
         match route {
+            "oauth.traceEngine.beginConnect" => Some(self.begin_trace_engine(window_id).await),
+            "oauth.traceEngine.finishConnect" => {
+                Some(self.finish_trace_engine(window_id, input).await)
+            }
+            "oauth.traceEngine.cancelConnect" => {
+                self.cancel_trace_engine(Some(window_id));
+                Some(Ok(json!({})))
+            }
             "oauth.chatgpt.getStatus" => Some(Ok(json!({ "status": self.get_chatgpt_status() }))),
             "oauth.chatgpt.startLogin" => Some(self.start_chatgpt_login().await),
             "oauth.chatgpt.reopenBrowser" => {

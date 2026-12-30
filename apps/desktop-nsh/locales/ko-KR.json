@@ -4730,6 +4730,8 @@
       "tokenInvalid": "토큰이 유효하지 않습니다",
       "tokenValid": "토큰이 유효합니다",
       "totalServers": "총 서버 수",
+      "traceEngineApprove": "Trace Engine에 같은 코드가 표시되는지 확인한 다음 그곳에서 요청을 승인하세요.",
+      "traceEngineConnect": "Trace 연결",
       "tts": {
         "agentId": {
           "helper": "실시간 음성 통화에 필요합니다.",

@@ -609,14 +609,38 @@ fn classify(error: String) -> HostError {
         .split_once(": ")
         .and_then(|(prefix, _)| prefix.rsplit_once(" HTTP "))
         .and_then(|(_, code)| code.parse::<u16>().ok());
+    // Native transports report the same rejection facts as the Aimux driver.
+    // Keep all retry and compaction decisions inside Dim.
+    if let Some(status) = http
+        && let Some((_, body)) = error.split_once(": ")
+        && let Ok(data) = serde_json::from_str::<Value>(body)
+        && data["error"].is_object()
+    {
+        use aimux_provider::{AiMuxError, ApiCallError, ApiCallErrorOrigin};
+        let origin = if status == 200 {
+            ApiCallErrorOrigin::StreamEvent
+        } else {
+            ApiCallErrorOrigin::HttpResponse
+        };
+        let mut detail = ApiCallError::new(
+            data["error"]["message"]
+                .as_str()
+                .unwrap_or("Provider request failed"),
+            "",
+            json!({}),
+        )
+        .with_origin(origin);
+        detail.status_code = Some(status);
+        detail.data = Some(data);
+        return safe_failure(dim_agent_aimux::failure(
+            AiMuxError::ApiCall(Box::new(detail)),
+            &CancellationToken::new(),
+        ));
+    }
     let mut facts = ModelFailureFacts::unknown(None);
     facts.status = http;
     facts.http_rejection = http.is_some();
     facts.kind = match http {
-        Some(400 | 422) if crate::llm::context_overflow(&error) => {
-            facts.provider_code = Some("context_length_exceeded".into());
-            Failure::ContextTooLong
-        }
         Some(401 | 403) => Failure::AuthRejected,
         Some(429) => Failure::RateLimited,
         Some(500..=599) => Failure::ServerError,
@@ -645,6 +669,66 @@ fn classify(error: String) -> HostError {
         budget: None,
         presentation: None,
     }
+}
+
+#[test]
+fn native_rejections_use_dim_failure_precedence() {
+    use types::ModelFailureKind::*;
+    for (status, body, expected) in [
+        (
+            400,
+            json!({"code":1261,"type":"invalid_request_error"}),
+            ContextTooLong,
+        ),
+        (
+            200,
+            json!({"code":400,"metadata":{"error_type":"context_length_exceeded"}}),
+            ContextTooLong,
+        ),
+        (
+            400,
+            json!({"code":400,"type":"exceed_context_size_error"}),
+            ContextTooLong,
+        ),
+        (429, json!({"code":"context_length_exceeded"}), RateLimited),
+        (
+            200,
+            json!({"code":1261,"type":"rate_limit_error","metadata":{"error_type":"overloaded_error"}}),
+            RateLimited,
+        ),
+        (401, json!({"code":"1261"}), AuthRejected),
+        (
+            200,
+            json!({"code":"insufficient_quota","type":"exceed_context_size_error"}),
+            QuotaExhausted,
+        ),
+        (
+            400,
+            json!({"code":1261,"type":"too_many_images"}),
+            InvalidRequest,
+        ),
+        (
+            400,
+            json!({"code":"context_length_exceeded","type":"max_tokens_exceeded"}),
+            InvalidRequest,
+        ),
+        (
+            400,
+            json!({"code":"context_too_long","type":"safety_block"}),
+            ContentFiltered,
+        ),
+        (413, json!({"code":"request_too_large"}), InvalidRequest),
+    ] {
+        let error = classify(format!("Provider HTTP {status}: {}", json!({"error":body})));
+        assert!(
+            matches!(&error,HostError::Failed {model:Some(facts),..} if facts.kind == expected),
+            "{status} {body}: {error:?}"
+        );
+    }
+    assert!(
+        matches!(classify("Provider HTTP 400: context_length_exceeded".into()),
+        HostError::Failed {model:Some(facts),..} if facts.kind == InvalidRequest)
+    );
 }
 
 fn parts(message: &types::Message) -> &[MessagePart] {

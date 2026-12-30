@@ -4730,6 +4730,8 @@
       "tokenInvalid": "令牌無效",
       "tokenValid": "令牌有效",
       "totalServers": "伺服器總數",
+      "traceEngineApprove": "請確認 Trace Engine 顯示相同的代碼，然後在其中核准請求。",
+      "traceEngineConnect": "連接 Trace",
       "tts": {
         "agentId": {
           "helper": "即時通話需要此 ID。",

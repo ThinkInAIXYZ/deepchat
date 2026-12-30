@@ -4730,6 +4730,8 @@
       "tokenInvalid": "الرمز غير صالح",
       "tokenValid": "الرمز صالح",
       "totalServers": "إجمالي الخوادم",
+      "traceEngineApprove": "تأكد من أن Trace Engine يعرض هذا الرمز، ثم وافق على الطلب هناك.",
+      "traceEngineConnect": "توصيل Trace",
       "tts": {
         "agentId": {
           "helper": "مطلوب للمكالمات الصوتية الفورية.",

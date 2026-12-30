@@ -4730,6 +4730,8 @@
       "tokenInvalid": "Token is invalid",
       "tokenValid": "Token is valid",
       "totalServers": "Total Servers",
+      "traceEngineApprove": "Check that Trace Engine shows this code, then approve the request there.",
+      "traceEngineConnect": "Connect Trace",
       "tts": {
         "agentId": {
           "helper": "Required for real-time voice calls.",

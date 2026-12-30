@@ -14,6 +14,85 @@ export interface SpecializedProviderFormProps {
   onAuthChanged?: () => void
 }
 
+function TraceEngineConnect(props: { onConnected?: () => void }) {
+  const busy = signal(false)
+  const code = signal('')
+  const error = signal('')
+  let attempt = 0
+
+  const cancel = () => {
+    if (!busy()) return
+    attempt++
+    busy.set(false)
+    code.set('')
+    void createOAuthClient()
+      .cancelTraceEngineConnect()
+      .catch(() => {})
+  }
+  cleanup(cancel)
+
+  const connect = async () => {
+    if (busy()) return
+    const id = ++attempt
+    busy.set(true)
+    error.set('')
+    try {
+      const client = createOAuthClient()
+      const userCode = await client.beginTraceEngineConnect()
+      if (id !== attempt) return
+      code.set(userCode)
+      const connected = await client.finishTraceEngineConnect('trace-engine')
+      if (id !== attempt || !connected) return
+      props.onConnected?.()
+      void loadModelCatalog()
+      pushToast({ title: tr('settings.provider.loginSuccess'), tone: 'success' })
+    } catch (err) {
+      if (id === attempt) {
+        error.set(err instanceof Error ? err.message : tr('settings.provider.loginFailed'))
+      }
+    } finally {
+      if (id === attempt) {
+        busy.set(false)
+        code.set('')
+      }
+    }
+  }
+
+  return (
+    <View class="rounded-lg border border-border bg-card p-4 gap-3">
+      <If when={Boolean(code())}>
+        <Text testID="trace-engine-code" class="font-mono text-sm font-semibold">
+          {code()}
+        </Text>
+        <Text class="text-xs text-muted-foreground">
+          {tr('settings.provider.traceEngineApprove')}
+        </Text>
+      </If>
+      <If when={Boolean(error())}>
+        <InlineError message={error()} />
+      </If>
+      <View class="flex-row items-center gap-2">
+        <Button
+          testID="trace-engine-connect-button"
+          size="sm"
+          label={tr('settings.provider.traceEngineConnect')}
+          disabled={busy()}
+          onPress={() => void connect()}
+        />
+        <If when={busy()}>
+          <Button
+            testID="trace-engine-cancel-button"
+            size="sm"
+            variant="outline"
+            label={tr('common.cancel')}
+            onPress={cancel}
+          />
+        </If>
+      </View>
+    </View>
+  )
+}
+
 export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
   const ollamaPullName = signal('')
   const ollamaProgress = signal<string | null>(null)
@@ -523,6 +602,10 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
             </View>
           </View>
         </View>
+      </If>
+
+      <If when={props.providerId === 'trace-engine'}>
+        <TraceEngineConnect onConnected={props.onAuthChanged} />
       </If>
 
       <If when={isCopilotOAuth()}>

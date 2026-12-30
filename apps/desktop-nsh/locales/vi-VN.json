@@ -4730,6 +4730,8 @@
       "tokenInvalid": "Token không hợp lệ",
       "tokenValid": "Token hợp lệ",
       "totalServers": "Tổng số máy chủ",
+      "traceEngineApprove": "Kiểm tra xem Trace Engine có hiển thị mã này không, rồi phê duyệt yêu cầu tại đó.",
+      "traceEngineConnect": "Kết nối Trace",
       "tts": {
         "agentId": {
           "helper": "Cần thiết cho các cuộc gọi thoại theo thời gian thực.",

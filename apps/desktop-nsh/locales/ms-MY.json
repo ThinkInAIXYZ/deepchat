@@ -4730,6 +4730,8 @@
       "tokenInvalid": "Token tidak sah",
       "tokenValid": "Token adalah sah",
       "totalServers": "Jumlah bilangan pelayan",
+      "traceEngineApprove": "Pastikan Trace Engine memaparkan kod ini, kemudian luluskan permintaan di sana.",
+      "traceEngineConnect": "Sambung Trace",
       "tts": {
         "agentId": {
           "helper": "ID ini diperlukan untuk panggilan langsung.",

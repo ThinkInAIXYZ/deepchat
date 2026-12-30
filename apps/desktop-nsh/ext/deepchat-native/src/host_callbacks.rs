@@ -47,7 +47,8 @@ pub fn try_handle_native_host_callback(
                 Some(u)
                     if u.starts_with("http://")
                         || u.starts_with("https://")
-                        || u.starts_with("mailto:") =>
+                        || u.starts_with("mailto:")
+                        || u == "traceengine://connect" =>
                 {
                     u
                 }

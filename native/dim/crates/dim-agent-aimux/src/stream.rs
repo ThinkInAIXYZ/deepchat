@@ -1190,6 +1190,46 @@ fn classify_kind(
     code_status: Option<u16>,
     codes: &[Option<&str>],
 ) -> ModelFailureKind {
+    use ModelFailureKind as Kind;
+    // Interpret secondary signals only for an explicit overflow. A numeric
+    // provider code on an unrelated HTTP rejection is not its HTTP status.
+    let signals = codes.iter().flatten().copied();
+    if signals.clone().any(|code| {
+        matches!(
+            code_role(code),
+            Some(CodeRole::Condition(Kind::ContextTooLong))
+        )
+    }) {
+        let mut kind = Kind::ContextTooLong;
+        for signal in signals {
+            match signal {
+                "401" | "403" | "permission_denied" => return Kind::AuthRejected,
+                "402" => return Kind::QuotaExhausted,
+                "content_filter" | "content_filter_error" => return Kind::ContentFiltered,
+                "image_too_large"
+                | "image_limit_exceeded"
+                | "max_output_tokens_exceeded"
+                | "output_limit_exceeded" => return Kind::InvalidRequest,
+                "429" => kind = Kind::RateLimited,
+                _ => match code_role(signal) {
+                    Some(CodeRole::Condition(Kind::ContextTooLong)) => {}
+                    Some(CodeRole::Condition(other)) if !other.retried() => return other,
+                    Some(CodeRole::Condition(other)) if kind != Kind::RateLimited => kind = other,
+                    Some(CodeRole::ClassLabel(Kind::AuthRejected)) => return Kind::AuthRejected,
+                    _ => {}
+                },
+            }
+        }
+        if origin == ApiCallErrorOrigin::Transport {
+            return Kind::Network;
+        }
+        if let Some(status) = status
+            && !matches!(status, 200..=299 | 400 | 413 | 422)
+        {
+            return status_kind(status).unwrap_or(Kind::Unknown);
+        }
+        return kind;
+    }
     let mut condition = None;
     let mut label = code_status.and_then(status_kind);
     for role in codes.iter().flatten().filter_map(|code| code_role(code)) {
@@ -1232,9 +1272,11 @@ fn code_role(code: &str) -> Option<CodeRole> {
             CodeRole::Condition(ModelFailureKind::QuotaExhausted)
         }
         "invalid_api_key" => CodeRole::Condition(ModelFailureKind::AuthRejected),
-        "context_length_exceeded" | "context_too_long" | "1261" | "exceed_context_size_error" => {
-            CodeRole::Condition(ModelFailureKind::ContextTooLong)
-        }
+        "context_length_exceeded"
+        | "context_window_exceeded"
+        | "context_too_long"
+        | "1261"
+        | "exceed_context_size_error" => CodeRole::Condition(ModelFailureKind::ContextTooLong),
         "content_policy_violation" | "safety_block" | "moderation_block" => {
             CodeRole::Condition(ModelFailureKind::ContentFiltered)
         }

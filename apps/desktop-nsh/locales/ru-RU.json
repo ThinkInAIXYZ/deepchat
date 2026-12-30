@@ -4730,6 +4730,8 @@
       "tokenInvalid": "Токен недействителен",
       "tokenValid": "Токен действителен",
       "totalServers": "Всего серверов",
+      "traceEngineApprove": "Убедитесь, что Trace Engine показывает этот код, и подтвердите запрос там.",
+      "traceEngineConnect": "Подключить Trace",
       "tts": {
         "agentId": {
           "helper": "Нужен для голосовых звонков в реальном времени.",

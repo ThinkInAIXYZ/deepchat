@@ -4730,6 +4730,8 @@
       "tokenInvalid": "توكنى ئىناۋەتسىز",
       "tokenValid": "توكنى ئىناۋەتلىك",
       "totalServers": "مۇلازىمېتىر سانى",
+      "traceEngineApprove": "Trace Engine دا مۇشۇ كودنىڭ كۆرۈنگەنلىكىنى جەزملەشتۈرۈڭ، ئاندىن ئىلتىماسنى شۇ يەردە تەستىقلاڭ.",
+      "traceEngineConnect": "Trace نى ئۇلاش",
       "tts": {
         "agentId": {
           "helper": "بىۋاستە چاقىرىش بۇ ID كېرەك.",

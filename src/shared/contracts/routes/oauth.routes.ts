@@ -65,6 +65,26 @@ export const oauthChatGPTDismissNoticeRoute = defineRouteContract({
   output: type<ChatGPTStatusResult>()
 })
 
+export const oauthTraceEngineBeginConnectRoute = defineRouteContract({
+  name: 'oauth.traceEngine.beginConnect',
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ userCode: string }>()
+})
+
+export const oauthTraceEngineFinishConnectRoute = defineRouteContract({
+  name: 'oauth.traceEngine.finishConnect',
+  input: type<{ providerId: 'trace-engine' }>(),
+  output: type<OAuthLoginResult>()
+})
+
+export const oauthTraceEngineCancelConnectRoute = defineRouteContract({
+  name: 'oauth.traceEngine.cancelConnect',
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<Record<string, never>>()
+})
+
 export const oauthXaiGrokGetStatusRoute = defineRouteContract({
   name: 'oauth.xaiGrok.getStatus',
   acceptsEmptyInput: true,

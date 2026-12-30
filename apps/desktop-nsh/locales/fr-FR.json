@@ -4730,6 +4730,8 @@
       "tokenInvalid": "Le jeton n'est pas valide",
       "tokenValid": "Le jeton est valide",
       "totalServers": "Total des serveurs",
+      "traceEngineApprove": "Vérifiez que Trace Engine affiche ce code, puis approuvez-y la demande.",
+      "traceEngineConnect": "Connecter Trace",
       "tts": {
         "agentId": {
           "helper": "Requis pour les appels vocaux en temps réel.",

@@ -1135,6 +1135,8 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok 연결됨",
+    "traceEngineConnect": "Trace 연결",
+    "traceEngineApprove": "Trace Engine에 같은 코드가 표시되는지 확인한 다음 그곳에서 요청을 승인하세요.",
     "xaiGrokNotConnected": "xAI Grok 연결 안 됨",
     "xaiGrokPendingDevice": "기기 인증 대기 중",
     "xaiGrokDisabled": "xAI Grok OAuth가 비활성화되어 있습니다",
