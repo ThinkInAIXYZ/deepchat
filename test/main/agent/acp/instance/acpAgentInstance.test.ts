@@ -272,7 +272,8 @@ describe('AcpAgentInstance', () => {
       await vi.advanceTimersByTimeAsync(25)
       await expect(sending).resolves.toEqual({
         requestId: 'assistant-message',
-        messageId: 'assistant-message'
+        messageId: 'assistant-message',
+        promptSent: true
       })
 
       expect(harness.connection.cancel).toHaveBeenCalledTimes(2)

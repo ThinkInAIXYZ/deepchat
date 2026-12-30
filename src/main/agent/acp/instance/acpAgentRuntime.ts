@@ -635,11 +635,12 @@ export class AcpAgentRuntime {
     let releasedOnBusy = false
     const operation = instance
       .send(claimed.payload, projectionContext, openOptions)
-      .then(async ({ receivedResponse }) => {
+      .then(async ({ promptSent }) => {
         if (claimed.mode === 'steer') {
           pending.consumeSteerInput(sessionId, claimed.id)
         } else if (
-          !receivedResponse &&
+          // The agent may have worked on a prompt that it got, also when the turn then failed.
+          !promptSent &&
           !openOptions?.discardOnFailure &&
           (await instance.snapshot()).status === 'error'
         ) {

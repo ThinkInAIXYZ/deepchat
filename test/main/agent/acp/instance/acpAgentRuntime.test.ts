@@ -254,6 +254,7 @@ function createHarness(options?: {
   clearRejects?: boolean
   clearPromise?: Promise<void>
   resourceRejects?: boolean
+  requestTimeoutMs?: number
   resourceGate?: { started: () => void; wait: Promise<void> }
   firstPromptNeverSettles?: boolean
   pendingInputs?: SessionPendingInputRuntimePort
@@ -370,6 +371,7 @@ function createHarness(options?: {
             },
             localToolDefinitions: [],
             traceEnabled: false,
+            requestTimeoutMs: options?.requestTimeoutMs,
             viewManifest: {
               taskType: 'chat',
               policy: 'legacy_context_v1',
@@ -582,10 +584,19 @@ describe('AcpAgentRuntime', () => {
     expect(pendingInputs.records.map((record) => record.state)).toEqual(['consumed', 'consumed'])
   })
 
-  it('sends the next message instead of replaying a refused prompt', async () => {
-    const { runtime, connection } = createHarness()
+  it.each([
+    ['is refused', async () => ({ stopReason: 'refusal' as const })],
+    [
+      'fails halfway',
+      async () => {
+        throw new Error('Internal error')
+      }
+    ],
+    ['times out', async () => await new Promise<schema.PromptResponse>(() => {})]
+  ])('sends the next message instead of replaying a prompt that %s', async (_name, prompt) => {
+    const { runtime, connection } = createHarness({ requestTimeoutMs: 50 })
     const input = createInput()
-    connection.prompt.mockResolvedValueOnce({ stopReason: 'refusal' })
+    connection.prompt.mockImplementationOnce(prompt)
 
     await runtime.queuePendingInput(input, { text: 'first', files: [] })
     await vi.waitFor(async () => {

@@ -129,7 +129,7 @@ export class AcpAgentInstance
     projectionContext?: AcpProjectionContext,
     openOptions?: AcpSessionOpenOptions,
     goalControl?: LodyGoalPromptControl
-  ): Promise<MessageStartResult & { receivedResponse?: boolean }> {
+  ): Promise<MessageStartResult & { promptSent?: boolean }> {
     if (this.closed) throw new Error(`ACP session ${this.sessionId} is closed`)
     if (this.active || this.remoteOperation)
       throw new Error(`ACP session ${this.sessionId} is already generating`)
@@ -150,7 +150,7 @@ export class AcpAgentInstance
     const workdir = this.workdir
     let turn: AcpPromptTurn | null = null
     let turnFinished = false
-    let receivedResponse = false
+    let promptSent = false
     let projectionResult: AcpProjectionHandle | undefined
 
     this.setStatus('generating')
@@ -271,12 +271,12 @@ export class AcpAgentInstance
         prompt: formatted.blocks
       })
 
+      promptSent = true
       const response = await this.awaitPrompt(
         session.connection.prompt(requestBody),
         signal,
         goalControl ? undefined : resources.requestTimeoutMs
       )
-      receivedResponse = true
       if (formatted.includedSystemPrompt) session.systemPromptSent = true
       this.appendDebug('response', session, {
         sessionId: session.sessionId,
@@ -315,7 +315,7 @@ export class AcpAgentInstance
       return {
         requestId: completedProjection.requestId,
         messageId: completedProjection.messageId,
-        receivedResponse
+        promptSent
       }
     } catch (error) {
       const timedOut = error instanceof AcpPromptTimeoutError
@@ -384,7 +384,7 @@ export class AcpAgentInstance
       return {
         requestId: projectionResult?.requestId ?? null,
         messageId: projectionResult?.messageId ?? null,
-        ...(receivedResponse ? { receivedResponse } : {})
+        ...(promptSent ? { promptSent } : {})
       }
     } finally {
       if (active.session) {
