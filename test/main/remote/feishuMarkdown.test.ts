@@ -20,6 +20,11 @@ describe('optimizeMarkdownForFeishu headings', () => {
     const text = '#### Setup\n\n```bash\n# install deps\nnpm i\n```\n\n#### Run'
     expect(optimizeMarkdownForFeishu(text)).toBe(text)
   })
+
+  it('still sees a heading that follows an empty code block', () => {
+    const text = '```\n```\n\n# Real\n\n```js\nx\n```\n\n#### Sub'
+    expect(optimizeMarkdownForFeishu(text)).toContain('\n##### Sub')
+  })
 })
 
 describe('optimizeMarkdownForFeishu images', () => {

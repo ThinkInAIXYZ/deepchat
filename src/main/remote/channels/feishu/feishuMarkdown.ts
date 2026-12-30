@@ -100,7 +100,8 @@ function optimizeMarkdownStyleCore(text: string, cardVersion = 2): string {
   const MARK = '___CB_'
   const codeBlocks: string[] = []
 
-  let r = text.replace(/(^|\n)(`{3,})([^\n]*)\n[\s\S]*?\n\2(?=\n|$)/g, (m, prefix = '') => {
+  // An empty block closes on the line right after it opens.
+  let r = text.replace(/(^|\n)(`{3,})([^\n]*)\n(?:[\s\S]*?\n)??\2(?=\n|$)/g, (m, prefix = '') => {
     const block = m.slice(String(prefix).length)
     return `${prefix}${MARK}${codeBlocks.push(block) - 1}___`
   })
