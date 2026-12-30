@@ -1181,12 +1181,15 @@ mod tests {
 
         // Resize and send UTF-8 Chinese echo + exit
         assert!(mgr.resize(&snap.terminal_id, 1, 100, 30).unwrap());
-        mgr.write(
-            &snap.terminal_id,
-            1,
-            "printf 'DEEPCHAT_中文_OK\\n'; exit 0\n",
-        )
-        .unwrap();
+        #[cfg(windows)]
+        let command = if snap.shell.eq_ignore_ascii_case("powershell.exe") {
+            "Write-Output ('DEEPCHAT_' + '中文_OK'); exit 0\r"
+        } else {
+            "echo DEEPCHAT_中文_OK & exit 0\r"
+        };
+        #[cfg(not(windows))]
+        let command = "printf 'DEEPCHAT_%s_OK\\n' '中文'; exit 0\n";
+        mgr.write(&snap.terminal_id, 1, command).unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut saw_output = false;

@@ -85,7 +85,13 @@ jobs:
 
       - name: Run Rust workspace test suites
         shell: bash
-        run: cargo test --workspace
+        env:
+          RUST_TEST_THREADS: '2'
+          RUST_BACKTRACE: '1'
+        run: |
+          # Use the system Perl inside Dim's macOS sandbox read roots.
+          if [[ "$RUNNER_OS" == macOS ]]; then export PATH="/usr/bin:$PATH"; fi
+          cargo test --workspace --no-fail-fast
 
       - name: Check & test NSH desktop app
         shell: bash
