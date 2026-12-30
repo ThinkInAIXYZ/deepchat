@@ -101,9 +101,9 @@ function optimizeMarkdownStyleCore(text: string, cardVersion = 2): string {
   const codeBlocks: string[] = []
 
   // An empty block closes on the line right after it opens. A closing fence may be longer than the
-  // opening one and end in spaces.
+  // opening one and end in spaces. A backtick in the info string means the line opens no block.
   let r = text.replace(
-    /(^|\n)(`{3,})([^\n]*)\n(?:[\s\S]*?\n)??\2`*[ \t]*(?=\n|$)/g,
+    /(^|\n)(`{3,})([^`\n]*)\n(?:[\s\S]*?\n)??\2`*[ \t]*(?=\n|$)/g,
     (m, prefix = '') => {
       const block = m.slice(String(prefix).length)
       return `${prefix}${MARK}${codeBlocks.push(block) - 1}___`
