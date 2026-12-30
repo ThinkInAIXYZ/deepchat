@@ -621,7 +621,8 @@ impl SessionTerminalManager {
         let state_for_reader = Arc::clone(&self.state);
         let sink_for_reader = Arc::clone(&self.sink);
         let tid_for_reader = terminal_id.clone();
-        let pty_for_reader = Arc::clone(&pty_handle);
+        // The reader must not keep the ConPTY master alive while waiting for EOF.
+        // The session and waiter own it until the shell exits.
         thread::Builder::new()
             .name(format!("deepchat-pty-read-{}", &terminal_id[..8]))
             .spawn(move || {
@@ -631,7 +632,6 @@ impl SessionTerminalManager {
                     owner_window_id,
                     state_for_reader,
                     sink_for_reader,
-                    pty_for_reader,
                 );
             })
             .ok();
@@ -683,7 +683,6 @@ fn run_pty_reader_loop(
     window_id: i32,
     state: Arc<Mutex<ManagerState>>,
     sink: TerminalEventSink,
-    pty: Arc<LivePtyHandle>,
 ) {
     let mut decoder = Utf8StreamDecoder::default();
     let mut buf = [0u8; 8192];
@@ -765,7 +764,6 @@ fn run_pty_reader_loop(
         }
     }
     flush_pending(&mut pending, pending_offset);
-    let _ = pty;
 }
 
 fn find_chunk_split(s: &str, max_utf16_units: usize) -> usize {
@@ -1182,6 +1180,21 @@ mod tests {
         // Resize and send UTF-8 Chinese echo + exit
         assert!(mgr.resize(&snap.terminal_id, 1, 100, 30).unwrap());
         #[cfg(windows)]
+        {
+            // Console initialization can discard input sent before the first prompt.
+            let ready = Instant::now() + Duration::from_secs(15);
+            loop {
+                let current = mgr
+                    .attach("sess-1", 1, dir.path().to_str().unwrap(), 100, 30)
+                    .unwrap();
+                if current.replay.contains('>') {
+                    break;
+                }
+                assert!(Instant::now() < ready, "no prompt from {}", snap.shell);
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        #[cfg(windows)]
         let command = if snap.shell.eq_ignore_ascii_case("powershell.exe") {
             "Write-Output ('DEEPCHAT_' + '中文_OK'); exit 0\r"
         } else {
@@ -1214,7 +1227,11 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(30));
         }
-        assert!(saw_output, "expected UTF-8 Chinese output from PTY");
+        assert!(
+            saw_output,
+            "expected UTF-8 Chinese output from {} (clean exit: {saw_exit})",
+            snap.shell
+        );
         assert!(saw_exit, "expected clean PTY exit event");
         mgr.shutdown();
     }
