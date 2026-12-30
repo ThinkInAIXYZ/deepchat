@@ -83,17 +83,19 @@ jobs:
           cargo xtask icons --check
           cargo xtask sync-dim --check
 
+      - name: Run Rust workspace test suites
+        shell: bash
+        run: cargo test --workspace
+
       - name: Check & test NSH desktop app
         shell: bash
         run: |
           nsh check apps/desktop-nsh
           cargo xtask test --nsh-only
 
-      - name: Run Rust workspace test suites & build native CLI
+      - name: Build native CLI
         shell: bash
-        run: |
-          cargo test --workspace
-          cargo build --release -p deepchat-cli
+        run: cargo build --release -p deepchat-cli
 
       - name: Validate packaging assembly plan (secret-free PR check)
         shell: bash
