@@ -1127,6 +1127,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok 接続済み",
+    "tokenDanceConnect": "TokenDance キーを作成",
     "traceEngineConnect": "Trace に接続",
     "traceEngineApprove": "Trace Engine に同じコードが表示されていることを確認し、そちらでリクエストを承認してください。",
     "xaiGrokNotConnected": "xAI Grok 未接続",

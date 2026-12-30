@@ -20,6 +20,8 @@ export interface OAuthServicePort {
   cancelChatGPTLogin(): Promise<ChatGPTAuthStatus>
   logoutChatGPT(): Promise<ChatGPTLogoutResult>
   dismissChatGPTNotice(notice: ChatGPTNotice): Promise<ChatGPTAuthStatus>
+  connectTokenDance(webContentsId: number): Promise<boolean>
+  cancelTokenDanceConnect(webContentsId: number): void
   beginTraceEngineConnect(webContentsId: number): Promise<string>
   finishTraceEngineConnect(providerId: string): Promise<boolean>
   cancelTraceEngineConnect(): void

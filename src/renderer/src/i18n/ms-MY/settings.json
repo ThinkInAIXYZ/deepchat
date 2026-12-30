@@ -1500,6 +1500,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok disambungkan",
+    "tokenDanceConnect": "Cipta kunci TokenDance",
     "traceEngineConnect": "Sambung Trace",
     "traceEngineApprove": "Pastikan Trace Engine memaparkan kod ini, kemudian luluskan permintaan di sana.",
     "xaiGrokNotConnected": "xAI Grok tidak disambungkan",

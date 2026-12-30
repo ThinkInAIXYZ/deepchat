@@ -1127,6 +1127,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok מחובר",
+    "tokenDanceConnect": "יצירת מפתח TokenDance",
     "traceEngineConnect": "חיבור Trace",
     "traceEngineApprove": "ודאו ש-Trace Engine מציג את הקוד הזה, ואז אשרו שם את הבקשה.",
     "xaiGrokNotConnected": "xAI Grok אינו מחובר",

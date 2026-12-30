@@ -1500,6 +1500,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok connesso",
+    "tokenDanceConnect": "Crea una chiave TokenDance",
     "traceEngineConnect": "Connetti Trace",
     "traceEngineApprove": "Verifica che Trace Engine mostri questo codice, poi approva lì la richiesta.",
     "xaiGrokNotConnected": "xAI Grok non connesso",

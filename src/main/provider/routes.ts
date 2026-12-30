@@ -37,6 +37,8 @@ import {
   oauthChatGPTLogoutRoute,
   oauthChatGPTReopenBrowserRoute,
   oauthChatGPTStartLoginRoute,
+  oauthTokenDanceConnectRoute,
+  oauthTokenDanceCancelConnectRoute,
   oauthTraceEngineBeginConnectRoute,
   oauthTraceEngineCancelConnectRoute,
   oauthTraceEngineFinishConnectRoute,
@@ -699,6 +701,17 @@ export function createProviderRoutes(deps: {
       return oauthChatGPTDismissNoticeRoute.output.parse({
         status: await oauthService.dismissChatGPTNotice(input.notice)
       })
+    }),
+    routeEntry(oauthTokenDanceConnectRoute, async (rawInput, context) => {
+      oauthTokenDanceConnectRoute.input.parse(rawInput)
+      return oauthTokenDanceConnectRoute.output.parse({
+        success: await oauthService.connectTokenDance(requireRendererCaller(context).webContentsId)
+      })
+    }),
+    routeEntry(oauthTokenDanceCancelConnectRoute, async (rawInput, context) => {
+      oauthTokenDanceCancelConnectRoute.input.parse(rawInput)
+      oauthService.cancelTokenDanceConnect(requireRendererCaller(context).webContentsId)
+      return oauthTokenDanceCancelConnectRoute.output.parse({})
     }),
     routeEntry(oauthTraceEngineBeginConnectRoute, async (rawInput, context) => {
       oauthTraceEngineBeginConnectRoute.input.parse(rawInput)

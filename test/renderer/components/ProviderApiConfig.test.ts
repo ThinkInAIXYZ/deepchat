@@ -91,6 +91,11 @@ const createProvider = (overrides?: Partial<LLM_PROVIDER>): LLM_PROVIDER => ({
 async function setup(provider = createProvider()) {
   vi.resetModules()
 
+  const oauthClient = {
+    connectTokenDance: vi.fn().mockResolvedValue(true),
+    cancelTokenDanceConnect: vi.fn().mockResolvedValue(undefined)
+  }
+  vi.doMock('@api/OAuthClient', () => ({ createOAuthClient: () => oauthClient }))
   const providerClient = {
     getKeyStatus: vi.fn().mockResolvedValue(null)
   }
@@ -182,7 +187,7 @@ async function setup(provider = createProvider()) {
   })
   await flushPromises()
 
-  return { wrapper, providerClient, modelCheckStore, save }
+  return { wrapper, providerClient, modelCheckStore, oauthClient, save }
 }
 
 async function openEditor(wrapper: ReturnType<typeof mount>) {
@@ -281,6 +286,62 @@ describe('ProviderApiConfig', () => {
       provider: { ...wrapper.props('provider'), baseUrl: 'https://compatible.example/v1' }
     })
     expect(wrapper.findComponent({ name: 'GrokOAuth' }).exists()).toBe(false)
+  })
+
+  const setupTokenDance = async () => {
+    const baseUrl = 'https://tokendance.space/gateway/v1'
+    const mounted = await setup(
+      createProvider({ id: 'tokendance', apiType: 'openai-completions', apiKey: '', baseUrl })
+    )
+    await mounted.wrapper.setProps({
+      providerWebsites: { ...mounted.wrapper.props('providerWebsites'), defaultBaseUrl: baseUrl }
+    })
+    return mounted
+  }
+
+  it('offers browser key creation only on an empty official TokenDance connection', async () => {
+    const { wrapper, oauthClient } = await setupTokenDance()
+    const connect = '[data-testid="tokendance-connect"]'
+    await wrapper.get(connect).trigger('click')
+    await flushPromises()
+    expect(oauthClient.connectTokenDance).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('oauth-success')).toHaveLength(1)
+    const provider = wrapper.props('provider')
+    await wrapper.setProps({ provider: { ...provider, apiKey: 'existing-key' } })
+    expect(wrapper.find(connect).exists()).toBe(false)
+    await wrapper.setProps({ provider: { ...provider, baseUrl: 'https://example.invalid/v1' } })
+    expect(wrapper.find(connect).exists()).toBe(false)
+    await openEditor(wrapper)
+    expect(wrapper.find('[data-testid="provider-api-url-input"]').exists()).toBe(true)
+  })
+
+  it.each(['cancel', 'leave'])(
+    'cancels browser authorization on %s and ignores late success',
+    async (action) => {
+      const { wrapper, oauthClient } = await setupTokenDance()
+      const pending = Promise.withResolvers<boolean>()
+      oauthClient.connectTokenDance.mockReturnValueOnce(pending.promise)
+      await wrapper.get('[data-testid="tokendance-connect"]').trigger('click')
+      if (action === 'cancel')
+        await wrapper.get('[data-testid="tokendance-cancel"]').trigger('click')
+      else wrapper.unmount()
+      expect(oauthClient.cancelTokenDanceConnect).toHaveBeenCalledOnce()
+      pending.resolve(true)
+      await flushPromises()
+      expect(wrapper.emitted('oauth-success')).toBeUndefined()
+    }
+  )
+
+  it('keeps authorization failures generic and allows a retry', async () => {
+    const { wrapper, oauthClient } = await setupTokenDance()
+    oauthClient.connectTokenDance.mockRejectedValueOnce(new Error('sensitive upstream text'))
+    await wrapper.get('[data-testid="tokendance-connect"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('sensitive upstream text')
+    expect(wrapper.emitted('oauth-error')).toEqual([['settings.provider.loginFailed']])
+    await wrapper.get('[data-testid="tokendance-connect"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('oauth-success')).toHaveLength(1)
   })
 
   it('labels TokenDance funds as the account balance, separate from a key quota', async () => {
