@@ -25,6 +25,11 @@ describe('optimizeMarkdownForFeishu headings', () => {
     const text = '```\n```\n\n# Real\n\n```js\nx\n```\n\n#### Sub'
     expect(optimizeMarkdownForFeishu(text)).toContain('\n##### Sub')
   })
+
+  it.each(['````', '```  '])('still sees a heading after a block closed by "%s"', (closing) => {
+    const text = `\`\`\`\nx\n${closing}\n\n# Real\n\n\`\`\`js\ny\n\`\`\`\n\n#### Sub`
+    expect(optimizeMarkdownForFeishu(text)).toContain('\n##### Sub')
+  })
 })
 
 describe('optimizeMarkdownForFeishu images', () => {
