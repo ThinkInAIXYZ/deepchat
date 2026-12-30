@@ -51,10 +51,12 @@ const parseMarkdownTableRow = (line: string): string[] | null => {
       cell += char
     }
   }
-  if (trimmed.startsWith('|') && cell === '') cells.shift()
-  else cells.push(cell.trim())
+  // An opening pipe starts the first cell. A closing one is optional after it.
+  const hasOpeningPipe = trimmed.startsWith('|')
+  if (hasOpeningPipe) cells.shift()
+  if (!hasOpeningPipe || cell !== '') cells.push(cell.trim())
 
-  return cells.length >= 2 ? cells : null
+  return cells.length > 0 ? cells : null
 }
 
 const isMarkdownTableSeparator = (cells: string[]): boolean =>
@@ -115,7 +117,7 @@ const convertMarkdownTablesToCodeBlocks = (text: string): string => {
     const header = parseMarkdownTableRow(line)
     const separator = parseMarkdownTableRow(lines[index + 1] ?? '')
 
-    if (header && separator && isMarkdownTableSeparator(separator)) {
+    if (header && header.length >= 2 && separator && isMarkdownTableSeparator(separator)) {
       const rows: string[][] = [header]
       index += 2
 

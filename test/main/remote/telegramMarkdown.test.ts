@@ -20,6 +20,20 @@ describe('convertMarkdownToTelegramHtml', () => {
     )
   })
 
+  it('keeps an escaped pipe at the end of a row without a closing pipe', () => {
+    const input = '| Today | Tally |\n| --- | --- |\n| Coffee | \\|\\|\\|'
+    expect(convertMarkdownToTelegramHtml(input)).toBe(
+      '<pre>Today  | Tally\n-------|------\nCoffee | |||</pre>'
+    )
+  })
+
+  it('pads a body row with one cell and keeps the rows after it', () => {
+    const input = '| Today | Qty |\n| --- | --- |\nCoffee \\| tea\n| Sleep | 2 |'
+    expect(convertMarkdownToTelegramHtml(input)).toBe(
+      '<pre>Today        | Qty\n-------------|----\nCoffee | tea |\nSleep        | 2</pre>'
+    )
+  })
+
   it('groups consecutive blockquote lines into a single <blockquote>', () => {
     expect(convertMarkdownToTelegramHtml('> first\n> second\nplain')).toBe(
       '<blockquote>\nfirst\nsecond\n</blockquote>\nplain'
