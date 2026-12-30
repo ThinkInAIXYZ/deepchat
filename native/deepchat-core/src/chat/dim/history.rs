@@ -193,6 +193,44 @@ impl TaskInput {
     }
 }
 
+pub(super) async fn sync_permission_policy(
+    permission: &capabilities::permission::Permission,
+    desired: types::PermissionPolicy,
+) -> Result<(), String> {
+    for _ in 0..8 {
+        let state = permission.state();
+        if state.policy == desired {
+            return Ok(());
+        }
+        match permission.update(state.version, desired.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(capabilities::permission::PermissionUpdateError::Conflict { .. }) => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("Permission policy update conflicted repeatedly".into())
+}
+
+pub(super) async fn sync_permission_preset(
+    permission: &capabilities::permission::Permission,
+    desired_preset: PermissionPreset,
+) -> Result<(), String> {
+    for _ in 0..8 {
+        let state = permission.state();
+        if state.policy.preset == desired_preset {
+            return Ok(());
+        }
+        let mut next = state.policy.clone();
+        next.preset = desired_preset;
+        match permission.update(state.version, next).await {
+            Ok(_) => return Ok(()),
+            Err(capabilities::permission::PermissionUpdateError::Conflict { .. }) => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("Permission preset update conflicted repeatedly".into())
+}
+
 impl Host {
     pub(super) async fn open(
         &self,
@@ -201,6 +239,7 @@ impl Host {
     ) -> Result<runtime::Session, String> {
         let config = p.config(id);
         let model = config.model.clone();
+        let desired_permission = config.permission_policy.clone();
         // Prompt state is recovered from the timeline independently of
         // SessionConfig. Adopt only the session source, including its removal.
         // A scheduled instruction applies to this run without changing the chat.
@@ -215,9 +254,11 @@ impl Host {
             timeline: types::ROOT_BRANCH_ID.into(),
         };
         let session = self.restore(id, p, config).await?;
-        let prompt = session
+        let line = session
             .line(types::ROOT_BRANCH_ID)
-            .and_then(|line| line.service::<prompt::Prompt>())
+            .map_err(|e| e.to_string())?;
+        let prompt = line
+            .service::<prompt::Prompt>()
             .map_err(|e| e.to_string())?;
         prompt::initial_completion(&prompt)
             .await
@@ -237,6 +278,10 @@ impl Host {
             })
             .await
             .map_err(|e| e.to_string())?;
+        let permission = line
+            .service::<capabilities::permission::Permission>()
+            .map_err(|e| e.to_string())?;
+        sync_permission_policy(&permission, desired_permission).await?;
         Ok(session)
     }
 
@@ -273,13 +318,15 @@ impl Host {
                 .as_ref()
                 .is_none_or(|(cursor, dirty, _)| *dirty || *cursor != through);
         let mut live = self.agent.get_session(id);
-        // Dim's Prompt service adopts the model and session prompt in place. Reloading
-        // for either would replay SessionStart and discard session-scoped plugin state.
+        // Dim's Prompt and Permission services adopt model, session prompt, and
+        // permission policy in place. Reloading for them would replay SessionStart
+        // and discard session-scoped plugin state.
         let reload = reset
             || live.as_ref().is_some_and(|session| {
                 let mut installed = session.config().clone();
                 installed.model = config.model.clone();
                 installed.system_prompt = config.system_prompt.clone();
+                installed.permission_policy = config.permission_policy.clone();
                 installed != config
             });
         if reload

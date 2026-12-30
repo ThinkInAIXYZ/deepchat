@@ -370,6 +370,10 @@ impl ChatService {
         self.dim.ports.tool_surface.set_policy(checker);
     }
 
+    pub async fn sync_session_permission_mode(&self, session_id: &str) {
+        self.dim.sync_session_permission_mode(session_id).await;
+    }
+
     pub(crate) fn set_workspace_checker(&self, checker: crate::tools::WorkspaceBoundaryChecker) {
         self.dim.ports.tool_surface.set_workspace_checker(checker);
     }
@@ -557,6 +561,9 @@ impl ChatService {
             line: Default::default(),
             title_ready: tokio::sync::watch::channel(None).0,
         });
+        let parent = session["parentSessionId"].as_str().map(String::from);
+        let permission_mode =
+            dim::resolve_effective_permission_mode(&self.sessions, sid, parent.as_deref());
         Arc::new(dim::SessionBinding {
             ports: self.dim.ports.clone(),
             sid: sid.into(),
@@ -565,12 +572,9 @@ impl ChatService {
             provider_id: provider.into(),
             model_id: model.into(),
             agent_id: agent_id.into(),
-            parent: session["parentSessionId"].as_str().map(String::from),
+            parent,
             project_dir: session["projectDir"].as_str().map(String::from),
-            permission_mode: session["permissionMode"]
-                .as_str()
-                .unwrap_or("full_access")
-                .into(),
+            permission_mode: RwLock::new(permission_mode),
             code_mode: self.sessions.resolve_effective_tool_mode(sid).0 == "code",
             effective_params,
             caps,
@@ -2137,13 +2141,20 @@ fn build_permission_confirmation_context(
             });
             (desc, meta)
         }
-        _ => (
-            String::new(),
-            json!({
+        _ => {
+            let display_name = tool_name.strip_prefix("deepchat_mcp_").unwrap_or(tool_name);
+            let mut meta = json!({
                 "toolName": tool_name,
-                "permissionType": if tool_name == "exec" { "command" } else { "write" },
-            }),
-        ),
+                "displayName": display_name,
+                "permissionType": if matches!(tool_name, "exec" | "execute") { "command" } else { "write" },
+            });
+            if matches!(tool_name, "exec" | "execute")
+                && let Some(cmd) = parsed.get("command").and_then(Value::as_str)
+            {
+                meta["command"] = json!(cmd);
+            }
+            (String::new(), meta)
+        }
     }
 }
 

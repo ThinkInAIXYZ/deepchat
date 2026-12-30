@@ -84,6 +84,7 @@ import {
   formatInterruptedReason,
   acpScopeLabel,
   formatPermissionDescription,
+  formatToolDisplayName as stripToolDisplayPrefix,
   isInteractionInterrupted
 } from '../../cli/ToolInteractionBlocks'
 import { openMessageTraceDialog } from '../../inspector/TraceDialog'
@@ -196,7 +197,7 @@ function summarizeToolArgs(raw?: string): string {
 
 function formatToolDisplayName(rawName?: string): string {
   if (!rawName) return tr('toolCall.title')
-  return rawName.replace(/^deepchat_mcp_/, '')
+  return stripToolDisplayPrefix(rawName)
 }
 
 /** Smoothly rotating disclosure chevron (C09) — respects `reduceMotion()`. */
@@ -1458,7 +1459,7 @@ export function MessageBlockRenderer(props: {
             <Icon name="shield-alert" size={14} color={token('warning')} />
             <Text class="text-xs font-medium text-foreground">
               {tr('components.messageBlockPermissionRequest.title')}
-              {props.block.toolName ? `: ${props.block.toolName}` : ''}
+              {props.block.toolName ? `: ${formatToolDisplayName(props.block.toolName)}` : ''}
             </Text>
             <If
               when={Boolean(
@@ -1500,7 +1501,7 @@ export function MessageBlockRenderer(props: {
                 </Text>
                 <If when={Boolean(props.block.toolName)}>
                   <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 220 }}>
-                    {props.block.toolName}
+                    {formatToolDisplayName(props.block.toolName)}
                   </Text>
                 </If>
               </View>

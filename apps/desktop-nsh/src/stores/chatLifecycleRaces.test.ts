@@ -4,6 +4,10 @@ import type { UserMessageInlineItem } from '@shared/types/agent-interface'
 import { coreStatus, offlinePreviewMode } from '../api/bridge'
 import { setDeepchatBridge } from '../api/clients/core'
 import {
+  formatPermissionDescription,
+  formatToolDisplayName
+} from '../features/cli/ToolInteractionBlocks'
+import {
   AGENT_TOOL_GROUP_ORDER,
   getAgentToolGroupLabel
 } from '../features/composer/ComposerToolsConfigSection'
@@ -1324,5 +1328,28 @@ describe('U12: External CDP browser tool group label and ordering', () => {
       `${tr('chat.input.tools.groups.yobrowser')} (${tr('common.browser.modeExternalCdp')})`
     )
     expect(getAgentToolGroupLabel('yobrowser-cdp')).not.toBe('yobrowser-cdp')
+  })
+})
+
+describe('Permission approval display names strip deepchat_mcp_ prefix', () => {
+  test('formats prefixed Freefall and CUA tool names cleanly for permission banners and cards', () => {
+    expect(formatToolDisplayName('deepchat_mcp_freefall_list_windows')).toBe(
+      'freefall_list_windows'
+    )
+    expect(formatToolDisplayName('deepchat_mcp_cua_click')).toBe('cua_click')
+    expect(formatToolDisplayName('write')).toBe('write')
+    expect(formatToolDisplayName(undefined)).toBe('')
+
+    const description = formatPermissionDescription(
+      'components.messageBlockPermissionRequest.description.write',
+      'deepchat_mcp_freefall_list_windows',
+      JSON.stringify({
+        toolName: 'deepchat_mcp_freefall_list_windows',
+        displayName: 'freefall_list_windows',
+        permissionType: 'write'
+      })
+    )
+    expect(description).toContain('freefall_list_windows')
+    expect(description).not.toContain('deepchat_mcp_freefall_list_windows')
   })
 })

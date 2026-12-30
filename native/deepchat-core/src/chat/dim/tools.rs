@@ -118,9 +118,18 @@ impl ToolHandler for DeepChatToolHandler {
                         Some(ToolConcurrency::Exclusive) => _write = self.bridge.child_access.write().await,
                         None => {}
                     }
-                    if !binding.allowed(&call.name)
-                        || binding.ports.tool_surface.tool_policy(&name).as_deref() == Some("deny")
-                    {
+                    let denied_by_policy = binding
+                        .ports
+                        .tool_surface
+                        .tool_policy(&call.name)
+                        .or_else(|| {
+                            (name != call.name)
+                                .then(|| binding.ports.tool_surface.tool_policy(&name))
+                                .flatten()
+                        })
+                        .as_deref()
+                        == Some("deny");
+                    if !binding.allowed(&call.name) || denied_by_policy {
                         return Ok(Err(binding.unavailable(&call.name)));
                     }
                     binding.record("tool-dispatch", json!({
@@ -222,6 +231,13 @@ impl ToolHandler for DeepChatToolHandler {
 
 impl SessionBinding {
     pub(super) fn permission_context(&self) -> PermissionCheckContext {
+        self.permission_context_for_mode(self.effective_permission_mode())
+    }
+
+    pub(super) fn permission_context_for_mode(
+        &self,
+        permission_mode: String,
+    ) -> PermissionCheckContext {
         let (allowed_tools, recent_context) = if let Some(live) = &self.live {
             let state = live.state.lock().unwrap();
             let mut recent = Vec::new();
@@ -246,7 +262,7 @@ impl SessionBinding {
             agent_id: self.agent_id.clone(),
             parent_session_id: self.parent.clone(),
             project_dir: self.project_dir.clone(),
-            permission_mode: self.permission_mode.clone(),
+            permission_mode,
             code_mode: self.code_mode,
             code_enabled: self.code_enabled(),
             allowed_tools,
@@ -261,9 +277,13 @@ impl SessionBinding {
 
     /// Async DeepChat permission advisor mounted into Dim's `Permission::advise`.
     /// Enforces workspace boundaries, disabled tools, plugin policies, session
-    /// remembered approvals, and delegates uncertain/ask decisions to the JEV AI
-    /// permission reviewer (failing closed to `AdviceReply::Ask`).
-    pub(super) async fn advice(&self, request: AdviceRequest) -> AdviceReply {
+    /// remembered approvals, and delegates `auto_approve` (`助手代审`) calls to the
+    /// JEV AI permission reviewer (failing closed to `AdviceReply::Ask`).
+    pub(super) async fn advice(
+        &self,
+        request: AdviceRequest,
+        live_preset: PermissionPreset,
+    ) -> AdviceReply {
         let call = ToolCall {
             id: String::new(),
             name: request.call.name.clone(),
@@ -279,54 +299,97 @@ impl SessionBinding {
             };
         }
 
-        let pctx = self.permission_context();
+        // Reconcile the live persisted session/parent permission mode with the active
+        // Dim branch preset, always failing safe to the stricter of the two during any
+        // in-flight mode transition (matching `origin/dev:native/dim-host/src/permissions.rs`).
+        let db_mode = self.effective_permission_mode();
+        let preset_cap = preset_max_permission_mode(live_preset);
+        let effective_mode = strictest_permission_mode(&db_mode, preset_cap).to_owned();
+        let pctx = self.permission_context_for_mode(effective_mode.clone());
         let verdict = self.ports.permission_host.evaluate_policy(&pctx, &call);
-        let args = json!(call.input).to_string();
 
         match verdict {
             PermissionVerdict::Deny { reason } => AdviceReply::Deny { reason },
-            PermissionVerdict::Allow => AdviceReply::Allow,
-            PermissionVerdict::Ask { reason, has_policy } => {
-                // Respect Dim's explicit CommandRule::Allow on native exec/execute when
+            PermissionVerdict::Allow => {
+                if request.decision == Decision::Allow {
+                    AdviceReply::None
+                } else {
+                    AdviceReply::Allow
+                }
+            }
+            PermissionVerdict::Ask {
+                reason,
+                explicit_plugin,
+            } => {
+                // Respect Dim's explicit `CommandRule::Allow` on native `exec`/`execute` when
                 // no plugin policy requires asking.
-                if matches!(call.name.as_str(), "exec" | "execute")
+                if !explicit_plugin
+                    && matches!(call.name.as_str(), "exec" | "execute")
                     && request.decision == Decision::Allow
-                    && !has_policy
-                    && self.permission_mode != "full_access"
+                    && effective_mode != "full_access"
                 {
                     return AdviceReply::None;
                 }
-                // Run JEV AI permission reviewer when configured; always fails closed to Ask!
+                if !explicit_plugin && matches!(request.decision, Decision::Ask { .. }) {
+                    return AdviceReply::None;
+                }
+                AdviceReply::Ask { reason }
+            }
+            PermissionVerdict::ReviewWithJev { reason } => {
+                // Respect Dim's explicit `CommandRule::Allow` on native `exec`/`execute`.
+                if matches!(call.name.as_str(), "exec" | "execute")
+                    && request.decision == Decision::Allow
+                {
+                    return AdviceReply::None;
+                }
+                // Run JEV AI permission reviewer in `auto_approve` (`助手代审`) mode only;
+                // always fails closed to `AdviceReply::Ask`.
                 let jev_reply = self
                     .ports
                     .permission_host
                     .review_with_jev(&pctx, &call, self.cancel.clone())
                     .await;
                 match jev_reply {
+                    AdviceReply::Allow => {
+                        if request.decision == Decision::Allow {
+                            AdviceReply::None
+                        } else {
+                            AdviceReply::Allow
+                        }
+                    }
+                    AdviceReply::Deny { reason } => AdviceReply::Deny { reason },
                     AdviceReply::Ask { reason: r } if r == "Desktop tool requires confirmation" => {
                         AdviceReply::Ask { reason }
                     }
-                    other => other,
+                    AdviceReply::Ask { reason } => AdviceReply::Ask { reason },
+                    AdviceReply::None => AdviceReply::Ask { reason },
                 }
             }
-            PermissionVerdict::Defer { has_policy } => {
-                // Under ReadOnly preset, Dim preliminarily marks product_approval tools as Ask;
-                // auto-allow verified read-only product tools when no plugin policy asks.
-                if !has_policy
-                    && is_read_only_tool_call(&name, &args)
-                    && matches!(request.decision, Decision::Ask { .. })
+        }
+    }
+
+    fn tool_risk(&self, tool_name: &str) -> &'static str {
+        let canonical = crate::tools::canonicalize_tool_name(tool_name);
+        let policy = self.ports.tool_surface.tool_policy(tool_name).or_else(|| {
+            (canonical != tool_name)
+                .then(|| self.ports.tool_surface.tool_policy(&canonical))
+                .flatten()
+        });
+        match policy.as_deref() {
+            Some("ask") => {
+                if self
+                    .ports
+                    .tool_surface
+                    .is_freefall_computer_use_tool(tool_name)
                 {
-                    return AdviceReply::Allow;
+                    "computer_use"
+                } else {
+                    "product_approval"
                 }
-                if matches!(request.decision, Decision::Ask { .. }) {
-                    return self
-                        .ports
-                        .permission_host
-                        .review_with_jev(&pctx, &call, self.cancel.clone())
-                        .await;
-                }
-                AdviceReply::None
             }
+            Some("allow") => "session",
+            _ if is_read_only_tool_call(&canonical, "{}") => "session",
+            _ => "network",
         }
     }
 
@@ -334,16 +397,20 @@ impl SessionBinding {
         self.live_tools()
             .into_iter()
             .filter(|tool| !DIM_SESSION_TOOLS.contains(&tool.name.as_str()))
-            .map(|tool| types::ToolDefinition {
-                name: tool.name,
-                description: tool.description,
-                // Preserve provider-specific MCP schema extensions on the wire.
-                input_schema: serde_json::from_value(tool.parameters)
-                    .unwrap_or_else(|_| serde_json::from_value(json!({"type":"object"})).unwrap()),
-                source: types::ToolSource::Extension,
-                risk: Some("product_approval".into()),
-                metadata: None,
-                file_changes: None,
+            .map(|tool| {
+                let risk = self.tool_risk(&tool.name);
+                types::ToolDefinition {
+                    name: tool.name,
+                    description: tool.description,
+                    // Preserve provider-specific MCP schema extensions on the wire.
+                    input_schema: serde_json::from_value(tool.parameters).unwrap_or_else(|_| {
+                        serde_json::from_value(json!({"type":"object"})).unwrap()
+                    }),
+                    source: types::ToolSource::Extension,
+                    risk: Some(risk.into()),
+                    metadata: None,
+                    file_changes: None,
+                }
             })
             .collect()
     }
@@ -355,10 +422,6 @@ impl SessionBinding {
             .flatten()
         {
             let session = self.ports.sessions.get_session(id).ok()??;
-            if session["permissionMode"] == "default" && self.permission_mode != "default" {
-                // A less permissive policy needs a new approval binding.
-                return None;
-            }
             disabled.extend(
                 session["disabledAgentTools"]
                     .as_array()?

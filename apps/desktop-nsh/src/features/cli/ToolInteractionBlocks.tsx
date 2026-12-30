@@ -355,6 +355,11 @@ export async function dismissNativeQuestionInteraction(input: {
   return Boolean(res?.dismissed)
 }
 
+export function formatToolDisplayName(rawName?: string): string {
+  if (!rawName) return ''
+  return rawName.replace(/^deepchat_mcp_/, '')
+}
+
 export function formatPermissionDescription(
   content: string,
   toolName: string,
@@ -365,6 +370,7 @@ export function formatPermissionDescription(
   }
   let parsed: {
     toolName?: string
+    displayName?: string
     serverName?: string
     command?: string
     permissionType?: string
@@ -373,6 +379,7 @@ export function formatPermissionDescription(
     try {
       parsed = JSON.parse(permissionRequestRaw) as {
         toolName?: string
+        displayName?: string
         serverName?: string
         command?: string
         permissionType?: string
@@ -387,7 +394,7 @@ export function formatPermissionDescription(
     })
   }
   return tr(content, {
-    toolName: parsed?.toolName ?? toolName,
+    toolName: formatToolDisplayName(parsed?.displayName ?? parsed?.toolName ?? toolName),
     serverName: parsed?.serverName ?? ''
   })
 }
@@ -512,7 +519,7 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
           <Icon name="shield-alert" size={16} color={token('warning')} />
           <Text class="text-sm font-semibold text-foreground">
             {tr('components.messageBlockPermissionRequest.title')}
-            {props.toolName ? `: ${props.toolName}` : ''}
+            {props.toolName ? `: ${formatToolDisplayName(props.toolName)}` : ''}
           </Text>
         </View>
       </If>
@@ -526,7 +533,9 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
           <If when={Boolean(props.embedded && props.toolName)}>
             <View class="rounded-md border border-border bg-muted px-2.5 py-1.5 gap-0.5">
               <Text class="text-xs text-muted-foreground">{tr('toolCall.functionName')}</Text>
-              <Text class="text-xs font-medium text-foreground">{props.toolName}</Text>
+              <Text class="text-xs font-medium text-foreground">
+                {formatToolDisplayName(props.toolName)}
+              </Text>
             </View>
           </If>
 

@@ -87,6 +87,7 @@ impl Store {
             | EventKind::PromptConfigureRequest(_)
             | EventKind::PromptConfigureResult(_)
             | EventKind::PromptChanged(_)
+            | EventKind::PermissionChanged(_)
             | EventKind::ContextConfigured(_) => true,
             EventKind::InputApplied(data) => data.mode == Some(InputMode::Append),
             EventKind::InputMessage(data) => {

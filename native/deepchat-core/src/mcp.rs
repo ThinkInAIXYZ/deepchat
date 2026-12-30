@@ -4147,6 +4147,22 @@ impl McpService {
         managed.get(&sid)?.tool_policy(&name).map(String::from)
     }
 
+    /// Returns whether `exposed_tool_name` belongs to the macOS Freefall computer-use plugin
+    /// (`com.deepchat.plugins.freefall`), whose `"ask"` operations are covered by a
+    /// `full_access` session grant while still requiring per-call confirmation in `default`
+    /// and `auto_approve` modes.
+    pub fn is_freefall_computer_use_tool(&self, exposed_tool_name: &str) -> bool {
+        let Ok(Some((sid, _))) = self.find_managed_tool_route(None, exposed_tool_name) else {
+            return false;
+        };
+        let Ok(managed) = self.managed_plugin_servers.lock() else {
+            return false;
+        };
+        managed
+            .get(&sid)
+            .is_some_and(|spec| spec.plugin_id == crate::plugins::bundled::FREEFALL_PLUGIN_ID)
+    }
+
     /// Lazily spawns a plugin-managed `onDemand` MCP server if not already running.
     pub async fn ensure_managed_server_started(&self, server_id: &str) -> Result<usize, String> {
         {

@@ -15,7 +15,11 @@ import {
   stopActiveGeneration
 } from '../../stores/chatStreamStore'
 import { Badge, Icon, tr } from '../../ui'
-import { NativeQuestionRequestCard, NativeToolPermissionCard } from '../cli/ToolInteractionBlocks'
+import {
+  formatToolDisplayName,
+  NativeQuestionRequestCard,
+  NativeToolPermissionCard
+} from '../cli/ToolInteractionBlocks'
 
 export interface ChatInteractionDockProps {
   maxWidth?: number
@@ -49,7 +53,7 @@ export function ChatInteractionDock(props: ChatInteractionDockProps = {}) {
       return item.interaction.questionHeader || tr('components.messageBlockQuestionRequest.title')
     }
     const base = tr('components.messageBlockPermissionRequest.title')
-    return item.toolName ? `${base}: ${item.toolName}` : base
+    return item.toolName ? `${base}: ${formatToolDisplayName(item.toolName)}` : base
   }
 
   return (

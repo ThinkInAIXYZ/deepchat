@@ -1214,6 +1214,13 @@ impl DeepChatCore {
             return Some(res);
         }
         if let Some(res) = self.sessions.handle_route(route, input, window_id).await {
+            if route == "sessions.setPermissionMode"
+                && res.is_ok()
+                && let Some(sid) = input.get("sessionId").and_then(Value::as_str)
+                && !sid.trim().is_empty()
+            {
+                self.chat.sync_session_permission_mode(sid).await;
+            }
             return Some(res);
         }
         if let Some(res) = self.memory.handle_route(route, input).await {

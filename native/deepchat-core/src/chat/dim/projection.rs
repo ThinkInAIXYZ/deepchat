@@ -103,18 +103,21 @@ impl DynPlugin for Subscriber {
             let id = ctx.require_at(&self.lifecycle)?.identity().session_id;
             let registry = self.registry.clone();
             let session = id.clone();
-            ctx.require_at(&self.permission)?
-                .advise(ctx, "DeepChat".into(), move |request| {
-                    let registry = registry.clone();
-                    let session = session.clone();
-                    Box::pin(async move {
-                        let binding = match registry.current(&session) {
-                            Ok(binding) => binding,
-                            Err(reason) => return Ok(AdviceReply::Deny { reason }),
-                        };
-                        Ok(binding.advice(request).await)
-                    })
-                })?;
+            let permission = ctx.require_at(&self.permission)?;
+            let perm_for_advice = permission.clone();
+            permission.advise(ctx, "DeepChat".into(), move |request| {
+                let registry = registry.clone();
+                let session = session.clone();
+                let perm = perm_for_advice.clone();
+                Box::pin(async move {
+                    let binding = match registry.current(&session) {
+                        Ok(binding) => binding,
+                        Err(reason) => return Ok(AdviceReply::Deny { reason }),
+                    };
+                    let live_preset = perm.state().policy.preset;
+                    Ok(binding.advice(request, live_preset).await)
+                })
+            })?;
             let registry = self.registry.clone();
             let approval = ctx.require_at(&self.approval)?;
             let methods = ctx.require_at(&self.methods)?;

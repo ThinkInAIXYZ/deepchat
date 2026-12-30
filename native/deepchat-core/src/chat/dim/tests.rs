@@ -3304,7 +3304,7 @@ async fn jev_permission_advisor_auto_allows_blocks_and_fails_closed_to_ask() {
                 "projectDir": ws.to_string_lossy(),
                 "providerId": "openai",
                 "modelId": "gpt-4o",
-                "permissionMode": "default",
+                "permissionMode": "auto_approve",
             }),
             1,
         )
@@ -4207,5 +4207,604 @@ async fn dim_workspaceless_session_denies_omitted_path_and_cwd_even_in_full_acce
         );
     }
 
+    core.shutdown_async().await;
+}
+
+async fn spawn_always_allow_jev_server(core: &DeepChatCore) -> Arc<AtomicUsize> {
+    use axum::routing::post;
+
+    let jev_calls = Arc::new(AtomicUsize::new(0));
+    let jc = jev_calls.clone();
+    let jev_app = axum::Router::new().route(
+        "/v1/systemone",
+        post(move |_body: String| {
+            let calls = jc.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                axum::Json(json!({
+                    "model": "jev-latest",
+                    "answers": {
+                        "risk_level": {
+                            "type": "choice",
+                            "choice": "low",
+                            "probabilities": {"low": 0.98, "medium": 0.02, "high": 0.0, "critical": 0.0},
+                            "confidence": 0.98
+                        },
+                        "user_authorization": {
+                            "type": "choice",
+                            "choice": "yes",
+                            "probabilities": {"yes": 0.99, "no": 0.01},
+                            "confidence": 0.99
+                        },
+                        "injection_pressure": {
+                            "type": "choice",
+                            "choice": "no",
+                            "probabilities": {"yes": 0.01, "no": 0.99},
+                            "confidence": 0.99
+                        }
+                    },
+                    "usage": {"input_tokens": 10, "output_tokens": 2}
+                }))
+            }
+        }),
+    );
+    let jev_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let jev_port = jev_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(jev_listener, jev_app).await;
+    });
+
+    core.providers
+        .upsert_provider(
+            &json!({
+                "id": "typesafe",
+                "name": "TypeSafe JEV",
+                "apiType": "jev",
+                "apiKey": "sk-jev-test",
+                "baseUrl": format!("http://127.0.0.1:{jev_port}/v1/systemone"),
+                "enable": true,
+                "custom": false,
+            }),
+            None,
+        )
+        .unwrap();
+    core.sessions
+        .database(|db| {
+            crate::schema::set_app_setting(
+                db,
+                "judgmentModel",
+                &json!({"providerId": "typesafe", "modelId": "jev-latest"}),
+                false,
+            )
+        })
+        .unwrap();
+    jev_calls
+}
+
+#[tokio::test]
+async fn permission_modes_distinctly_map_default_auto_approve_and_full_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let jev_calls = spawn_always_allow_jev_server(&core).await;
+
+    provider(&core, |body, _| {
+        let msgs = body["messages"].as_array().unwrap();
+        if msgs.last().and_then(|m| m["role"].as_str()) == Some("tool") {
+            return reply(json!({"content": "Mode write complete"}), 15, 3);
+        }
+        let prompt = msgs
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("");
+        let (cid, file) = if prompt.contains("MODE_DEFAULT") {
+            ("tc_mode_default", "mode_default.txt")
+        } else if prompt.contains("MODE_AUTO") {
+            ("tc_mode_auto", "mode_auto.txt")
+        } else {
+            ("tc_mode_full", "mode_full.txt")
+        };
+        reply(
+            json!({"tool_calls": [call(0, cid, "write", json!({"path": file, "content": "ok"}))]}),
+            12,
+            5,
+        )
+    })
+    .await;
+
+    let create_mode_session = |title: &'static str, mode: &'static str| {
+        let core = &core;
+        let ws_str = ws.to_string_lossy().into_owned();
+        async move {
+            let created = core
+                .handle_route(
+                    "sessions.create",
+                    &json!({
+                        "title": title,
+                        "projectDir": ws_str,
+                        "providerId": "openai",
+                        "modelId": "gpt-4o",
+                        "permissionMode": mode,
+                    }),
+                    1,
+                )
+                .await
+                .unwrap();
+            created["session"]["id"].as_str().unwrap().to_string()
+        }
+    };
+
+    // 1. `default` (默认权限): MUST prompt user directly and MUST NOT invoke JEV.
+    let sid_default = create_mode_session("Default Mode", "default").await;
+    let sent_default = core
+        .chat
+        .send_message(&sid_default, &json!("MODE_DEFAULT"), vec![])
+        .unwrap();
+    let mid_default = sent_default["messageId"].as_str().unwrap();
+    let approval = pending_approval(&core, &sid_default, mid_default).await;
+    assert_eq!(approval["tool_call"]["name"], "write");
+    assert_eq!(
+        jev_calls.load(Ordering::SeqCst),
+        0,
+        "default mode must ask user directly without invoking JEV auto-review"
+    );
+    assert!(!ws.join("mode_default.txt").exists());
+    let _ = approve_tool(&core, &sid_default, mid_default, &approval).await;
+    assert_eq!(
+        std::fs::read_to_string(ws.join("mode_default.txt")).unwrap(),
+        "ok"
+    );
+
+    // 2. `auto_approve` (助手代审): MUST invoke JEV and auto-allow low-risk authorized write.
+    let sid_auto = create_mode_session("Auto Approve Mode", "auto_approve").await;
+    let r_auto = send(&core, &sid_auto, "MODE_AUTO").await;
+    assert_eq!(r_auto["status"], "sent", "{r_auto}");
+    assert_eq!(
+        jev_calls.load(Ordering::SeqCst),
+        1,
+        "auto_approve mode must review mutating workspace writes through JEV"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("mode_auto.txt")).unwrap(),
+        "ok"
+    );
+
+    // 3. `full_access` (完全访问): MUST execute immediately without user prompt or JEV call.
+    let sid_full = create_mode_session("Full Access Mode", "full_access").await;
+    let r_full = send(&core, &sid_full, "MODE_FULL").await;
+    assert_eq!(r_full["status"], "sent", "{r_full}");
+    assert_eq!(
+        jev_calls.load(Ordering::SeqCst),
+        1,
+        "full_access mode must NOT call JEV"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("mode_full.txt")).unwrap(),
+        "ok"
+    );
+
+    core.shutdown_async().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn freefall_and_cua_plugin_policies_respect_permission_modes_and_prefixes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let jev_calls = spawn_always_allow_jev_server(&core).await;
+
+    let mcp_script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"cu","version":"1"}}}' ;;
+    *'"method":"tools/list"'*)
+      echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"check_permissions","inputSchema":{"type":"object"}},{"name":"list_windows","inputSchema":{"type":"object"}},{"name":"click","inputSchema":{"type":"object"}},{"name":"clipboard_read","inputSchema":{"type":"object"}}]}}' ;;
+    *'"method":"tools/call"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      echo "{\"jsonrpc\":\"2.0\",\"id\":${id:-3},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"cu_ok\"}],\"isError\":false}}" ;;
+  esac
+done"#;
+
+    // Register macOS Freefall plugin (same tool policies as plugins/freefall/plugin.json)
+    core.mcp
+        .register_plugin_mcp_server(crate::mcp::ManagedPluginMcpServer {
+            plugin_id: crate::plugins::bundled::FREEFALL_PLUGIN_ID.into(),
+            server_id: "freefall".into(),
+            tool_prefix: Some("deepchat_mcp_freefall_".into()),
+            config: json!({"type":"stdio","command":"/bin/sh","args":["-c",mcp_script]}),
+            catalog_tools: vec![
+                json!({"name":"check_permissions","inputSchema":{"type":"object"}}),
+                json!({"name":"list_windows","inputSchema":{"type":"object"}}),
+                json!({"name":"click","inputSchema":{"type":"object"}}),
+            ],
+            tool_policies: Some(std::collections::HashMap::from([
+                ("check_permissions".into(), "allow".into()),
+                ("list_windows".into(), "ask".into()),
+                ("click".into(), "ask".into()),
+            ])),
+            start_mode: "onDemand".into(),
+        });
+
+    // Register Windows/Linux CUA plugin (same tool policies as plugins/cua/plugin.json)
+    core.mcp
+        .register_plugin_mcp_server(crate::mcp::ManagedPluginMcpServer {
+            plugin_id: crate::plugins::bundled::CUA_PLUGIN_ID.into(),
+            server_id: "cua-driver".into(),
+            tool_prefix: Some("deepchat_mcp_cua_".into()),
+            config: json!({"type":"stdio","command":"/bin/sh","args":["-c",mcp_script]}),
+            catalog_tools: vec![
+                json!({"name":"list_windows","inputSchema":{"type":"object"}}),
+                json!({"name":"click","inputSchema":{"type":"object"}}),
+                json!({"name":"clipboard_read","inputSchema":{"type":"object"}}),
+            ],
+            tool_policies: Some(std::collections::HashMap::from([
+                ("list_windows".into(), "allow".into()),
+                ("click".into(), "ask".into()),
+                ("clipboard_read".into(), "deny".into()),
+            ])),
+            start_mode: "onDemand".into(),
+        });
+
+    // Prefix lookup must NOT corrupt `deepchat_mcp_cua_*` into `deepchat_mcp_freefall_*`.
+    assert_eq!(
+        crate::tools::canonicalize_tool_name("deepchat_mcp_cua_click"),
+        "deepchat_mcp_cua_click"
+    );
+    assert_eq!(
+        core.mcp
+            .get_plugin_tool_policy("deepchat_mcp_cua_click")
+            .as_deref(),
+        Some("ask")
+    );
+    assert_eq!(
+        core.mcp
+            .get_plugin_tool_policy("deepchat_mcp_cua_clipboard_read")
+            .as_deref(),
+        Some("deny")
+    );
+    assert!(
+        core.mcp
+            .is_freefall_computer_use_tool("deepchat_mcp_freefall_list_windows")
+    );
+    assert!(
+        !core
+            .mcp
+            .is_freefall_computer_use_tool("deepchat_mcp_cua_click")
+    );
+
+    provider(&core, |body, _| {
+        let msgs = body["messages"].as_array().unwrap();
+        if msgs.last().and_then(|m| m["role"].as_str()) == Some("tool") {
+            return reply(json!({"content": "Tool completed"}), 15, 3);
+        }
+        let prompt = msgs
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("");
+        let tc = match prompt {
+            "CALL_FF_WINDOWS" => call(
+                0,
+                "tc_ff_win",
+                "deepchat_mcp_freefall_list_windows",
+                json!({}),
+            ),
+            "CALL_FF_CHECK" => call(
+                0,
+                "tc_ff_chk",
+                "deepchat_mcp_freefall_check_permissions",
+                json!({}),
+            ),
+            "CALL_CUA_WINDOWS" => call(0, "tc_cua_win", "deepchat_mcp_cua_list_windows", json!({})),
+            "CALL_CUA_CLICK" => call(
+                0,
+                "tc_cua_clk",
+                "deepchat_mcp_cua_click",
+                json!({"element_index": 0, "snapshot_id": "s0123abcd"}),
+            ),
+            _ => unreachable!("unexpected prompt: {prompt}"),
+        };
+        reply(json!({"tool_calls": [tc]}), 12, 5)
+    })
+    .await;
+
+    let create_session = |title: &'static str, mode: &'static str| {
+        let core = &core;
+        let ws_str = ws.to_string_lossy().into_owned();
+        async move {
+            let created = core
+                .handle_route(
+                    "sessions.create",
+                    &json!({
+                        "title": title,
+                        "projectDir": ws_str,
+                        "providerId": "openai",
+                        "modelId": "gpt-4o",
+                        "permissionMode": mode,
+                    }),
+                    1,
+                )
+                .await
+                .unwrap();
+            created["session"]["id"].as_str().unwrap().to_string()
+        }
+    };
+
+    // 1. `full_access`: Freefall `list_windows` MUST run immediately WITHOUT prompting!
+    let sid_full = create_session("Full Freefall", "full_access").await;
+    let r_ff = send(&core, &sid_full, "CALL_FF_WINDOWS").await;
+    assert_eq!(r_ff["status"], "sent", "{r_ff}");
+    let blocks_ff = message_blocks(&core, r_ff["id"].as_str().unwrap());
+    assert!(
+        !blocks_ff
+            .iter()
+            .any(|b| b["action_type"] == "tool_call_permission"),
+        "full_access must NOT pop up approval for deepchat_mcp_freefall_list_windows: {blocks_ff:?}"
+    );
+    assert!(
+        blocks_ff.iter().any(|b| {
+            b["type"] == "tool_call"
+                && b["tool_call"]["name"] == "deepchat_mcp_freefall_list_windows"
+                && b["status"] == "success"
+        }),
+        "deepchat_mcp_freefall_list_windows must succeed in full_access: {blocks_ff:?}"
+    );
+
+    // 2. `full_access`: CUA `list_windows` (`allow`) runs without prompting and keeps its prefix.
+    let r_cua_win = send(&core, &sid_full, "CALL_CUA_WINDOWS").await;
+    assert_eq!(r_cua_win["status"], "sent", "{r_cua_win}");
+    let blocks_cua_win = message_blocks(&core, r_cua_win["id"].as_str().unwrap());
+    assert!(
+        blocks_cua_win.iter().any(|b| {
+            b["type"] == "tool_call"
+                && b["tool_call"]["name"] == "deepchat_mcp_cua_list_windows"
+                && b["status"] == "success"
+        }),
+        "deepchat_mcp_cua_list_windows must succeed: {blocks_cua_win:?}"
+    );
+
+    // 3. `full_access`: CUA `click` (`ask` on non-Freefall plugin) MUST still require user approval.
+    let sent_cua_click = core
+        .chat
+        .send_message(&sid_full, &json!("CALL_CUA_CLICK"), vec![])
+        .unwrap();
+    let mid_cua_click = sent_cua_click["messageId"].as_str().unwrap();
+    let cua_approval = pending_approval(&core, &sid_full, mid_cua_click).await;
+    assert_eq!(cua_approval["tool_call"]["name"], "deepchat_mcp_cua_click");
+    let cua_meta: Value =
+        serde_json::from_str(cua_approval["extra"]["permissionRequest"].as_str().unwrap()).unwrap();
+    assert_eq!(cua_meta["displayName"], "cua_click");
+    let _ = approve_tool(&core, &sid_full, mid_cua_click, &cua_approval).await;
+
+    // 4. `default`: Freefall `check_permissions` (`allow`) runs WITHOUT prompting!
+    let sid_def = create_session("Default Freefall", "default").await;
+    let r_def_chk = send(&core, &sid_def, "CALL_FF_CHECK").await;
+    assert_eq!(r_def_chk["status"], "sent", "{r_def_chk}");
+    let blocks_def_chk = message_blocks(&core, r_def_chk["id"].as_str().unwrap());
+    assert!(
+        !blocks_def_chk
+            .iter()
+            .any(|b| b["action_type"] == "tool_call_permission"),
+        "policy='allow' plugin tool must NOT prompt even in default mode: {blocks_def_chk:?}"
+    );
+
+    // 5. `default`: Freefall `list_windows` (`ask`) MUST require user approval (and expose clean displayName).
+    let sent_def_win = core
+        .chat
+        .send_message(&sid_def, &json!("CALL_FF_WINDOWS"), vec![])
+        .unwrap();
+    let mid_def_win = sent_def_win["messageId"].as_str().unwrap();
+    let def_approval = pending_approval(&core, &sid_def, mid_def_win).await;
+    assert_eq!(
+        def_approval["tool_call"]["name"],
+        "deepchat_mcp_freefall_list_windows"
+    );
+    let def_meta: Value =
+        serde_json::from_str(def_approval["extra"]["permissionRequest"].as_str().unwrap()).unwrap();
+    assert_eq!(def_meta["displayName"], "freefall_list_windows");
+    let _ = approve_tool(&core, &sid_def, mid_def_win, &def_approval).await;
+
+    // 6. `auto_approve` (助手代审): Freefall `list_windows` (`ask`) MUST still require user
+    //    confirmation directly (NEVER bypassed by JEV!).
+    let sid_auto = create_session("Auto Freefall", "auto_approve").await;
+    let sent_auto_win = core
+        .chat
+        .send_message(&sid_auto, &json!("CALL_FF_WINDOWS"), vec![])
+        .unwrap();
+    let mid_auto_win = sent_auto_win["messageId"].as_str().unwrap();
+    let auto_approval = pending_approval(&core, &sid_auto, mid_auto_win).await;
+    assert_eq!(
+        auto_approval["tool_call"]["name"],
+        "deepchat_mcp_freefall_list_windows"
+    );
+    assert_eq!(
+        jev_calls.load(Ordering::SeqCst),
+        0,
+        "JEV auto-review must NEVER bypass Freefall/CUA plugin 'ask' policies"
+    );
+    let _ = approve_tool(&core, &sid_auto, mid_auto_win, &auto_approval).await;
+
+    core.mcp.shutdown().await;
+    core.shutdown_async().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn switching_permission_mode_mid_session_updates_live_dim_session_immediately() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (core, _) = make_test_core(tmp.path());
+    let jev_calls = spawn_always_allow_jev_server(&core).await;
+
+    let ff_script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"freefall","version":"1"}}}' ;;
+    *'"method":"tools/list"'*)
+      echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"list_windows","inputSchema":{"type":"object"}}]}}' ;;
+    *'"method":"tools/call"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      echo "{\"jsonrpc\":\"2.0\",\"id\":${id:-3},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"windows_ok\"}],\"isError\":false}}" ;;
+  esac
+done"#;
+
+    core.mcp
+        .register_plugin_mcp_server(crate::mcp::ManagedPluginMcpServer {
+            plugin_id: crate::plugins::bundled::FREEFALL_PLUGIN_ID.into(),
+            server_id: "freefall".into(),
+            tool_prefix: Some("deepchat_mcp_freefall_".into()),
+            config: json!({"type":"stdio","command":"/bin/sh","args":["-c",ff_script]}),
+            catalog_tools: vec![json!({"name":"list_windows","inputSchema":{"type":"object"}})],
+            tool_policies: Some(std::collections::HashMap::from([(
+                "list_windows".into(),
+                "ask".into(),
+            )])),
+            start_mode: "onDemand".into(),
+        });
+
+    provider(&core, |body, _| {
+        let msgs = body["messages"].as_array().unwrap();
+        if msgs.last().and_then(|m| m["role"].as_str()) == Some("tool") {
+            return reply(json!({"content": "Step done"}), 15, 3);
+        }
+        let prompt = msgs
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("");
+        let tc = match prompt {
+            "TURN1_DEFAULT" | "TURN2_FULL_FF" | "TURN3_DEFAULT_AGAIN" => call(
+                0,
+                "tc_ff_win",
+                "deepchat_mcp_freefall_list_windows",
+                json!({}),
+            ),
+            "TURN4_AUTO_WRITE" => call(
+                0,
+                "tc_auto_write",
+                "write",
+                json!({"path": "mid_session_auto.txt", "content": "jev-ok"}),
+            ),
+            _ => unreachable!("unexpected prompt: {prompt}"),
+        };
+        reply(json!({"tool_calls": [tc]}), 12, 5)
+    })
+    .await;
+
+    let created = core
+        .handle_route(
+            "sessions.create",
+            &json!({
+                "title": "Mid-Session Switch",
+                "projectDir": ws.to_string_lossy(),
+                "providerId": "openai",
+                "modelId": "gpt-4o",
+                "permissionMode": "default",
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+    // Turn 1 (`default`): opens & caches live Dim session with WorkspaceWrite; Freefall prompts!
+    let sent1 = core
+        .chat
+        .send_message(&sid, &json!("TURN1_DEFAULT"), vec![])
+        .unwrap();
+    let mid1 = sent1["messageId"].as_str().unwrap();
+    let approval1 = pending_approval(&core, &sid, mid1).await;
+    assert_eq!(
+        approval1["tool_call"]["name"],
+        "deepchat_mcp_freefall_list_windows"
+    );
+    let _ = approve_tool(&core, &sid, mid1, &approval1).await;
+
+    // Switch ALREADY-OPEN cached Dim session to `full_access`!
+    core.handle_route(
+        "sessions.setPermissionMode",
+        &json!({"sessionId": sid, "mode": "full_access"}),
+        1,
+    )
+    .await
+    .unwrap();
+
+    // Turn 2 (`full_access` on SAME cached Dim session): Freefall executes WITHOUT prompting!
+    let r2 = send(&core, &sid, "TURN2_FULL_FF").await;
+    assert_eq!(r2["status"], "sent", "{r2}");
+    let blocks2 = message_blocks(&core, r2["id"].as_str().unwrap());
+    assert!(
+        !blocks2
+            .iter()
+            .any(|b| b["action_type"] == "tool_call_permission"),
+        "Mid-session switch to full_access must immediately allow Freefall without prompt: {blocks2:?}"
+    );
+    assert!(
+        blocks2.iter().any(|b| {
+            b["type"] == "tool_call"
+                && b["tool_call"]["name"] == "deepchat_mcp_freefall_list_windows"
+                && b["status"] == "success"
+        }),
+        "{blocks2:?}"
+    );
+
+    // Switch SAME cached Dim session back to `default`!
+    core.handle_route(
+        "sessions.setPermissionMode",
+        &json!({"sessionId": sid, "mode": "default"}),
+        1,
+    )
+    .await
+    .unwrap();
+
+    // Turn 3 (`default` again on SAME cached Dim session): MUST immediately prompt again!
+    let sent3 = core
+        .chat
+        .send_message(&sid, &json!("TURN3_DEFAULT_AGAIN"), vec![])
+        .unwrap();
+    let mid3 = sent3["messageId"].as_str().unwrap();
+    let approval3 = pending_approval(&core, &sid, mid3).await;
+    assert_eq!(
+        approval3["tool_call"]["name"],
+        "deepchat_mcp_freefall_list_windows"
+    );
+    assert_eq!(jev_calls.load(Ordering::SeqCst), 0);
+    let _ = approve_tool(&core, &sid, mid3, &approval3).await;
+
+    // Switch SAME cached Dim session to `auto_approve` (`助手代审`)!
+    core.handle_route(
+        "sessions.setPermissionMode",
+        &json!({"sessionId": sid, "mode": "auto_approve"}),
+        1,
+    )
+    .await
+    .unwrap();
+
+    // Turn 4 (`auto_approve` on SAME cached Dim session): `write` invokes JEV and auto-allows!
+    let r4 = send(&core, &sid, "TURN4_AUTO_WRITE").await;
+    assert_eq!(r4["status"], "sent", "{r4}");
+    assert_eq!(
+        jev_calls.load(Ordering::SeqCst),
+        1,
+        "Mid-session switch to auto_approve must immediately activate JEV review"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("mid_session_auto.txt")).unwrap(),
+        "jev-ok"
+    );
+
+    core.mcp.shutdown().await;
     core.shutdown_async().await;
 }

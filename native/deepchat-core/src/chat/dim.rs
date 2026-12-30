@@ -452,6 +452,76 @@ pub(super) struct LiveTurn {
     pub title_ready: tokio::sync::watch::Sender<Option<bool>>,
 }
 
+pub(super) fn permission_preset_for_mode(mode: &str) -> PermissionPreset {
+    match mode {
+        "full_access" => PermissionPreset::FullAccess,
+        "auto_approve" => PermissionPreset::AutoReview,
+        _ => PermissionPreset::WorkspaceWrite,
+    }
+}
+
+pub(super) fn permission_mode_rank(mode: &str) -> u8 {
+    match mode {
+        "full_access" => 2,
+        "auto_approve" => 1,
+        _ => 0,
+    }
+}
+
+pub(super) fn preset_max_permission_mode(preset: PermissionPreset) -> &'static str {
+    match preset {
+        PermissionPreset::FullAccess => "full_access",
+        PermissionPreset::AutoReview => "auto_approve",
+        PermissionPreset::WorkspaceWrite | PermissionPreset::ReadOnly => "default",
+    }
+}
+
+pub(super) fn strictest_permission_mode<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if permission_mode_rank(a) <= permission_mode_rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
+pub(super) fn resolve_effective_permission_mode(
+    sessions: &SessionService,
+    sid: &str,
+    parent_hint: Option<&str>,
+) -> String {
+    let mut effective = "full_access".to_owned();
+    let mut found = false;
+    let session = sessions.get_session(sid).ok().flatten();
+    let parent_id = parent_hint.map(str::to_owned).or_else(|| {
+        session
+            .as_ref()
+            .and_then(|s| s["parentSessionId"].as_str())
+            .map(str::to_owned)
+    });
+    if let Some(s) = session.as_ref()
+        && let Some(mode) = s["permissionMode"].as_str()
+    {
+        effective = mode.to_owned();
+        found = true;
+    }
+    if let Some(pid) = parent_id.as_deref()
+        && let Ok(Some(parent)) = sessions.get_session(pid)
+        && let Some(mode) = parent["permissionMode"].as_str()
+    {
+        effective = if found {
+            strictest_permission_mode(&effective, mode).to_owned()
+        } else {
+            mode.to_owned()
+        };
+        found = true;
+    }
+    if found {
+        effective
+    } else {
+        "default".to_owned()
+    }
+}
+
 /// Slim per-session binding replacing the legacy 34-field `Product` God-struct.
 /// All long-lived desktop services live behind narrow ports in `self.ports`.
 pub(super) struct SessionBinding {
@@ -464,7 +534,7 @@ pub(super) struct SessionBinding {
     pub agent_id: String,
     pub parent: Option<String>,
     pub project_dir: Option<String>,
-    pub permission_mode: String,
+    pub permission_mode: RwLock<String>,
     pub code_mode: bool,
     pub effective_params: EffectiveGenerationParams,
     pub caps: ModelCapabilities,
@@ -554,6 +624,9 @@ impl SessionBinding {
             .filter(|s| !s.is_empty())
             .map(String::from);
         let code_mode = ports.sessions.resolve_effective_tool_mode(&sid).0 == "code";
+        let parent = session["parentSessionId"].as_str().map(String::from);
+        let permission_mode =
+            resolve_effective_permission_mode(&ports.sessions, &sid, parent.as_deref());
         Arc::new(Self {
             ports,
             sid,
@@ -562,12 +635,9 @@ impl SessionBinding {
             provider_id,
             model_id,
             agent_id,
-            parent: session["parentSessionId"].as_str().map(String::from),
+            parent,
             project_dir: session["projectDir"].as_str().map(String::from),
-            permission_mode: session["permissionMode"]
-                .as_str()
-                .unwrap_or("full_access")
-                .to_owned(),
+            permission_mode: RwLock::new(permission_mode),
             code_mode,
             effective_params,
             caps,
@@ -578,6 +648,22 @@ impl SessionBinding {
             summary_boundaries: Default::default(),
             live: None,
         })
+    }
+
+    pub(super) fn set_permission_mode(&self, mode: String) {
+        if let Ok(mut g) = self.permission_mode.write() {
+            *g = mode;
+        }
+    }
+
+    pub(super) fn effective_permission_mode(&self) -> String {
+        let resolved = resolve_effective_permission_mode(
+            &self.ports.sessions,
+            &self.sid,
+            self.parent.as_deref(),
+        );
+        self.set_permission_mode(resolved.clone());
+        resolved
     }
 
     pub(super) fn live(&self) -> Result<&Arc<LiveTurn>, HostError> {
@@ -644,7 +730,7 @@ impl SessionBinding {
             agent_id: self.agent_id.clone(),
             parent_session_id: self.parent.clone(),
             project_dir: self.project_dir.clone(),
-            permission_mode: self.permission_mode.clone(),
+            permission_mode: self.effective_permission_mode(),
             tool_mode: mode.to_owned(),
             code_mode: self.code_mode,
             is_task_input: self.task_input().is_some(),
@@ -870,11 +956,8 @@ impl SessionBinding {
             ..Default::default()
         });
 
-        config.permission_policy.preset = if self.permission_mode == "full_access" {
-            PermissionPreset::FullAccess
-        } else {
-            PermissionPreset::AutoReview
-        };
+        let effective_mode = self.effective_permission_mode();
+        config.permission_policy.preset = permission_preset_for_mode(&effective_mode);
 
         let disabled = self.disabled_tools().unwrap_or_default();
         let (mode, _) = self.ports.sessions.resolve_effective_tool_mode(&self.sid);
@@ -1257,6 +1340,47 @@ impl Runtime {
 
     pub async fn lock(&self, sid: &str) -> tokio::sync::OwnedMutexGuard<()> {
         self.registry.gate(&sha256_hex(sid)).lock_owned().await
+    }
+
+    /// Synchronizes an already-open Dim session (and any active child bindings) with the
+    /// session's current persisted `permission_mode` so mid-session switches in the UI
+    /// take effect immediately without stale cached policies.
+    pub(in crate::chat) async fn sync_session_permission_mode(&self, sid: &str) {
+        let mut target_sids = vec![sid.to_owned()];
+        if let Ok(active) = self.registry.active.lock() {
+            for weak in active.values() {
+                if let Some(binding) = weak.upgrade()
+                    && binding.parent.as_deref() == Some(sid)
+                    && !target_sids.contains(&binding.sid)
+                {
+                    target_sids.push(binding.sid.clone());
+                }
+            }
+        }
+        for target_sid in target_sids {
+            let dim_id = sha256_hex(&target_sid);
+            let parent_hint = self
+                .registry
+                .current(&dim_id)
+                .ok()
+                .and_then(|b| b.parent.clone());
+            let effective_mode = resolve_effective_permission_mode(
+                &self.ports.sessions,
+                &target_sid,
+                parent_hint.as_deref(),
+            );
+            if let Ok(binding) = self.registry.current(&dim_id) {
+                binding.set_permission_mode(effective_mode.clone());
+            }
+            if let Some(host) = self.host.get()
+                && let Some(session) = host.agent.get_session(&dim_id)
+                && let Ok(line) = session.line(types::ROOT_BRANCH_ID)
+                && let Ok(permission) = line.service::<capabilities::permission::Permission>()
+            {
+                let desired_preset = permission_preset_for_mode(&effective_mode);
+                let _ = history::sync_permission_preset(&permission, desired_preset).await;
+            }
+        }
     }
 }
 

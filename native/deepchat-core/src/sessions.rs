@@ -2112,20 +2112,27 @@ impl SessionService {
                         .and_then(Value::as_str)
                         .unwrap_or("full_access"),
                 );
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    conn.execute(
-                        "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
-                         VALUES (?1, '', '', ?2)
-                         ON CONFLICT(id) DO UPDATE SET permission_mode = excluded.permission_mode",
-                        params![sid, mode],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    let _ = conn.execute(
-                        "UPDATE new_sessions SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
-                        params![now_ms(), sid],
+                Some((|| {
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        conn.execute(
+                            "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
+                             VALUES (?1, '', '', ?2)
+                             ON CONFLICT(id) DO UPDATE SET permission_mode = excluded.permission_mode",
+                            params![sid, mode],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let _ = conn.execute(
+                            "UPDATE new_sessions SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+                            params![now_ms(), sid],
+                        );
+                        Ok(())
+                    })?;
+                    self.emit(
+                        "sessions.updated",
+                        json!({ "sessionIds": [sid], "reason": "updated" }),
                     );
                     Ok(json!({ "updated": true }))
-                }))
+                })())
             }
             "sessions.getGenerationSettings" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");

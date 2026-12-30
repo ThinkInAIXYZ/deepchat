@@ -52,9 +52,21 @@ pub(crate) struct PermissionCheckContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PermissionVerdict {
     Allow,
-    Ask { reason: String, has_policy: bool },
-    Deny { reason: String },
-    Defer { has_policy: bool },
+    /// Direct user confirmation required (never delegated to JEV auto-review).
+    /// `explicit_plugin` is true for explicit plugin `"ask"` policies (e.g. non-Freefall
+    /// plugins in all modes, or macOS Freefall outside `full_access`).
+    Ask {
+        reason: String,
+        explicit_plugin: bool,
+    },
+    /// Eligible for JEV AI auto-review (`auto_approve` / `助手代审` mode only); fails closed
+    /// to user confirmation when JEV is unconfigured, uncertain, or unavailable.
+    ReviewWithJev {
+        reason: String,
+    },
+    Deny {
+        reason: String,
+    },
 }
 
 /// Narrow port for model catalog, connection resolution, OAuth lease recovery,
@@ -111,6 +123,12 @@ pub(crate) trait DimToolSurface: Send + Sync + 'static {
 
     /// Optional plugin-level policy override (`"allow" | "ask" | "deny"`).
     fn tool_policy(&self, tool_name: &str) -> Option<String>;
+
+    /// Whether `tool_name` belongs to the macOS Freefall computer-use plugin whose `"ask"`
+    /// policy is satisfied by a `full_access` session grant.
+    fn is_freefall_computer_use_tool(&self, _tool_name: &str) -> bool {
+        false
+    }
 
     /// Validates whether `target` lies inside DeepChat's registered workspaces,
     /// session project dir, default chat workspace, or app artifacts.
@@ -683,9 +701,6 @@ impl DimToolSurface for DesktopToolSurface {
             let Ok(Some(session)) = self.sessions.get_session(id) else {
                 return Vec::new();
             };
-            if session["permissionMode"] == "default" && ctx.permission_mode != "default" {
-                return Vec::new();
-            }
             if let Some(arr) = session["disabledAgentTools"].as_array() {
                 disabled.extend(arr.iter().filter_map(Value::as_str).map(String::from));
             }
@@ -794,6 +809,12 @@ impl DimToolSurface for DesktopToolSurface {
             .read()
             .ok()
             .and_then(|g| g.as_ref().and_then(|f| f(tool_name)))
+    }
+
+    fn is_freefall_computer_use_tool(&self, tool_name: &str) -> bool {
+        self.mcp
+            .get()
+            .is_some_and(|mcp| mcp.is_freefall_computer_use_tool(tool_name))
     }
 
     fn check_workspace_path(
@@ -1033,30 +1054,48 @@ impl DimPermissionHost for DesktopPermissionHost {
                 }
             }
         }
-        let policy = self.tools.tool_policy(&name);
+        let policy = self.tools.tool_policy(&call.name).or_else(|| {
+            (name != call.name)
+                .then(|| self.tools.tool_policy(&name))
+                .flatten()
+        });
         if policy.as_deref() == Some("deny") {
             return PermissionVerdict::Deny {
                 reason: "Tool call denied by plugin policy".into(),
             };
+        }
+        if policy.as_deref() == Some("allow") {
+            return PermissionVerdict::Allow;
         }
         let args = json!(call.input).to_string();
         let key = self.approval_key(ctx, &name, &args);
         if self.is_remembered(&ctx.session_id, &key) {
             return PermissionVerdict::Allow;
         }
-        let has_policy = policy.is_some();
-        if name != "ask_user"
-            && (policy.as_deref() == Some("ask")
-                || (ctx.permission_mode == "default"
-                    && !has_policy
-                    && !is_read_only_tool_call(&name, &args)))
-        {
+        if policy.as_deref() == Some("ask") {
+            let is_freefall = self.tools.is_freefall_computer_use_tool(&call.name)
+                || (name != call.name && self.tools.is_freefall_computer_use_tool(&name));
+            if is_freefall && ctx.permission_mode == "full_access" {
+                return PermissionVerdict::Allow;
+            }
             return PermissionVerdict::Ask {
                 reason: "Desktop tool requires confirmation".into(),
-                has_policy,
+                explicit_plugin: true,
             };
         }
-        PermissionVerdict::Defer { has_policy }
+        if name == "ask_user" || is_read_only_tool_call(&name, &args) {
+            return PermissionVerdict::Allow;
+        }
+        match ctx.permission_mode.as_str() {
+            "full_access" => PermissionVerdict::Allow,
+            "auto_approve" => PermissionVerdict::ReviewWithJev {
+                reason: "Desktop tool requires confirmation".into(),
+            },
+            _ => PermissionVerdict::Ask {
+                reason: "Desktop tool requires confirmation".into(),
+                explicit_plugin: false,
+            },
+        }
     }
 
     fn review_with_jev<'a>(

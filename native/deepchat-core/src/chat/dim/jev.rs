@@ -540,7 +540,7 @@ mod tests {
             agent_id: "deepchat".into(),
             parent_session_id: None,
             project_dir: Some(dir.path().display().to_string()),
-            permission_mode: "default".into(),
+            permission_mode: "auto_approve".into(),
             code_mode: false,
             code_enabled: false,
             allowed_tools: HashSet::from(["write".into()]),

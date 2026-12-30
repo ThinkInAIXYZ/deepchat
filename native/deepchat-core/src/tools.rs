@@ -340,13 +340,19 @@ pub(crate) fn canonicalize_tool_name(raw: &str) -> String {
         "memory_search" => "memory_recall".into(),
         "memory_save" | "memory_add" => "memory_remember".into(),
         "knowledge_query" | "knowledge_search" => "query_knowledge".into(),
-        other => {
-            if let Some(rest) = other.strip_prefix("deepchat_mcp_cua_") {
-                format!("deepchat_mcp_freefall_{rest}")
-            } else {
-                other.to_string()
-            }
-        }
+        other => other.to_string(),
+    }
+}
+
+fn legacy_computer_use_disabled_name(name: &str) -> Option<String> {
+    if let Some(rest) = name.strip_prefix("deepchat_mcp_freefall_") {
+        Some(format!("deepchat_mcp_cua_{rest}"))
+    } else if cfg!(target_os = "macos")
+        && let Some(rest) = name.strip_prefix("deepchat_mcp_cua_")
+    {
+        Some(format!("deepchat_mcp_freefall_{rest}"))
+    } else {
+        None
     }
 }
 
@@ -363,6 +369,9 @@ pub(crate) fn is_tool_disabled(raw_name: &str, disabled: &HashSet<String>) -> bo
     let name = raw_name.trim();
     let canon = canonicalize_tool_name(name);
     if disabled.contains(name) || disabled.contains(&canon) {
+        return true;
+    }
+    if legacy_computer_use_disabled_name(name).is_some_and(|alias| disabled.contains(&alias)) {
         return true;
     }
     if name == "execute" && (disabled.contains("exec") || disabled.contains("execute")) {
@@ -392,6 +401,10 @@ pub(crate) fn canonicalize_disabled_tool_names(raw: &[String]) -> Vec<String> {
         }
         if let Some(targets) = DISABLED_TOOL_ALIASES.get(trimmed) {
             set.extend(targets.iter().map(|name| name.to_string()));
+        } else if cfg!(target_os = "macos")
+            && let Some(rest) = trimmed.strip_prefix("deepchat_mcp_cua_")
+        {
+            set.insert(format!("deepchat_mcp_freefall_{rest}"));
         } else {
             set.insert(canonicalize_tool_name(trimmed));
         }
