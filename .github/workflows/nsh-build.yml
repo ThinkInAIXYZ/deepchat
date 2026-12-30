@@ -42,7 +42,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config \
+            bubblewrap apparmor-profiles
+          # Ubuntu 24.04 ships a dedicated user namespace profile for Bubblewrap.
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --cap-drop ALL \
+            --ro-bind / / --proc /proc --dev /dev -- /bin/true
 
       - name: Install NSH CLI (Unix)
         if: runner.os != 'Windows'

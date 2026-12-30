@@ -115,7 +115,12 @@ jobs:
       - name: Install Linux GTK4 / WebKitGTK 6 / libsecret dev dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config \
+            bubblewrap apparmor-profiles
+          # Ubuntu 24.04 ships a dedicated user namespace profile for Bubblewrap.
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --cap-drop ALL \
+            --ro-bind / / --proc /proc --dev /dev -- /bin/true
 
       - name: Cache Cargo registry and workspace build targets
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
