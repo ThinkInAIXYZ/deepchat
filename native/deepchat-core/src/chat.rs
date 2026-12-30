@@ -214,6 +214,7 @@ impl TaskInput {
 
 #[derive(Default)]
 struct TurnOptions {
+    detached_at: Option<i64>,
     tools: Vec<ToolDefinition>,
     submission_id: Option<String>,
     max_rounds: Option<u64>,
@@ -240,12 +241,20 @@ struct RunRecord {
     run_id: String,
     session_id: String,
     created_at: i64,
+    last_message_id: String,
+    terminal: Option<(&'static str, i64)>,
     cursor_seq: u64,
     updates: broadcast::Sender<(u64, String, Value)>,
 }
 
 impl RunRecord {
     fn publish(&mut self, name: &str, data: &Value) {
+        // A consumed steer can move the same Dim turn to a new assistant row.
+        if let Some(id) = data["messageId"].as_str()
+            && id != self.last_message_id
+        {
+            self.last_message_id = id.to_owned();
+        }
         self.cursor_seq += 1;
         if self.updates.receiver_count() > 0 {
             let _ = self
@@ -545,7 +554,7 @@ impl ChatService {
                 tools: provided_tools,
                 submission_id,
                 max_rounds,
-                task_input: None,
+                ..Default::default()
             },
             None,
         )
@@ -817,6 +826,40 @@ impl ChatService {
             revision: Arc::new(AtomicU64::new(0)),
             started_at: now_ms(),
         });
+        // Register before the first snapshot or a fast completion can beat the subscriber.
+        if let Some(created_at) = options.detached_at {
+            self.run_records.lock().unwrap().insert(
+                request_id.clone(),
+                RunRecord {
+                    run_id: request_id.clone(),
+                    session_id: session_id.to_owned(),
+                    created_at,
+                    last_message_id: assistant_msg_id.clone(),
+                    terminal: None,
+                    cursor_seq: 1,
+                    updates: broadcast::channel(16).0,
+                },
+            );
+            (self.events)(
+                "runs.created".into(),
+                json!({
+                    "runId": request_id,
+                    "sessionId": session_id,
+                    "status": "generating",
+                    "createdAt": created_at,
+                }),
+            );
+            (self.events)(
+                "runs.turn.accepted".into(),
+                json!({
+                    "runId": request_id,
+                    "sessionId": session_id,
+                    "requestId": request_id,
+                    "messageId": assistant_msg_id,
+                    "acceptedAt": created_at,
+                }),
+            );
+        }
         if prepared.is_some() {
             output.snapshot(Vec::new());
         }
@@ -1281,55 +1324,21 @@ impl ChatService {
             disabled_tools.as_deref(),
         );
 
-        let sent = self.send_message_with_options(
+        let created_at = now_ms();
+        let start = self.sessions.turn_start.lock().map_err(|e| e.to_string())?;
+        let sent = self.start_turn(
+            start,
             &sid,
             &json!(prompt),
-            Vec::new(),
+            TurnOptions {
+                detached_at: Some(created_at),
+                max_rounds: input["maxTurns"].as_u64().filter(|&limit| limit > 0),
+                ..Default::default()
+            },
             None,
-            input["maxTurns"].as_u64().filter(|&limit| limit > 0),
         )?;
-        let created_at = now_ms();
-        let req_id = sent["requestId"].as_str().map(String::from);
-        let msg_id = sent["messageId"].as_str().map(String::from);
-        let run_id = req_id
-            .clone()
-            .unwrap_or_else(|| format!("run-{}", uuid::Uuid::new_v4().simple()));
-
-        if let Ok(mut g) = self.run_records.lock() {
-            g.insert(
-                run_id.clone(),
-                RunRecord {
-                    run_id: run_id.clone(),
-                    session_id: sid.clone(),
-                    created_at,
-                    cursor_seq: 1,
-                    updates: broadcast::channel(16).0,
-                },
-            );
-        }
-
-        (self.events)(
-            "runs.created".into(),
-            json!({
-                "runId": run_id,
-                "sessionId": sid,
-                "status": "generating",
-                "createdAt": created_at,
-            }),
-        );
-        (self.events)(
-            "runs.turn.accepted".into(),
-            json!({
-                "runId": run_id,
-                "sessionId": sid,
-                "requestId": req_id,
-                "messageId": msg_id,
-                "acceptedAt": created_at,
-            }),
-        );
-
         Ok(json!({
-            "runId": run_id,
+            "runId": sent["requestId"],
             "sessionId": sid,
             "status": "generating",
             "requestId": sent["requestId"],
@@ -1341,17 +1350,26 @@ impl ChatService {
     fn handle_runs_cancel(&self, input: &Value) -> Result<Value, String> {
         let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
         let mut cancelled = false;
-        let mut session_id = self
+        let record = self
             .run_records
             .lock()
-            .ok()
-            .and_then(|g| g.get(run_id).map(|r| r.session_id.clone()))
+            .map_err(|e| e.to_string())?
+            .get(run_id)
+            .cloned();
+        if let Some((status, _)) = record.as_ref().and_then(|r| r.terminal) {
+            return Ok(json!({"runId":run_id, "cancelRequested":false, "status":status}));
+        }
+        let mut session_id = record
+            .as_ref()
+            .map(|r| r.session_id.clone())
             .unwrap_or_else(|| run_id.to_string());
 
         if let Ok(mut g) = self.active_turns.lock() {
             let key = g
                 .iter()
-                .find(|(sid, v)| v.request_id == run_id || sid.as_str() == session_id.as_str())
+                .find(|(sid, v)| {
+                    v.request_id == run_id || (record.is_none() && sid.as_str() == run_id)
+                })
                 .map(|(k, _)| k.clone());
             if let Some(k) = key {
                 session_id = k.clone();
@@ -1434,17 +1452,24 @@ impl ChatService {
             .lock()
             .map(|g| g.contains_key(&sid))
             .unwrap_or(false);
-        let phase = if awaiting {
+        let terminal = rec_opt.as_ref().and_then(|r| r.terminal);
+        let phase = if terminal.is_some() {
+            "terminal"
+        } else if awaiting {
             "awaiting_interaction"
-        } else if is_running || status == "generating" {
+        } else if rec_opt.is_some() || is_running || status == "generating" {
             "running"
         } else {
             "terminal"
         };
 
-        let page = self
-            .sessions
-            .list_messages_page(&sid, cursor_seq, cursor_id, limit)?;
+        let page = self.sessions.list_messages_page_through(
+            &sid,
+            cursor_seq,
+            cursor_id,
+            limit,
+            rec_opt.as_ref().map(|r| r.last_message_id.as_str()),
+        )?;
         let raw_msgs = page["messages"].as_array().cloned().unwrap_or_default();
         let messages: Vec<Value> = raw_msgs
             .iter()
@@ -1468,12 +1493,12 @@ impl ChatService {
             "sessionId": sid,
             "agentId": agent_id,
             "title": title,
-            "status": status,
+            "status": terminal.map_or(status.as_str(), |(status, _)| status),
             "phase": phase,
             "providerId": provider_id,
             "modelId": model_id,
-            "createdAt": created_at,
-            "updatedAt": updated_at,
+            "createdAt": rec_opt.as_ref().map_or(created_at, |r| r.created_at),
+            "updatedAt": terminal.map_or(updated_at, |(_, finished_at)| finished_at),
             "messages": messages,
             "nextCursor": page["nextCursor"],
             "hasMore": page["hasMore"],
@@ -1882,7 +1907,13 @@ fn write_usage(meta: &mut Value, usage: &TokenUsage, rounds: usize, calls: usize
 }
 
 impl DesktopTurn {
-    pub(crate) fn release(&self) {
+    fn release(&self, status: &'static str) {
+        if let Ok(mut runs) = self.run_records.lock()
+            && let Some(record) = runs.get_mut(&self.turn.request_id)
+        {
+            record.terminal = Some((status, now_ms()));
+            record.publish("runs.snapshot", &Value::Null);
+        }
         if let Ok(mut turns) = self.active_turns.lock()
             && turns
                 .get(&self.sid)
@@ -1891,11 +1922,6 @@ impl DesktopTurn {
             turns.remove(&self.sid);
         }
         self.sessions.finish_active_run(&self.turn.request_id);
-        if let Ok(mut runs) = self.run_records.lock()
-            && let Some(record) = runs.get_mut(&self.turn.request_id)
-        {
-            record.publish("runs.snapshot", &Value::Null);
-        }
     }
 
     pub(crate) fn snapshot(&self, blocks: Vec<Value>) {
@@ -2006,7 +2032,11 @@ impl DesktopTurn {
             );
         }
 
-        self.release();
+        self.release(if failure_error.is_some() {
+            "error"
+        } else {
+            "idle"
+        });
 
         // Automatically drain the next queued pending input on a fresh task tick once this turn
         // settles cleanly, guaranteeing Turn 1 completion events flush cleanly before Turn 2 starts.

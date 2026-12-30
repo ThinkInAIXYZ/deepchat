@@ -924,9 +924,38 @@ impl SessionService {
         cursor_id: Option<&str>,
         limit: i64,
     ) -> Result<Value, String> {
+        self.list_messages_page_through(session_id, cursor_order_seq, cursor_id, limit, None)
+    }
+
+    pub(crate) fn list_messages_page_through(
+        &self,
+        session_id: &str,
+        mut cursor_order_seq: Option<i64>,
+        mut cursor_id: Option<&str>,
+        limit: i64,
+        last_message_id: Option<&str>,
+    ) -> Result<Value, String> {
         let _ = self.reconcile_interrupted_pending_messages(Some(session_id));
         let clamped = limit.clamp(1, 500);
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            // Clamp before pagination. A cleared or retried turn must not expose its replacement.
+            if let Some(id) = last_message_id {
+                let last: Option<i64> = conn
+                    .query_row(
+                        "SELECT order_seq FROM deepchat_messages WHERE session_id = ?1 AND id = ?2",
+                        params![session_id, id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                let Some(last) = last else {
+                    return Ok(json!({"messages":[], "hasMore":false, "nextCursor":null}));
+                };
+                if cursor_order_seq.is_none_or(|seq| seq > last) {
+                    cursor_order_seq = Some(last.saturating_add(1));
+                    cursor_id = None;
+                }
+            }
             let mut raw_rows: Vec<RawMessageRow> = if let Some(c_seq) = cursor_order_seq {
                 let cid = cursor_id.unwrap_or("");
                 let mut stmt = conn

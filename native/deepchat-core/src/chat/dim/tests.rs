@@ -197,6 +197,121 @@ async fn cli_streams_model_deltas_and_targeted_run_snapshots_before_the_result()
     core.shutdown();
 }
 
+#[tokio::test]
+async fn reconnecting_to_a_finished_run_is_isolated_from_the_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(dir.path());
+    provider(&core, |_, _| {
+        reply(json!({"content":"first answer"}), 12, 2)
+    })
+    .await;
+    let run = core
+        .handle_route(
+            "sessions.runDetached",
+            &json!({"providerId":"openai","modelId":"gpt-4o","prompt":"first prompt"}),
+            1,
+        )
+        .await
+        .unwrap();
+    let sid = run["sessionId"].as_str().unwrap();
+    wait_until(|| !core.sessions.has_active_run(sid)).await;
+    let query = json!({"runId":run["runId"]});
+    let first = core.handle_route("runs.get", &query, 1).await.unwrap();
+    assert_eq!(first["phase"], "terminal");
+    assert_eq!(first["messages"][1]["text"], "first answer");
+
+    core.handle_route(
+        "chat.sendMessage",
+        &json!({"sessionId":sid,"content":"next prompt"}),
+        1,
+    )
+    .await
+    .unwrap();
+    assert!(core.sessions.has_active_run(sid));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let result = tokio::time::timeout(Duration::from_secs(2), core.chat.watch_run(&query, tx))
+        .await
+        .expect("a finished run must close on reconnect")
+        .unwrap();
+    let event = rx.recv().await.unwrap();
+    assert_eq!(event["event"], "runs.snapshot");
+    assert_eq!(event["cursor"], result["lastCursor"]);
+    assert_eq!(event["data"]["run"], first);
+    assert!(rx.recv().await.is_none());
+
+    let cancel = core.handle_route("runs.cancel", &query, 1).await.unwrap();
+    assert_eq!(cancel["cancelRequested"], false);
+    assert_eq!(cancel["status"], "idle");
+    wait_until(|| !core.sessions.has_active_run(sid)).await;
+    let page = core
+        .handle_route(
+            "runs.get",
+            &json!({
+                "runId":run["runId"], "limit":1, "cursor":{"orderSeq":9999,"id":"later"}
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page["messages"], json!([first["messages"][1]]));
+    assert_eq!(page["hasMore"], true);
+    let older = core
+        .handle_route(
+            "runs.get",
+            &json!({
+                "runId":run["runId"], "cursor":page["nextCursor"]
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(older["messages"], json!([first["messages"][0]]));
+    assert_eq!(older["hasMore"], false);
+    core.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_vertex_stream_reports_usage_before_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(dir.path());
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new().route("/models/gemini:streamGenerateContent", post(|| async {
+        let data = json!({
+            "candidates":[{"content":{"parts":[{"text":"answer"}]},"finishReason":"STOP"}],
+            "usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":2,"totalTokenCount":14}
+        });
+        ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], format!("data: {data}\n\n"))
+    }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    core.providers
+        .upsert_provider(
+            &json!({"id":"vertex","name":"Vertex AI","apiType":"vertex",
+            "enable":true,"custom":false,"baseUrl":format!("http://{addr}")}),
+            None,
+        )
+        .unwrap();
+    let body = cli_request(&core, "stream").await.json(&json!({
+        "id":"req","method":"models.invoke","params":{
+            "providerId":"vertex","modelId":"gemini","messages":[{"role":"user","content":"hello"}]
+        }
+    })).send().await.unwrap().text().await.unwrap();
+    let records: Vec<Value> = body
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(records.len(), 4, "{body}");
+    assert_eq!(records[0]["data"]["type"], "text_delta");
+    assert_eq!(records[1]["data"]["type"], "usage");
+    assert_eq!(records[1]["data"]["usage"]["totalTokens"], 14);
+    assert_eq!(records[2]["data"]["type"], "stop");
+    assert_eq!(records[3]["result"]["usage"], records[1]["data"]["usage"]);
+    core.shutdown();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn cli_ocr_validates_the_uploaded_bytes_without_persisting_an_artifact() {
