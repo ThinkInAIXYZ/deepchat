@@ -98,6 +98,149 @@ fn call(i: usize, id: &str, name: &str, input: Value) -> Value {
     json!({"index":i,"id":id,"type":"function","function":{"name":name,"arguments":input.to_string()}})
 }
 
+#[cfg(unix)]
+async fn cli_request(core: &Arc<DeepChatCore>, path: &str) -> reqwest::RequestBuilder {
+    core.start_background_services();
+    wait_until(|| core.cli.descriptor_path().exists()).await;
+    reqwest::Client::builder()
+        .unix_socket(core.cli.socket_path().to_owned())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap()
+        .post(format!("http://localhost/v1/{path}"))
+        .bearer_auth(core.cli.token_for_test())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_streams_model_deltas_and_targeted_run_snapshots_before_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(dir.path());
+    provider(&core, |body, _| {
+        if body["messages"][0]["content"] != "burst" {
+            return reply(json!({"content":"streamed"}), 14, 3);
+        }
+        let delta = json!({"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,
+            "model":"gpt-4o","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]});
+        let mut end = delta.clone();
+        end["choices"][0] = json!({"index":0,"delta":{},"finish_reason":"stop"});
+        let batch = format!("data: {delta}\n\n").repeat(512);
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            format!("{batch}data: {end}\n\ndata: [DONE]\n\n"),
+        )
+            .into_response()
+    })
+    .await;
+    let request = cli_request(&core, "stream").await;
+    let stream = |method: &str, params: Value| {
+        let req = request
+            .try_clone()
+            .unwrap()
+            .json(&json!({"id":"req","method":method,"params":params}));
+        async move {
+            let body = req.send().await.unwrap().text().await.unwrap();
+            let mut records: Vec<Value> = body
+                .lines()
+                .map(|s| serde_json::from_str(s).unwrap())
+                .collect();
+            let result = records.pop().unwrap();
+            assert_eq!(result["ok"], true, "{result}");
+            for (seq, event) in records.iter().enumerate() {
+                assert_eq!(event["sequence"], seq);
+                assert_eq!(event["requestId"], "req");
+            }
+            (records, result["result"].clone())
+        }
+    };
+    let (events, result) = stream(
+        "models.invoke",
+        json!({
+            "providerId":"openai","modelId":"gpt-4o","messages":[{"role":"user","content":"burst"}]
+        }),
+    )
+    .await;
+    assert!(events.iter().all(|event| event["event"] == "models.invoke"));
+    let text: String = events
+        .iter()
+        .filter(|e| e["data"]["type"] == "text_delta")
+        .map(|e| e["data"]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, "x".repeat(512));
+    assert_eq!(text, result["text"]);
+    assert_eq!(
+        events.last().unwrap()["data"]["reason"],
+        result["finishReason"]
+    );
+
+    let run = core
+        .handle_route(
+            "sessions.runDetached",
+            &json!({
+                "providerId":"openai","modelId":"gpt-4o","prompt":"hello"
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+    let (events, result) = stream(
+        "events.subscribe",
+        json!({"runId":run["runId"],"messageLimit":1}),
+    )
+    .await;
+    assert!(events.iter().all(|e| e["runId"] == run["runId"]));
+    let last = events.last().unwrap();
+    assert_eq!(last["event"], "runs.snapshot");
+    assert_eq!(last["cursor"], result["lastCursor"]);
+    assert_eq!(last["data"]["run"]["phase"], "terminal");
+    assert_eq!(last["data"]["run"]["messages"].as_array().unwrap().len(), 1);
+    core.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_ocr_validates_the_uploaded_bytes_without_persisting_an_artifact() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = make_test_core(dir.path());
+    // Exercise the real OCR format check without starting platform-specific Vision services.
+    let bytes = b"invalid image";
+    let request = json!({"id":"ocr", "method":"ocr.extractUpload", "params":{"mimeType":"image/png","dataBase64":"!"}});
+    let response: Value = cli_request(&core, "upload")
+        .await
+        .header(
+            "x-deepchat-upload-request",
+            URL_SAFE_NO_PAD.encode(request.to_string()),
+        )
+        .body(bytes.as_slice())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["ok"], false, "{response}");
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("unsupported_format:")
+    );
+    assert!(
+        !dir.path()
+            .join("artifacts")
+            .read_dir()
+            .into_iter()
+            .flatten()
+            .any(|f| f
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "bin"))
+    );
+    core.shutdown();
+}
+
 /// Exposes non-fixed mock `read_file` / `write_file` tools alongside product tools
 /// for scripted unit tests that install a custom `set_tool_executor` mock.
 fn install_mock_file_tools(core: &DeepChatCore) {

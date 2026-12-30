@@ -31,7 +31,7 @@ pub mod tools;
 use crate::acp::AcpService;
 use crate::browser::BrowserService;
 use crate::chat::ChatService;
-use crate::cli_server::CliControlServer;
+use crate::cli_server::{CliControlServer, CliTransport};
 use crate::config::ConfigWorkspaceService;
 use crate::desktop::DesktopShellService;
 use crate::knowledge::KnowledgeService;
@@ -871,15 +871,27 @@ impl DeepChatCore {
         self.remote.start_enabled();
         self.scheduler.start_background_loop();
         let weak_core = Arc::downgrade(self);
-        self.cli.set_route_dispatcher(Arc::new(move |route, input| {
-            let weak = weak_core.clone();
-            Box::pin(async move {
-                let core = weak
-                    .upgrade()
-                    .ok_or_else(|| "DeepChatCore has been shut down".to_string())?;
-                core.handle_route(&route, &input, 1).await
-            })
-        }));
+        self.cli
+            .set_route_dispatcher(Arc::new(move |route, input, transport| {
+                let weak = weak_core.clone();
+                Box::pin(async move {
+                    let core = weak
+                        .upgrade()
+                        .ok_or_else(|| "DeepChatCore has been shut down".to_string())?;
+                    match (route.as_str(), transport) {
+                        ("ocr.extractUpload", CliTransport::Upload(bytes)) => {
+                            core.handle_ocr_extract(&route, &input, Some(bytes)).await
+                        }
+                        ("models.invoke", CliTransport::Stream(tx)) => {
+                            core.handle_models_invoke(&input, Some(tx)).await
+                        }
+                        ("events.subscribe", CliTransport::Stream(tx)) => {
+                            core.chat.watch_run(&input, tx).await
+                        }
+                        _ => core.handle_route(&route, &input, 1).await,
+                    }
+                })
+            }));
         self.cli.start_auto_if_runtime();
     }
 
@@ -920,7 +932,7 @@ impl DeepChatCore {
                     .map(|cache| json!({ "cache": cache }));
             }
             "ocr.extractUpload" | "ocr.extractArtifact" => {
-                return self.handle_ocr_extract(route, input).await;
+                return self.handle_ocr_extract(route, input, None).await;
             }
             "databaseSecurity.getStatus" => {
                 return Ok(json!({ "status": self.storage.security.get_status() }));
@@ -1202,7 +1214,7 @@ impl DeepChatCore {
     ) -> Option<Result<Value, String>> {
         // Explicit `models.invoke` directly uses our in-process Rust `NativeLlmEngine`!
         if route == "models.invoke" {
-            return Some(self.handle_models_invoke(input).await);
+            return Some(self.handle_models_invoke(input, None).await);
         }
         // A17: Route ACP debug/warmup/process-configOptions directly to `AcpService` BEFORE `providers`!
         if matches!(
@@ -1268,7 +1280,12 @@ impl DeepChatCore {
         None
     }
 
-    async fn handle_ocr_extract(&self, route: &str, input: &Value) -> Result<Value, String> {
+    async fn handle_ocr_extract(
+        &self,
+        route: &str,
+        input: &Value,
+        upload: Option<Vec<u8>>,
+    ) -> Result<Value, String> {
         let started = std::time::Instant::now();
         let backend = input
             .get("backend")
@@ -1299,15 +1316,21 @@ impl DeepChatCore {
                 .and_then(Value::as_str)
                 .unwrap_or("image/png")
                 .to_string();
-            let raw_b64 = input
-                .get("dataBase64")
-                .or_else(|| input.get("base64"))
-                .or_else(|| input.get("bytesBase64"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| "ocr.extractUpload requires binary upload payload".to_string())?;
-            let stripped = raw_b64.split(',').next_back().unwrap_or(raw_b64);
-            let data = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, stripped)
-                .map_err(|e| format!("invalid base64 OCR payload: {e}"))?;
+            let data = if let Some(bytes) = upload {
+                bytes
+            } else {
+                let raw_b64 = input
+                    .get("dataBase64")
+                    .or_else(|| input.get("base64"))
+                    .or_else(|| input.get("bytesBase64"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        "ocr.extractUpload requires binary upload payload".to_string()
+                    })?;
+                let stripped = raw_b64.split(',').next_back().unwrap_or(raw_b64);
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, stripped)
+                    .map_err(|e| format!("invalid base64 OCR payload: {e}"))?
+            };
             (data, mt)
         };
 
@@ -1382,7 +1405,11 @@ impl DeepChatCore {
         Ok(out)
     }
 
-    async fn handle_models_invoke(&self, input: &Value) -> Result<Value, String> {
+    async fn handle_models_invoke(
+        &self,
+        input: &Value,
+        stream: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    ) -> Result<Value, String> {
         let provider_id = input
             .get("providerId")
             .and_then(Value::as_str)
@@ -1417,9 +1444,23 @@ impl DeepChatCore {
             self.providers
                 .resolve_effective_generation_params(provider_id, model_id, input);
         let cancel = tokio_util::sync::CancellationToken::new();
+        let on_chunk = |chunk| {
+            use llm::LlmStreamChunk;
+            let Some(tx) = &stream else { return };
+            let data = match chunk {
+                LlmStreamChunk::TextDelta(text) => json!({"type": "text_delta", "text": text}),
+                LlmStreamChunk::ReasoningDelta(text) => {
+                    json!({"type": "reasoning_delta", "text": text})
+                }
+                LlmStreamChunk::Usage(usage) => json!({"type": "usage", "usage": usage}),
+                LlmStreamChunk::Finish(reason) => json!({"type": "stop", "reason": reason}),
+                LlmStreamChunk::ToolCall(_) => return,
+            };
+            let _ = tx.send(json!({"event":"models.invoke", "data":data}));
+        };
         let res = self
             .llm
-            .stream_chat(provider_id, model_id, &msgs, &[], &params, cancel, |_| {})
+            .stream_chat(provider_id, model_id, &msgs, &[], &params, cancel, on_chunk)
             .await?;
 
         let mut out = json!({

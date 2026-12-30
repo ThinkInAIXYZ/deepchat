@@ -25,8 +25,18 @@ const MAX_POSIX_SOCKET_PATH_BYTES: usize = 100;
 const PROTOCOL_VERSION: u32 = 1;
 const SURFACE_VERSION: u32 = 2;
 
+pub enum CliTransport {
+    Rpc,
+    Upload(Vec<u8>),
+    Stream(tokio::sync::mpsc::UnboundedSender<Value>),
+}
+
 pub type CliRouteDispatcher = Arc<
-    dyn Fn(String, Value) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>
+    dyn Fn(
+            String,
+            Value,
+            CliTransport,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>
         + Send
         + Sync,
 >;
@@ -397,7 +407,7 @@ async fn handle_legacy_ndjson_connection(
                     } else {
                         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
                         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-                        match dispatch_cli_method(&state, method, params).await {
+                        match dispatch_cli_method(&state, method, params, CliTransport::Rpc).await {
                             Ok(result) => json!({ "ok": true, "result": result }),
                             Err((code, msg)) => json!({ "ok": false, "code": code, "error": msg }),
                         }
@@ -604,7 +614,9 @@ async fn handle_http1_connection(
                                 .or_else(|| req.get("input"))
                                 .cloned()
                                 .unwrap_or_else(|| json!({}));
-                            match dispatch_cli_method(&state, method, params).await {
+                            match dispatch_cli_method(&state, method, params, CliTransport::Rpc)
+                                .await
+                            {
                                 Ok(result) => {
                                     let _ = write_http_json(
                                         &mut write_half,
@@ -680,56 +692,15 @@ async fn handle_http1_connection(
                             .get("accept")
                             .is_some_and(|a| a.to_ascii_lowercase().contains("text/event-stream"));
 
-                        if wants_sse {
-                            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
-                            let _ = write_half.write_all(hdr.as_bytes()).await;
-                            let started = json!({
-                                "protocolVersion": PROTOCOL_VERSION,
-                                "surfaceVersion": SURFACE_VERSION,
-                                "sequence": 0,
-                                "timestamp": now_ms(),
-                                "requestId": req_id,
-                                "event": "progress",
-                                "data": { "phase": "started", "method": method },
-                            });
-                            let _ = write_half
-                                .write_all(
-                                    format!("event: progress\ndata: {started}\n\n").as_bytes(),
-                                )
-                                .await;
-                            let terminal = match dispatch_cli_method(&state, method, params).await {
-                                Ok(result) => rpc_success(&req_id, result),
-                                Err((code, msg)) => rpc_error(&req_id, &code, &msg, false),
-                            };
-                            let _ = write_half
-                                .write_all(
-                                    format!("event: result\ndata: {terminal}\n\n").as_bytes(),
-                                )
-                                .await;
-                        } else {
-                            // Exact `application/x-ndjson; charset=utf-8` protocol expected by `src/cli/transport.ts`
-                            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
-                            let _ = write_half.write_all(hdr.as_bytes()).await;
-                            let started = json!({
-                                "protocolVersion": PROTOCOL_VERSION,
-                                "surfaceVersion": SURFACE_VERSION,
-                                "sequence": 0,
-                                "timestamp": now_ms(),
-                                "requestId": req_id,
-                                "event": "progress",
-                                "data": { "phase": "started", "method": method },
-                            });
-                            let _ = write_half
-                                .write_all(format!("{started}\n").as_bytes())
-                                .await;
-                            let terminal = match dispatch_cli_method(&state, method, params).await {
-                                Ok(result) => rpc_success(&req_id, result),
-                                Err((code, msg)) => rpc_error(&req_id, &code, &msg, false),
-                            };
-                            let _ = write_half
-                                .write_all(format!("{terminal}\n").as_bytes())
-                                .await;
-                        }
+                        let _ = write_cli_stream(
+                            &mut write_half,
+                            &state,
+                            &req_id,
+                            method,
+                            params,
+                            wants_sse,
+                        )
+                        .await;
                     }
                 }
             }
@@ -805,6 +776,31 @@ async fn handle_http1_connection(
                                 ),
                             )
                             .await;
+                            state.pending_requests.fetch_sub(1, Ordering::SeqCst);
+                            return;
+                        }
+
+                        // OCR consumes the verified body in memory. Do not persist a second copy
+                        // or accept a client-supplied path as authority to read a local file.
+                        if let Some(upload) = upload_hdr.as_ref()
+                            && upload["method"] == "ocr.extractUpload"
+                        {
+                            let result = dispatch_cli_method(
+                                &state,
+                                "ocr.extractUpload",
+                                upload["params"].clone(),
+                                CliTransport::Upload(bytes),
+                            )
+                            .await;
+                            let (status, reason, response) = match result {
+                                Ok(value) => (200, "OK", rpc_success(&req_id, value)),
+                                Err((code, msg)) => {
+                                    let (status, reason) = error_code_to_http_status(&code);
+                                    (status, reason, rpc_error(&req_id, &code, &msg, false))
+                                }
+                            };
+                            let _ =
+                                write_http_json(&mut write_half, status, reason, &response).await;
                             state.pending_requests.fetch_sub(1, Ordering::SeqCst);
                             return;
                         }
@@ -893,7 +889,14 @@ async fn handle_http1_connection(
                                         obj.insert("uploadSize".into(), json!(bytes.len()));
                                         obj.insert("sha256".into(), json!(actual_sha));
                                     }
-                                    match dispatch_cli_method(&state, method, params).await {
+                                    match dispatch_cli_method(
+                                        &state,
+                                        method,
+                                        params,
+                                        CliTransport::Rpc,
+                                    )
+                                    .await
+                                    {
                                         Ok(result) => (200, "OK", rpc_success(&req_id, result)),
                                         Err((code, msg)) => {
                                             let st = error_code_to_http_status(&code);
@@ -1004,10 +1007,69 @@ async fn handle_http1_connection(
 }
 
 #[cfg(unix)]
+async fn write_cli_stream(
+    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    state: &ListenerState,
+    req_id: &str,
+    method: &str,
+    params: Value,
+    sse: bool,
+) -> std::io::Result<()> {
+    let mime = if sse {
+        "text/event-stream"
+    } else {
+        "application/x-ndjson"
+    };
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+    );
+    writer.write_all(header.as_bytes()).await?;
+    let frame = |record: &Value| {
+        if sse {
+            let name = record["event"].as_str().unwrap_or("result");
+            format!("event: {name}\ndata: {record}\n\n")
+        } else {
+            format!("{record}\n")
+        }
+    };
+    // A single provider read can synchronously produce many deltas. Drain that batch
+    // before polling the producer again, and never poll it while a socket write is blocked.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let invoke = dispatch_cli_method(state, method, params, CliTransport::Stream(tx));
+    tokio::pin!(invoke);
+    let mut response = None;
+    let mut sequence = 0_u64;
+    let result = loop {
+        let mut event = tokio::select! {
+            biased;
+            Some(event) = rx.recv() => event,
+            finished = &mut invoke, if response.is_none() => {
+                response = Some(finished);
+                continue;
+            }
+            else => break response.expect("dispatcher finished and event queue drained"),
+        };
+        event["protocolVersion"] = json!(PROTOCOL_VERSION);
+        event["surfaceVersion"] = json!(SURFACE_VERSION);
+        event["requestId"] = json!(req_id);
+        event["sequence"] = json!(sequence);
+        event["timestamp"] = json!(now_ms());
+        writer.write_all(frame(&event).as_bytes()).await?;
+        sequence += 1;
+    };
+    let terminal = match result {
+        Ok(value) => rpc_success(req_id, value),
+        Err((code, msg)) => rpc_error(req_id, &code, &msg, false),
+    };
+    writer.write_all(frame(&terminal).as_bytes()).await
+}
+
+#[cfg(unix)]
 async fn dispatch_cli_method(
     state: &ListenerState,
     method: &str,
     params: Value,
+    transport: CliTransport,
 ) -> Result<Value, (String, String)> {
     match method {
         "cli.version" => Ok(json!({
@@ -1048,13 +1110,15 @@ async fn dispatch_cli_method(
                     format!("Unsupported CLI method: {other}"),
                 ));
             };
-            dispatcher(other.to_string(), params).await.map_err(|err| {
-                if err.starts_with("Unknown DeepChat route:") {
-                    ("not_found".into(), err)
-                } else {
-                    ("internal_error".into(), err)
-                }
-            })
+            dispatcher(other.to_string(), params, transport)
+                .await
+                .map_err(|err| {
+                    if err.starts_with("Unknown DeepChat route:") {
+                        ("not_found".into(), err)
+                    } else {
+                        ("internal_error".into(), err)
+                    }
+                })
         }
     }
 }
