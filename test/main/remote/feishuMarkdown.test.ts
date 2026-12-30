@@ -15,6 +15,13 @@ describe('optimizeMarkdownForFeishu code blocks', () => {
   }
 })
 
+describe('optimizeMarkdownForFeishu headings', () => {
+  it('keeps heading sizes when only a code block has a # line', () => {
+    const text = '#### Setup\n\n```bash\n# install deps\nnpm i\n```\n\n#### Run'
+    expect(optimizeMarkdownForFeishu(text)).toBe(text)
+  })
+})
+
 describe('optimizeMarkdownForFeishu images', () => {
   const image = '![x](https://example.org/x)'
   const fence = '```'

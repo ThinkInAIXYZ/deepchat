@@ -105,7 +105,8 @@ function optimizeMarkdownStyleCore(text: string, cardVersion = 2): string {
     return `${prefix}${MARK}${codeBlocks.push(block) - 1}___`
   })
 
-  const hasH1toH3 = /^#{1,3} /m.test(text)
+  // Lines in code blocks, such as shell comments, are not headings.
+  const hasH1toH3 = /^#{1,3} /m.test(r)
   if (hasH1toH3) {
     r = r.replace(/^#{2,6} (.+)$/gm, '##### $1')
     r = r.replace(/^# (.+)$/gm, '#### $1')
