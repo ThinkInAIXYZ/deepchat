@@ -98,6 +98,7 @@ import droprouterIcon from '@/assets/llm-icons/droprouter.svg?url'
 import voightIcon from '@/assets/llm-icons/voight.svg?url'
 import spicyapiIcon from '@/assets/llm-icons/spicyapi.svg?url'
 import haryaiIcon from '@/assets/llm-icons/haryai.svg?url'
+import llmhubIcon from '@/assets/llm-icons/llmhub.svg?url'
 import oaklmIcon from '@/assets/llm-icons/oaklm.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
@@ -349,6 +350,7 @@ export const modelIcons = {
   voight: voightIcon,
   spicyapi: spicyapiIcon,
   haryai: haryaiIcon,
+  llmhub: llmhubIcon,
   oaklm: oaklmIcon,
   default: defaultIcon
 } as const
@@ -407,6 +409,7 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     key === 'voight' ||
     key === 'spicyapi' ||
     key === 'haryai' ||
+    key === 'llmhub' ||
     key === 'oaklm'
       ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)
       : normalizedSource.includes(key)

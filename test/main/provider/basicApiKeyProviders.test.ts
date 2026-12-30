@@ -2427,6 +2427,50 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('shows only LLM Hub chat models allowed by the current key', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'llmhub')!
+    expect(defaults).toMatchObject({
+      name: 'LLM Hub',
+      enable: false,
+      apiKey: '',
+      baseUrl: 'https://api.llmhub.com.cn/v1',
+      apiType: 'openai-completions'
+    })
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      checkStrategy: 'fetch-models',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'qwen4-max', supported_endpoint_types: ['openai'] },
+          { id: 'gpt-6-luna', supported_endpoint_types: ['openai-response', 'openai'] },
+          { id: 'other', supported_endpoint_types: ['openai-response'] },
+          { id: 'embedding', supported_endpoint_types: ['embeddings'] },
+          { id: 'gemini-3-pro-image', supported_endpoint_types: ['gemini', 'openai'] },
+          { id: 'gemini-nano-banana-3', supported_endpoint_types: ['openai'] },
+          { id: 'unknown' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'qwen4-max', providerId: 'llmhub' }),
+      expect.objectContaining({ id: 'gpt-6-luna', providerId: 'llmhub' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.llmhub.com.cn/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves SpicyAPI with OpenAI-compatible discovery filtered to chat models', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'spicyapi')!
     expect(defaults).toBeDefined()
