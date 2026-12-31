@@ -346,8 +346,25 @@ export function ProvidersPage() {
     }
   }
 
+  const resetProviderDetail = (providerId: string) => {
+    detailProviderId = providerId
+    initializedProviderId.set(null)
+    providerModels.set([])
+    apiKeyInput.set('')
+    baseUrlDraft.set('')
+    customHeadersJson.set('{}')
+    rateLimitEnabled.set(false)
+    rateLimitQps.set('5')
+    draftEdits = {}
+    hasStoredApiKey.set(false)
+    maskedStoredKey.set('')
+    officialTokenDance.set(false)
+    isCustomProvider.set(providerId.startsWith('custom-'))
+  }
+
   const hydrateProviderDetail = async (provider: ProviderSummaryItem) => {
     if (activeProvider()?.id !== provider.id) return
+    if (detailProviderId !== provider.id) resetProviderDetail(provider.id)
     await Promise.all([hydrateProviderConnection(provider), hydrateProviderModels(provider)])
   }
 
@@ -355,21 +372,6 @@ export function ProvidersPage() {
     const provider = activeProvider()
     const ready = coreStatus().state === 'ready'
     if (!provider) return
-    if (detailProviderId !== provider.id) {
-      detailProviderId = provider.id
-      initializedProviderId.set(null)
-      providerModels.set([])
-      apiKeyInput.set('')
-      baseUrlDraft.set('')
-      customHeadersJson.set('{}')
-      rateLimitEnabled.set(false)
-      rateLimitQps.set('5')
-      draftEdits = {}
-      hasStoredApiKey.set(false)
-      maskedStoredKey.set('')
-      officialTokenDance.set(false)
-      isCustomProvider.set(provider.id.startsWith('custom-'))
-    }
     void ready
     queueMicrotask(() => void hydrateProviderDetail(provider))
   })
@@ -377,6 +379,7 @@ export function ProvidersPage() {
   const selectProviderRow = (providerId: string) => {
     if (providerId === activeProvider()?.id) return
     requestSettingsLeaveAction(() => {
+      resetProviderDetail(providerId)
       selectedId.set(providerId)
       testResult.set(null)
       modelSearch.set('')
@@ -763,11 +766,10 @@ export function ProvidersPage() {
         })
         await loadModelCatalog()
         const resolvedId = saved?.id || id
+        resetProviderDetail(resolvedId)
         selectedId.set(resolvedId)
         baseUrlDraft.set(saved?.baseUrl ?? baseUrl)
         isCustomProvider.set(true)
-        hasStoredApiKey.set(false)
-        maskedStoredKey.set('')
       } else {
         const created: ProviderSummaryItem = {
           id,
@@ -777,11 +779,9 @@ export function ProvidersPage() {
           models: []
         }
         providerSummaries.update((list) => [...list, created])
+        resetProviderDetail(id)
         selectedId.set(id)
         baseUrlDraft.set(baseUrl)
-        isCustomProvider.set(true)
-        hasStoredApiKey.set(false)
-        maskedStoredKey.set('')
       }
       addProviderOpen.set(false)
       newProviderName.set('')
