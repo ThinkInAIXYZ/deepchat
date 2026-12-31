@@ -15,6 +15,36 @@ describe('optimizeMarkdownForFeishu code blocks', () => {
   }
 })
 
+describe('optimizeMarkdownForFeishu headings', () => {
+  it('keeps heading sizes when only a code block has a # line', () => {
+    const text = '#### Setup\n\n```bash\n# install deps\nnpm i\n```\n\n#### Run'
+    expect(optimizeMarkdownForFeishu(text)).toBe(text)
+  })
+
+  it('still sees a heading that follows an empty code block', () => {
+    const text = '```\n```\n\n# Real\n\n```js\nx\n```\n\n#### Sub'
+    expect(optimizeMarkdownForFeishu(text)).toContain('\n##### Sub')
+  })
+
+  it.each(['````', '```  ', ' ```', '   ```'])(
+    'still sees a heading after a block closed by "%s"',
+    (closing) => {
+      const text = `\`\`\`\nx\n${closing}\n\n# Real\n\n\`\`\`js\ny\n\`\`\`\n\n#### Sub`
+      expect(optimizeMarkdownForFeishu(text)).toContain('\n##### Sub')
+    }
+  )
+
+  it('still sees a heading after an indented block with a longer fence inside', () => {
+    const text = '  ```text\n````js\nexample\n  ```\n\n# Real\n\n````js\ny\n````\n\n#### Sub'
+    expect(optimizeMarkdownForFeishu(text)).toContain('\n##### Sub')
+  })
+
+  it('does not open a block on a fence line with a backtick in its info string', () => {
+    const text = '```a`b\n\n# Real\n\n```js\nx\n```\n\n#### Sub'
+    expect(optimizeMarkdownForFeishu(text)).toContain('\n##### Sub')
+  })
+})
+
 describe('optimizeMarkdownForFeishu images', () => {
   const image = '![x](https://example.org/x)'
   const fence = '```'

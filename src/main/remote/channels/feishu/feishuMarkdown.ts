@@ -100,12 +100,19 @@ function optimizeMarkdownStyleCore(text: string, cardVersion = 2): string {
   const MARK = '___CB_'
   const codeBlocks: string[] = []
 
-  let r = text.replace(/(^|\n)(`{3,})([^\n]*)\n[\s\S]*?\n\2(?=\n|$)/g, (m, prefix = '') => {
-    const block = m.slice(String(prefix).length)
-    return `${prefix}${MARK}${codeBlocks.push(block) - 1}___`
-  })
+  // An empty block closes on the line right after it opens. A closing fence may be longer than the
+  // opening one and end in spaces. Either fence may start with up to three spaces. A backtick in
+  // the info string means the line opens no block.
+  let r = text.replace(
+    /(^|\n) {0,3}(`{3,})([^`\n]*)\n(?:[\s\S]*?\n)?? {0,3}\2`*[ \t]*(?=\n|$)/g,
+    (m, prefix = '') => {
+      const block = m.slice(String(prefix).length)
+      return `${prefix}${MARK}${codeBlocks.push(block) - 1}___`
+    }
+  )
 
-  const hasH1toH3 = /^#{1,3} /m.test(text)
+  // Lines in code blocks, such as shell comments, are not headings.
+  const hasH1toH3 = /^#{1,3} /m.test(r)
   if (hasH1toH3) {
     r = r.replace(/^#{2,6} (.+)$/gm, '##### $1')
     r = r.replace(/^# (.+)$/gm, '#### $1')
