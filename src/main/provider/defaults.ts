@@ -33,6 +33,7 @@ export const SCROKROAD_BASE_URL = 'https://api.scrokroad.com/v1'
 export const HOPSCOTCH_BASE_URL = 'https://api.hopscotchlabs.ai/v1'
 export const XINDU_BASE_URL = 'https://xindu.xyz/v1'
 export const BULLMODEL_BASE_URL = 'https://api.bullmodel.com/v1'
+export const AIAPI_NETWORK_BASE_URL = 'https://api.aiapi.network/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -1806,6 +1807,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://www.bullmodel.com/console/',
       docs: 'https://www.bullmodel.com/docs',
       models: 'https://www.bullmodel.com/models'
+    }
+  },
+  {
+    id: 'aiapi-network',
+    name: 'AI API (aiapi.network)',
+    baseUrl: AIAPI_NETWORK_BASE_URL,
+    websites: {
+      official: 'https://aiapi.network',
+      apiKey: 'https://aiapi.network/keys',
+      docs: 'https://docs.aiapi.network',
+      models: 'https://aiapi.network/models'
     }
   }
 ]

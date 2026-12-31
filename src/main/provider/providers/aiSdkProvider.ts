@@ -274,6 +274,13 @@ function resolveOpenAICatalogEndpointOutcome(
   return { include: false }
 }
 
+// Video and audio models use other endpoints.
+const AIAPI_NETWORK_MODEL_TYPES = new Map<unknown, ModelType>([
+  ['text', ModelType.Chat],
+  ['image', ModelType.ImageGeneration],
+  ['embeddings', ModelType.Embedding]
+])
+
 const LITELLM_MODE_TYPES: Record<string, ModelType | undefined> = {
   chat: ModelType.Chat,
   responses: ModelType.Chat,
@@ -1331,6 +1338,8 @@ export class AiSdkProvider extends BaseLLMProvider {
         }
         return models
       }
+      case 'aiapi-network':
+        return this.fetchAiApiNetworkModels()
       case 'haryai':
         return this.fetchHaryAiModels()
       case 'runcrate':
@@ -2118,6 +2127,44 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
+  private async fetchAiApiNetworkModels(): Promise<MODEL_META[]> {
+    const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
+    const models: MODEL_META[] = []
+    for (const model of records) {
+      const modelId = typeof model.id === 'string' ? model.id.trim() : ''
+      const type = AIAPI_NETWORK_MODEL_TYPES.get(model.type)
+      // Image models ending in -edit only change an existing picture.
+      if (!modelId || !type || (type === ModelType.ImageGeneration && modelId.endsWith('-edit'))) {
+        continue
+      }
+      const contextLength = toPositiveFiniteNumber(model.context_length)
+      const maxTokens = toPositiveFiniteNumber(model.max_output_tokens)
+      const features =
+        type !== ModelType.Chat ? [] : Array.isArray(model.features) ? model.features : undefined
+      models.push({
+        id: modelId,
+        name: typeof model.name === 'string' && model.name.trim() ? model.name.trim() : modelId,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        type,
+        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(features
+          ? {
+              vision: features.includes('vision'),
+              functionCall: features.includes('tools'),
+              reasoning: features.includes('reasoning')
+            }
+          : {}),
+        ...(typeof model.owned_by === 'string' && model.owned_by.trim().length > 0
+          ? { ownedBy: model.owned_by.trim() }
+          : {})
+      })
+    }
+    return models
+  }
+
   private async fetchAmuxModels(): Promise<MODEL_META[]> {
     const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
@@ -2655,6 +2702,42 @@ export class AiSdkProvider extends BaseLLMProvider {
           this.getModelFetchTimeout()
         )
         return {}
+      }
+      case 'aiapi-network': {
+        const credentialError = this.validateCredentials('api-key')
+        if (credentialError) throw new Error(credentialError)
+
+        const { baseUrl } = this.getRuntimeProvider({ providerKind: this.definition.runtimeKind })
+        try {
+          const credits = await this.requestProviderJson<{
+            balance_usd?: unknown
+            spent_this_month_usd?: unknown
+          } | null>(
+            `${baseUrl.replace(/\/+$/, '')}/credits`,
+            { method: 'GET' },
+            this.getModelFetchTimeout()
+          )
+          if (
+            typeof credits?.balance_usd !== 'number' ||
+            typeof credits.spent_this_month_usd !== 'number'
+          ) {
+            throw new Error('Invalid AI API (aiapi.network) balance response')
+          }
+          return {
+            usage: `$${credits.spent_this_month_usd.toFixed(2)}`,
+            limit_remaining: `$${credits.balance_usd.toFixed(2)}`,
+            remainNum: credits.balance_usd
+          }
+        } catch (error) {
+          // Sub-keys cannot read the balance (403), and a custom gateway may not offer it (404).
+          if (
+            error instanceof ProviderHttpError &&
+            (error.status === 403 || error.status === 404)
+          ) {
+            return null
+          }
+          throw error
+        }
       }
       case 'amuxai': {
         const credentialError = this.validateCredentials('api-key')

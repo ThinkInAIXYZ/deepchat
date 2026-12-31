@@ -197,7 +197,7 @@
         {{ t('settings.provider.xaiGrokApiKeyAlternative') }}
       </p>
       <TokenDanceConnect
-        v-if="canCreateTokenDanceKey"
+        v-if="isOfficialTokenDance && !hasStoredKey && !editorOpen"
         @auth-success="emit('oauth-success')"
         @auth-error="emit('oauth-error', $event)"
       />
@@ -371,12 +371,10 @@ const maskedApiKey = computed(() => {
   return key.length > 8 ? `••••••••${key.slice(-4)}` : '••••••••'
 })
 const defaultBaseUrl = computed(() => props.providerWebsites?.defaultBaseUrl?.trim() || '')
-const canCreateTokenDanceKey = computed(
+const isOfficialTokenDance = computed(
   () =>
     props.provider.id === 'tokendance' &&
     props.provider.apiType === 'openai-completions' &&
-    !hasStoredKey.value &&
-    !editorOpen.value &&
     !!defaultBaseUrl.value &&
     (props.provider.baseUrl.trim() || defaultBaseUrl.value).replace(/\/+$/, '') ===
       defaultBaseUrl.value
@@ -466,7 +464,12 @@ const openModelCheckDialog = () => {
 }
 
 watch(
-  [() => props.provider.id, () => props.provider.apiKey, () => props.provider.baseUrl],
+  [
+    () => props.provider.id,
+    () => props.provider.apiKey,
+    () => props.provider.baseUrl,
+    isOfficialTokenDance
+  ],
   async ([providerId, storedApiKey], _previous, onCleanup) => {
     let cancelled = false
     onCleanup(() => {
@@ -474,9 +477,10 @@ watch(
     })
     keyStatus.value = null
     keyStatusError.value = ''
+    if (!storedApiKey) return
     if (
-      !storedApiKey ||
-      !['ppio', 'openrouter', 'deepseek', '302ai', 'cherryin', 'litellm', 'tokendance'].includes(
+      !isOfficialTokenDance.value &&
+      !['ppio', 'openrouter', 'deepseek', '302ai', 'cherryin', 'litellm', 'aiapi-network'].includes(
         providerId
       )
     )

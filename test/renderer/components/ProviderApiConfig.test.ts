@@ -329,8 +329,17 @@ describe('ProviderApiConfig', () => {
       pending.resolve(true)
       await flushPromises()
       expect(wrapper.emitted('oauth-success')).toBeUndefined()
+      expect(wrapper.emitted('oauth-error')).toBeUndefined()
     }
   )
+
+  it('shows a failure if another TokenDance connection prevents a new request', async () => {
+    const { wrapper, oauthClient } = await setupTokenDance()
+    oauthClient.connectTokenDance.mockResolvedValueOnce(false)
+    await wrapper.get('[data-testid="tokendance-connect"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('settings.provider.loginFailed')
+  })
 
   it('keeps authorization failures generic and allows a retry', async () => {
     const { wrapper, oauthClient } = await setupTokenDance()
@@ -345,13 +354,19 @@ describe('ProviderApiConfig', () => {
   })
 
   it('labels TokenDance funds as the account balance, separate from a key quota', async () => {
-    const { wrapper, providerClient } = await setup()
+    const { wrapper, providerClient } = await setupTokenDance()
     providerClient.getKeyStatus.mockResolvedValueOnce({ limit_remaining: '¥0.162811' })
-    await wrapper.setProps({ provider: createProvider({ id: 'tokendance', apiKey: 'test-key' }) })
+    const provider = { ...wrapper.props('provider'), apiKey: 'test-key' }
+    await wrapper.setProps({ provider })
     await flushPromises()
     expect(providerClient.getKeyStatus).toHaveBeenCalledWith('tokendance')
     expect(wrapper.text()).toContain('settings.provider.keyStatus.accountBalance')
     expect(wrapper.text()).toContain('¥0.162811')
+
+    await wrapper.setProps({ provider: { ...provider, baseUrl: 'https://example.invalid/v1' } })
+    await flushPromises()
+    expect(providerClient.getKeyStatus).toHaveBeenCalledOnce()
+    expect(wrapper.text()).not.toContain('¥0.162811')
   })
 
   it('redacts key-status failures and clears them after credentials change', async () => {

@@ -103,6 +103,7 @@ import haryaiIcon from '@/assets/llm-icons/haryai.svg?url'
 import llmhubIcon from '@/assets/llm-icons/llmhub.svg?url'
 import nodecodeIcon from '@/assets/llm-icons/nodecode.svg?url'
 import oaklmIcon from '@/assets/llm-icons/oaklm.svg?url'
+import aiapiNetworkIcon from '@/assets/llm-icons/aiapi-network.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -359,6 +360,7 @@ export const modelIcons = {
   nodecode: nodecodeIcon,
   'nodecode-cyber-v1': nodecodeIcon,
   oaklm: oaklmIcon,
+  'aiapi-network': aiapiNetworkIcon,
   default: defaultIcon
 } as const
 

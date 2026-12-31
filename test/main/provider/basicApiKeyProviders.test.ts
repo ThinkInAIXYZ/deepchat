@@ -89,6 +89,93 @@ describe('basic API-key provider registrations', () => {
     global.fetch = originalFetch
   })
 
+  describe('AI API (aiapi.network)', () => {
+    const createAiApiProvider = (overrides: Partial<LLM_PROVIDER> = {}) =>
+      new AiSdkProvider(
+        {
+          ...DEFAULT_PROVIDERS.find(({ id }) => id === 'aiapi-network')!,
+          apiKey: 'test-key',
+          ...overrides
+        },
+        createProviderSettings()
+      )
+
+    it('reads model types, limits and features and checks the key against the list', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({
+            object: 'list',
+            data: [
+              {
+                id: 'chat-model',
+                name: 'Chat Model',
+                owned_by: 'Lab',
+                type: 'text',
+                context_length: 128000,
+                max_output_tokens: 16000,
+                features: ['tools', 'vision']
+              },
+              { id: 'plain-model', type: 'text' },
+              { id: 'image-model', name: 'Image Model', type: 'image' },
+              { id: 'image-model-edit', name: 'Image Model (edit)', type: 'image' },
+              { id: 'embedding-model', name: 'Embedding Model', type: 'embeddings' },
+              { id: 'video-model', type: 'video' },
+              { id: 'speech-model', type: 'audio' }
+            ]
+          })
+        )
+        .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+      global.fetch = fetchMock
+      const provider = createAiApiProvider()
+
+      const models = await provider.fetchModels({ suppressErrors: false })
+      expect(models.map(({ id, type }) => [id, type])).toEqual([
+        ['chat-model', 'chat'],
+        ['plain-model', 'chat'],
+        ['image-model', 'imageGeneration'],
+        ['embedding-model', 'embedding']
+      ])
+      expect(models[0]).toMatchObject({
+        name: 'Chat Model',
+        ownedBy: 'Lab',
+        contextLength: 128000,
+        maxTokens: 16000,
+        functionCall: true,
+        vision: true,
+        reasoning: false
+      })
+      expect(models[1]).not.toHaveProperty('functionCall')
+      expect(models[2]).toMatchObject({ functionCall: false, vision: false, reasoning: false })
+      await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+      for (const [target, init] of fetchMock.mock.calls) {
+        expect(target).toBe('https://api.aiapi.network/v1/models')
+        expect(init.headers.Authorization).toBe('Bearer test-key')
+      }
+    })
+
+    it('shows the balance and hides it where the key or gateway cannot read it', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ balance_usd: 12.5, spent_this_month_usd: 3.25 }))
+        .mockResolvedValueOnce(new Response('{}', { status: 403 }))
+        .mockResolvedValueOnce(new Response('{}', { status: 404 }))
+        .mockResolvedValueOnce(new Response('{}', { status: 401 }))
+      global.fetch = fetchMock
+      const provider = createAiApiProvider({ baseUrl: 'https://proxy.test/v1/' })
+
+      await expect(provider.getKeyStatus()).resolves.toEqual({
+        usage: '$3.25',
+        limit_remaining: '$12.50',
+        remainNum: 12.5
+      })
+      expect(fetchMock.mock.calls[0][0]).toBe('https://proxy.test/v1/credits')
+      await expect(provider.getKeyStatus()).resolves.toBeNull()
+      await expect(provider.getKeyStatus()).resolves.toBeNull()
+      await expect(provider.getKeyStatus()).rejects.toMatchObject({ status: 401 })
+    })
+  })
+
   it('checks the Nodecode key and discovers only Cyber v1 with its advertised limits', async () => {
     const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'nodecode')!
     expect(defaults).toMatchObject({

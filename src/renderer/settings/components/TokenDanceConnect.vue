@@ -46,7 +46,9 @@ async function connect() {
   error.value = ''
   try {
     const connected = await client.connectTokenDance()
-    if (connected && !cancelled) emit('auth-success')
+    if (cancelled) return
+    if (connected) emit('auth-success')
+    else error.value = t('settings.provider.loginFailed')
   } catch {
     if (cancelled) return
     error.value = t('settings.provider.loginFailed')
