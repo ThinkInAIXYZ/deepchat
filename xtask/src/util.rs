@@ -213,7 +213,14 @@ pub fn run_status<S: AsRef<OsStr>>(
 ) -> Result<()> {
     let rendered = args
         .iter()
-        .map(|a| a.as_ref().to_string_lossy().into_owned())
+        .enumerate()
+        .map(|(i, arg)| {
+            if i > 0 && args[i - 1].as_ref() == "--password" {
+                "[redacted]".into()
+            } else {
+                arg.as_ref().to_string_lossy()
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ");
     println!("$ {cmd} {rendered}");
