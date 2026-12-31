@@ -6,6 +6,12 @@ describe('convertMarkdownToTelegramHtml', () => {
     expect(convertMarkdownToTelegramHtml('1 < 2 & 3 > 0')).toBe('1 &lt; 2 &amp; 3 &gt; 0')
   })
 
+  it('keeps a hash attached to a heading and removes separate closing hashes', () => {
+    expect(convertMarkdownToTelegramHtml('## C#\n### Examples ###')).toBe(
+      '<b>C#</b>\n<b>Examples</b>'
+    )
+  })
+
   it('renders GFM pipe tables as preformatted fixed-width text', () => {
     const input = '| Name | Value |\n| --- | ---: |\n| Alpha | 1 |\n| Beta | 22 |'
     expect(convertMarkdownToTelegramHtml(input)).toBe(

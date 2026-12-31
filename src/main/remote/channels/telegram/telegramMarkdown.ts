@@ -220,9 +220,11 @@ const renderLine = (line: string): { content: string; isBlockquote: boolean } =>
     return { content: escapeHtml('———'), isBlockquote }
   }
 
-  const headingMatch = working.match(/^(\s*)#{1,6}\s+(.+?)\s*#*\s*$/)
+  const headingMatch = working.trimEnd().match(/^(\s*)#{1,6}\s+(.+)$/)
   if (headingMatch) {
-    working = `${headingMatch[1]}**${headingMatch[2]}**`
+    // Closing hashes need a preceding space or tab, as in "## C# ##".
+    const title = headingMatch[2].replace(/[ \t]#+$/, '').trimEnd()
+    working = `${headingMatch[1]}**${title}**`
   }
 
   working = working.replace(/^(\s*)[-*+]\s+/, '$1• ')
