@@ -30,9 +30,33 @@ test('saving after a provider switch keeps the delayed model list with its owner
     await app.waitUntil(() => app.enabled(save))
     expect(app.shows(newRow)).toBe(false)
     await app.press(save)
+    await app.press('id:finish-save')
     await app.waitUntil(() => app.shows(newRow))
     await app.press(newRow)
     expect(app.shows(`text:${id}/${id}-model`)).toBe(true)
+  }
+})
+
+test('returning during a provider save restores the connection fields and enables Save', async () => {
+  for (const id of ['aiapi-network', 'tokendance']) {
+    await using app = await open('./src/TestProvidersPage.tsx', {
+      platform: 'macos',
+      width: 1200,
+      height: 1300
+    })
+    const save = 'id:provider-save-btn'
+    await app.press(`id:provider-row-${id}`)
+    await app.press('id:load-fields')
+    await app.waitUntil(() => app.enabled(save))
+    await app.press(save)
+    await app.press('id:provider-row-first')
+    await app.press(`id:provider-row-${id}`)
+    expect(app.value('id:provider-url-input')).toBe('')
+    await app.press('id:finish-save')
+    await app.waitUntil(() => app.enabled(save))
+    expect(app.value('id:provider-url-input')).toBe(`https://example.com/${id}`)
+    expect(app.value('id:provider-headers-input')).toContain(id)
+    expect(app.value('id:provider-qps-input')).toBe('21')
   }
 })
 

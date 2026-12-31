@@ -310,7 +310,8 @@ export function ProvidersPage() {
       return
     const detail = allProviders.find((p) => p.id === provider.id)
     if (detail) {
-      if (!credentialsOnly) {
+      // Returning during a save can make its refresh the first read for this selection.
+      if (!credentialsOnly || initializedProviderId() !== provider.id) {
         if (!draftEdits.baseUrl) baseUrlDraft.set(detail.baseUrl ?? '')
         if (!draftEdits.rateLimit) rateLimitEnabled.set(Boolean(detail.rateLimit?.enabled))
         if (!draftEdits.qps) rateLimitQps.set(String(detail.rateLimit?.qpsLimit ?? 5))
@@ -1427,6 +1428,7 @@ export function ProvidersPage() {
                   }}
                 />
                 <Input
+                  testID="provider-url-input"
                   label="API URL"
                   value={baseUrlDraft()}
                   placeholder={tr('settings.provider.urlPlaceholder')}
@@ -1436,6 +1438,7 @@ export function ProvidersPage() {
                   }}
                 />
                 <TextArea
+                  testID="provider-headers-input"
                   label={tr('settings.provider.customHeaders.title')}
                   value={customHeadersJson()}
                   placeholder={tr('settings.provider.customHeaders.description')}
@@ -1459,6 +1462,7 @@ export function ProvidersPage() {
                       />
                       <View class="w-20">
                         <Input
+                          testID="provider-qps-input"
                           value={rateLimitQps()}
                           onChange={(v) => {
                             rateLimitQps.set(v)

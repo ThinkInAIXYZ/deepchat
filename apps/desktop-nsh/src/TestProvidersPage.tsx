@@ -10,20 +10,27 @@ const providers = ['first', 'aiapi-network', 'tokendance'].map((id) => ({
   id,
   name: id,
   apiType: 'openai-completions',
+  baseUrl: `https://example.com/${id}`,
+  customHeaders: { 'X-Provider': id },
+  rateLimit: { enabled: true, qpsLimit: 21 },
   enable: false,
   models: []
 }))
 const updated = signal('')
 let loadFields!: () => void
 let loadModels!: () => void
+let finishSave!: () => void
 const fields = new Promise<void>((resolve) => {
   loadFields = resolve
 })
 const models = new Promise<void>((resolve) => {
   loadModels = resolve
 })
+const pendingSave = new Promise<void>((resolve) => {
+  finishSave = resolve
+})
 let firstRead = true
-let saved = false
+let saveState: 'idle' | 'saving' | 'saved' = 'idle'
 
 setDeepchatBridge({
   invoke: (async (route: string, input: { providerId: string; modelId: string }) => {
@@ -31,11 +38,14 @@ setDeepchatBridge({
       case 'providers.list':
         if (!firstRead) await fields
         firstRead = false
-        // The new provider's model list arrives after the post-save credential read.
-        if (saved) loadModels()
+        // Hold reads made during the save until its credential refresh starts.
+        if (saveState === 'saving') await models
+        if (saveState === 'saved') loadModels()
         return { providers }
       case 'providers.updateRateLimit':
-        saved = true
+        saveState = 'saving'
+        await pendingSave
+        saveState = 'saved'
         return {}
       case 'providers.listSummaries':
         return { providers }
@@ -57,6 +67,7 @@ catalogLoaded.set(true)
 mount(() => (
   <View class="flex-1">
     <Button testID="load-fields" label="Load fields" onPress={() => loadFields()} />
+    <Button testID="finish-save" label="Finish save" onPress={() => finishSave()} />
     <Text>{updated()}</Text>
     <ProvidersPage />
   </View>
