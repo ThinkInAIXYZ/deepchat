@@ -1,10 +1,5 @@
 export type ChatGPTAuthState =
-  | 'signed-out'
-  | 'pending-browser'
-  | 'authenticated'
-  | 'plan-disabled'
-  | 'reauth-required'
-  | 'error'
+  'signed-out' | 'pending-browser' | 'authenticated' | 'plan-disabled' | 'reauth-required' | 'error'
 
 export type ChatGPTNotice = 'codexRetired'
 

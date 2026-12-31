@@ -1,19 +1,10 @@
-import { z } from 'zod'
+import { type } from '../common'
 import { defineRouteContract } from '../contract'
 
-export const ApprovalRequestIdSchema = z
-  .string()
-  .min(16)
-  .max(128)
-  .regex(/^[A-Za-z0-9_-]+$/)
+export type ApprovalRequestId = string
 
 export const approvalsResolveRoute = defineRouteContract({
   name: 'approvals.resolve',
-  input: z
-    .object({
-      requestId: ApprovalRequestIdSchema,
-      decision: z.enum(['approved', 'denied'])
-    })
-    .strict(),
-  output: z.object({ accepted: z.boolean() }).strict()
+  input: type<{ requestId: ApprovalRequestId; decision: 'approved' | 'denied' }>(),
+  output: type<{ accepted: boolean }>()
 })

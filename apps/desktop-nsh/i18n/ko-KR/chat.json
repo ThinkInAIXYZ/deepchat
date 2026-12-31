@@ -1,0 +1,816 @@
+{
+  "sessionReference": {
+    "copy": "세션 참조 복사",
+    "groups": {
+      "session": "세션",
+      "file": "파일"
+    },
+    "open": "{title} 열기",
+    "unavailableTitle": "세션 참조를 사용할 수 없음",
+    "unavailableDescription": "이 세션은 삭제 또는 초기화되었거나 더 이상 사용할 수 없습니다.",
+    "unsupportedTitle": "세션 참조가 지원되지 않음",
+    "unsupportedDescription": "ACP 세션에서는 세션 참조를 사용할 수 없습니다.",
+    "targetChangedDescription": "참조를 준비하는 동안 초안이 변경되었습니다. 현재 초안에 다시 추가하세요."
+  },
+  "input": {
+    "reviewDraft": "보내기 전에 링크로 만든 초안을 확인하세요.",
+    "invalidLink": "잘못되었거나 지원하지 않는 링크",
+    "reviewSettings": "적용하기 전에 링크의 설정을 확인하세요. 민감한 값은 숨겨져 있습니다.",
+    "transcribeFile": "오디오 파일 받아쓰기",
+    "noSpeech": "음성이 감지되지 않았습니다",
+    "selectTranscriptionModel": "먼저 받아쓰기 모델을 선택하세요.",
+    "recording": "녹음 중…",
+    "invalidCompaction": "임계값은 5~95, 보관할 쌍 수는 0 이상의 정수로 입력하세요.",
+    "suggestions": "추천",
+    "placeholder": "DeepChat에 무엇이든 물어보세요. {'@'}로 파일을 언급하고 /로 명령을 사용할 수 있습니다",
+    "fileArea": "파일 영역",
+    "inputArea": "입력 영역",
+    "functionSwitch": "기능 전환",
+    "fileSelect": "파일 선택",
+    "pasteFiles": "파일 복사 붙여넣기 지원",
+    "dropFiles": "파일을 여기로 드래그하세요",
+    "promptFilesAdded": "프롬프트 파일이 추가됨",
+    "promptFilesAddedDesc": "{count}개 파일이 성공적으로 추가되었습니다",
+    "promptFilesError": "파일 처리 오류",
+    "promptFilesErrorDesc": "{count}개 파일 처리에 실패했습니다",
+    "historyPlaceholder": "(Tab 키로 입력)",
+    "rateLimitQueue": "대기열 {count}",
+    "rateLimitWait": "대기 {seconds}초",
+    "rateLimitQueueTooltip": "대기열에 {count}개 요청, 간격 {interval}초",
+    "rateLimitReadyTooltip": "전송 준비 완료, 간격 {interval}초",
+    "rateLimitWaitingTooltip": "{seconds}초 더 대기, 간격 {interval}초",
+    "acpWorkdir": "ACP Workdir",
+    "acpWorkdirTooltip": "Set ACP working directory",
+    "acpWorkdirSelect": "Select a folder to use as the ACP workdir",
+    "acpWorkdirCurrent": "Current workdir: {path}",
+    "acpMode": "모드",
+    "acpModeTooltip": "현재 모드: {mode}",
+    "agentWorkspaceCurrent": "현재 작업 디렉터리: {path}",
+    "workspaceUnavailableTooltip": "디렉터리가 없거나 접근할 수 없습니다: {path}",
+    "agentWorkspaceSelect": "작업 디렉터리 선택",
+    "agentWorkspaceTooltip": "에이전트 작업 디렉터리 설정",
+    "attach": "첨부",
+    "voiceInput": "음성 입력",
+    "voiceInputStop": "음성 입력 중지",
+    "voiceRecognitionUnsupportedTitle": "현재 환경은 음성 인식을 지원하지 않습니다",
+    "voiceRecognitionUnsupportedDescription": "음성 인식을 지원하는 브라우저 또는 데스크톱 환경에서 이 기능을 사용하세요.",
+    "voiceRecognitionPermissionDeniedTitle": "마이크에 접근할 수 없습니다",
+    "voiceRecognitionPermissionDeniedDescription": "DeepChat이 마이크를 사용할 수 있도록 허용한 뒤 다시 시도하세요.",
+    "voiceRecognitionErrorTitle": "음성 인식 실패",
+    "voiceRecognitionErrorDescription": "음성 인식을 완료하지 못했습니다. 잠시 후 다시 시도하세요.",
+    "send": "보내기",
+    "steer": "유도",
+    "queue": "대기열에 추가",
+    "stop": "중지",
+    "mcp": {
+      "badge": "MCP {count}",
+      "title": "활성화된 MCP",
+      "empty": "활성화된 서비스가 없습니다",
+      "openSettings": "MCP 설정 열기"
+    },
+    "tools": {
+      "badge": "Tools",
+      "title": "Tools",
+      "mcpSection": "MCP",
+      "pluginSection": "Plugins",
+      "builtinSection": "내장 도구",
+      "loading": "Loading tools...",
+      "builtinEmpty": "No built-in tools available",
+      "groups": {
+        "agentFilesystem": "Agent Filesystem",
+        "agentCore": "Agent Core",
+        "agentImageGeneration": "이미지 생성",
+        "agentSkills": "Agent Skills",
+        "deepchatSettings": "DeepChat Settings",
+        "yobrowser": "YoBrowser"
+      }
+    },
+    "toolMode": {
+      "title": "모드",
+      "modelDefault": "모델 기본값",
+      "options": {
+        "agent": "Agent",
+        "code": "Code",
+        "minimal": "Minimal"
+      },
+      "descriptions": {
+        "agent": "표준 Agent 도구 모음을 사용합니다.",
+        "code": "세션에서 지원되는 경우 Agent 모드에 작업 위임, 분기, 목표 추적 및 멤버 승인 협업 도구를 추가합니다.",
+        "minimal": "파일 작업은 간소화하고 활성화된 다른 도구는 유지합니다."
+      },
+      "useModelDefault": "모델 기본값 사용",
+      "saving": "모드 저장 중...",
+      "locked": "이 응답이 끝나면 모드를 전환할 수 있습니다.",
+      "updateFailed": "도구 모드를 업데이트하지 못했습니다."
+    },
+    "sendFailed": "메시지를 보내지 못했습니다",
+    "sendUnconfirmed": "메시지 전송 여부를 확인할 수 없습니다",
+    "fileUploadFailed": "첨부 파일 처리 실패",
+    "fileUploadFailedDesc": "파일 {count}개를 처리할 수 없습니다: {names}",
+    "fileUploadFailedMore": " 외 {count}개",
+    "unnamedFile": "이름 없는 파일",
+    "audioInputUnsupportedTitle": "현재 모델은 오디오 첨부를 지원하지 않습니다",
+    "audioInputUnsupportedDescription": "모델 {model}은 오디오 입력을 지원하지 않습니다. 오디오 첨부 {count}개를 무시했습니다.",
+    "pasteUnsupported": "붙여넣은 파일 내용을 읽을 수 없습니다. 파일을 드래그 앤 드롭하거나 Finder에서 복사하거나 +를 클릭해 첨부하세요."
+  },
+  "pendingInput": {
+    "resume": "대기열 재개",
+    "resumeFailed": "대기열을 재개하지 못했습니다",
+    "retry": "다시 시도",
+    "retryRequired": "다시 시도 필요",
+    "retryRequiredDescription": "이 메시지는 전송되지 않았습니다. 대기열을 계속하려면 다시 시도하세요.",
+    "retryFailed": "대기 중인 메시지를 다시 시도하지 못했습니다",
+    "steer": "유도",
+    "queueCount": "전송 대기 {count}/{max}",
+    "toSteer": "중단하고 보내기",
+    "locked": "잠금됨",
+    "reorder": "순서 변경",
+    "files": "파일 {count}개",
+    "attachmentsOnly": "첨부 {count}개",
+    "empty": "빈 메시지",
+    "limitReached": "대기 영역이 가득 찼습니다 (최대 {max}개).",
+    "remove": "삭제",
+    "steerUnavailable": "지금은 중단할 수 없습니다",
+    "steerFailed": "이 턴을 중단하지 못했습니다"
+  },
+  "features": {
+    "webSearch": "웹 검색",
+    "artifactThinking": "아티팩트 추론",
+    "thoughtForLessThanOneSecond": "1초 미만 동안 생각했습니다",
+    "thoughtForSeconds": "{seconds}초 동안 생각했습니다",
+    "thoughtForSecondsLoading": "{seconds}초째 생각 중...",
+    "modeChanged": "모드가 다음으로 전환되었습니다: {mode}"
+  },
+  "search": {
+    "results": "{0}개의 웹 페이지를 찾았습니다",
+    "searching": "검색 중...",
+    "title": "검색 결과",
+    "description": "{0}개의 관련 결과를 찾았습니다",
+    "optimizing": "검색 의도 추출 중...",
+    "reading": "웹 페이지 검색 중...",
+    "error": "검색 실패"
+  },
+  "messages": {
+    "loadEarlier": "이전 메시지 불러오기",
+    "scrollToLatest": "최신으로 이동",
+    "minimap": "메시지 맵",
+    "thinking": "생각...",
+    "rateLimitWaiting": "속도 제한으로 대기열에서 대기 중...",
+    "rateLimitCompactLoading": "속도 제한 중 ({seconds}초)",
+    "rateLimitTitle": "요청 속도 제한",
+    "rateLimitQueue": "대기열 위치",
+    "rateLimitEstimated": "예상 대기 시간",
+    "rateLimitQuickSettings": "제한 조정",
+    "rateLimitSwitchProvider": "제공자 변경",
+    "rateLimitImmediately": "즉시",
+    "rateLimitSeconds": "초",
+    "rateLimitMinutes": "분"
+  },
+  "rateLimit": {
+    "queueTooltip": "대기열에 {count}개 요청, 간격 {interval}초",
+    "readyTooltip": "전송 준비 완료, 간격 {interval}초",
+    "waitingTooltip": "{seconds}초 더 대기, 간격 {interval}초"
+  },
+  "notify": {
+    "generationComplete": "생성이 완료되었습니다",
+    "generationError": "생성에 실패했습니다"
+  },
+  "toolCall": {
+    "title": "도구 호출",
+    "calling": "도구 호출 중",
+    "response": "도구 응답",
+    "end": "도구 호출 완료",
+    "error": "도구 호출 오류",
+    "clickToView": "자세히 보려면 클릭하세요",
+    "functionName": "함수 이름",
+    "params": "매개변수",
+    "responseData": "응답 데이터",
+    "subagents": {
+      "summary": "{mode} · 하위 에이전트 {count}개",
+      "unnamedTask": "이름 없는 작업",
+      "mode": {
+        "parallel": "병렬",
+        "chain": "순차"
+      },
+      "status": {
+        "queued": "대기열",
+        "running": "실행 중",
+        "completed": "완료됨",
+        "error": "오류",
+        "cancelled": "취소됨",
+        "waiting_permission": "권한 대기",
+        "waiting_question": "입력 대기"
+      }
+    },
+    "unconfirmed": "결과 미확인"
+  },
+  "mode": {
+    "acpAgent": "ACP 에이전트",
+    "agent": "에이전트",
+    "current": "현재 모드: {mode}",
+    "saveFailed": "모드 선택을 저장하지 못했습니다"
+  },
+  "topbar": {
+    "share": "공유",
+    "more": "더보기",
+    "backToParent": "상위 세션으로 돌아가기"
+  },
+  "advancedSettings": {
+    "button": "고급 설정",
+    "title": "고급 설정",
+    "closeHint": "Esc를 눌러 닫기",
+    "systemPrompt": "시스템 프롬프트",
+    "systemPromptPlaceholder": "프리셋 선택",
+    "temperature": "온도",
+    "topP": "Top P",
+    "topPDescription": "핵 샘플링입니다. 비워 두면 제공업체 기본값을 사용합니다",
+    "contextLength": "컨텍스트 길이",
+    "maxTokens": "최대 토큰",
+    "thinkingBudget": "사고 예산",
+    "verbosity": "응답 상세도",
+    "verbosityPlaceholder": "상세도 선택",
+    "currentCustomPrompt": "현재 사용자 지정",
+    "useDefault": "기본값 사용",
+    "decreaseValue": "{label} 줄이기",
+    "increaseValue": "{label} 늘리기",
+    "toggleValue": "{label} 켜기 또는 끄기",
+    "validation": {
+      "finiteNumber": "유한한 숫자여야 합니다",
+      "nonNegativeInteger": "0 이상의 정수여야 합니다",
+      "contextLengthAtLeastMaxTokens": "최대 출력 이상이어야 합니다",
+      "maxTokensWithinContextLength": "컨텍스트 길이 이하여야 합니다",
+      "topPRange": "0보다 크고 1 이하여야 합니다"
+    }
+  },
+  "workspace": {
+    "collapse": "닫다",
+    "expand": "펼치기",
+    "sections": {
+      "files": "파일",
+      "git": "Git",
+      "subagents": "하위 에이전트"
+    },
+    "files": {
+      "contextMenu": {
+        "insertPath": "입력창에 삽입",
+        "openFile": "파일 열기",
+        "openInApp": "{app}에서 열기",
+        "openInTerminalApp": "{app}에서 폴더 열기",
+        "openFailed": "해당 앱으로 파일을 열 수 없습니다",
+        "preferredAppUnavailable": "기본 앱을 지금은 사용할 수 없어 시스템 기본 앱으로 엽니다.",
+        "openWith": "연결 프로그램",
+        "openWithSystemDefault": "시스템 기본 앱으로 열기",
+        "revealInFolder": "파일 관리자에서 열기"
+      },
+      "empty": "아직 파일이 없습니다",
+      "loading": "파일 로드 중...",
+      "section": "문서",
+      "noWorkspace": {
+        "title": "워크스페이스 없음",
+        "description": "폴더를 선택하거나 드래그하여 워크스페이스 설정",
+        "button": "폴더 선택"
+      },
+      "watchStatus": {
+        "degraded": "대체 모드로 감시 중입니다. 변경 사항 반영이 더 느릴 수 있습니다.",
+        "failed": "파일 감시를 사용할 수 없습니다. 새로 고치거나 작업 공간을 다시 선택하세요."
+      }
+    },
+    "git": {
+      "empty": "표시할 diff가 없습니다",
+      "clean": "작업 트리가 깨끗합니다",
+      "staged": "스테이징됨",
+      "unstaged": "스테이징되지 않음",
+      "layoutSplit": "분할",
+      "layoutUnified": "통합",
+      "ignoreWhitespace": "공백 무시",
+      "loadFailed": "Git 차이를 불러올 수 없습니다"
+    },
+    "browser": {
+      "section": "브라우저",
+      "empty": "탭이 없습니다"
+    },
+    "plan": {
+      "empty": "아직 할 일이 없습니다.",
+      "section": "계획",
+      "itemAriaLabel": "{status}: {step}",
+      "status": {
+        "completed": "완전한",
+        "in_progress": "진행 중",
+        "pending": "보류 중"
+      },
+      "completedCount": "{completed}/{total} 완료"
+    },
+    "terminal": {
+      "empty": "아직 출력이 없습니다",
+      "section": "단말기",
+      "contextMenu": {
+        "collapse": "접기",
+        "delete": "기록 삭제",
+        "expand": "펼쳐보기",
+        "terminate": "종료 명령"
+      },
+      "noOutput": "출력 없음",
+      "status": {
+        "aborted": "중지됨",
+        "completed": "완료",
+        "failed": "실패",
+        "running": "실행 중",
+        "timed_out": "시간 초과"
+      },
+      "output": {
+        "truncated": "[잘림]"
+      },
+      "new": "새로 만들기",
+      "newTerminal": "새 터미널",
+      "noActiveTitle": "활성 터미널 없음",
+      "noActiveDescription": "현재 워크스페이스 범위의 네이티브 터미널 세션을 엽니다.",
+      "exited": "종료됨",
+      "exitedWithCode": "종료됨 ({code})",
+      "restart": "재시작"
+    },
+    "title": "작업 공간",
+    "subagents": {
+      "empty": "아직 하위 세션이 없습니다",
+      "self": "현재 에이전트",
+      "status": {
+        "working": "실행 중",
+        "error": "오류",
+        "idle": "대기 중"
+      },
+      "liveTitle": "실시간 위임 작업",
+      "refresh": "위임 작업 새로고침",
+      "liveEmptyTitle": "진행 중인 서브에이전트 작업이 없습니다",
+      "liveEmptyDescription": "에이전트가 병렬 작업이나 위임 작업을 실행하면 실시간 상태와 로그가 여기에 표시됩니다.",
+      "inspect": "보기",
+      "interrupt": "중단"
+    }
+  },
+  "modelPicker": {
+    "empty": "모델을 찾을 수 없습니다",
+    "audioInputSupported": "오디오 입력 지원"
+  },
+  "audio": {
+    "play": "재생",
+    "pause": "일시정지"
+  },
+  "call": {
+    "title": "Voice.ai 통화",
+    "description": "클릭하여 Voice.ai 음성 에이전트에 연결한 뒤, 통화가 연결되면 말하세요.",
+    "start": "음성 통화 시작",
+    "stop": "통화 종료",
+    "end": "끊기"
+  },
+  "skills": {
+    "indicator": {
+      "active": "{count}개 스킬 활성화됨",
+      "none": "활성화 스킬 없음"
+    },
+    "panel": {
+      "empty": "설치된 스킬이 없습니다.",
+      "manage": "관리",
+      "title": "기술"
+    }
+  },
+  "compaction": {
+    "compacting": "컨텍스트를 압축하는 중...",
+    "compacted": "컨텍스트가 압축되었습니다",
+    "compactedWithoutSummary": "요약 없이 컨텍스트가 압축되었습니다",
+    "compactedWithoutLargerSummary": "더 큰 요약을 사용하지 않고 컨텍스트가 압축되었습니다",
+    "commandDescription": "대화 컨텍스트 압축",
+    "noopTitle": "압축할 컨텍스트가 없습니다",
+    "noopDescription": "아직 압축할 새 대화 기록이 없습니다.",
+    "failedTitle": "압축 실패"
+  },
+  "contextOccupancy": {
+    "label": "컨텍스트 사용량",
+    "details": "{capacity} 토큰 중 {used}",
+    "provider": "프로바이더 측정값",
+    "estimated": "요청 뷰에서 추정",
+    "stale": "모델, 창 또는 압축 변경 후의 오래된 값"
+  },
+  "newThread": {
+    "title": "만들고 탐색하기"
+  },
+  "permissionMode": {
+    "default": "기본 권한",
+    "fullAccess": "전체 접근",
+    "autoApprove": "대신 승인"
+  },
+  "sidebar": {
+    "showMore": "더 보기",
+    "loadMoreFailed": "불러오지 못했습니다. 다시 시도",
+    "allAgents": "모든 에이전트",
+    "expandSidebar": "사이드바 펼치기",
+    "collapseSidebar": "사이드바 접기",
+    "themeToggle": "테마 전환",
+    "themeLight": "라이트",
+    "themeDark": "다크",
+    "themeSystem": "시스템",
+    "remoteControlStatus": {
+      "disabled": "원격 제어가 비활성화됨",
+      "stopped": "원격 제어가 중지됨",
+      "starting": "원격 제어 시작 중",
+      "running": "원격 제어 실행 중",
+      "backoff": "원격 제어 재시도 중",
+      "error": "원격 제어 오류"
+    },
+    "groupByDate": "날짜별 그룹화",
+    "groupByProject": "프로젝트별 그룹화",
+    "pinned": "고정됨",
+    "chats": "채팅",
+    "emptyTitle": "아직 대화가 없습니다",
+    "emptyDescription": "새 대화를 시작해 보세요",
+    "remoteControlDisabled": "사용 안 함",
+    "projectGroupActions": "프로젝트 그룹 작업",
+    "moveProjectGroupTop": "맨 위로 이동",
+    "moveProjectGroupUp": "위로 이동",
+    "moveProjectGroupDown": "아래로 이동",
+    "moveProjectGroupBottom": "맨 아래로 이동",
+    "searchCommand": "Search",
+    "chatSection": "Chat",
+    "workspace": "Workspace",
+    "addWorkspace": "작업 공간 추가",
+    "manageWorkspaces": "작업 공간 관리",
+    "openWorkspaceFolder": "폴더 열기",
+    "emptyWorkspace": "비어 있음",
+    "addWorkspaceFailed": "작업 공간을 추가하지 못했습니다"
+  },
+  "floatingWidget": {
+    "title": "작업 개요",
+    "collapse": "플로팅 세션 접기",
+    "empty": "아직 Agent 세션이 없습니다",
+    "executing": "활성",
+    "sessionCount": "{count}개 세션",
+    "untitled": "새 채팅",
+    "status": {
+      "inProgress": "진행 중",
+      "done": "완료",
+      "error": "오류"
+    }
+  },
+  "subagents": {
+    "label": "하위 에이전트"
+  },
+  "spotlight": {
+    "placeholder": "대화, Agent, 설정, 동작 검색…",
+    "searching": "검색 중…",
+    "emptyTitle": "일치하는 결과가 없습니다",
+    "emptyDescription": "다른 키워드를 시도하거나 최근 세션을 열어 보세요.",
+    "hints": "↑↓ 이동 · Enter 열기 · Esc 닫기 · Home/End 이동",
+    "kind": {
+      "session": "세션",
+      "message": "메시지",
+      "agent": "Agent",
+      "setting": "설정",
+      "action": "동작"
+    }
+  },
+  "inlineSearch": {
+    "placeholder": "현재 대화 검색",
+    "ariaLabel": "현재 대화 검색",
+    "previous": "이전 일치",
+    "next": "다음 일치",
+    "close": "검색 닫기"
+  },
+  "onboarding": {
+    "agentSwitch": {
+      "title": "DeepChat 에이전트로 전환",
+      "description": "채팅을 시작하기 전에 ACP에서 전환하여 내장된 DeepChat 흐름으로 돌아가세요."
+    },
+    "switchModel": {
+      "description": "첫 번째 DeepChat 대화에 사용할 모델을 선택하세요.",
+      "caption": "강조된 모델 전환기를 사용해 사용 가능한 모델을 선택하세요."
+    },
+    "firstChat": {
+      "description": "모든 준비가 완료되었습니다. 첫 메시지를 입력해 온보딩을 완료하세요.",
+      "caption": "첫 메시지를 보낼 때까지 스포트라이트가 입력창에 유지됩니다."
+    }
+  },
+  "messageReceipt": {
+    "unread": "읽지 않음",
+    "read": "읽음"
+  },
+  "attachments": {
+    "chooseRepresentation": "{name} 전송 방법 선택",
+    "representation": "첨부 파일 전송 형식",
+    "auto": "자동",
+    "sendImage": "이미지 보내기",
+    "useOcrText": "OCR 텍스트 사용",
+    "useEmbeddedText": "내장 텍스트 사용",
+    "preparing": "첨부 파일을 처리하는 중…",
+    "actionRequiredTitle": "첨부 파일을 확인해야 합니다",
+    "actionRequiredDescription": "하나 이상의 첨부 파일을 사용할 수 없습니다. 계속할 방법을 선택하세요.",
+    "attachmentNumber": "첨부 파일 {number}",
+    "moreIssues": "첨부 파일 문제 {count}개 더 있음",
+    "genericUnavailable": "사용할 수 있는 첨부 파일 내용이 없습니다.",
+    "keepDraft": "초안 유지",
+    "switchVisionModel": "비전 모델로 전환",
+    "retry": "다시 시도",
+    "sendWithoutImageContent": "첨부 내용 건너뛰기",
+    "inspectOcrText": "OCR 텍스트 보기",
+    "ocrBadge": "OCR",
+    "embeddedTextBadge": "텍스트",
+    "ocrPartialBadge": "OCR · 일부",
+    "ocrLimitedBadge": "OCR · 제한",
+    "imageBadge": "이미지",
+    "unavailableBadge": "사용할 수 없음",
+    "ocrPreviewTitle": "OCR 텍스트 — {name}",
+    "ocrPreviewDescription": "약 {tokens}개의 토큰이 신뢰할 수 없는 첨부 파일 내용으로 전송되었습니다.",
+    "ocrPageCoverage": "{page}페이지까지의 텍스트를 포함합니다.",
+    "ocrPageCoveragePartial": "{page}페이지의 일부를 포함합니다.",
+    "ocrTextTruncated": "이 OCR 텍스트는 전송 전에 잘렸습니다.",
+    "reasons": {
+      "automatic_ocr_disabled": "자동 OCR이 꺼져 있습니다.",
+      "document_limit_exceeded": "요청당 하나의 PDF만 OCR을 사용할 수 있습니다.",
+      "document_too_large": "PDF가 파일 크기 제한을 초과합니다.",
+      "image_dimensions_exceeded": "디코딩된 이미지 크기가 안전 제한을 초과합니다.",
+      "image_limit_exceeded": "이 턴의 이미지 수가 OCR 처리 한도를 초과합니다.",
+      "image_payload_unavailable": "원본 이미지 데이터를 더 이상 사용할 수 없습니다.",
+      "image_too_large": "이미지가 파일당 크기 제한을 초과합니다.",
+      "ocr_cancelled": "OCR이 취소되었습니다.",
+      "ocr_empty": "OCR에서 사용할 수 있는 텍스트를 찾지 못했습니다.",
+      "ocr_failed": "OCR에서 이 첨부 파일을 처리하지 못했습니다.",
+      "ocr_queue_full": "OCR이 사용 중입니다. 현재 첨부 파일 처리가 끝난 후 다시 시도하세요.",
+      "ocr_resource_limited": "PDF 처리 제한에 도달하여 OCR이 중지되었습니다.",
+      "ocr_runtime_unavailable": "이 플랫폼 또는 설치 환경에서는 OCR을 사용할 수 없습니다.",
+      "invalid_attachment_snapshot": "저장된 OCR 데이터가 올바르지 않습니다.",
+      "turn_ocr_budget_exhausted": "OCR 텍스트가 이 메시지의 첨부 텍스트 한도를 초과합니다.",
+      "pdf_text_unavailable": "이 PDF에는 사용할 수 있는 내장 텍스트가 없습니다.",
+      "requested_image_requires_vision": "‘이미지 보내기’에는 비전 기능을 지원하는 모델이 필요합니다.",
+      "turn_image_bytes_exceeded": "이 턴의 이미지가 전체 크기 제한을 초과합니다.",
+      "user_skipped_attachment_content": "사용자 선택에 따라 첨부 파일 내용을 생략했습니다.",
+      "user_skipped_image_content": "사용자 선택에 따라 이미지 내용을 생략했습니다.",
+      "unsupported_image_format": "이 이미지 형식은 OCR에서 지원되지 않습니다."
+    },
+    "pending": {
+      "blockedCount": "{count}개 보류",
+      "blocked": "보류됨",
+      "retry": "OCR 다시 시도",
+      "sendWithoutImageContent": "첨부 내용 건너뛰기",
+      "blockedDescription": "이 항목은 첨부 파일 처리 방법을 기다리고 있습니다.",
+      "blockedReasonMore": "{reason} 그 밖에 {count}개의 문제가 있습니다.",
+      "resolveFailed": "보류된 메시지를 처리하지 못했습니다"
+    }
+  },
+  "skillDraft": {
+    "confirmationTitle": "스킬 초안",
+    "confirmationQuestion": "스킬 초안이 생성되었습니다: {name}",
+    "previewTitle": "초안 내용 미리보기",
+    "actions": {
+      "view": "내용 보기",
+      "viewDescription": "초안의 SKILL.md 내용을 미리 봅니다",
+      "install": "스킬로 설치",
+      "installDescription": "관리를 위해 Skills 폴더로 가져옵니다",
+      "discard": "버리기",
+      "discardDescription": "이 임시 초안을 삭제합니다"
+    },
+    "result": {
+      "viewed": "초안 내용 미리보기가 열려 있습니다. 설치하거나 버리기를 선택하세요.",
+      "installed": "스킬 초안이 설치되었습니다: {name}",
+      "discarded": "스킬 초안을 버렸습니다.",
+      "changed": "초안이 변경되었습니다. 결정하기 전에 최신 파일을 검토하세요.",
+      "conflict": "이미 사용 중인 스킬 이름입니다. 초안의 이름을 변경하세요.",
+      "unavailable": "이 초안은 더 이상 사용할 수 없습니다.",
+      "failed": "스킬 초안 처리에 실패했습니다: {error}"
+    }
+  },
+  "activityCollapse": {
+    "workedFor": "{duration} 동안 작업함",
+    "reasoningCount": "{count}개 사고",
+    "toolCallCount": "{count}개 도구 호출",
+    "expandLabel": "{title} 펼치기",
+    "collapseLabel": "{title} 접기",
+    "duration": {
+      "day": "일",
+      "hour": "시간",
+      "minute": "분",
+      "second": "초"
+    }
+  },
+  "memory": {
+    "toolbar": "사용된 메모리",
+    "status": {
+      "archived": "잊음"
+    },
+    "actions": {
+      "undo": "되돌리기",
+      "forget": "잊기",
+      "edit": "편집"
+    },
+    "chip": {
+      "title": "메모리 업데이트 {count}",
+      "heading": "메모리 업데이트",
+      "description": "이번 턴에서 다음 메모리가 추가되었습니다."
+    },
+    "selection": {
+      "remember": "이 내용 기억"
+    },
+    "turn": {
+      "title": "이번 턴에 사용된 메모리",
+      "empty": "이번 턴에는 메모리가 주입되지 않았습니다",
+      "selected": "선택됨",
+      "dropped": "제외됨",
+      "tokens": "토큰",
+      "budget": "예산",
+      "allocation": "기여 예산 할당",
+      "directive": "지침",
+      "persona": "페르소나",
+      "working": "작업 메모리",
+      "queryRecall": "쿼리 회상",
+      "overhead": "오버헤드",
+      "unused": "미사용",
+      "overheadSummary": "오버헤드 {overhead} · 미사용 {unused}",
+      "countOnly": "이 기록에는 개수 요약만 포함되어 있습니다.",
+      "unavailable": "이 메모리는 더 이상 사용할 수 없습니다.",
+      "noSelectedDetails": "이번 턴에 표시할 메모리 세부 정보가 없습니다.",
+      "refreshFailed": "새로 고치지 못했습니다. 마지막으로 불러온 메모리를 표시합니다.",
+      "error": "이번 턴에 사용된 기억을 불러올 수 없습니다."
+    },
+    "toast": {
+      "undoSuccess": "메모리를 되돌렸습니다",
+      "undoFailed": "메모리를 되돌리지 못했습니다",
+      "forgetSuccess": "메모리를 잊었습니다",
+      "forgetFailed": "메모리를 잊지 못했습니다",
+      "amendFailed": "메모리를 업데이트하지 못했습니다",
+      "rememberFailed": "메모리를 저장하지 못했습니다",
+      "add": {
+        "created": "새 메모리로 저장했습니다",
+        "updated": "기존 메모리를 업데이트했습니다",
+        "superseded": "업데이트된 메모리에 병합했습니다",
+        "challenged": "검토할 메모리로 기록했습니다",
+        "noop": "새 메모리가 추가되지 않았습니다"
+      }
+    },
+    "errors": {
+      "actionFailed": "작업에 실패했습니다. 다시 시도하세요.",
+      "amendRetryable": "수정에 실패했습니다. 원래 기억은 복원되었으니 다시 시도하세요.",
+      "amendRestoreFailed": "수정에 실패했고 원래 기억도 복원하지 못했습니다."
+    }
+  },
+  "orchestration": {
+    "actions": {
+      "openChild": "하위 Agent 열기"
+    },
+    "activityTitle": "Agent 활동",
+    "proactive": {
+      "title": "능동형 협업",
+      "description": "독립 또는 병렬 작업이 분명히 도움이 될 때 상위 Agent가 작업을 위임할 수 있습니다. 시간, Token, 시스템 리소스를 더 사용할 수 있습니다.",
+      "reasons": {
+        "session_unavailable": "이 세션은 더 이상 사용할 수 없습니다.",
+        "agent_unavailable": "선택한 Agent를 사용할 수 없습니다.",
+        "deepchat_agent_required": "능동형 협업에는 DeepChat Agent가 필요합니다.",
+        "regular_parent_required": "하위 세션에서는 능동형 협업을 사용할 수 없습니다.",
+        "agent_policy_unavailable": "협업 정책을 불러오지 못했습니다.",
+        "subagents_disabled": "능동형 협업을 사용하려면 이 Agent의 Subagent를 활성화하세요."
+      }
+    }
+  },
+  "guardStop": {
+    "maxToolCalls": "작업이 끝나기 전에 도구 호출 한도에 도달했습니다.",
+    "noProgress": "동일한 도구 결과가 반복되어 진전이 없어 Agent가 중지되었습니다.",
+    "maxTurns": "작업이 끝나기 전에 제공자 라운드 한도에 도달했습니다.",
+    "continueMessage": "멈춘 지점부터 이어서 진행하세요."
+  },
+  "acpExtensions": {
+    "inputTitle": "Input requested by {agent}",
+    "expires": "Expires at {time}",
+    "answerFailed": "The answer could not be submitted. Check the form and try again.",
+    "waitingExternal": "Waiting for the agent to confirm completion in the browser.",
+    "externalComplete": "The agent confirmed completion.",
+    "sessionStatus": "Agent status",
+    "staleSnapshot": "Showing the last snapshot. Task actions require a fresh update.",
+    "operationFailed": "The operation could not be completed. Please try again.",
+    "context_compaction": "Context compaction",
+    "retry": "Retrying",
+    "usage": "Cumulative usage",
+    "incompleteUsage": "Usage is incomplete; continuity could not be verified.",
+    "model": "Model",
+    "input": "Input",
+    "output": "Output",
+    "cache": "Cache read",
+    "cost": "Cost",
+    "total": "Total",
+    "unknownCost": "Unknown",
+    "rateLimits": "Rate limits",
+    "refresh": "Refresh",
+    "noData": "No data reported",
+    "resetsAt": "Resets",
+    "balance": "Balance",
+    "monthlyUsed": "Monthly usage",
+    "goal": "Goal",
+    "goalObjective": "Describe the goal",
+    "setGoal": "Start goal",
+    "pause": "Pause",
+    "resume": "Resume",
+    "clear": "Clear",
+    "tokens": "Tokens",
+    "iterations": "Iterations",
+    "tasks": "Tasks",
+    "toolCalls": "Tool calls",
+    "readOutput": "Read output",
+    "cancelTask": "Cancel task",
+    "subagentOutput": "Subagent output",
+    "incompleteOutput": "Output is incomplete.",
+    "reasoning": "Reasoning",
+    "pending": "Pending",
+    "in_progress": "In progress",
+    "running": "Running",
+    "completed": "Completed",
+    "complete": "Complete",
+    "active": "Active",
+    "paused": "Paused",
+    "blocked": "Blocked",
+    "limited": "Limit reached",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "unknown": "Unknown",
+    "timed_out": "Timed out",
+    "killed": "Cancelled",
+    "lost": "Lost",
+    "subagent": "Subagent",
+    "background": "Background",
+    "scheduled": "Scheduled",
+    "steer_accepted": "Accepted; waiting to apply",
+    "steer_applied": "Applied to the current turn",
+    "steer_failed": "Not applied",
+    "steer_unknown": "Delivery unknown; not sent again",
+    "history": "Remote history",
+    "readHistory": "Read history",
+    "historyPreviewOnly": "Preview only: this adapter has no verified replay boundary.",
+    "importHistory": "Import into an empty conversation",
+    "historyPreview": "View history",
+    "user": "You",
+    "assistant": "Assistant",
+    "forkBaseline": "Usage inherited at fork",
+    "forkUsage": "Usage since fork",
+    "unknownBaseline": "The inherited usage baseline is unknown.",
+    "final_answer": "Final answer",
+    "commentary": "Progress",
+    "usageDetails": "Usage details",
+    "cacheWrite": "Cache write",
+    "webSearch": "Web searches",
+    "latestUsage": "Latest operation",
+    "parentTask": "Parent task",
+    "parentRun": "Parent run",
+    "contextWindow": "Context window"
+  },
+  "terminal": {
+    "title": "터미널",
+    "label": "세션 터미널",
+    "restart": "다시 시작",
+    "kill": "종료",
+    "workdirChanged": "디렉터리 변경됨 · 다시 시작하면 적용",
+    "status": {
+      "starting": "셸 시작 중…",
+      "exited": "프로세스 종료됨 (code {code})",
+      "error": "터미널을 사용할 수 없음",
+      "capacity": "실행 중인 터미널이 너무 많습니다. 하나를 닫고 다시 시도하세요.",
+      "otherWindow": "이 터미널은 다른 창에서 열려 있습니다"
+    },
+    "noWorkdir": {
+      "title": "작업 디렉터리 없음",
+      "description": "폴더를 선택하면 해당 위치에서 터미널을 엽니다"
+    },
+    "workdirMissing": {
+      "title": "작업 디렉터리를 찾을 수 없음",
+      "description": "폴더가 이동되었거나 삭제되었을 수 있습니다. 다른 폴더를 선택하세요."
+    }
+  },
+  "acp": {
+    "checkConfig": "ACP 설정 확인"
+  },
+  "composer": {
+    "commands": {
+      "compact": "이전 대화를 요약하여 컨텍스트를 압축합니다",
+      "new": "새 대화 스레드를 시작합니다",
+      "clear": "현재 대화의 메시지를 비웁니다",
+      "acpFallback": "ACP 세션 명령"
+    },
+    "mentions": {
+      "workspace": "활성 워크스페이스 디렉터리 참조",
+      "session": "이전 대화를 검색하여 참조",
+      "skill": "연결된 에이전트 스킬 호출"
+    },
+    "suggestionKind": {
+      "file": "파일",
+      "skill": "스킬",
+      "session": "세션",
+      "command": "명령",
+      "mention": "멘션"
+    }
+  },
+  "interaction": {
+    "interrupted": "중단됨",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "답변을 기다리는 동안 앱이 종료되었습니다.",
+      "permission_interrupted": "권한 확인을 기다리는 동안 앱이 종료되었습니다.",
+      "turn_interrupted": "응답이 완료되기 전에 중단되었습니다."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "출력 길이 한도에 도달했습니다.",
+    "maxTurnRequests": "단일 턴 요청 한도에 도달했습니다.",
+    "generic": "응답이 완료되기 전에 잘렸습니다.",
+    "continue": "계속"
+  }
+}

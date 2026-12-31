@@ -8,9 +8,7 @@ export type WorkspaceFileOpenAppDetect =
   | { type: 'linuxApp'; binary?: string; desktopIds?: string[] }
 
 export type WorkspaceFileOpenAppLaunch =
-  | { type: 'macOpenA' }
-  | { type: 'exec'; args?: string[] }
-  | { type: 'desktopEntry' }
+  { type: 'macOpenA' } | { type: 'exec'; args?: string[] } | { type: 'desktopEntry' }
 
 export type WorkspaceFileOpenAppDefinition = {
   id: string
@@ -307,7 +305,7 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
   }
 ]
 
-export function toFileOpenAppPlatform(platform: NodeJS.Platform): WorkspaceFileOpenAppPlatform {
+export function toFileOpenAppPlatform(platform: string): WorkspaceFileOpenAppPlatform {
   if (platform === 'darwin' || platform === 'win32') {
     return platform
   }

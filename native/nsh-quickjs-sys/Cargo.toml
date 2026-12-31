@@ -1,0 +1,12 @@
+[package]
+name = "rquickjs-sys"
+version = "0.15.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+nsh-sys = { package = "quickjs-jit-sys", version = "=0.15.1", default-features = false }
+
+[features]
+bindgen = ["nsh-sys/bindgen"]

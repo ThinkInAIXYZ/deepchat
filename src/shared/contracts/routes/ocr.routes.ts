@@ -1,5 +1,4 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
+import { defineRouteContract, type } from '../common'
 import { LOCAL_CONTROL_PROTOCOL_VERSION, LOCAL_CONTROL_SURFACE_VERSION } from '../localControl'
 import {
   ATTACHMENT_OCR_MAX_TEXT_CHARACTERS,
@@ -7,252 +6,183 @@ import {
   ATTACHMENT_PDF_OCR_MAX_TOKENS,
   PDF_PAGE_COUNT_SANITY_LIMIT
 } from '../../types/attachment'
-import { ArtifactIdSchema } from './artifacts.routes'
+import type { ArtifactId } from './artifacts.routes'
 
 export const OCR_EXTRACTION_MAX_INPUT_BYTES = 50 * 1024 * 1024
 
-export const OcrBackendSchema = z.enum(['auto', 'cpu'])
-export const OcrRecognitionStrategySchema = z.enum(['bounded-960', 'tiled-v1'])
-export const OcrRuntimeUnavailableReasonSchema = z.enum([
-  'asset_identity_mismatch',
-  'assets_missing',
-  'runtime_manifest_invalid',
-  'service_closed',
-  'unsupported_platform',
-  'toolchain_unavailable',
-  'version_mismatch',
-  'abi_mismatch'
-])
+export type OcrBackend = 'auto' | 'cpu'
 
-const OcrAvailabilitySchema = z.discriminatedUnion('status', [
-  z.object({
-    status: z.literal('available'),
-    lightOcrVersion: z.string(),
-    bundleId: z.string()
-  }),
-  z.object({
-    status: z.literal('unavailable'),
-    reason: OcrRuntimeUnavailableReasonSchema,
-    lightOcrVersion: z.string(),
-    bundleId: z.string()
-  })
-])
+export type OcrRecognitionStrategy = 'bounded-960' | 'tiled-v1'
 
-const OcrEngineStageSchema = z
-  .object({
-    providerChain: z.array(z.string().min(1).max(256)).max(16),
-    precision: z.string().min(1).max(128)
-  })
-  .strict()
+export type OcrRuntimeUnavailableReason =
+  | 'asset_identity_mismatch'
+  | 'assets_missing'
+  | 'runtime_manifest_invalid'
+  | 'service_closed'
+  | 'unsupported_platform'
+  | 'toolchain_unavailable'
+  | 'version_mismatch'
+  | 'abi_mismatch'
 
-export const OcrEngineSchema = z
-  .object({
-    coreVersion: z.string().min(1).max(128),
-    modelBundleId: z.string().min(1).max(256),
-    requestedBackend: OcrBackendSchema,
-    strategy: OcrRecognitionStrategySchema,
-    detection: OcrEngineStageSchema,
-    recognition: OcrEngineStageSchema
-  })
-  .strict()
+type OcrAvailability =
+  | {
+      status: 'available'
+      lightOcrVersion: string
+      bundleId: string
+    }
+  | {
+      status: 'unavailable'
+      reason: OcrRuntimeUnavailableReason
+      lightOcrVersion: string
+      bundleId: string
+    }
 
-const OcrProcessSchema = z.object({
-  state: z.enum(['idle', 'starting', 'ready', 'busy', 'stopping', 'closed']),
-  nodeVersion: z.string().nullable(),
-  queuedRequests: z.number().int().nonnegative(),
-  pendingInputBytes: z.number().int().nonnegative(),
-  engine: OcrEngineSchema.nullable()
-})
+type OcrEngineStage = { providerChain: string[]; precision: string }
 
-const OcrCacheSchema = z.object({
-  mode: z.enum(['memory', 'persistent']),
-  persistenceUnavailableReason: z.enum(['database_error', 'safe_storage_unavailable']).optional(),
-  entryCount: z.number().int().nonnegative(),
-  logicalBytes: z.number().int().nonnegative(),
-  maxBytes: z.number().int().positive()
-})
+export type OcrEngine = {
+  coreVersion: string
+  modelBundleId: string
+  requestedBackend: OcrBackend
+  strategy: OcrRecognitionStrategy
+  detection: OcrEngineStage
+  recognition: OcrEngineStage
+}
 
-export const OcrRuntimeStatusSchema = z.object({
-  platform: z.string(),
-  arch: z.string(),
-  availability: OcrAvailabilitySchema,
-  process: OcrProcessSchema.nullable(),
-  cache: OcrCacheSchema.nullable()
-})
+type OcrProcess = {
+  state: 'idle' | 'starting' | 'ready' | 'busy' | 'stopping' | 'closed'
+  nodeVersion: string | null
+  queuedRequests: number
+  pendingInputBytes: number
+  engine: OcrEngine | null
+}
+
+type OcrCache = {
+  mode: 'memory' | 'persistent'
+  persistenceUnavailableReason?: 'database_error' | 'safe_storage_unavailable'
+  entryCount: number
+  logicalBytes: number
+  maxBytes: number
+}
+
+export type OcrRuntimeStatus = {
+  platform: string
+  arch: string
+  availability: OcrAvailability
+  process: OcrProcess | null
+  cache: OcrCache | null
+}
 
 export const ocrGetRuntimeStatusRoute = defineRouteContract({
   name: 'ocr.getRuntimeStatus',
-  input: z.object({}).default({}),
-  output: OcrRuntimeStatusSchema
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<OcrRuntimeStatus>()
 })
 
 export const ocrClearCacheRoute = defineRouteContract({
   name: 'ocr.clearCache',
-  input: z.object({}).default({}),
-  output: z.object({
-    cache: OcrCacheSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ cache: OcrCache }>()
 })
 
-export const OcrInputMimeTypeSchema = z.enum([
-  'application/pdf',
-  'image/bmp',
-  'image/gif',
-  'image/jpeg',
-  'image/png',
-  'image/tiff',
-  'image/webp'
-])
+export type OcrInputMimeType =
+  | 'application/pdf'
+  | 'image/bmp'
+  | 'image/gif'
+  | 'image/jpeg'
+  | 'image/png'
+  | 'image/tiff'
+  | 'image/webp'
 
-const OcrExtractionOptionsSchema = z
-  .object({
-    backend: OcrBackendSchema.default('auto'),
-    sourcePageCountHint: z.number().int().positive().max(PDF_PAGE_COUNT_SANITY_LIMIT).optional(),
-    generationTokenLimit: z.number().int().positive().max(ATTACHMENT_PDF_OCR_MAX_TOKENS).optional()
-  })
-  .strict()
+type OcrExtractionOptions = {
+  backend: OcrBackend
+  sourcePageCountHint?: number
+  generationTokenLimit?: number
+}
 
-export const OcrExtractUploadInputSchema = OcrExtractionOptionsSchema.extend({
-  mimeType: OcrInputMimeTypeSchema
-}).strict()
+type OcrExtractionOptionsInput = {
+  backend?: OcrBackend
+  sourcePageCountHint?: number
+  generationTokenLimit?: number
+}
 
-export const OcrExtractArtifactInputSchema = OcrExtractionOptionsSchema.extend({
-  artifactId: ArtifactIdSchema
-}).strict()
+export type OcrExtractUploadInput = OcrExtractionOptions & { mimeType: OcrInputMimeType }
 
-const OcrPublicTimingSchema = z
-  .number()
-  .finite()
-  .nonnegative()
-  .max(24 * 60 * 60_000)
+export type OcrExtractUploadInputInput = OcrExtractionOptionsInput & { mimeType: OcrInputMimeType }
 
-export const OcrBenchmarkSchema = z
-  .object({
-    state: z.enum(['hit', 'miss-warm', 'cold-runtime']),
-    runtimeStateBefore: z.enum([
-      'not-started',
-      'idle',
-      'starting',
-      'ready',
-      'busy',
-      'stopping',
-      'closed'
-    ]),
-    runtimeWasReady: z.boolean(),
-    inputBytes: z.number().int().positive().max(OCR_EXTRACTION_MAX_INPUT_BYTES),
-    durationMs: OcrPublicTimingSchema,
-    appVersion: z.string().min(1).max(128),
-    protocolVersion: z.literal(LOCAL_CONTROL_PROTOCOL_VERSION),
-    surfaceVersion: z.literal(LOCAL_CONTROL_SURFACE_VERSION)
-  })
-  .strict()
-  .superRefine((benchmark, context) => {
-    if (benchmark.runtimeWasReady !== (benchmark.runtimeStateBefore === 'ready')) {
-      context.addIssue({
-        code: 'custom',
-        message: 'OCR runtime readiness does not match its pre-extraction state',
-        path: ['runtimeWasReady']
-      })
-    }
-    const warmRuntime =
-      benchmark.runtimeStateBefore === 'ready' || benchmark.runtimeStateBefore === 'busy'
-    if (
-      (benchmark.state === 'miss-warm' && !warmRuntime) ||
-      (benchmark.state === 'cold-runtime' && warmRuntime)
-    ) {
-      context.addIssue({
-        code: 'custom',
-        message: 'OCR benchmark classification does not match its pre-extraction state',
-        path: ['state']
-      })
-    }
-  })
+export type OcrExtractArtifactInput = OcrExtractionOptions & { artifactId: ArtifactId }
 
-const OcrExtractionCommonSchema = z.object({
-  text: z.string().max(ATTACHMENT_OCR_MAX_TEXT_CHARACTERS),
-  tokenCount: z.number().int().nonnegative().max(ATTACHMENT_PDF_OCR_MAX_TOKENS),
-  truncated: z.boolean(),
-  engine: OcrEngineSchema,
-  cacheHit: z.boolean(),
-  benchmark: OcrBenchmarkSchema
-})
+export type OcrExtractArtifactInputInput = OcrExtractionOptionsInput & { artifactId: ArtifactId }
 
-const OcrImageExtractionOutputSchema = OcrExtractionCommonSchema.extend({
-  kind: z.literal('image'),
-  mimeType: OcrInputMimeTypeSchema.exclude(['application/pdf']),
-  imageWidth: z.number().int().positive().max(16_384),
-  imageHeight: z.number().int().positive().max(16_384),
-  strategy: OcrRecognitionStrategySchema,
-  timingMs: z
-    .object({
-      snapshot: OcrPublicTimingSchema,
-      preprocessing: OcrPublicTimingSchema,
-      recognition: OcrPublicTimingSchema,
-      total: OcrPublicTimingSchema
-    })
-    .strict()
-}).strict()
+export type OcrBenchmark = {
+  state: 'hit' | 'miss-warm' | 'cold-runtime'
+  runtimeStateBefore: 'not-started' | 'idle' | 'starting' | 'ready' | 'busy' | 'stopping' | 'closed'
+  runtimeWasReady: boolean
+  inputBytes: number
+  durationMs: number
+  appVersion: string
+  protocolVersion: typeof LOCAL_CONTROL_PROTOCOL_VERSION
+  surfaceVersion: typeof LOCAL_CONTROL_SURFACE_VERSION
+}
 
-const OcrDocumentPageSpanSchema = z
-  .object({
-    pageNumber: z.number().int().positive().max(PDF_PAGE_COUNT_SANITY_LIMIT),
-    start: z.number().int().nonnegative().max(ATTACHMENT_OCR_MAX_TEXT_CHARACTERS),
-    end: z.number().int().nonnegative().max(ATTACHMENT_OCR_MAX_TEXT_CHARACTERS),
-    complete: z.boolean()
-  })
-  .strict()
+type OcrExtractionCommon = {
+  text: string
+  tokenCount: number
+  truncated: boolean
+  engine: OcrEngine
+  cacheHit: boolean
+  benchmark: OcrBenchmark
+}
 
-const OcrDocumentExtractionOutputSchema = OcrExtractionCommonSchema.extend({
-  kind: z.literal('document'),
-  mimeType: z.literal('application/pdf'),
-  pageSpans: z.array(OcrDocumentPageSpanSchema).max(ATTACHMENT_PDF_OCR_MAX_PAGE_SPANS),
-  artifactTermination: z.enum(['request_complete', 'stopped_by_output_limit', 'resource_limited']),
-  generationOutputLimitReached: z.boolean(),
-  generationTokenLimit: z.number().int().positive().max(ATTACHMENT_PDF_OCR_MAX_TOKENS),
-  emittedPages: z.number().int().nonnegative().max(ATTACHMENT_PDF_OCR_MAX_PAGE_SPANS),
-  sourcePageCountHint: z.number().int().positive().max(PDF_PAGE_COUNT_SANITY_LIMIT).optional(),
-  resourceLimit: z
-    .object({
-      code: z.literal('resource_limit_exceeded'),
-      message: z.string().max(2_048)
-    })
-    .strict()
-    .optional(),
-  timingMs: z
-    .object({
-      snapshot: OcrPublicTimingSchema,
-      recognition: OcrPublicTimingSchema,
-      total: OcrPublicTimingSchema
-    })
-    .strict()
-}).strict()
+type OcrImageExtractionOutput = OcrExtractionCommon & {
+  kind: 'image'
+  mimeType: Exclude<OcrInputMimeType, 'application/pdf'>
+  imageWidth: number
+  imageHeight: number
+  strategy: OcrRecognitionStrategy
+  timingMs: {
+    snapshot: number
+    preprocessing: number
+    recognition: number
+    total: number
+  }
+}
 
-export const OcrExtractionOutputSchema = z
-  .discriminatedUnion('kind', [OcrImageExtractionOutputSchema, OcrDocumentExtractionOutputSchema])
-  .superRefine((output, context) => {
-    if (output.cacheHit !== (output.benchmark.state === 'hit')) {
-      context.addIssue({
-        code: 'custom',
-        message: 'OCR cache result does not match its benchmark classification',
-        path: ['benchmark', 'state']
-      })
-    }
-  })
+type OcrDocumentPageSpan = {
+  pageNumber: number
+  start: number
+  end: number
+  complete: boolean
+}
+
+type OcrDocumentExtractionOutput = OcrExtractionCommon & {
+  kind: 'document'
+  mimeType: 'application/pdf'
+  pageSpans: OcrDocumentPageSpan[]
+  artifactTermination: 'request_complete' | 'stopped_by_output_limit' | 'resource_limited'
+  generationOutputLimitReached: boolean
+  generationTokenLimit: number
+  emittedPages: number
+  sourcePageCountHint?: number
+  resourceLimit?: { code: 'resource_limit_exceeded'; message: string }
+  timingMs: {
+    snapshot: number
+    recognition: number
+    total: number
+  }
+}
+
+export type OcrExtractionOutput = OcrImageExtractionOutput | OcrDocumentExtractionOutput
 
 export const ocrExtractUploadRoute = defineRouteContract({
   name: 'ocr.extractUpload',
-  input: OcrExtractUploadInputSchema,
-  output: OcrExtractionOutputSchema
+  input: type<OcrExtractUploadInputInput>(),
+  output: type<OcrExtractionOutput>()
 })
 
 export const ocrExtractArtifactRoute = defineRouteContract({
   name: 'ocr.extractArtifact',
-  input: OcrExtractArtifactInputSchema,
-  output: OcrExtractionOutputSchema
+  input: type<OcrExtractArtifactInputInput>(),
+  output: type<OcrExtractionOutput>()
 })
-
-export type OcrRuntimeStatus = z.infer<typeof OcrRuntimeStatusSchema>
-export type OcrEngine = z.infer<typeof OcrEngineSchema>
-export type OcrExtractUploadInput = z.infer<typeof OcrExtractUploadInputSchema>
-export type OcrExtractArtifactInput = z.infer<typeof OcrExtractArtifactInputSchema>
-export type OcrExtractionOutput = z.infer<typeof OcrExtractionOutputSchema>

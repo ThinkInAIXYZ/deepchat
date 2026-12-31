@@ -1,75 +1,40 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
-import {
-  OrchestrationCapabilitySchema,
-  OrchestrationPolicySchema
-} from '../../orchestration/policy'
-import {
-  LiveDelegationDetailSchema,
-  LiveDelegationSummarySchema
+import { defineRouteContract, type } from '../common'
+import type { OrchestrationCapability, OrchestrationPolicy } from '../../orchestration/policy'
+import type {
+  LiveDelegationDetail,
+  LiveDelegationSummary
 } from '../../orchestration/liveDelegation'
-
-const OrchestrationRouteIdSchema = z.string().trim().min(1).max(256)
 
 export const orchestrationGetCapabilityRoute = defineRouteContract({
   name: 'orchestration.getCapability',
-  input: z.union([
-    z.object({ sessionId: OrchestrationRouteIdSchema }).strict(),
-    z.object({ agentId: OrchestrationRouteIdSchema }).strict()
-  ]),
-  output: z.object({ capability: OrchestrationCapabilitySchema }).strict()
+  input: type<{ sessionId: string } | { agentId: string }>(),
+  output: type<{ capability: OrchestrationCapability }>()
 })
 
 export const orchestrationSetPolicyRoute = defineRouteContract({
   name: 'orchestration.setPolicy',
-  input: z
-    .object({
-      sessionId: OrchestrationRouteIdSchema,
-      policy: OrchestrationPolicySchema
-    })
-    .strict(),
-  output: z
-    .object({
-      applied: z.boolean(),
-      policy: OrchestrationPolicySchema,
-      capability: OrchestrationCapabilitySchema
-    })
-    .strict()
+  input: type<{ sessionId: string; policy: OrchestrationPolicy }>(),
+  output: type<{
+    applied: boolean
+    policy: OrchestrationPolicy
+    capability: OrchestrationCapability
+  }>()
 })
 
 export const orchestrationListLiveDelegationsRoute = defineRouteContract({
   name: 'orchestration.liveDelegation.list',
-  input: z
-    .object({
-      parentSessionId: OrchestrationRouteIdSchema,
-      limit: z.number().int().min(1).max(100)
-    })
-    .strict(),
-  output: z
-    .object({
-      delegations: z.array(LiveDelegationSummarySchema).max(100)
-    })
-    .strict()
+  input: type<{ parentSessionId: string; limit: number }>(),
+  output: type<{ delegations: LiveDelegationSummary[] }>()
 })
 
 export const orchestrationInspectLiveDelegationRoute = defineRouteContract({
   name: 'orchestration.liveDelegation.inspect',
-  input: z
-    .object({
-      parentSessionId: OrchestrationRouteIdSchema,
-      delegationId: OrchestrationRouteIdSchema
-    })
-    .strict(),
-  output: z.object({ delegation: LiveDelegationDetailSchema }).strict()
+  input: type<{ parentSessionId: string; delegationId: string }>(),
+  output: type<{ delegation: LiveDelegationDetail }>()
 })
 
 export const orchestrationInterruptLiveDelegationRoute = defineRouteContract({
   name: 'orchestration.liveDelegation.interrupt',
-  input: z
-    .object({
-      parentSessionId: OrchestrationRouteIdSchema,
-      delegationId: OrchestrationRouteIdSchema
-    })
-    .strict(),
-  output: z.object({ delegation: LiveDelegationDetailSchema }).strict()
+  input: type<{ parentSessionId: string; delegationId: string }>(),
+  output: type<{ delegation: LiveDelegationDetail }>()
 })

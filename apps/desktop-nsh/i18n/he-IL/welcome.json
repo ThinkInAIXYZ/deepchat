@@ -1,0 +1,97 @@
+{
+  "steps": {
+    "welcome": {
+      "title": "ברוכים הבאים",
+      "description": "בוא נתחיל להגדיר את DeepChat"
+    },
+    "provider": {
+      "title": "ספק",
+      "description": "בחר את ספק המודל המועדף עליך"
+    },
+    "configuration": {
+      "title": "תצורה",
+      "description": "הגדר את המודלים שברצונך להשתמש בהם"
+    },
+    "complete": {
+      "title": "סיום",
+      "description": "הכל מוכן ואפשר לצאת לדרך!"
+    }
+  },
+  "title": "ברוכים הבאים ל-DeepChat",
+  "description": "בוא נעבור יחד על ההתקנה.",
+  "provider": {
+    "select": "בחר ספק",
+    "apiUrl": "כתובת API",
+    "apiKey": "מפתח API",
+    "verifyLink": "אמת קישור"
+  },
+  "complete": {
+    "title": "סיימנו!",
+    "description": "אתה מוכן לשימוש. בוא נתחיל!"
+  },
+  "buttons": {
+    "getStarted": "התחל",
+    "next": "הבא",
+    "back": "חזור"
+  },
+  "page": {
+    "title": "ברוכים הבאים ל-DeepChat Agent",
+    "description": "חברו ספק מודלים כדי להתחיל",
+    "guide": {
+      "title": "מדריך הגדרה",
+      "description": "השלב הנוכחי: {step}",
+      "or": "או",
+      "coreProgress": "התקדמות ההגדרה הראשית",
+      "optional": "השלבים הבאים האופציונליים",
+      "actions": {
+        "continueSetup": "המשך הגדרה",
+        "goToChat": "עבור לצ'אט"
+      },
+      "steps": {
+        "provider": "ספק",
+        "first-chat": "צ'אט ראשון",
+        "switch-model": "החלפת מודל",
+        "mcp": "MCP",
+        "skills": "מיומנויות",
+        "plugins": "תוספים"
+      }
+    },
+    "browseProviders": "עיינו בכל הספקים...",
+    "connectAgent": "או חברו סוכן",
+    "acpTitle": "הגדירו סוכן ACP",
+    "acpDescription": "Claude Code, Codex, Kimi או סוכן משלכם",
+    "providers": {
+      "claude": "Claude",
+      "openai": "OpenAI",
+      "deepseek": "DeepSeek",
+      "gemini": "Gemini",
+      "ollama": "Ollama",
+      "openrouter": "OpenRouter"
+    },
+    "importProviders": "ייבא מסוכנים אחרים"
+  },
+  "nsh": {
+    "subtitle": "התחבר באמצעות ChatGPT, חבר ספק LLM או השתמש ב-Ollama מקומי כדי להתחיל לשוחח.",
+    "providerCardTitle": "הגדרת ספק המודלים הראשון שלך",
+    "providerCardDescription": "התחבר ישירות עם ChatGPT OAuth או הגדר OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama או ממשקי API תואמי OpenAI.",
+    "configureProviders": "הגדרת ספקים",
+    "signInWithChatGpt": "התחברות עם ChatGPT",
+    "skipToChat": "דלג אל הצ׳אט",
+    "tryPrompt": "נסה פרומפט",
+    "coreUnavailable": "סביבת הריצה Core אינה זמינה. יש להתחבר מחדש ל-Core תחילה.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "סקירת diff או בסיס קוד",
+        "prompt": "נתח את הארכיטקטורה של סביבת העבודה הזו והדגש את עדיפויות הריפקטורינג המרכזיות."
+      },
+      "debug": {
+        "title": "ניפוי שגיאות בפקודה שנכשלה",
+        "prompt": "עזור לי לאבחן צעד אחר צעד מדוע בנייה מקומית או חבילת בדיקות נכשלות."
+      },
+      "design": {
+        "title": "טיוטת עיצוב טכני",
+        "prompt": "כתוב RFC תמציתי המכסה מטרות, אינווריאנטים ארכיטקטוניים ותוכנית פריסה."
+      }
+    }
+  }
+}

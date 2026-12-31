@@ -1,0 +1,816 @@
+{
+  "sessionReference": {
+    "copy": "Копировать ссылку на сеанс",
+    "groups": {
+      "session": "Сеансы",
+      "file": "Файлы"
+    },
+    "open": "Открыть {title}",
+    "unavailableTitle": "Ссылка на сеанс недоступна",
+    "unavailableDescription": "Этот сеанс удалён, сброшен или больше недоступен.",
+    "unsupportedTitle": "Ссылки на сеансы не поддерживаются",
+    "unsupportedDescription": "Ссылки на сеансы нельзя использовать в сеансах ACP.",
+    "targetChangedDescription": "Черновик изменился до готовности ссылки. Добавьте её снова."
+  },
+  "input": {
+    "reviewDraft": "Проверьте черновик из ссылки перед отправкой.",
+    "invalidLink": "Ссылка недействительна или не поддерживается",
+    "reviewSettings": "Проверьте настройки из ссылки перед применением. Секретные значения скрыты.",
+    "transcribeFile": "Расшифровать аудиофайл",
+    "noSpeech": "Речь не обнаружена",
+    "selectTranscriptionModel": "Сначала выберите модель распознавания речи.",
+    "recording": "Идёт запись…",
+    "invalidCompaction": "Задайте порог от 5 до 95 и целое неотрицательное число пар.",
+    "suggestions": "Подсказки",
+    "placeholder": "Спросите DeepChat о чем угодно, {'@'} чтобы упомянуть файлы, / для команд",
+    "fileArea": "Область файлов",
+    "inputArea": "Область ввода",
+    "functionSwitch": "Переключатель функций",
+    "fileSelect": "Выберите файл",
+    "pasteFiles": "Вставить файлы из буфера обмена",
+    "dropFiles": "Перетащите файлы сюда",
+    "promptFilesAdded": "Файлы промпта добавлены",
+    "promptFilesAddedDesc": "Успешно добавлено {count} файлов",
+    "promptFilesError": "Ошибка обработки файлов",
+    "promptFilesErrorDesc": "Не удалось обработать {count} файлов",
+    "historyPlaceholder": "(Нажмите Tab для автозаполнения)",
+    "rateLimitQueue": "Очередь {count}",
+    "rateLimitWait": "Ожидание {seconds}с",
+    "rateLimitQueueTooltip": "{count} запросов в очереди, интервал {interval} секунд",
+    "rateLimitReadyTooltip": "Готов к отправке, интервал {interval} секунд",
+    "rateLimitWaitingTooltip": "Ещё {seconds} секунд ожидания, интервал {interval} секунд",
+    "acpWorkdir": "ACP Workdir",
+    "acpWorkdirTooltip": "Set ACP working directory",
+    "acpWorkdirSelect": "Select a folder to use as the ACP workdir",
+    "acpWorkdirCurrent": "Current workdir: {path}",
+    "acpMode": "Режим",
+    "acpModeTooltip": "Текущий режим: {mode}",
+    "agentWorkspaceCurrent": "Текущий рабочий каталог: {path}",
+    "workspaceUnavailableTooltip": "Каталог не существует или недоступен: {path}",
+    "agentWorkspaceSelect": "Выберите рабочий каталог",
+    "agentWorkspaceTooltip": "Установить рабочий каталог агента",
+    "attach": "Прикрепить",
+    "voiceInput": "Голосовой ввод",
+    "voiceInputStop": "Остановить голосовой ввод",
+    "voiceRecognitionUnsupportedTitle": "Текущая среда не поддерживает распознавание речи",
+    "voiceRecognitionUnsupportedDescription": "Используйте эту функцию в браузере или настольной среде с поддержкой распознавания речи.",
+    "voiceRecognitionPermissionDeniedTitle": "Не удалось получить доступ к микрофону",
+    "voiceRecognitionPermissionDeniedDescription": "Разрешите DeepChat использовать микрофон и попробуйте снова.",
+    "voiceRecognitionErrorTitle": "Ошибка распознавания речи",
+    "voiceRecognitionErrorDescription": "Не удалось завершить распознавание речи. Повторите попытку позже.",
+    "send": "Отправить",
+    "steer": "Направить",
+    "queue": "В очередь",
+    "stop": "Стоп",
+    "mcp": {
+      "badge": "MCP {count}",
+      "title": "Включённые MCP",
+      "empty": "Нет включённых сервисов",
+      "openSettings": "Открыть настройки MCP"
+    },
+    "tools": {
+      "badge": "Tools",
+      "title": "Tools",
+      "mcpSection": "MCP",
+      "pluginSection": "Plugins",
+      "builtinSection": "Встроенные инструменты",
+      "loading": "Loading tools...",
+      "builtinEmpty": "No built-in tools available",
+      "groups": {
+        "agentFilesystem": "Agent Filesystem",
+        "agentCore": "Agent Core",
+        "agentImageGeneration": "Генерация изображений",
+        "agentSkills": "Agent Skills",
+        "deepchatSettings": "DeepChat Settings",
+        "yobrowser": "YoBrowser"
+      }
+    },
+    "toolMode": {
+      "title": "Режим",
+      "modelDefault": "По умолчанию для модели",
+      "options": {
+        "agent": "Agent",
+        "code": "Code",
+        "minimal": "Minimal"
+      },
+      "descriptions": {
+        "agent": "Использовать стандартный набор инструментов агента.",
+        "code": "Расширяет режим Agent инструментами делегирования, ветвления, отслеживания целей и одобрения участников, если это поддерживается сессией.",
+        "minimal": "Упрощает файловые операции, сохраняя другие включённые инструменты."
+      },
+      "useModelDefault": "Использовать настройку модели",
+      "saving": "Сохранение режима...",
+      "locked": "Режим можно переключить после завершения этого ответа.",
+      "updateFailed": "Не удалось обновить режим инструментов."
+    },
+    "sendFailed": "Сообщение не отправлено",
+    "sendUnconfirmed": "Не удалось подтвердить отправку сообщения",
+    "fileUploadFailed": "Не удалось обработать вложение",
+    "fileUploadFailedDesc": "Не удалось обработать {count} файлов: {names}",
+    "fileUploadFailedMore": " и ещё {count}",
+    "unnamedFile": "файл без имени",
+    "audioInputUnsupportedTitle": "Текущая модель не поддерживает аудиовложения",
+    "audioInputUnsupportedDescription": "Модель {model} не поддерживает аудиоввод. Пропущено аудиофайлов: {count}.",
+    "pasteUnsupported": "Не удалось прочитать содержимое вставленного файла. Перетащите файл, скопируйте его из Finder или нажмите +, чтобы прикрепить."
+  },
+  "pendingInput": {
+    "resume": "Возобновить очередь",
+    "resumeFailed": "Не удалось возобновить очередь",
+    "retry": "Повторить",
+    "retryRequired": "Требуется повторная попытка",
+    "retryRequiredDescription": "Это сообщение не было отправлено. Повторите его, чтобы продолжить очередь.",
+    "retryFailed": "Не удалось повторить сообщение в очереди",
+    "steer": "Направление",
+    "queueCount": "В ожидании {count}/{max}",
+    "toSteer": "Прервать и отправить",
+    "locked": "Зафиксировано",
+    "reorder": "Изменить порядок",
+    "files": "{count} файлов",
+    "attachmentsOnly": "{count} вложений",
+    "empty": "Пустое сообщение",
+    "limitReached": "Область ожидания заполнена (макс. {max}).",
+    "remove": "Удалить",
+    "steerUnavailable": "Сейчас нельзя прервать",
+    "steerFailed": "Не удалось прервать этот ход"
+  },
+  "features": {
+    "webSearch": "Поиск в интернете",
+    "artifactThinking": "Артефакт мышление",
+    "thoughtForLessThanOneSecond": "Размышление заняло меньше секунды",
+    "thoughtForSeconds": "Мышление {seconds} секунд",
+    "thoughtForSecondsLoading": "Мышление ({seconds} секунд)",
+    "modeChanged": "Режим переключен на: {mode}"
+  },
+  "search": {
+    "results": "Найдено {0} веб-страниц",
+    "searching": "Поиск...",
+    "title": "Результаты поиска",
+    "description": "Найдено {0} связанных результатов",
+    "optimizing": "Извлечение поискового запроса...",
+    "reading": "Поиск и чтение веб-страниц...",
+    "error": "Ошибка поиска"
+  },
+  "messages": {
+    "loadEarlier": "Загрузить предыдущие сообщения",
+    "scrollToLatest": "Перейти к последнему",
+    "minimap": "Карта сообщений",
+    "thinking": "Думаю ...",
+    "rateLimitWaiting": "Ограничение скорости, ожидание в очереди...",
+    "rateLimitCompactLoading": "Ограничение скорости ({seconds}с)",
+    "rateLimitTitle": "Ограничение скорости запросов",
+    "rateLimitQueue": "Позиция в очереди",
+    "rateLimitEstimated": "Предполагаемое время ожидания",
+    "rateLimitQuickSettings": "Настроить ограничение",
+    "rateLimitSwitchProvider": "Сменить провайдера",
+    "rateLimitImmediately": "Немедленно",
+    "rateLimitSeconds": "секунд",
+    "rateLimitMinutes": "минут"
+  },
+  "rateLimit": {
+    "queueTooltip": "{count} запросов в очереди, интервал {interval} секунд",
+    "readyTooltip": "Готов к отправке, интервал {interval} секунд",
+    "waitingTooltip": "Ещё {seconds} секунд ожидания, интервал {interval} секунд"
+  },
+  "notify": {
+    "generationComplete": "Поколение завершено",
+    "generationError": "Поколение не удалось"
+  },
+  "toolCall": {
+    "title": "Вызов инструмента",
+    "calling": "Вызов инструмента выполняется",
+    "response": "Ответ инструмента",
+    "end": "Вызов инструмента завершён",
+    "error": "Ошибка вызова инструмента",
+    "clickToView": "Нажмите, чтобы посмотреть детали",
+    "functionName": "Имя функции",
+    "params": "Параметры",
+    "responseData": "Данные ответа",
+    "subagents": {
+      "summary": "{mode} · {count} субагентов",
+      "unnamedTask": "Безымянная задача",
+      "mode": {
+        "parallel": "Параллельно",
+        "chain": "Последовательно"
+      },
+      "status": {
+        "queued": "В очереди",
+        "running": "Выполняется",
+        "completed": "Завершено",
+        "error": "Ошибка",
+        "cancelled": "Отменено",
+        "waiting_permission": "Ожидает разрешения",
+        "waiting_question": "Ожидает ввода"
+      }
+    },
+    "unconfirmed": "Не подтверждено"
+  },
+  "mode": {
+    "acpAgent": "Агент АШП",
+    "agent": "Агент",
+    "current": "Текущий режим: {mode}",
+    "saveFailed": "Не удалось сохранить выбранный режим"
+  },
+  "topbar": {
+    "share": "Поделиться",
+    "more": "Ещё",
+    "backToParent": "Вернуться к родительской сессии"
+  },
+  "advancedSettings": {
+    "button": "Расширенные",
+    "title": "Расширенные настройки",
+    "closeHint": "Нажмите Esc, чтобы закрыть",
+    "systemPrompt": "Системный промпт",
+    "systemPromptPlaceholder": "Выберите пресет",
+    "temperature": "Температура",
+    "topP": "Top P",
+    "topPDescription": "Nucleus sampling; оставьте пустым, чтобы использовать значение провайдера по умолчанию",
+    "contextLength": "Длина контекста",
+    "maxTokens": "Макс. токенов",
+    "thinkingBudget": "Бюджет размышления",
+    "verbosity": "Детализация ответа",
+    "verbosityPlaceholder": "Выберите уровень детализации",
+    "currentCustomPrompt": "Текущий пользовательский",
+    "useDefault": "Использовать по умолчанию",
+    "decreaseValue": "Уменьшить {label}",
+    "increaseValue": "Увеличить {label}",
+    "toggleValue": "Включить или выключить {label}",
+    "validation": {
+      "finiteNumber": "Должно быть конечным числом",
+      "nonNegativeInteger": "Должно быть неотрицательным целым числом",
+      "contextLengthAtLeastMaxTokens": "Должно быть больше или равно максимальному числу токенов",
+      "maxTokensWithinContextLength": "Должно быть меньше или равно длине контекста",
+      "topPRange": "Должно быть больше 0 и меньше либо равно 1"
+    }
+  },
+  "workspace": {
+    "collapse": "закрывать",
+    "expand": "Развернуть",
+    "sections": {
+      "files": "Файлы",
+      "git": "Git",
+      "subagents": "Субагенты"
+    },
+    "files": {
+      "contextMenu": {
+        "insertPath": "Вставить в поле ввода",
+        "openFile": "открыть файл",
+        "openInApp": "Открыть в {app}",
+        "openInTerminalApp": "Открыть папку в {app}",
+        "openFailed": "Не удалось открыть файл в этом приложении",
+        "preferredAppUnavailable": "Предпочтительное приложение сейчас недоступно. Файл будет открыт в приложении по умолчанию.",
+        "openWith": "Открыть с помощью",
+        "openWithSystemDefault": "Открыть в приложении по умолчанию",
+        "revealInFolder": "Открыть в файловом менеджере"
+      },
+      "empty": "Файлов пока нет",
+      "loading": "Загрузка файлов...",
+      "section": "документ",
+      "noWorkspace": {
+        "title": "Нет рабочей области",
+        "description": "Выберите или перетащите папку для настройки рабочей области",
+        "button": "Выбрать папку"
+      },
+      "watchStatus": {
+        "degraded": "Наблюдение работает в резервном режиме. Изменения могут обновляться медленнее.",
+        "failed": "Наблюдение за файлами недоступно. Обновите или выберите рабочую область заново."
+      }
+    },
+    "git": {
+      "empty": "Нет доступного diff",
+      "clean": "Рабочее дерево чистое",
+      "staged": "В индексе",
+      "unstaged": "Не в индексе",
+      "layoutSplit": "Раздельно",
+      "layoutUnified": "Единый",
+      "ignoreWhitespace": "Игнорировать пробелы",
+      "loadFailed": "Не удалось загрузить Git diff"
+    },
+    "browser": {
+      "section": "Браузер",
+      "empty": "Нет вкладок"
+    },
+    "plan": {
+      "empty": "Заданий пока нет",
+      "section": "план",
+      "itemAriaLabel": "{status}: {step}",
+      "status": {
+        "completed": "Завершенный",
+        "in_progress": "в ходе выполнения",
+        "pending": "В ожидании"
+      },
+      "completedCount": "{completed}/{total} завершено"
+    },
+    "terminal": {
+      "empty": "Выходных данных пока нет",
+      "section": "Терминал",
+      "status": {
+        "aborted": "прерван",
+        "completed": "Завершенный",
+        "failed": "неудача",
+        "timed_out": "Время ожидания истекло",
+        "running": "в работе"
+      },
+      "contextMenu": {
+        "collapse": "закрывать",
+        "delete": "Удалить запись",
+        "expand": "Развернуть для просмотра",
+        "terminate": "Команда завершения"
+      },
+      "noOutput": "Нет вывода",
+      "output": {
+        "truncated": "[обрезано]"
+      },
+      "new": "Новый",
+      "newTerminal": "Новый терминал",
+      "noActiveTitle": "Нет активного терминала",
+      "noActiveDescription": "Откройте нативную сессию терминала для этой рабочей области.",
+      "exited": "Завершён",
+      "exitedWithCode": "Завершён ({code})",
+      "restart": "Перезапустить"
+    },
+    "title": "рабочее пространство",
+    "subagents": {
+      "empty": "Дочерних сессий пока нет",
+      "self": "Этот агент",
+      "status": {
+        "working": "Выполняется",
+        "error": "Ошибка",
+        "idle": "Неактивно"
+      },
+      "liveTitle": "Активные делегирования",
+      "refresh": "Обновить делегирования",
+      "liveEmptyTitle": "Нет активных делегированных задач",
+      "liveEmptyDescription": "Когда агент запускает параллельные или делегированные задачи, их статус и журналы отображаются здесь.",
+      "inspect": "Просмотр",
+      "interrupt": "Прервать"
+    }
+  },
+  "modelPicker": {
+    "empty": "Модели не найдены",
+    "audioInputSupported": "Поддерживается аудиоввод"
+  },
+  "audio": {
+    "play": "Воспроизвести",
+    "pause": "Пауза"
+  },
+  "call": {
+    "title": "Звонок Voice.ai",
+    "description": "Нажмите, чтобы подключиться к голосовому агенту Voice.ai, и говорите после соединения.",
+    "start": "Начать голосовой звонок",
+    "stop": "Завершить звонок",
+    "end": "Повесить трубку"
+  },
+  "skills": {
+    "indicator": {
+      "active": "{count} навыков активировано",
+      "none": "Нет активированных навыков"
+    },
+    "panel": {
+      "empty": "Нет установленных навыков",
+      "manage": "управление",
+      "title": "навыки"
+    }
+  },
+  "compaction": {
+    "compacting": "Сжатие контекста...",
+    "compacted": "Контекст сжат",
+    "compactedWithoutSummary": "Контекст сжат без сводки",
+    "compactedWithoutLargerSummary": "Контекст сжат без использования более объёмной сводки",
+    "commandDescription": "Сжать контекст беседы",
+    "noopTitle": "Нет контекста для сжатия",
+    "noopDescription": "Пока нет новой истории разговора для сжатия.",
+    "failedTitle": "Не удалось сжать контекст"
+  },
+  "contextOccupancy": {
+    "label": "Использование контекста",
+    "details": "{used} из {capacity} токенов",
+    "provider": "Измерено провайдером",
+    "estimated": "Оценка по представлению запроса",
+    "stale": "Устарело после смены модели, окна или сжатия"
+  },
+  "newThread": {
+    "title": "Создавайте и исследуйте"
+  },
+  "permissionMode": {
+    "default": "Разрешения по умолчанию",
+    "fullAccess": "Полный доступ",
+    "autoApprove": "Одобрять за меня"
+  },
+  "sidebar": {
+    "showMore": "Показать ещё",
+    "loadMoreFailed": "Не удалось загрузить. Повторить",
+    "allAgents": "Все агенты",
+    "expandSidebar": "Развернуть боковую панель",
+    "collapseSidebar": "Свернуть боковую панель",
+    "themeToggle": "Сменить тему",
+    "themeLight": "Светлая",
+    "themeDark": "Тёмная",
+    "themeSystem": "Системная",
+    "remoteControlStatus": {
+      "disabled": "Удалённое управление отключено",
+      "stopped": "Удалённое управление остановлено",
+      "starting": "Удалённое управление запускается",
+      "running": "Удалённое управление работает",
+      "backoff": "Удалённое управление повторяет попытку",
+      "error": "Ошибка удалённого управления"
+    },
+    "groupByDate": "Группировать по дате",
+    "groupByProject": "Группировать по проекту",
+    "pinned": "Закрепленные",
+    "chats": "Чаты",
+    "emptyTitle": "Пока нет диалогов",
+    "emptyDescription": "Начните новый чат, чтобы приступить",
+    "remoteControlDisabled": "Отключено",
+    "projectGroupActions": "Действия с группой проекта",
+    "moveProjectGroupTop": "Переместить в начало",
+    "moveProjectGroupUp": "Переместить выше",
+    "moveProjectGroupDown": "Переместить ниже",
+    "moveProjectGroupBottom": "Переместить в конец",
+    "searchCommand": "Search",
+    "chatSection": "Chat",
+    "workspace": "Workspace",
+    "addWorkspace": "Добавить рабочее пространство",
+    "manageWorkspaces": "Управление рабочими пространствами",
+    "openWorkspaceFolder": "Открыть папку",
+    "emptyWorkspace": "Пусто",
+    "addWorkspaceFailed": "Не удалось добавить рабочее пространство"
+  },
+  "floatingWidget": {
+    "title": "Обзор задач",
+    "collapse": "Свернуть плавающие сессии",
+    "empty": "Пока нет сессий агентов",
+    "executing": "активно",
+    "sessionCount": "{count} сессий",
+    "untitled": "Новый чат",
+    "status": {
+      "inProgress": "В процессе",
+      "done": "Готово",
+      "error": "Ошибка"
+    }
+  },
+  "subagents": {
+    "label": "Субагенты"
+  },
+  "spotlight": {
+    "placeholder": "Искать чаты, агентов, настройки и действия…",
+    "searching": "Поиск…",
+    "emptyTitle": "Совпадений не найдено",
+    "emptyDescription": "Попробуйте другой запрос или откройте недавнюю сессию.",
+    "hints": "↑↓ перемещение · Enter открыть · Esc закрыть · Home/End переход",
+    "kind": {
+      "session": "Сессия",
+      "message": "Сообщение",
+      "agent": "Агент",
+      "setting": "Настройка",
+      "action": "Действие"
+    }
+  },
+  "inlineSearch": {
+    "placeholder": "Поиск по текущему чату",
+    "ariaLabel": "Поиск по текущему чату",
+    "previous": "Предыдущее совпадение",
+    "next": "Следующее совпадение",
+    "close": "Закрыть поиск"
+  },
+  "onboarding": {
+    "agentSwitch": {
+      "title": "Переключиться на агент DeepChat",
+      "description": "Перед началом чата переключитесь с ACP и вернитесь к встроенному потоку DeepChat."
+    },
+    "switchModel": {
+      "description": "Выберите модель, которую хотите использовать для первого разговора в DeepChat.",
+      "caption": "Используйте выделенный переключатель моделей и выберите любую доступную модель."
+    },
+    "firstChat": {
+      "description": "Всё готово. Введите здесь своё первое сообщение, чтобы завершить онбординг.",
+      "caption": "Подсветка останется на поле ввода, пока вы не отправите первое сообщение."
+    }
+  },
+  "messageReceipt": {
+    "unread": "Не прочитано",
+    "read": "Прочитано"
+  },
+  "attachments": {
+    "chooseRepresentation": "Выберите способ отправки файла {name}",
+    "representation": "Представление вложения",
+    "auto": "Автоматически",
+    "sendImage": "Отправить изображение",
+    "useOcrText": "Использовать текст OCR",
+    "useEmbeddedText": "Использовать встроенный текст",
+    "preparing": "Обработка вложений…",
+    "actionRequiredTitle": "Вложение требует внимания",
+    "actionRequiredDescription": "Невозможно использовать одно или несколько вложений. Выберите способ продолжения.",
+    "attachmentNumber": "Вложение {number}",
+    "moreIssues": "Ещё проблем с вложениями: {count}",
+    "genericUnavailable": "Нет пригодного содержимого вложения.",
+    "keepDraft": "Сохранить черновик",
+    "switchVisionModel": "Переключиться на модель с поддержкой изображений",
+    "retry": "Повторить",
+    "sendWithoutImageContent": "Пропустить содержимое вложения",
+    "inspectOcrText": "Просмотреть текст OCR",
+    "ocrBadge": "OCR",
+    "embeddedTextBadge": "Текст",
+    "ocrPartialBadge": "OCR · Частично",
+    "ocrLimitedBadge": "OCR · Ограничено",
+    "imageBadge": "Изображение",
+    "unavailableBadge": "Недоступно",
+    "ocrPreviewTitle": "Текст OCR — {name}",
+    "ocrPreviewDescription": "Около {tokens} токенов отправлено как недоверенное содержимое вложения.",
+    "ocrPageCoverage": "Включает текст до страницы {page}.",
+    "ocrPageCoveragePartial": "Включает часть страницы {page}.",
+    "ocrTextTruncated": "Этот текст OCR был сокращён перед отправкой.",
+    "reasons": {
+      "automatic_ocr_disabled": "Автоматическое распознавание OCR отключено.",
+      "document_limit_exceeded": "В одном запросе OCR может обработать только один PDF.",
+      "document_too_large": "PDF превышает ограничение размера файла.",
+      "image_dimensions_exceeded": "Размеры декодированного изображения превышают безопасный предел.",
+      "image_limit_exceeded": "В этом ходе больше изображений, чем может обработать OCR.",
+      "image_payload_unavailable": "Данные исходного изображения больше недоступны.",
+      "image_too_large": "Изображение превышает ограничение размера одного файла.",
+      "ocr_cancelled": "Распознавание OCR отменено.",
+      "ocr_empty": "OCR не обнаружил пригодного текста.",
+      "ocr_failed": "OCR не смог обработать это вложение.",
+      "ocr_queue_full": "OCR занят. Повторите попытку после обработки текущего вложения.",
+      "ocr_resource_limited": "OCR остановлен на пределе обработки PDF.",
+      "ocr_runtime_unavailable": "OCR недоступен на этой платформе или в этой установке.",
+      "invalid_attachment_snapshot": "Сохранённые данные OCR недействительны.",
+      "turn_ocr_budget_exhausted": "Текст OCR превышает лимит текста вложений для этого сообщения.",
+      "pdf_text_unavailable": "В этом PDF нет доступного встроенного текста.",
+      "requested_image_requires_vision": "Для варианта «Отправить изображение» требуется модель с поддержкой изображений.",
+      "turn_image_bytes_exceeded": "Изображения в этом ходе превышают общий предел размера.",
+      "user_skipped_attachment_content": "Содержимое вложения пропущено по вашему выбору.",
+      "user_skipped_image_content": "Содержимое изображения пропущено по вашему выбору.",
+      "unsupported_image_format": "Этот формат изображения не поддерживается OCR."
+    },
+    "pending": {
+      "blockedCount": "Заблокировано: {count}",
+      "blocked": "Заблокировано",
+      "retry": "Повторить OCR",
+      "sendWithoutImageContent": "Пропустить содержимое вложения",
+      "blockedDescription": "Этот элемент ожидает решения по вложению.",
+      "blockedReasonMore": "{reason} Кроме того, есть ещё {count} проблем.",
+      "resolveFailed": "Не удалось обработать заблокированное сообщение"
+    }
+  },
+  "skillDraft": {
+    "confirmationTitle": "Черновик навыка",
+    "confirmationQuestion": "Создан черновик навыка: {name}",
+    "previewTitle": "Предпросмотр содержимого черновика",
+    "actions": {
+      "view": "Показать содержимое",
+      "viewDescription": "Предпросмотреть содержимое SKILL.md черновика",
+      "install": "Установить как навык",
+      "installDescription": "Импортировать в папку навыков для управления",
+      "discard": "Отбросить",
+      "discardDescription": "Удалить этот временный черновик"
+    },
+    "result": {
+      "viewed": "Предпросмотр содержимого черновика открыт. Выберите установку или удаление.",
+      "installed": "Черновик навыка установлен: {name}",
+      "discarded": "Черновик навыка отброшен.",
+      "changed": "Черновик изменился. Перед выбором действия проверьте обновлённые файлы.",
+      "conflict": "Это имя навыка уже занято. Выберите другое имя для черновика.",
+      "unavailable": "Этот черновик больше недоступен.",
+      "failed": "Не удалось обработать черновик навыка: {error}"
+    }
+  },
+  "activityCollapse": {
+    "workedFor": "Работал(а) {duration}",
+    "reasoningCount": "{count} рассуждение(й)",
+    "toolCallCount": "{count} вызов(ов) инструмента",
+    "expandLabel": "Развернуть {title}",
+    "collapseLabel": "Свернуть {title}",
+    "duration": {
+      "day": "д ",
+      "hour": "ч ",
+      "minute": "мин ",
+      "second": "с"
+    }
+  },
+  "memory": {
+    "toolbar": "Использованные воспоминания",
+    "status": {
+      "archived": "Забыто"
+    },
+    "actions": {
+      "undo": "Отменить",
+      "forget": "Забыть",
+      "edit": "Изменить"
+    },
+    "chip": {
+      "title": "Память обновлена {count}",
+      "heading": "Память обновлена",
+      "description": "В этом ходе добавлены следующие воспоминания."
+    },
+    "selection": {
+      "remember": "Запомнить это"
+    },
+    "turn": {
+      "title": "Воспоминания, использованные в этом ходе",
+      "empty": "В этом ходе воспоминания не добавлялись в контекст",
+      "selected": "Выбрано",
+      "dropped": "Исключено",
+      "tokens": "Токены",
+      "budget": "Бюджет",
+      "allocation": "Распределение бюджета контекста",
+      "directive": "Директива",
+      "persona": "Персона",
+      "working": "Рабочая память",
+      "queryRecall": "Извлечение по запросу",
+      "overhead": "Накладные расходы",
+      "unused": "Не использовано",
+      "overheadSummary": "Накладные расходы {overhead} · Не использовано {unused}",
+      "countOnly": "Эта запись содержит только сводку по количеству.",
+      "unavailable": "Это воспоминание больше недоступно.",
+      "noSelectedDetails": "Для этого хода нет подробностей воспоминаний.",
+      "refreshFailed": "Не удалось обновить. Показаны последние загруженные воспоминания.",
+      "error": "Не удалось загрузить память для этого хода."
+    },
+    "toast": {
+      "undoSuccess": "Воспоминание отменено",
+      "undoFailed": "Не удалось отменить воспоминание",
+      "forgetSuccess": "Воспоминание забыто",
+      "forgetFailed": "Не удалось забыть воспоминание",
+      "amendFailed": "Не удалось обновить воспоминание",
+      "rememberFailed": "Не удалось сохранить воспоминание",
+      "add": {
+        "created": "Сохранено как новое воспоминание",
+        "updated": "Существующее воспоминание обновлено",
+        "superseded": "Объединено в обновлённое воспоминание",
+        "challenged": "Записано как воспоминание для проверки",
+        "noop": "Новое воспоминание не добавлено"
+      }
+    },
+    "errors": {
+      "actionFailed": "Действие не выполнено. Повторите попытку.",
+      "amendRetryable": "Изменение не удалось. Исходная память восстановлена, попробуйте еще раз.",
+      "amendRestoreFailed": "Изменение не удалось, и исходную память не удалось восстановить."
+    }
+  },
+  "orchestration": {
+    "actions": {
+      "openChild": "Открыть дочерний Agent"
+    },
+    "activityTitle": "Активность Agent",
+    "proactive": {
+      "title": "Проактивное сотрудничество",
+      "description": "Позволяет родительскому Agent делегировать задачи, когда независимая или параллельная работа явно полезна. Может потребовать больше времени, токенов и ресурсов.",
+      "reasons": {
+        "session_unavailable": "Этот сеанс больше недоступен.",
+        "agent_unavailable": "Выбранный Agent недоступен.",
+        "deepchat_agent_required": "Для проактивного сотрудничества требуется DeepChat Agent.",
+        "regular_parent_required": "Проактивное сотрудничество недоступно в дочернем сеансе.",
+        "agent_policy_unavailable": "Не удалось загрузить политику сотрудничества.",
+        "subagents_disabled": "Включите Subagents для этого Agent, чтобы использовать проактивное сотрудничество."
+      }
+    }
+  },
+  "guardStop": {
+    "maxToolCalls": "Достигнут лимит вызовов инструментов до завершения задачи.",
+    "noProgress": "Повторяющиеся одинаковые результаты инструментов не дали прогресса, поэтому Agent остановился.",
+    "maxTurns": "Достигнут лимит раундов провайдера до завершения задачи.",
+    "continueMessage": "Продолжите с того места, где остановились."
+  },
+  "acpExtensions": {
+    "inputTitle": "Input requested by {agent}",
+    "expires": "Expires at {time}",
+    "answerFailed": "The answer could not be submitted. Check the form and try again.",
+    "waitingExternal": "Waiting for the agent to confirm completion in the browser.",
+    "externalComplete": "The agent confirmed completion.",
+    "sessionStatus": "Agent status",
+    "staleSnapshot": "Showing the last snapshot. Task actions require a fresh update.",
+    "operationFailed": "The operation could not be completed. Please try again.",
+    "context_compaction": "Context compaction",
+    "retry": "Retrying",
+    "usage": "Cumulative usage",
+    "incompleteUsage": "Usage is incomplete; continuity could not be verified.",
+    "model": "Model",
+    "input": "Input",
+    "output": "Output",
+    "cache": "Cache read",
+    "cost": "Cost",
+    "total": "Total",
+    "unknownCost": "Unknown",
+    "rateLimits": "Rate limits",
+    "refresh": "Refresh",
+    "noData": "No data reported",
+    "resetsAt": "Resets",
+    "balance": "Balance",
+    "monthlyUsed": "Monthly usage",
+    "goal": "Goal",
+    "goalObjective": "Describe the goal",
+    "setGoal": "Start goal",
+    "pause": "Pause",
+    "resume": "Resume",
+    "clear": "Clear",
+    "tokens": "Tokens",
+    "iterations": "Iterations",
+    "tasks": "Tasks",
+    "toolCalls": "Tool calls",
+    "readOutput": "Read output",
+    "cancelTask": "Cancel task",
+    "subagentOutput": "Subagent output",
+    "incompleteOutput": "Output is incomplete.",
+    "reasoning": "Reasoning",
+    "pending": "Pending",
+    "in_progress": "In progress",
+    "running": "Running",
+    "completed": "Completed",
+    "complete": "Complete",
+    "active": "Active",
+    "paused": "Paused",
+    "blocked": "Blocked",
+    "limited": "Limit reached",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "unknown": "Unknown",
+    "timed_out": "Timed out",
+    "killed": "Cancelled",
+    "lost": "Lost",
+    "subagent": "Subagent",
+    "background": "Background",
+    "scheduled": "Scheduled",
+    "steer_accepted": "Accepted; waiting to apply",
+    "steer_applied": "Applied to the current turn",
+    "steer_failed": "Not applied",
+    "steer_unknown": "Delivery unknown; not sent again",
+    "history": "Remote history",
+    "readHistory": "Read history",
+    "historyPreviewOnly": "Preview only: this adapter has no verified replay boundary.",
+    "importHistory": "Import into an empty conversation",
+    "historyPreview": "View history",
+    "user": "You",
+    "assistant": "Assistant",
+    "forkBaseline": "Usage inherited at fork",
+    "forkUsage": "Usage since fork",
+    "unknownBaseline": "The inherited usage baseline is unknown.",
+    "final_answer": "Final answer",
+    "commentary": "Progress",
+    "usageDetails": "Usage details",
+    "cacheWrite": "Cache write",
+    "webSearch": "Web searches",
+    "latestUsage": "Latest operation",
+    "parentTask": "Parent task",
+    "parentRun": "Parent run",
+    "contextWindow": "Context window"
+  },
+  "terminal": {
+    "title": "Терминал",
+    "label": "Терминал сеанса",
+    "restart": "Перезапустить",
+    "kill": "Завершить",
+    "workdirChanged": "Каталог изменён · перезапустите, чтобы применить",
+    "status": {
+      "starting": "Запуск оболочки…",
+      "exited": "Процесс завершён (код {code})",
+      "error": "Терминал недоступен",
+      "capacity": "Запущено слишком много терминалов. Закройте один и повторите попытку.",
+      "otherWindow": "Этот терминал открыт в другом окне"
+    },
+    "noWorkdir": {
+      "title": "Нет рабочего каталога",
+      "description": "Выберите папку, чтобы открыть в ней терминал"
+    },
+    "workdirMissing": {
+      "title": "Рабочий каталог не найден",
+      "description": "Папка могла быть перемещена или удалена. Выберите другую."
+    }
+  },
+  "acp": {
+    "checkConfig": "Проверить настройки ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Сжать контекст диалога, обобщив предыдущие сообщения",
+      "new": "Начать новую ветку диалога",
+      "clear": "Очистить сообщения в текущем диалоге",
+      "acpFallback": "Команда сессии ACP"
+    },
+    "mentions": {
+      "workspace": "Сослаться на активный каталог рабочей области",
+      "session": "Найти и сослаться на предыдущий диалог",
+      "skill": "Вызвать привязанный навык агента"
+    },
+    "suggestionKind": {
+      "file": "Файл",
+      "skill": "Навык",
+      "session": "Сессия",
+      "command": "Команда",
+      "mention": "Упоминание"
+    }
+  },
+  "interaction": {
+    "interrupted": "Прервано",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Приложение закрылось до получения вашего ответа.",
+      "permission_interrupted": "Приложение закрылось до подтверждения разрешения.",
+      "turn_interrupted": "Ответ был прерван до завершения."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Достигнут предел длины ответа.",
+    "maxTurnRequests": "Достигнут лимит запросов за ход.",
+    "generic": "Ответ был обрезан до завершения.",
+    "continue": "Продолжить"
+  }
+}

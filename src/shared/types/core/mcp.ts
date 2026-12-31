@@ -1,10 +1,5 @@
 export type McpServerLifecycleStatus =
-  | 'connecting'
-  | 'connected'
-  | 'timeout'
-  | 'retrying'
-  | 'failed'
-  | 'stopped'
+  'connecting' | 'connected' | 'timeout' | 'retrying' | 'failed' | 'stopped'
 
 export type McpServerStatusPhase = 'startup' | 'manual' | 'retry' | 'shutdown'
 
@@ -167,11 +162,7 @@ export interface MCPContentBase {
 }
 
 export type MCPContentItem =
-  | MCPTextContent
-  | MCPImageContent
-  | MCPAudioContent
-  | MCPResourceContent
-  | MCPResourceLinkContent
+  MCPTextContent | MCPImageContent | MCPAudioContent | MCPResourceContent | MCPResourceLinkContent
 
 export interface MCPTextContent extends MCPContentBase {
   type: 'text'

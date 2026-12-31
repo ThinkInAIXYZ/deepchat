@@ -3,21 +3,10 @@ import type { RENDERER_MODEL_META } from './provider'
 export type ProviderCatalogStatus = 'unknown' | 'fresh' | 'stale' | 'refreshing' | 'error'
 
 export type ProviderCatalogSource =
-  | 'remote'
-  | 'provider-db'
-  | 'config'
-  | 'runtime'
-  | 'ollama'
-  | 'acp'
+  'remote' | 'provider-db' | 'config' | 'runtime' | 'ollama' | 'acp'
 
 export type ProviderCatalogRefreshReason =
-  | 'user'
-  | 'stale'
-  | 'config'
-  | 'provider-db'
-  | 'sync'
-  | 'external-write'
-  | 'acp'
+  'user' | 'stale' | 'config' | 'provider-db' | 'sync' | 'external-write' | 'acp'
 
 export type ProviderCatalogErrorCode =
   | 'auth'

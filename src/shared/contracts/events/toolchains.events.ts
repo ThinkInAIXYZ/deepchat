@@ -1,42 +1,32 @@
-import { z } from 'zod'
-import { TimestampMsSchema, defineEventContract } from '../common'
-import {
-  ToolchainDownloadReasonSchema,
-  ToolchainInstallPhaseSchema,
-  ToolchainKindSchema,
-  ToolchainResolveReasonSchema
+import { type TimestampMs, defineEventContract, type } from '../common'
+import type {
+  ToolchainDownloadReason,
+  ToolchainInstallPhase,
+  ToolchainKind,
+  ToolchainResolveReason
 } from '../routes/toolchains.routes'
 
 export const toolchainsProgressEvent = defineEventContract({
   name: 'toolchains.progress',
-  payload: z.object({
-    kind: ToolchainKindSchema,
-    phase: ToolchainInstallPhaseSchema,
-    receivedBytes: z.number().nonnegative(),
-    totalBytes: z.number().nonnegative().nullable(),
-    error: ToolchainDownloadReasonSchema.nullable(),
-    version: TimestampMsSchema
-  })
+  payload: type<{
+    kind: ToolchainKind
+    phase: ToolchainInstallPhase
+    receivedBytes: number
+    totalBytes: number | null
+    error: ToolchainDownloadReason | null
+    version: TimestampMs
+  }>()
 })
 
 export const toolchainsMissingEvent = defineEventContract({
   name: 'toolchains.missing',
-  payload: z.object({
-    missing: z
-      .array(
-        z.object({
-          kind: ToolchainKindSchema,
-          reason: ToolchainResolveReasonSchema
-        })
-      )
-      .max(8),
-    version: TimestampMsSchema
-  })
+  payload: type<{
+    missing: Array<{ kind: ToolchainKind; reason: ToolchainResolveReason }>
+    version: TimestampMs
+  }>()
 })
 
 export const toolchainsChangedEvent = defineEventContract({
   name: 'toolchains.changed',
-  payload: z.object({
-    version: TimestampMsSchema
-  })
+  payload: type<{ version: TimestampMs }>()
 })

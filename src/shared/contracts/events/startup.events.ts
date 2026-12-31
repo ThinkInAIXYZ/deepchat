@@ -1,6 +1,6 @@
-import { StartupWorkloadChangedPayloadSchema, defineEventContract } from '../common'
+import { type StartupWorkloadChangedPayload, defineEventContract, type } from '../common'
 
 export const startupWorkloadChangedEvent = defineEventContract({
   name: 'startup.workload.changed',
-  payload: StartupWorkloadChangedPayloadSchema
+  payload: type<StartupWorkloadChangedPayload>()
 })

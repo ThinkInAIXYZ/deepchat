@@ -1,0 +1,816 @@
+{
+  "sessionReference": {
+    "copy": "Kopiér sessionsreference",
+    "groups": {
+      "session": "Sessioner",
+      "file": "Filer"
+    },
+    "open": "Åbn {title}",
+    "unavailableTitle": "Sessionsreference er ikke tilgængelig",
+    "unavailableDescription": "Sessionen er slettet, nulstillet eller ikke længere tilgængelig.",
+    "unsupportedTitle": "Sessionsreferencer understøttes ikke",
+    "unsupportedDescription": "Sessionsreferencer kan ikke bruges i ACP-sessioner.",
+    "targetChangedDescription": "Kladden blev ændret, før referencen var klar. Tilføj den igen."
+  },
+  "features": {
+    "artifactThinking": "artifact tænkning",
+    "thoughtForLessThanOneSecond": "Tænkte i under 1 sekund",
+    "thoughtForSeconds": "Tænkte i {seconds} sekunder",
+    "thoughtForSecondsLoading": "Tænker (sekund {seconds})",
+    "webSearch": "Netværkssøgning",
+    "modeChanged": "Tilstand skiftet til: {mode}"
+  },
+  "input": {
+    "reviewDraft": "Gennemgå kladden fra linket før afsendelse.",
+    "invalidLink": "Ugyldigt eller ikke understøttet link",
+    "reviewSettings": "Gennemgå linkets indstillinger før brug. Følsomme værdier er skjult.",
+    "transcribeFile": "Transskriber lydfil",
+    "noSpeech": "Ingen tale registreret",
+    "selectTranscriptionModel": "Vælg først en transskriptionsmodel.",
+    "recording": "Optager…",
+    "invalidCompaction": "Brug en tærskel på 5–95 og et helt antal par på mindst nul.",
+    "suggestions": "Forslag",
+    "acpWorkdir": "arbejdskatalog",
+    "acpWorkdirCurrent": "Nuværende arbejdsmappe: {path}",
+    "acpWorkdirSelect": "Vælg arbejdsmappe",
+    "acpWorkdirTooltip": "Indstil ACP arbejdsmappe",
+    "acpMode": "Tilstand",
+    "acpModeTooltip": "Aktuel tilstand: {mode}",
+    "dropFiles": "Træk filer hertil",
+    "fileSelect": "Vælg fil",
+    "functionSwitch": "Funktionsafbryder",
+    "historyPlaceholder": "(Udfyld med Tab)",
+    "inputArea": "Indtastningsområde",
+    "pasteFiles": "Understøtter kopiering og indsættelse af filer",
+    "placeholder": "Spørg DeepChat om hvad som helst, {'@'} for at nævne filer, / for kommandoer",
+    "promptFilesAdded": "Prompt-filen er blevet tilføjet",
+    "promptFilesAddedDesc": "{count} filer er blevet tilføjet successfully",
+    "promptFilesError": "Filbehandlingsfejl",
+    "promptFilesErrorDesc": "{count} filer kunne ikke behandles",
+    "rateLimitQueue": "Kø {count}",
+    "rateLimitQueueTooltip": "Der er {count} anmodninger i køen, med et interval på {interval} sekunder.",
+    "rateLimitReadyTooltip": "Du kan sende en anmodning med et interval på {interval} sekunder.",
+    "rateLimitWait": "Vent {seconds}s",
+    "rateLimitWaitingTooltip": "Vent {seconds} sekunder, interval {interval} sekunder",
+    "fileArea": "fil område",
+    "agentWorkspaceCurrent": "Nuværende arbejdsmappe: {path}",
+    "workspaceUnavailableTooltip": "Mappen findes ikke eller kan ikke tilgås: {path}",
+    "agentWorkspaceSelect": "Vælg arbejdsmappe",
+    "agentWorkspaceTooltip": "Indstil agentens arbejdsmappe",
+    "attach": "Vedhæft",
+    "voiceInput": "Stemmeinput",
+    "voiceInputStop": "Stop stemmeinput",
+    "voiceRecognitionUnsupportedTitle": "Det aktuelle miljø understøtter ikke stemmegenkendelse",
+    "voiceRecognitionUnsupportedDescription": "Brug denne funktion i en browser eller skrivebordsmiljø, der understøtter stemmegenkendelse.",
+    "voiceRecognitionPermissionDeniedTitle": "Kan ikke få adgang til mikrofonen",
+    "voiceRecognitionPermissionDeniedDescription": "Giv DeepChat adgang til mikrofonen, og prøv igen.",
+    "voiceRecognitionErrorTitle": "Stemmegenkendelse mislykkedes",
+    "voiceRecognitionErrorDescription": "Stemmegenkendelsen kunne ikke fuldføres. Prøv igen senere.",
+    "send": "Send",
+    "steer": "Styr",
+    "queue": "Læg i kø",
+    "stop": "Stop",
+    "mcp": {
+      "badge": "MCP {count}",
+      "title": "Aktiverede MCP'er",
+      "empty": "Ingen aktiverede tjenester",
+      "openSettings": "Åbn MCP-indstillinger"
+    },
+    "tools": {
+      "badge": "Tools",
+      "title": "Tools",
+      "mcpSection": "MCP",
+      "pluginSection": "Plugins",
+      "builtinSection": "Indbyggede værktøjer",
+      "loading": "Loading tools...",
+      "builtinEmpty": "No built-in tools available",
+      "groups": {
+        "agentFilesystem": "Agent Filesystem",
+        "agentCore": "Agent Core",
+        "agentImageGeneration": "Billedgenerering",
+        "agentSkills": "Agent Skills",
+        "deepchatSettings": "DeepChat Settings",
+        "yobrowser": "YoBrowser"
+      }
+    },
+    "toolMode": {
+      "title": "Tilstand",
+      "modelDefault": "Modelstandard",
+      "options": {
+        "agent": "Agent",
+        "code": "Code",
+        "minimal": "Minimal"
+      },
+      "descriptions": {
+        "agent": "Brug Agents standardværktøjssæt.",
+        "code": "Udvider Agent-tilstand med værktøjer til delegering, forgrening, målsporing og medlemsgodkendelse, når sessionen understøtter det.",
+        "minimal": "Forenkler filhandlinger og bevarer andre aktiverede værktøjer."
+      },
+      "useModelDefault": "Brug modelstandard",
+      "saving": "Gemmer tilstand...",
+      "locked": "Du kan skifte tilstand, når dette svar er færdigt.",
+      "updateFailed": "Værktøjstilstanden kunne ikke opdateres."
+    },
+    "sendFailed": "Beskeden blev ikke sendt",
+    "sendUnconfirmed": "Kunne ikke bekræfte, om beskeden blev sendt",
+    "fileUploadFailed": "Vedhæftning mislykkedes",
+    "fileUploadFailedDesc": "Kunne ikke behandle {count} filer: {names}",
+    "fileUploadFailedMore": " og {count} flere",
+    "unnamedFile": "unavngiven fil",
+    "audioInputUnsupportedTitle": "Den aktuelle model understøtter ikke lydvedhæftninger",
+    "audioInputUnsupportedDescription": "Modellen {model} understøtter ikke lydinput. {count} lydvedhæftning(er) blev ignoreret.",
+    "pasteUnsupported": "Kunne ikke læse indholdet af den indsatte fil. Træk og slip filen, kopiér den fra Finder, eller klik på + for at vedhæfte."
+  },
+  "pendingInput": {
+    "resume": "Fortsæt kø",
+    "resumeFailed": "Kunne ikke fortsætte køen",
+    "retry": "Prøv igen",
+    "retryRequired": "Kræver nyt forsøg",
+    "retryRequiredDescription": "Denne besked blev ikke sendt. Prøv igen for at fortsætte køen.",
+    "retryFailed": "Kunne ikke prøve beskeden igen",
+    "steer": "Styring",
+    "queueCount": "Afventer {count}/{max}",
+    "toSteer": "Afbryd og send",
+    "locked": "Låst",
+    "reorder": "Omarranger",
+    "files": "{count} filer",
+    "attachmentsOnly": "{count} vedhæftede filer",
+    "empty": "Tom besked",
+    "limitReached": "Venteområdet er fuldt (maks. {max}).",
+    "remove": "Fjern",
+    "steerUnavailable": "Kan ikke afbryde lige nu",
+    "steerFailed": "Kunne ikke afbryde denne tur"
+  },
+  "messages": {
+    "loadEarlier": "Indlæs tidligere beskeder",
+    "scrollToLatest": "Gå til nyeste",
+    "minimap": "Beskedkort",
+    "rateLimitEstimated": "Forventet ventetid",
+    "rateLimitImmediately": "med det samme",
+    "rateLimitMinutes": "minut",
+    "rateLimitQueue": "Køposition",
+    "rateLimitQuickSettings": "Juster begrænsninger",
+    "rateLimitSeconds": "sekund",
+    "rateLimitSwitchProvider": "Skift tjenesteudbyder",
+    "rateLimitTitle": "Anmodningsfrekvensbegrænsning",
+    "rateLimitWaiting": "Anmodningsfrekvensbegrænsning, venter i kø...",
+    "rateLimitCompactLoading": "Hastighedsbegrænset ({seconds}s)",
+    "thinking": "Tænker..."
+  },
+  "notify": {
+    "generationComplete": "Generering fuldført",
+    "generationError": "Generering mislykkedes"
+  },
+  "rateLimit": {
+    "queueTooltip": "Der er {count} anmodninger i køen, med et interval på {interval} sekunder.",
+    "readyTooltip": "Du kan sende en anmodning med et interval på {interval} sekunder.",
+    "waitingTooltip": "Vent {seconds} sekunder, interval {interval} sekunder"
+  },
+  "search": {
+    "description": "Der blev fundet {0} relaterede resultater.",
+    "error": "Søgning mislykkedes",
+    "optimizing": "Udtrækker søgeintention...",
+    "reading": "Søger og læser websider...",
+    "results": "{0} websider fundet",
+    "searching": "Søger...",
+    "title": "Søgeresultater"
+  },
+  "toolCall": {
+    "calling": "Værktøj i brug",
+    "clickToView": "Klik for at se detaljer",
+    "end": "Værktøjsopkald fuldført",
+    "error": "Fejl ved kald af værktøj",
+    "functionName": "Funktionsnavn",
+    "params": "parameter",
+    "response": "Værktøjsrespons",
+    "responseData": "Svardata",
+    "subagents": {
+      "summary": "{mode} · {count} underagenter",
+      "unnamedTask": "Unavngiven opgave",
+      "mode": {
+        "parallel": "Parallel",
+        "chain": "Kæde"
+      },
+      "status": {
+        "queued": "I kø",
+        "running": "Kører",
+        "completed": "Fuldført",
+        "error": "Fejl",
+        "cancelled": "Annulleret",
+        "waiting_permission": "Afventer tilladelse",
+        "waiting_question": "Afventer input"
+      }
+    },
+    "title": "Værktøjsopkald",
+    "unconfirmed": "Ubekræftet"
+  },
+  "mode": {
+    "acpAgent": "ACP-agent",
+    "agent": "Agent",
+    "current": "Aktuel tilstand: {mode}",
+    "saveFailed": "Kunne ikke gemme tilstandsvalget"
+  },
+  "topbar": {
+    "share": "Del",
+    "more": "Mere",
+    "backToParent": "Tilbage til forælder"
+  },
+  "advancedSettings": {
+    "button": "Avanceret",
+    "title": "Avancerede indstillinger",
+    "closeHint": "Tryk Esc for at lukke",
+    "systemPrompt": "Systemprompt",
+    "systemPromptPlaceholder": "Vælg en forudindstilling",
+    "temperature": "Temperatur",
+    "topP": "Top P",
+    "topPDescription": "Nucleus-sampling; lad feltet stå tomt for at bruge udbyderens standard",
+    "contextLength": "Kontekstlængde",
+    "maxTokens": "Maks. tokens",
+    "thinkingBudget": "Tænkebudget",
+    "verbosity": "Detaljegrad",
+    "verbosityPlaceholder": "Vælg detaljegrad",
+    "currentCustomPrompt": "Aktuel brugerdefineret",
+    "useDefault": "Brug standard",
+    "decreaseValue": "Reducer {label}",
+    "increaseValue": "Øg {label}",
+    "toggleValue": "Slå {label} til eller fra",
+    "validation": {
+      "finiteNumber": "Skal være et endeligt tal",
+      "nonNegativeInteger": "Skal være et ikke-negativt heltal",
+      "contextLengthAtLeastMaxTokens": "Skal være større end eller lig med maksimumtokens",
+      "maxTokensWithinContextLength": "Skal være mindre end eller lig med kontekstlængden",
+      "topPRange": "Skal være større end 0 og mindre end eller lig med 1"
+    }
+  },
+  "workspace": {
+    "collapse": "tæt",
+    "expand": "Udvid",
+    "sections": {
+      "files": "Filer",
+      "git": "Git",
+      "subagents": "Underagenter"
+    },
+    "files": {
+      "contextMenu": {
+        "insertPath": "Indsæt i inputboksen",
+        "openFile": "åbne fil",
+        "openInApp": "Åbn i {app}",
+        "openInTerminalApp": "Åbn mappen i {app}",
+        "openFailed": "Filen kunne ikke åbnes med det program",
+        "preferredAppUnavailable": "Det foretrukne program er ikke tilgængeligt lige nu. Åbner med systemets standardprogram.",
+        "openWith": "Åbn med",
+        "openWithSystemDefault": "Åbn med systemets standardprogram",
+        "revealInFolder": "Åbn i filhåndtering"
+      },
+      "empty": "Ingen filer endnu",
+      "loading": "Indlæser filer...",
+      "section": "dokument",
+      "noWorkspace": {
+        "title": "Ingen arbejdsområde",
+        "description": "Vælg eller træk en mappe for at definere arbejdsområdet",
+        "button": "Vælg mappe"
+      },
+      "watchStatus": {
+        "degraded": "Overvågning kører i fallback-tilstand. Ændringer kan blive opdateret langsommere.",
+        "failed": "Filovervågning er ikke tilgængelig. Opdater eller vælg arbejdsområdet igen."
+      }
+    },
+    "git": {
+      "empty": "Ingen diff tilgængelig",
+      "clean": "Arbejdstreet er rent",
+      "staged": "Indekseret",
+      "unstaged": "Ikke indekseret",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
+    },
+    "browser": {
+      "section": "Browser",
+      "empty": "Ingen faner"
+    },
+    "plan": {
+      "empty": "Ingen opgaver endnu",
+      "section": "plan",
+      "itemAriaLabel": "{status}: {step}",
+      "status": {
+        "completed": "Afsluttet",
+        "in_progress": "i gang",
+        "pending": "Indtil"
+      },
+      "completedCount": "{completed}/{total} fuldført"
+    },
+    "terminal": {
+      "empty": "Ingen output endnu",
+      "section": "terminal",
+      "status": {
+        "aborted": "afbrudt",
+        "completed": "succes",
+        "failed": "Mislykket",
+        "running": "Kører",
+        "timed_out": "Timeout"
+      },
+      "contextMenu": {
+        "delete": "Slet post",
+        "expand": "Udvid for at se",
+        "terminate": "Afslut kommando",
+        "collapse": "Foldning"
+      },
+      "noOutput": "Ingen uddata",
+      "output": {
+        "truncated": "[afkortet]"
+      },
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
+    },
+    "title": "arbejdsrum",
+    "subagents": {
+      "empty": "Ingen undersessioner endnu",
+      "self": "Denne agent",
+      "status": {
+        "working": "Kører",
+        "error": "Fejl",
+        "idle": "Inaktiv"
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
+    }
+  },
+  "modelPicker": {
+    "empty": "Ingen modeller fundet",
+    "audioInputSupported": "Understøtter lydinput"
+  },
+  "audio": {
+    "play": "Afspil",
+    "pause": "Pause"
+  },
+  "call": {
+    "title": "Voice.ai-opkald",
+    "description": "Klik for at forbinde til Voice.ai-stemmeagenten, og tal når opkaldet er forbundet.",
+    "start": "Start taleopkald",
+    "stop": "Afslut opkald",
+    "end": "Læg på"
+  },
+  "skills": {
+    "indicator": {
+      "active": "{count} færdigheder er aktiveret",
+      "none": "Ingen aktiverede færdigheder"
+    },
+    "panel": {
+      "empty": "Ingen installeret færdigheder",
+      "manage": "ledelse",
+      "title": "færdigheder"
+    }
+  },
+  "compaction": {
+    "compacting": "Komprimerer kontekst...",
+    "compacted": "Konteksten blev komprimeret",
+    "compactedWithoutSummary": "Konteksten blev komprimeret uden et resumé",
+    "compactedWithoutLargerSummary": "Konteksten blev komprimeret uden at bruge et større resumé",
+    "commandDescription": "Komprimer samtalekontekst",
+    "noopTitle": "Ingen kontekst at komprimere",
+    "noopDescription": "Der er endnu ingen ny samtalehistorik at komprimere.",
+    "failedTitle": "Komprimering mislykkedes"
+  },
+  "contextOccupancy": {
+    "label": "Kontekstforbrug",
+    "details": "{used} af {capacity} tokens",
+    "provider": "Målt af udbyderen",
+    "estimated": "Estimeret fra anmodningsvisningen",
+    "stale": "Forældet efter ændring af model, vindue eller komprimering"
+  },
+  "newThread": {
+    "title": "Byg og udforsk"
+  },
+  "permissionMode": {
+    "default": "Standardtilladelser",
+    "fullAccess": "Fuld adgang",
+    "autoApprove": "Godkend for mig"
+  },
+  "sidebar": {
+    "showMore": "Vis flere",
+    "loadMoreFailed": "Indlæsning mislykkedes. Prøv igen",
+    "allAgents": "Alle agenter",
+    "expandSidebar": "Udvid sidepanelet",
+    "collapseSidebar": "Skjul sidepanelet",
+    "themeToggle": "Skift tema",
+    "themeLight": "Lys",
+    "themeDark": "Mørk",
+    "themeSystem": "System",
+    "remoteControlStatus": {
+      "disabled": "Fjernstyring er deaktiveret",
+      "stopped": "Fjernstyring er stoppet",
+      "starting": "Fjernstyring starter",
+      "running": "Fjernstyring kører",
+      "backoff": "Fjernstyring prøver igen",
+      "error": "Fjernstyringsfejl"
+    },
+    "groupByDate": "Gruppér efter dato",
+    "groupByProject": "Gruppér efter projekt",
+    "pinned": "Fastgjorte",
+    "chats": "Chats",
+    "emptyTitle": "Ingen samtaler endnu",
+    "emptyDescription": "Start en ny samtale for at komme i gang",
+    "remoteControlDisabled": "Deaktiveret",
+    "projectGroupActions": "Projektgruppehandlinger",
+    "moveProjectGroupTop": "Flyt til toppen",
+    "moveProjectGroupUp": "Flyt op",
+    "moveProjectGroupDown": "Flyt ned",
+    "moveProjectGroupBottom": "Flyt til bunden",
+    "searchCommand": "Search",
+    "chatSection": "Chat",
+    "workspace": "Workspace",
+    "addWorkspace": "Tilføj arbejdsområde",
+    "manageWorkspaces": "Administrer arbejdsområder",
+    "openWorkspaceFolder": "Åbn mappe",
+    "emptyWorkspace": "Tom",
+    "addWorkspaceFailed": "Arbejdsområdet kunne ikke tilføjes"
+  },
+  "floatingWidget": {
+    "title": "Opgaveoversigt",
+    "collapse": "Skjul flydende sessioner",
+    "empty": "Ingen agentsessioner endnu",
+    "executing": "aktiv",
+    "sessionCount": "{count} sessioner",
+    "untitled": "Ny chat",
+    "status": {
+      "inProgress": "I gang",
+      "done": "Færdig",
+      "error": "Fejl"
+    }
+  },
+  "subagents": {
+    "label": "Underagenter"
+  },
+  "spotlight": {
+    "placeholder": "Søg i samtaler, agenter, indstillinger og handlinger…",
+    "searching": "Søger…",
+    "emptyTitle": "Ingen matchende resultater",
+    "emptyDescription": "Prøv et andet søgeord, eller åbn en nylig session.",
+    "hints": "↑↓ flyt · Enter åbn · Esc luk · Home/End hop",
+    "kind": {
+      "session": "Session",
+      "message": "Besked",
+      "agent": "Agent",
+      "setting": "Indstilling",
+      "action": "Handling"
+    }
+  },
+  "inlineSearch": {
+    "placeholder": "Søg i samtalen",
+    "ariaLabel": "Søg i den aktuelle samtale",
+    "previous": "Forrige match",
+    "next": "Næste match",
+    "close": "Luk søgning"
+  },
+  "onboarding": {
+    "agentSwitch": {
+      "title": "Switch to DeepChat Agent",
+      "description": "Before chatting, switch away from ACP and return to the built-in DeepChat flow."
+    },
+    "switchModel": {
+      "description": "Pick the model you want to use for your first DeepChat conversation.",
+      "caption": "Use the highlighted model switcher and choose any available model."
+    },
+    "firstChat": {
+      "description": "Everything is ready. Type your first message here to finish the onboarding flow.",
+      "caption": "The spotlight stays on the input box until you send your first message."
+    }
+  },
+  "messageReceipt": {
+    "unread": "Ulæst",
+    "read": "Læst"
+  },
+  "attachments": {
+    "chooseRepresentation": "Vælg, hvordan {name} skal sendes",
+    "representation": "Visning af vedhæftet fil",
+    "auto": "Automatisk",
+    "sendImage": "Send billede",
+    "useOcrText": "Brug OCR-tekst",
+    "useEmbeddedText": "Brug integreret tekst",
+    "preparing": "Behandler vedhæftninger…",
+    "actionRequiredTitle": "Vedhæftningen kræver opmærksomhed",
+    "actionRequiredDescription": "En eller flere vedhæftninger kan ikke bruges. Vælg, hvordan du vil fortsætte.",
+    "attachmentNumber": "Vedhæftning {number}",
+    "moreIssues": "{count} yderligere problemer med vedhæftninger",
+    "genericUnavailable": "Der er intet brugbart indhold fra vedhæftninger.",
+    "keepDraft": "Behold kladde",
+    "switchVisionModel": "Skift til en model med billedforståelse",
+    "retry": "Prøv igen",
+    "sendWithoutImageContent": "Spring vedhæftet indhold over",
+    "inspectOcrText": "Vis OCR-tekst",
+    "ocrBadge": "OCR",
+    "embeddedTextBadge": "Tekst",
+    "ocrPartialBadge": "OCR · Delvis",
+    "ocrLimitedBadge": "OCR · Begrænset",
+    "imageBadge": "Billede",
+    "unavailableBadge": "Ikke tilgængelig",
+    "ocrPreviewTitle": "OCR-tekst — {name}",
+    "ocrPreviewDescription": "Ca. {tokens} tokens blev sendt som ikke-betroet indhold fra en vedhæftet fil.",
+    "ocrPageCoverage": "Indeholder tekst til og med side {page}.",
+    "ocrPageCoveragePartial": "Indeholder en del af side {page}.",
+    "ocrTextTruncated": "Denne OCR-tekst blev afkortet, før den blev sendt.",
+    "reasons": {
+      "automatic_ocr_disabled": "Automatisk OCR er slået fra.",
+      "document_limit_exceeded": "Kun én PDF kan bruge OCR pr. anmodning.",
+      "document_too_large": "PDF-filen overskrider filstørrelsesgrænsen.",
+      "image_dimensions_exceeded": "Det afkodede billedes dimensioner overskrider sikkerhedsgrænsen.",
+      "image_limit_exceeded": "Denne omgang indeholder flere billeder, end OCR kan behandle.",
+      "image_payload_unavailable": "De oprindelige billeddata er ikke længere tilgængelige.",
+      "image_too_large": "Billedet overskrider størrelsesgrænsen pr. fil.",
+      "ocr_cancelled": "OCR blev annulleret.",
+      "ocr_empty": "OCR fandt ingen brugbar tekst.",
+      "ocr_failed": "OCR kunne ikke behandle denne vedhæftning.",
+      "ocr_queue_full": "OCR er optaget. Prøv igen, når den aktuelle vedhæftning er færdigbehandlet.",
+      "ocr_resource_limited": "OCR stoppede ved grænsen for PDF-behandling.",
+      "ocr_runtime_unavailable": "OCR er ikke tilgængelig på denne platform eller installation.",
+      "invalid_attachment_snapshot": "De gemte OCR-data er ugyldige.",
+      "turn_ocr_budget_exhausted": "OCR-teksten overskrider denne beskeds grænse for vedhæftet tekst.",
+      "pdf_text_unavailable": "Der er ingen integreret tekst i denne PDF.",
+      "requested_image_requires_vision": "„Send billede“ kræver en model med billedforståelse.",
+      "turn_image_bytes_exceeded": "Billederne i denne omgang overskrider den samlede størrelsesgrænse.",
+      "user_skipped_attachment_content": "Indholdet fra vedhæftningen blev udeladt efter dit valg.",
+      "user_skipped_image_content": "Billedindholdet blev udeladt efter dit valg.",
+      "unsupported_image_format": "Dette billedformat understøttes ikke af OCR."
+    },
+    "pending": {
+      "blockedCount": "{count} blokerede",
+      "blocked": "Blokeret",
+      "retry": "Prøv OCR igen",
+      "sendWithoutImageContent": "Spring vedhæftet indhold over",
+      "blockedDescription": "Dette element venter på en beslutning om vedhæftningen.",
+      "blockedReasonMore": "{reason} Der er desuden {count} yderligere problemer.",
+      "resolveFailed": "Den blokerede besked kunne ikke behandles"
+    }
+  },
+  "skillDraft": {
+    "confirmationTitle": "Skill-kladde",
+    "confirmationQuestion": "Der er oprettet en skill-kladde: {name}",
+    "previewTitle": "Forhåndsvisning af kladdeindhold",
+    "actions": {
+      "view": "Vis indhold",
+      "viewDescription": "Forhåndsvis kladdens SKILL.md-indhold",
+      "install": "Installér som skill",
+      "installDescription": "Importér den til skills-mappen til administration",
+      "discard": "Kassér",
+      "discardDescription": "Slet denne midlertidige kladde"
+    },
+    "result": {
+      "viewed": "Forhåndsvisningen af kladdeindholdet er åben. Vælg installér eller kassér.",
+      "installed": "Skill-kladden er installeret: {name}",
+      "discarded": "Skill-kladden er kasseret.",
+      "changed": "Kladden er ændret. Gennemse de nyeste filer, før du beslutter dig.",
+      "conflict": "Navnet er allerede i brug. Vælg et andet navn til kladden.",
+      "unavailable": "Kladden er ikke længere tilgængelig.",
+      "failed": "Kunne ikke håndtere skill-kladden: {error}"
+    }
+  },
+  "activityCollapse": {
+    "workedFor": "Arbejdet i {duration}",
+    "reasoningCount": "{count} tanke(r)",
+    "toolCallCount": "{count} værktøjskald",
+    "expandLabel": "Udvid {title}",
+    "collapseLabel": "Skjul {title}",
+    "duration": {
+      "day": "d ",
+      "hour": "t ",
+      "minute": "min ",
+      "second": "s"
+    }
+  },
+  "memory": {
+    "toolbar": "Brugte minder",
+    "status": {
+      "archived": "Glemt"
+    },
+    "actions": {
+      "undo": "Fortryd",
+      "forget": "Glem",
+      "edit": "Rediger"
+    },
+    "chip": {
+      "title": "Hukommelse opdateret {count}",
+      "heading": "Hukommelse opdateret",
+      "description": "Denne tur tilføjede følgende minder."
+    },
+    "selection": {
+      "remember": "Husk dette"
+    },
+    "turn": {
+      "title": "Minder brugt i denne tur",
+      "empty": "Der blev ikke indsat minder i denne tur",
+      "selected": "Valgt",
+      "dropped": "Fravalgt",
+      "tokens": "Tokens",
+      "budget": "Budget",
+      "allocation": "Fordeling af bidragsbudget",
+      "directive": "Direktiv",
+      "persona": "Persona",
+      "working": "Arbejdshukommelse",
+      "queryRecall": "Forespørgselsgenkaldelse",
+      "overhead": "Ekstraforbrug",
+      "unused": "Ubrugt",
+      "overheadSummary": "Ekstraforbrug {overhead} · Ubrugt {unused}",
+      "countOnly": "Denne post indeholder kun en optællingsoversigt.",
+      "unavailable": "Dette minde er ikke længere tilgængeligt.",
+      "noSelectedDetails": "Der er ingen hukommelsesdetaljer at vise for denne tur.",
+      "refreshFailed": "Opdatering mislykkedes. Viser de senest indlæste minder.",
+      "error": "Kunne ikke hente hukommelsen for denne tur."
+    },
+    "toast": {
+      "undoSuccess": "Mindet blev fortrudt",
+      "undoFailed": "Kunne ikke fortryde mindet",
+      "forgetSuccess": "Mindet blev glemt",
+      "forgetFailed": "Kunne ikke glemme mindet",
+      "amendFailed": "Kunne ikke opdatere mindet",
+      "rememberFailed": "Kunne ikke gemme mindet",
+      "add": {
+        "created": "Gemt som nyt minde",
+        "updated": "Eksisterende minde opdateret",
+        "superseded": "Flettet ind i et opdateret minde",
+        "challenged": "Registreret som et minde til gennemgang",
+        "noop": "Der blev ikke tilføjet et nyt minde"
+      }
+    },
+    "errors": {
+      "actionFailed": "Handlingen mislykkedes. Prøv igen.",
+      "amendRetryable": "Ændringen mislykkedes. Den oprindelige hukommelse er gendannet, så prøv igen.",
+      "amendRestoreFailed": "Ændringen mislykkedes, og den oprindelige hukommelse kunne ikke gendannes."
+    }
+  },
+  "orchestration": {
+    "actions": {
+      "openChild": "Åbn underagent"
+    },
+    "activityTitle": "Agentaktivitet",
+    "proactive": {
+      "title": "Proaktivt samarbejde",
+      "description": "Lader den overordnede Agent uddelegere, når uafhængigt eller parallelt arbejde tydeligt hjælper. Kan bruge mere tid, flere tokens og flere ressourcer.",
+      "reasons": {
+        "session_unavailable": "Denne samtale er ikke længere tilgængelig.",
+        "agent_unavailable": "Den valgte Agent er ikke tilgængelig.",
+        "deepchat_agent_required": "Proaktivt samarbejde kræver en DeepChat Agent.",
+        "regular_parent_required": "Proaktivt samarbejde er ikke tilgængeligt i en undersamtale.",
+        "agent_policy_unavailable": "Samarbejdspolitikken kunne ikke indlæses.",
+        "subagents_disabled": "Aktivér Subagents for denne Agent for at bruge proaktivt samarbejde."
+      }
+    }
+  },
+  "guardStop": {
+    "maxToolCalls": "Værktøjskaldsgrænsen blev nået, før opgaven var færdig.",
+    "noProgress": "Gentagne identiske værktøjsresultater gav ingen fremgang, så Agent stoppede.",
+    "maxTurns": "Grænsen for samtalerunder blev nået, før opgaven var færdig.",
+    "continueMessage": "Fortsæt derfra, hvor du slap."
+  },
+  "acpExtensions": {
+    "inputTitle": "Input requested by {agent}",
+    "expires": "Expires at {time}",
+    "answerFailed": "The answer could not be submitted. Check the form and try again.",
+    "waitingExternal": "Waiting for the agent to confirm completion in the browser.",
+    "externalComplete": "The agent confirmed completion.",
+    "sessionStatus": "Agent status",
+    "staleSnapshot": "Showing the last snapshot. Task actions require a fresh update.",
+    "operationFailed": "The operation could not be completed. Please try again.",
+    "context_compaction": "Context compaction",
+    "retry": "Retrying",
+    "usage": "Cumulative usage",
+    "incompleteUsage": "Usage is incomplete; continuity could not be verified.",
+    "model": "Model",
+    "input": "Input",
+    "output": "Output",
+    "cache": "Cache read",
+    "cost": "Cost",
+    "total": "Total",
+    "unknownCost": "Unknown",
+    "rateLimits": "Rate limits",
+    "refresh": "Refresh",
+    "noData": "No data reported",
+    "resetsAt": "Resets",
+    "balance": "Balance",
+    "monthlyUsed": "Monthly usage",
+    "goal": "Goal",
+    "goalObjective": "Describe the goal",
+    "setGoal": "Start goal",
+    "pause": "Pause",
+    "resume": "Resume",
+    "clear": "Clear",
+    "tokens": "Tokens",
+    "iterations": "Iterations",
+    "tasks": "Tasks",
+    "toolCalls": "Tool calls",
+    "readOutput": "Read output",
+    "cancelTask": "Cancel task",
+    "subagentOutput": "Subagent output",
+    "incompleteOutput": "Output is incomplete.",
+    "reasoning": "Reasoning",
+    "pending": "Pending",
+    "in_progress": "In progress",
+    "running": "Running",
+    "completed": "Completed",
+    "complete": "Complete",
+    "active": "Active",
+    "paused": "Paused",
+    "blocked": "Blocked",
+    "limited": "Limit reached",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "unknown": "Unknown",
+    "timed_out": "Timed out",
+    "killed": "Cancelled",
+    "lost": "Lost",
+    "subagent": "Subagent",
+    "background": "Background",
+    "scheduled": "Scheduled",
+    "steer_accepted": "Accepted; waiting to apply",
+    "steer_applied": "Applied to the current turn",
+    "steer_failed": "Not applied",
+    "steer_unknown": "Delivery unknown; not sent again",
+    "history": "Remote history",
+    "readHistory": "Read history",
+    "historyPreviewOnly": "Preview only: this adapter has no verified replay boundary.",
+    "importHistory": "Import into an empty conversation",
+    "historyPreview": "View history",
+    "user": "You",
+    "assistant": "Assistant",
+    "forkBaseline": "Usage inherited at fork",
+    "forkUsage": "Usage since fork",
+    "unknownBaseline": "The inherited usage baseline is unknown.",
+    "final_answer": "Final answer",
+    "commentary": "Progress",
+    "usageDetails": "Usage details",
+    "cacheWrite": "Cache write",
+    "webSearch": "Web searches",
+    "latestUsage": "Latest operation",
+    "parentTask": "Parent task",
+    "parentRun": "Parent run",
+    "contextWindow": "Context window"
+  },
+  "terminal": {
+    "title": "Terminal",
+    "label": "Sessionsterminal",
+    "restart": "Genstart",
+    "kill": "Afslut",
+    "workdirChanged": "Mappe ændret · genstart for at anvende",
+    "status": {
+      "starting": "Starter shell…",
+      "exited": "Processen afsluttede (kode {code})",
+      "error": "Terminal utilgængelig",
+      "capacity": "Der kører for mange terminaler. Luk en og prøv igen.",
+      "otherWindow": "Denne terminal er åben i et andet vindue"
+    },
+    "noWorkdir": {
+      "title": "Ingen arbejdsmappe",
+      "description": "Vælg en mappe for at åbne en terminal i den"
+    },
+    "workdirMissing": {
+      "title": "Arbejdsmappen blev ikke fundet",
+      "description": "Mappen er muligvis flyttet eller slettet. Vælg en anden."
+    }
+  },
+  "acp": {
+    "checkConfig": "Tjek ACP-konfiguration"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Opsummer tidligere ture for at komprimere samtalekonteksten",
+      "new": "Start en ny samtaletråd",
+      "clear": "Ryd beskeder i den aktuelle samtale",
+      "acpFallback": "ACP-sessionskommando"
+    },
+    "mentions": {
+      "workspace": "Referér til den aktive arbejdsmappe",
+      "session": "Søg og referér til en tidligere samtale",
+      "skill": "Kald en tilknyttet agent-færdighed"
+    },
+    "suggestionKind": {
+      "file": "Fil",
+      "skill": "Færdighed",
+      "session": "Session",
+      "command": "Kommando",
+      "mention": "Omtale"
+    }
+  },
+  "interaction": {
+    "interrupted": "Afbrudt",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Appen lukkede før dit svar.",
+      "permission_interrupted": "Appen lukkede før tilladelsen blev afklaret.",
+      "turn_interrupted": "Svaret blev afbrudt før færdiggørelse."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Outputgrænsen blev nået.",
+    "maxTurnRequests": "Anmodningsgrænsen for turen blev nået.",
+    "generic": "Svaret blev afkortet før færdiggørelse.",
+    "continue": "Fortsæt"
+  }
+}

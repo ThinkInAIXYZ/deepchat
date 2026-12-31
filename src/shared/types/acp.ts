@@ -48,13 +48,7 @@ export type AcpDebugActionType =
   | 'extNotification'
 
 export type AcpDebugEventKind =
-  | 'request'
-  | 'response'
-  | 'notification'
-  | 'permission'
-  | 'lifecycle'
-  | 'stderr'
-  | 'error'
+  'request' | 'response' | 'notification' | 'permission' | 'lifecycle' | 'stderr' | 'error'
 
 export interface AcpDebugRequest {
   requestId: string
@@ -247,12 +241,7 @@ export interface AcpAuthChallenge {
 }
 
 export type AcpAuthRunState =
-  | 'required'
-  | 'running'
-  | 'reconnecting'
-  | 'succeeded'
-  | 'cancelled'
-  | 'failed'
+  'required' | 'running' | 'reconnecting' | 'succeeded' | 'cancelled' | 'failed'
 
 export interface AcpAuthRunStatus {
   challengeId: string
