@@ -616,12 +616,12 @@ impl SessionTerminalManager {
             guard.by_id.insert(terminal_id.clone(), record);
         }
 
-        // Reader thread: reads raw bytes, decodes UTF-8 without breaking multi-byte chars,
-        // coalesces over 8ms window, updates replay buffer, and emits terminal.output chunks.
+        // Decode complete UTF-8 characters, update replay and emit terminal.output chunks.
         let state_for_reader = Arc::clone(&self.state);
         let sink_for_reader = Arc::clone(&self.sink);
         let tid_for_reader = terminal_id.clone();
-        let pty_for_reader = Arc::clone(&pty_handle);
+        // The reader must not keep the ConPTY master alive while waiting for EOF.
+        // The session and waiter own it until the shell exits.
         thread::Builder::new()
             .name(format!("deepchat-pty-read-{}", &terminal_id[..8]))
             .spawn(move || {
@@ -631,7 +631,6 @@ impl SessionTerminalManager {
                     owner_window_id,
                     state_for_reader,
                     sink_for_reader,
-                    pty_for_reader,
                 );
             })
             .ok();
@@ -683,7 +682,6 @@ fn run_pty_reader_loop(
     window_id: i32,
     state: Arc<Mutex<ManagerState>>,
     sink: TerminalEventSink,
-    pty: Arc<LivePtyHandle>,
 ) {
     let mut decoder = Utf8StreamDecoder::default();
     let mut buf = [0u8; 8192];
@@ -739,7 +737,10 @@ fn run_pty_reader_loop(
                 }
                 pending.push_str(&text);
 
-                if pending.len() >= TERMINAL_OUTPUT_CHUNK_MAX
+                // ConPTY requests the cursor position at startup and waits for a reply.
+                // A blocking read cannot drive the coalescing timer while it waits.
+                if cfg!(windows)
+                    || pending.len() >= TERMINAL_OUTPUT_CHUNK_MAX
                     || last_flush.elapsed() >= Duration::from_millis(OUTPUT_FLUSH_MS)
                 {
                     flush_pending(&mut pending, pending_offset);
@@ -765,7 +766,6 @@ fn run_pty_reader_loop(
         }
     }
     flush_pending(&mut pending, pending_offset);
-    let _ = pty;
 }
 
 fn find_chunk_split(s: &str, max_utf16_units: usize) -> usize {
@@ -1168,10 +1168,9 @@ mod tests {
     #[test]
     fn session_terminal_runs_chinese_input_resize_and_exit() {
         let dir = tempfile::tempdir().unwrap();
-        let events = Arc::new(Mutex::new(Vec::<TerminalEvent>::new()));
-        let events_clone = Arc::clone(&events);
+        let (tx, events) = std::sync::mpsc::channel();
         let mgr = SessionTerminalManager::new(Arc::new(move |ev| {
-            events_clone.lock().unwrap().push(ev);
+            let _ = tx.send(ev);
         }));
 
         let snap = mgr
@@ -1181,37 +1180,60 @@ mod tests {
 
         // Resize and send UTF-8 Chinese echo + exit
         assert!(mgr.resize(&snap.terminal_id, 1, 100, 30).unwrap());
-        mgr.write(
-            &snap.terminal_id,
-            1,
-            "printf 'DEEPCHAT_中文_OK\\n'; exit 0\n",
-        )
-        .unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(6);
-        let mut saw_output = false;
-        let mut saw_exit = false;
-        while Instant::now() < deadline && !(saw_output && saw_exit) {
-            {
-                let guard = events.lock().unwrap();
-                let mut joined = String::new();
-                for ev in guard.iter() {
-                    match ev {
-                        TerminalEvent::Output { data, .. } => joined.push_str(data),
-                        TerminalEvent::Exit { exit_code, .. } => {
-                            if *exit_code == 0 {
-                                saw_exit = true;
-                            }
-                        }
+        #[cfg(windows)]
+        {
+            // Answer ConPTY's inherited-cursor query as the NSH terminal would.
+            let ready = Instant::now() + Duration::from_secs(15);
+            let mut replied = false;
+            let mut output = String::new();
+            while !output.contains('>') {
+                match events.recv_timeout(ready.saturating_duration_since(Instant::now())) {
+                    Ok(TerminalEvent::Output { data, .. }) => output.push_str(&data),
+                    Ok(TerminalEvent::Exit { exit_code, .. }) => {
+                        panic!("{} exited before prompt with {exit_code}", snap.shell)
                     }
+                    Err(_) => panic!(
+                        "no prompt from {} ({} bytes, cursor replied: {replied})",
+                        snap.shell,
+                        output.len()
+                    ),
                 }
-                if joined.contains("DEEPCHAT_中文_OK") {
-                    saw_output = true;
+                if !replied && output.contains("\x1b[6n") {
+                    mgr.write(&snap.terminal_id, 1, "\x1b[1;1R").unwrap();
+                    replied = true;
                 }
             }
-            thread::sleep(Duration::from_millis(30));
         }
-        assert!(saw_output, "expected UTF-8 Chinese output from PTY");
+        #[cfg(windows)]
+        let command = if snap.shell.eq_ignore_ascii_case("powershell.exe") {
+            "Write-Output ('DEEPCHAT_' + '中文_OK'); exit 0\r"
+        } else {
+            "set \"dc=中文\"\recho DEEPCHAT_%dc%_OK & exit 0\r"
+        };
+        #[cfg(not(windows))]
+        let command = "printf 'DEEPCHAT_%s_OK\\n' '中文'; exit 0\n";
+        const MARKER: &str = "DEEPCHAT_中文_OK";
+        assert!(!command.contains(MARKER), "PTY input echo must not match");
+        mgr.write(&snap.terminal_id, 1, command).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut output = String::new();
+        let mut saw_exit = false;
+        while !saw_exit || !output.contains(MARKER) {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(TerminalEvent::Output { data, .. }) => output.push_str(&data),
+                Ok(TerminalEvent::Exit { exit_code, .. }) => {
+                    assert_eq!(exit_code, 0, "expected clean PTY exit");
+                    saw_exit = true;
+                }
+                Err(_) => break,
+            }
+        }
+        assert!(
+            output.contains(MARKER),
+            "expected UTF-8 Chinese output from {} (clean exit: {saw_exit})",
+            snap.shell
+        );
         assert!(saw_exit, "expected clean PTY exit event");
         mgr.shutdown();
     }

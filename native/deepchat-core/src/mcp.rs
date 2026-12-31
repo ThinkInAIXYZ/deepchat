@@ -432,9 +432,10 @@ impl StdioProcessHandle {
     async fn terminate(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.pid {
+            // End option parsing before the negative process group ID on procps.
             let pgid = format!("-{pid}");
             let _ = std::process::Command::new("kill")
-                .args(["-TERM", &pgid])
+                .args(["-TERM", "--", &pgid])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -445,7 +446,7 @@ impl StdioProcessHandle {
             if let Some(pid) = self.pid {
                 let pgid = format!("-{pid}");
                 let _ = std::process::Command::new("kill")
-                    .args(["-9", &pgid])
+                    .args(["-9", "--", &pgid])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();

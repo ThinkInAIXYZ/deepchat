@@ -163,13 +163,14 @@ async fn toolchain_runtime_registration_withdraws_when_caller_ctx_disposes() {
             "RegisterOnce"
         }
         async fn apply(&self, ctx: &Ctx, (): ()) -> rutis::Result {
+            let kits = std::env::temp_dir().join("compat");
             self.host
                 .register_runtime(
                     ctx,
                     RegisterToolchainRequest {
                         plugin: "compat:kit-a".into(),
-                        bin: "/opt/compat/kit-a/bin".into(),
-                        root: "/opt/compat/kit-a".into(),
+                        bin: kits.join("kit-a/bin").display().to_string(),
+                        root: kits.join("kit-a").display().to_string(),
                     },
                 )
                 .unwrap();
@@ -178,8 +179,8 @@ async fn toolchain_runtime_registration_withdraws_when_caller_ctx_disposes() {
                     ctx,
                     RegisterToolchainRequest {
                         plugin: "compat:kit-b".into(),
-                        bin: "/opt/compat/kit-b/bin".into(),
-                        root: "/opt/compat/kit-b".into(),
+                        bin: kits.join("kit-b/bin").display().to_string(),
+                        root: kits.join("kit-b").display().to_string(),
                     },
                 )
                 .unwrap();

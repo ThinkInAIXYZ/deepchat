@@ -258,6 +258,8 @@ impl DynPlugin for ProbePlugin {
                 }
             } else {
                 *probe.child_timeline.lock().unwrap() = Some(timeline.clone());
+                // Snapshot the gate before the test can observe entry and release the build.
+                let delay_child = probe.delay_child.load(Ordering::SeqCst);
                 probe.child_builds.fetch_add(1, Ordering::SeqCst);
                 let cleanups = probe.child_cleanups.clone();
                 ctx.effect(|| async move {
@@ -265,7 +267,7 @@ impl DynPlugin for ProbePlugin {
                     Ok(())
                 })?;
                 probe.child_entered.notify_one();
-                if probe.delay_child.load(Ordering::SeqCst) {
+                if delay_child {
                     tokio::select! {
                         _ = probe.child_release.notified() => {}
                         _ = ctx.cancelled() => {}
@@ -9055,6 +9057,13 @@ async fn a_tool_line_ends_itself_and_main_learns_it_from_the_roster() {
             .any(|event| matches!(&event.kind, EventKind::BranchEnd(data)
         if matches!(data.source, BranchSource::Tool { .. }) && data.ancestor.is_none()))
     );
+    // The parent can publish BranchEnded before the child leaves the live tree.
+    soon(async {
+        while session.ended_head(&child).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert!(branch_events(&session, &child, ..).await.is_err());
     assert_eq!(
         call(
@@ -9528,14 +9537,17 @@ async fn a_tree_page_refuses_a_through_inside_a_batch() {
     let child = open_line(&session, "read the batch").await;
     soon(session.idle(&child)).await.unwrap();
     let timeline = probe.child_timeline.lock().unwrap().clone().unwrap();
-    let input = |text: &str| {
-        EventKind::InputMessage(InputMessageData::text(text, Some(InputMode::Append))).into()
+    // InputMessage can emit InputApplied between the two writes. Use passive
+    // events to test one atomic batch followed by exactly one more event.
+    let fact = |name: &str| {
+        let event = ExtensionEvent::new("page", name, serde_json::Value::Null).unwrap();
+        EventKind::Extension(event).into()
     };
     let batch = timeline
-        .append_batch(vec![input("first"), input("second"), input("third")])
+        .append_batch(vec![fact("first"), fact("second"), fact("third")])
         .unwrap();
     let (inside, end) = (batch[0].sequence, batch[2].sequence);
-    let after_batch = timeline.append(input("fourth")).unwrap().sequence;
+    let after_batch = timeline.append(fact("fourth")).unwrap().sequence;
     let commands = session.session_service::<TimelineTree>().unwrap();
     let refused = |page: Result<Vec<Arc<AgentEvent>>>, ended: bool| {
         assert!(

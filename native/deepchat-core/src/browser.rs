@@ -5736,7 +5736,7 @@ impl BrowserService {
                     &scroll_token,
                     requested_x,
                     requested_y,
-                    if cfg!(target_os = "linux") && dy == 0.0 {
+                    if cfg!(any(target_os = "linux", windows)) && dy == 0.0 {
                         dx
                     } else {
                         0.0
@@ -7719,7 +7719,7 @@ fn build_scroll_before_probe_js(
     readContainerMetrics
   }};
 
-  // Linux Chromium can deliver a wheel without applying the horizontal delta.
+  // Chromium on Linux and Windows can deliver a wheel without applying the horizontal delta.
   // Observe one event on the main thread, including cancellation by page handlers.
   const dx = {horizontal_dx};
   if (dx && !containers.length && beforeWindow.maxScrollX > 0) {{

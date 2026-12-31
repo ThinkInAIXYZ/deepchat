@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use tokio::time::{Duration, Instant};
 
 pub const COALESCE_WINDOW: Duration = Duration::from_millis(16);
 pub const TERMINAL_FLUSH_BYTES: usize = 64 * 1024;
@@ -250,8 +250,8 @@ impl StreamCoalescer {
 mod tests {
     use super::*;
 
-    #[test]
-    fn coalesces_high_frequency_stream_updates_and_flushes_immediately_on_terminal() {
+    #[tokio::test(start_paused = true)]
+    async fn coalesces_high_frequency_stream_updates_and_flushes_immediately_on_terminal() {
         let mut coalescer = StreamCoalescer::new();
         for i in 1..=25u64 {
             let emitted = coalescer.push(json!({
@@ -276,8 +276,8 @@ mod tests {
         assert_eq!(terminal[1]["name"], "chat.stream.completed");
     }
 
-    #[test]
-    fn concatenates_terminal_chunks_and_flushes_on_64kib_watermark() {
+    #[tokio::test(start_paused = true)]
+    async fn concatenates_terminal_chunks_and_flushes_on_64kib_watermark() {
         let mut coalescer = StreamCoalescer::new();
         let chunk = "A".repeat(40 * 1024);
         assert!(
@@ -305,7 +305,9 @@ mod tests {
             flushed[0]["payload"]["data"].as_str().unwrap().len(),
             40 * 1024
         );
-        let rest = coalescer.flush_all();
+        assert!(coalescer.flush_if_due().is_empty());
+        tokio::time::advance(COALESCE_WINDOW).await;
+        let rest = coalescer.flush_if_due();
         assert_eq!(rest.len(), 1);
         assert_eq!(
             rest[0]["payload"]["data"].as_str().unwrap().len(),

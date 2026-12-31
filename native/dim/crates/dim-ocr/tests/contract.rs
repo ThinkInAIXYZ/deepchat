@@ -19,16 +19,19 @@ fn the_limits_are_named_constants_with_the_agreed_values() {
 
 #[test]
 fn arguments_default_to_text_and_accept_one_mode() {
-    let parsed =
-        HelperArguments::parse(args(&["--input", "/in.png", "--artifacts", "/out"])).unwrap();
-    assert_eq!(parsed.input, std::path::PathBuf::from("/in.png"));
-    assert_eq!(parsed.artifacts, std::path::PathBuf::from("/out"));
+    let parsed = HelperArguments::parse(args(&ACCEPTED)).unwrap();
+    assert_eq!(parsed.input, std::path::PathBuf::from(ACCEPTED[1]));
+    assert_eq!(parsed.artifacts, std::path::PathBuf::from(ACCEPTED[3]));
     assert_eq!(parsed.output_mode, OutputMode::Text);
     let layout = HelperArguments::parse(args(&[
         "--input",
-        "/in.pdf",
+        if cfg!(windows) {
+            "C:/in.pdf"
+        } else {
+            "/in.pdf"
+        },
         "--artifacts",
-        "/out",
+        ACCEPTED[3],
         "--output-mode",
         "layout",
     ]))
@@ -36,7 +39,10 @@ fn arguments_default_to_text_and_accept_one_mode() {
     assert_eq!(layout.output_mode, OutputMode::Layout);
 }
 
-const ACCEPTED: [&str; 4] = ["--input", "/a", "--artifacts", "/o"];
+#[cfg(windows)]
+const ACCEPTED: [&str; 4] = ["--input", "C:/in.png", "--artifacts", "C:/out"];
+#[cfg(not(windows))]
+const ACCEPTED: [&str; 4] = ["--input", "/in.png", "--artifacts", "/out"];
 
 #[test]
 fn arguments_refuse_anything_outside_the_contract() {
@@ -44,11 +50,11 @@ fn arguments_refuse_anything_outside_the_contract() {
         ("unknown flag", [&ACCEPTED[..], &["--bogus"]].concat()),
         (
             "repeated --input",
-            [&ACCEPTED[..], &["--input", "/b"]].concat(),
+            [&ACCEPTED[..], &["--input", ACCEPTED[1]]].concat(),
         ),
         (
             "relative --input",
-            ["--input", "rel.png", "--artifacts", "/o"].to_vec(),
+            ["--input", "rel.png", "--artifacts", ACCEPTED[3]].to_vec(),
         ),
         (
             "trailing --output-mode",

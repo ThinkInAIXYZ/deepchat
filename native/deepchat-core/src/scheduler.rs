@@ -2614,7 +2614,7 @@ mod tests {
     use crate::llm::NativeLlmEngine;
     use crate::providers::ProviderCatalogService;
     use crate::sessions::CoreEventSink;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn make_temp_scheduler(
         dir: &Path,
