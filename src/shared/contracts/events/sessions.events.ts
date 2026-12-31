@@ -1,128 +1,123 @@
-import { z } from 'zod'
 import type { PendingSessionInputRecord } from '@shared/types/agent-interface'
 import {
-  ChatMessageRecordSchema,
-  EntityIdSchema,
-  DimTimelinePositionSchema,
-  SessionCompactionStateSchema,
-  SessionStatusSchema,
-  defineEventContract
+  type ChatMessageRecord,
+  type EntityId,
+  type DimTimelinePosition,
+  type SessionCompactionState,
+  type SessionCompactionStateInput,
+  type SessionStatus,
+  defineEventContract,
+  type
 } from '../common'
-import { AcpConfigStateSchema } from '../domainSchemas'
+import type { AcpConfigState } from '../domainSchemas'
 
-const PendingSessionInputRecordSchema = z.custom<PendingSessionInputRecord>()
+type AcpSessionCommand = {
+  name: string
+  description: string
+  input?: { hint: string } | null
+}
 
-const AcpSessionCommandSchema = z.object({
-  name: z.string(),
-  description: z.string(),
-  input: z
-    .object({
-      hint: z.string()
-    })
-    .nullable()
-    .optional()
-})
-
-const AcpSessionModeSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  description: z.string()
-})
+type AcpSessionMode = {
+  id: string
+  name: string
+  description: string
+}
 
 export const sessionsUpdatedEvent = defineEventContract({
   name: 'sessions.updated',
-  payload: z.object({
-    sessionIds: z.array(EntityIdSchema),
-    reason: z.enum([
-      'created',
-      'activated',
-      'deactivated',
-      'list-refreshed',
-      'updated',
-      'deleted',
-      'synced'
-    ]),
-    activeSessionId: EntityIdSchema.nullable().optional(),
-    webContentsId: z.number().int().optional()
-  })
+  payload: type<{
+    sessionIds: EntityId[]
+    reason:
+      | 'created'
+      | 'activated'
+      | 'deactivated'
+      | 'list-refreshed'
+      | 'updated'
+      | 'deleted'
+      | 'synced'
+    activeSessionId?: EntityId | null
+    webContentsId?: number
+  }>()
 })
 
 export const sessionsStatusChangedEvent = defineEventContract({
   name: 'sessions.status.changed',
-  payload: z.object({
-    sessionId: EntityIdSchema,
-    status: SessionStatusSchema,
-    version: z.number().int()
-  })
+  payload: type<{
+    sessionId: EntityId
+    status: SessionStatus
+    version: number
+  }>()
 })
 
 export const sessionsCompactionChangedEvent = defineEventContract({
   name: 'sessions.compaction.changed',
-  payload: SessionCompactionStateSchema.extend({
-    sessionId: EntityIdSchema,
-    emitSeq: z.number().int().positive(),
-    latestAnchorEntryId: z.number().int().positive().nullable(),
-    timeline: DimTimelinePositionSchema.optional()
-  })
+  payload: type<
+    SessionCompactionState & {
+      sessionId: EntityId
+      emitSeq: number
+      latestAnchorEntryId: number | null
+      timeline?: DimTimelinePosition
+    }
+  >()
 })
 
 export const sessionsPendingInputsChangedEvent = defineEventContract({
   name: 'sessions.pendingInputs.changed',
-  payload: z.object({
-    sessionId: EntityIdSchema,
-    items: z.array(PendingSessionInputRecordSchema).optional(),
-    version: z.number().int()
-  })
+  payload: type<{
+    sessionId: EntityId
+    items?: PendingSessionInputRecord[]
+    version: number
+  }>()
 })
 
 export const sessionsMessagesChangedEvent = defineEventContract({
   name: 'sessions.messages.changed',
-  payload: z.object({
-    sessionId: EntityIdSchema,
-    messages: z.array(ChatMessageRecordSchema),
-    removedMessageIds: z.array(EntityIdSchema).optional(),
-    version: z.number().int()
-  })
+  payload: type<{
+    sessionId: EntityId
+    messages: ChatMessageRecord[]
+    removedMessageIds?: EntityId[]
+    version: number
+  }>()
 })
 
 export const sessionsTapeInspectorHeadChangedEvent = defineEventContract({
   name: 'sessions.tapeInspector.head.changed',
-  payload: z.object({
-    sessionId: EntityIdSchema,
-    tapeIncarnationId: EntityIdSchema,
-    maxEntryId: z.number().int().nonnegative()
-  })
+  payload: type<{
+    sessionId: EntityId
+    tapeIncarnationId: EntityId
+    maxEntryId: number
+  }>()
 })
 
 export const sessionsAcpModesReadyEvent = defineEventContract({
   name: 'sessions.acp.modes.ready',
-  payload: z.object({
-    conversationId: EntityIdSchema.optional(),
-    agentId: EntityIdSchema,
-    workdir: z.string(),
-    current: z.string(),
-    available: z.array(AcpSessionModeSchema),
-    version: z.number().int()
-  })
+  payload: type<{
+    conversationId?: EntityId
+    agentId: EntityId
+    workdir: string
+    current: string
+    available: AcpSessionMode[]
+    version: number
+  }>()
 })
 
 export const sessionsAcpCommandsReadyEvent = defineEventContract({
   name: 'sessions.acp.commands.ready',
-  payload: z.object({
-    conversationId: EntityIdSchema,
-    agentId: EntityIdSchema,
-    commands: z.array(AcpSessionCommandSchema),
-    version: z.number().int()
-  })
+  payload: type<{
+    conversationId: EntityId
+    agentId: EntityId
+    commands: AcpSessionCommand[]
+    version: number
+  }>()
 })
 
 export const sessionsAcpConfigOptionsReadyEvent = defineEventContract({
   name: 'sessions.acp.configOptions.ready',
-  payload: z.object({
-    conversationId: EntityIdSchema.optional(),
-    agentId: EntityIdSchema,
-    workdir: z.string(),
-    configState: AcpConfigStateSchema,
-    version: z.number().int()
-  })
+  payload: type<{
+    conversationId?: EntityId
+    agentId: EntityId
+    workdir: string
+    configState: AcpConfigState
+    version: number
+  }>()
 })

@@ -1,0 +1,816 @@
+{
+  "sessionReference": {
+    "copy": "複製工作階段參照",
+    "groups": {
+      "session": "工作階段",
+      "file": "檔案"
+    },
+    "open": "開啟 {title}",
+    "unavailableTitle": "工作階段引用無法使用",
+    "unavailableDescription": "此工作階段已刪除、重設或不再可用。",
+    "unsupportedTitle": "不支援工作階段引用",
+    "unsupportedDescription": "ACP 工作階段無法使用工作階段引用。",
+    "targetChangedDescription": "引用準備完成前草稿已變更，請在目前草稿重新加入。"
+  },
+  "input": {
+    "reviewDraft": "傳送前請檢查連結產生的草稿。",
+    "invalidLink": "連結無效或不支援",
+    "reviewSettings": "套用前請核對連結中的設定。敏感值已隱藏。",
+    "transcribeFile": "轉錄音訊檔案",
+    "noSpeech": "未偵測到語音",
+    "selectTranscriptionModel": "請先選擇語音轉錄模型。",
+    "recording": "錄音中…",
+    "invalidCompaction": "閾值應為 5–95，保留的訊息對數應為非負整數。",
+    "suggestions": "補全建議",
+    "placeholder": "向 DeepChat 傳送訊息，{'@'} 可引用檔案，/ 可使用指令",
+    "fileArea": "檔案區域",
+    "inputArea": "輸入區域",
+    "functionSwitch": "功能切換",
+    "fileSelect": "選擇檔案",
+    "pasteFiles": "支援複製貼上檔案",
+    "dropFiles": "拖曳檔案到此處",
+    "promptFilesAdded": "Prompt 檔案已新增",
+    "promptFilesAddedDesc": "已成功新增 {count} 個檔案",
+    "promptFilesError": "檔案處理錯誤",
+    "promptFilesErrorDesc": "{count} 個檔案處理失敗",
+    "historyPlaceholder": "(按 Tab 填充)",
+    "rateLimitQueue": "佇列 {count}",
+    "rateLimitWait": "等待 {seconds}秒",
+    "rateLimitQueueTooltip": "佇列中有 {count} 個請求，間隔 {interval} 秒",
+    "rateLimitReadyTooltip": "可以發送請求，間隔 {interval} 秒",
+    "rateLimitWaitingTooltip": "還需等待 {seconds} 秒，間隔 {interval} 秒",
+    "acpWorkdir": "工作目錄",
+    "acpWorkdirTooltip": "設定 ACP 工作目錄",
+    "acpWorkdirSelect": "選擇工作目錄",
+    "acpWorkdirCurrent": "目前工作目錄：{path}",
+    "acpMode": "模式",
+    "acpModeTooltip": "目前模式：{mode}",
+    "agentWorkspaceCurrent": "當前工作目錄：{path}",
+    "workspaceUnavailableTooltip": "目錄不存在或無法存取：{path}",
+    "agentWorkspaceSelect": "選擇工作目錄",
+    "agentWorkspaceTooltip": "設置 Agent 工作目錄",
+    "attach": "新增附件",
+    "voiceInput": "本地錄音",
+    "voiceInputStop": "停止本地錄音",
+    "voiceRecognitionUnsupportedTitle": "目前環境不支援本地錄音",
+    "voiceRecognitionUnsupportedDescription": "請在支援麥克風錄音的瀏覽器或桌面環境中使用此功能。",
+    "voiceRecognitionPermissionDeniedTitle": "無法存取麥克風",
+    "voiceRecognitionPermissionDeniedDescription": "請允許 DeepChat 使用麥克風後再試一次。",
+    "voiceRecognitionErrorTitle": "音訊轉寫失敗",
+    "voiceRecognitionErrorDescription": "無法完成音訊轉寫，請稍後再試。",
+    "send": "傳送",
+    "steer": "引導",
+    "queue": "加入佇列",
+    "stop": "停止",
+    "mcp": {
+      "badge": "MCP {count}",
+      "title": "已啟用 MCP",
+      "empty": "暫無已啟用服務",
+      "openSettings": "打開 MCP 設置"
+    },
+    "tools": {
+      "badge": "Tools",
+      "title": "Tools",
+      "mcpSection": "MCP",
+      "pluginSection": "插件",
+      "builtinSection": "內置工具",
+      "loading": "正在載入工具...",
+      "builtinEmpty": "暫無可用內置工具",
+      "groups": {
+        "agentFilesystem": "檔案系統",
+        "agentCore": "核心工具",
+        "agentImageGeneration": "圖像生成",
+        "agentSkills": "技能工具",
+        "deepchatSettings": "DeepChat 設定",
+        "yobrowser": "YoBrowser"
+      }
+    },
+    "toolMode": {
+      "title": "模式",
+      "modelDefault": "模型預設",
+      "options": {
+        "agent": "Agent",
+        "code": "Code",
+        "minimal": "Minimal"
+      },
+      "descriptions": {
+        "agent": "使用標準 Agent 工具集。",
+        "code": "在 Agent 模式基礎上增加子任務委派、分支協作、目標追蹤與成員審批工具（需目前工作階段支援）。",
+        "minimal": "精簡檔案操作，同時保留其他已啟用工具。"
+      },
+      "useModelDefault": "使用模型預設",
+      "saving": "正在儲存模式...",
+      "locked": "本次回覆結束後可切換模式。",
+      "updateFailed": "無法更新工具模式。"
+    },
+    "sendFailed": "訊息傳送失敗",
+    "sendUnconfirmed": "暫時無法確認訊息是否已傳送",
+    "fileUploadFailed": "附件處理失敗",
+    "fileUploadFailedDesc": "無法處理 {count} 個檔案：{names}",
+    "fileUploadFailedMore": " 等 {count} 個",
+    "unnamedFile": "未命名檔案",
+    "audioInputUnsupportedTitle": "目前模型不支援音訊附件",
+    "audioInputUnsupportedDescription": "模型 {model} 不支援音訊輸入，已忽略 {count} 個音訊附件。",
+    "pasteUnsupported": "無法讀取剪貼簿中的檔案內容，請直接拖放檔案、從 Finder 複製或點擊 + 選擇附件。"
+  },
+  "pendingInput": {
+    "resume": "繼續佇列",
+    "resumeFailed": "無法繼續佇列",
+    "retry": "重試",
+    "retryRequired": "需要重試",
+    "retryRequiredDescription": "此訊息未能傳送，請重試以繼續佇列。",
+    "retryFailed": "無法重試佇列訊息",
+    "steer": "打斷",
+    "queueCount": "待發 {count}/{max}",
+    "toSteer": "打斷並發送",
+    "locked": "已鎖定",
+    "reorder": "調整順序",
+    "files": "{count} 個檔案",
+    "attachmentsOnly": "{count} 個附件",
+    "empty": "空訊息",
+    "limitReached": "等待區已滿（最多 {max} 條）。",
+    "remove": "刪除",
+    "steerUnavailable": "目前無法打斷",
+    "steerFailed": "打斷失敗"
+  },
+  "features": {
+    "webSearch": "網路搜尋",
+    "artifactThinking": "Artifact 思考",
+    "thoughtForLessThanOneSecond": "思考不足 1 秒",
+    "thoughtForSeconds": "思考了 {seconds} 秒",
+    "thoughtForSecondsLoading": "正在思考（第 {seconds} 秒）",
+    "modeChanged": "模式已切換至：{mode}"
+  },
+  "search": {
+    "results": "已搜尋到 {0} 個網頁",
+    "searching": "搜尋中...",
+    "title": "搜尋結果",
+    "description": "共找到 {0} 筆相關結果",
+    "optimizing": "正在萃取搜尋意圖...",
+    "reading": "正在搜尋並閱讀網頁...",
+    "error": "搜尋失敗"
+  },
+  "messages": {
+    "loadEarlier": "載入較早的訊息",
+    "scrollToLatest": "回到最新",
+    "minimap": "訊息定位",
+    "thinking": "正在思考...",
+    "rateLimitWaiting": "速率限制，正在佇列等待...",
+    "rateLimitCompactLoading": "限速中（第 {seconds} 秒）",
+    "rateLimitTitle": "請求速率限制",
+    "rateLimitQueue": "佇列位置",
+    "rateLimitEstimated": "預估等待時間",
+    "rateLimitQuickSettings": "調整限制",
+    "rateLimitSwitchProvider": "切換服務商",
+    "rateLimitImmediately": "立即",
+    "rateLimitSeconds": "秒",
+    "rateLimitMinutes": "分鐘"
+  },
+  "compaction": {
+    "compacting": "正在壓縮上下文...",
+    "compacted": "上下文已壓縮",
+    "compactedWithoutSummary": "上下文已壓縮，但未產生摘要",
+    "compactedWithoutLargerSummary": "上下文已壓縮，未採用體積更大的摘要",
+    "commandDescription": "壓縮會話上下文",
+    "noopTitle": "沒有可壓縮的上下文",
+    "noopDescription": "目前還沒有新的對話歷史需要壓縮。",
+    "failedTitle": "壓縮失敗"
+  },
+  "contextOccupancy": {
+    "label": "上下文佔用",
+    "details": "已用 {used} / {capacity} tokens",
+    "provider": "Provider 實測",
+    "estimated": "根據請求檢視估算",
+    "stale": "模型、視窗或壓縮邊界變更後的舊資料"
+  },
+  "rateLimit": {
+    "queueTooltip": "佇列中有 {count} 個請求，間隔 {interval} 秒",
+    "readyTooltip": "可以發送請求，間隔 {interval} 秒",
+    "waitingTooltip": "還需等待 {seconds} 秒，間隔 {interval} 秒"
+  },
+  "notify": {
+    "generationComplete": "生成完畢",
+    "generationError": "生成失敗"
+  },
+  "toolCall": {
+    "title": "工具呼叫",
+    "calling": "工具呼叫中",
+    "response": "工具回應",
+    "end": "工具呼叫完成",
+    "error": "工具呼叫錯誤",
+    "clickToView": "點擊查看詳情",
+    "functionName": "函式名稱",
+    "params": "參數",
+    "responseData": "回應資料",
+    "subagents": {
+      "summary": "{mode} · {count} 個 subagent",
+      "unnamedTask": "未命名任務",
+      "mode": {
+        "parallel": "並行",
+        "chain": "串行"
+      },
+      "status": {
+        "queued": "排隊中",
+        "running": "執行中",
+        "completed": "已完成",
+        "error": "錯誤",
+        "cancelled": "已取消",
+        "waiting_permission": "等待權限批准",
+        "waiting_question": "等待補充輸入"
+      }
+    },
+    "unconfirmed": "結果未確認"
+  },
+  "mode": {
+    "acpAgent": "ACP Agent",
+    "agent": "Agent",
+    "current": "當前模式：{mode}",
+    "saveFailed": "無法儲存模式選擇"
+  },
+  "topbar": {
+    "share": "分享",
+    "more": "更多",
+    "backToParent": "返回父會話"
+  },
+  "advancedSettings": {
+    "button": "進階設定",
+    "title": "進階設定",
+    "closeHint": "按 Esc 關閉",
+    "systemPrompt": "系統提示詞",
+    "systemPromptPlaceholder": "選擇預設",
+    "temperature": "溫度",
+    "topP": "Top P（核心採樣）",
+    "topPDescription": "留空使用服務商預設值",
+    "contextLength": "上下文長度",
+    "maxTokens": "最大輸出",
+    "thinkingBudget": "思考預算",
+    "verbosity": "回答詳略",
+    "verbosityPlaceholder": "選擇詳略等級",
+    "currentCustomPrompt": "目前自訂",
+    "useDefault": "使用預設值",
+    "decreaseValue": "減少 {label}",
+    "increaseValue": "增加 {label}",
+    "toggleValue": "切換 {label}",
+    "validation": {
+      "finiteNumber": "必須是有限數字",
+      "nonNegativeInteger": "必須是非負整數",
+      "contextLengthAtLeastMaxTokens": "必須大於或等於最大輸出",
+      "maxTokensWithinContextLength": "必須小於或等於上下文長度",
+      "topPRange": "必須大於 0 且小於或等於 1"
+    }
+  },
+  "workspace": {
+    "collapse": "收起",
+    "expand": "展開",
+    "sections": {
+      "files": "檔案",
+      "git": "Git",
+      "subagents": "subagent"
+    },
+    "files": {
+      "contextMenu": {
+        "insertPath": "插入到輸入框",
+        "openFile": "打開文件",
+        "openInApp": "在 {app} 中開啟",
+        "openInTerminalApp": "在 {app} 中開啟所在目錄",
+        "openFailed": "無法用該應用開啟此檔案",
+        "preferredAppUnavailable": "首選應用程式暫時無法使用，本次改用系統預設方式開啟。",
+        "openWith": "開啟方式",
+        "openWithSystemDefault": "用系統預設方式開啟",
+        "revealInFolder": "在文件管理器中打開"
+      },
+      "empty": "暫無文件",
+      "loading": "加載文件中...",
+      "noWorkspace": {
+        "title": "暫無工作區",
+        "description": "選擇或拖拽資料夾來設定工作區",
+        "button": "選擇資料夾"
+      },
+      "section": "文件",
+      "watchStatus": {
+        "degraded": "正以備援模式監看檔案，變更可能會較慢重新整理。",
+        "failed": "檔案監看暫不可用，請重新整理或重新選擇工作區。"
+      }
+    },
+    "git": {
+      "empty": "暫無可顯示的 diff",
+      "clean": "工作區乾淨",
+      "staged": "已暫存",
+      "unstaged": "未暫存",
+      "layoutSplit": "並排",
+      "layoutUnified": "統一",
+      "ignoreWhitespace": "忽略空白",
+      "loadFailed": "無法讀取 Git 差異"
+    },
+    "browser": {
+      "section": "瀏覽器",
+      "empty": "尚無分頁"
+    },
+    "plan": {
+      "empty": "暫無任務",
+      "section": "計劃",
+      "itemAriaLabel": "{status}：{step}",
+      "status": {
+        "completed": "已完成",
+        "in_progress": "進行中",
+        "pending": "待處理"
+      },
+      "completedCount": "{completed}/{total} 已完成"
+    },
+    "terminal": {
+      "empty": "暫無輸出",
+      "section": "終端",
+      "status": {
+        "completed": "成功",
+        "aborted": "已中止",
+        "failed": "失敗",
+        "running": "運行中",
+        "timed_out": "已超時"
+      },
+      "contextMenu": {
+        "collapse": "摺疊",
+        "delete": "刪除記錄",
+        "terminate": "終止命令",
+        "expand": "展開查看"
+      },
+      "noOutput": "無輸出",
+      "output": {
+        "truncated": "[已截斷]"
+      },
+      "new": "新增",
+      "newTerminal": "新增終端機",
+      "noActiveTitle": "目前沒有使用中的終端機",
+      "noActiveDescription": "開啟綁定至此工作區的原生終端機工作階段。",
+      "exited": "已結束",
+      "exitedWithCode": "已結束 ({code})",
+      "restart": "重新啟動"
+    },
+    "title": "工作區",
+    "subagents": {
+      "empty": "暫無 subagent 會話",
+      "self": "目前智能體",
+      "status": {
+        "working": "執行中",
+        "error": "錯誤",
+        "idle": "閒置"
+      },
+      "liveTitle": "即時子任務",
+      "refresh": "重新整理子任務",
+      "liveEmptyTitle": "目前沒有進行中的子任務",
+      "liveEmptyDescription": "當智慧體啟動平行工作或委派子任務時，即時狀態與日誌會顯示在這裡。",
+      "inspect": "檢視",
+      "interrupt": "中斷"
+    }
+  },
+  "modelPicker": {
+    "empty": "未找到模型",
+    "audioInputSupported": "支援音訊輸入"
+  },
+  "audio": {
+    "play": "播放",
+    "pause": "暫停"
+  },
+  "call": {
+    "title": "Voice.ai 通話",
+    "description": "點擊連接 Voice.ai 語音代理，通話接通後即可說話。",
+    "start": "開始語音通話",
+    "stop": "結束通話",
+    "end": "掛斷"
+  },
+  "skills": {
+    "indicator": {
+      "active": "{count} 個固定技能",
+      "none": "無固定技能"
+    },
+    "panel": {
+      "empty": "暫無安裝技能",
+      "manage": "管理",
+      "title": "固定技能"
+    }
+  },
+  "newThread": {
+    "title": "建構與探索"
+  },
+  "permissionMode": {
+    "default": "預設權限",
+    "fullAccess": "完全存取",
+    "autoApprove": "助手代審"
+  },
+  "sidebar": {
+    "showMore": "顯示更多",
+    "loadMoreFailed": "載入失敗，重試",
+    "allAgents": "所有 Agents",
+    "expandSidebar": "展開側邊欄",
+    "collapseSidebar": "收起側邊欄",
+    "themeToggle": "切換主題",
+    "themeLight": "淺色",
+    "themeDark": "深色",
+    "themeSystem": "跟隨系統",
+    "remoteControlStatus": {
+      "disabled": "遠端控制已停用",
+      "stopped": "遠端控制已停止",
+      "starting": "遠端控制啟動中",
+      "running": "遠端控制運行中",
+      "backoff": "遠端控制重試中",
+      "error": "遠端控制錯誤"
+    },
+    "groupByDate": "依時間分組",
+    "groupByProject": "依專案分組",
+    "pinned": "置頂會話",
+    "chats": "聊天",
+    "emptyTitle": "還沒有對話",
+    "emptyDescription": "開始新的對話吧",
+    "remoteControlDisabled": "未啟用",
+    "projectGroupActions": "專案群組操作",
+    "moveProjectGroupTop": "移至最上方",
+    "moveProjectGroupUp": "上移",
+    "moveProjectGroupDown": "下移",
+    "moveProjectGroupBottom": "移至最下方",
+    "searchCommand": "搜尋",
+    "chatSection": "Chat",
+    "workspace": "工作區",
+    "addWorkspace": "新增工作區",
+    "manageWorkspaces": "管理工作區",
+    "openWorkspaceFolder": "開啟資料夾",
+    "emptyWorkspace": "空白",
+    "addWorkspaceFailed": "新增工作區失敗"
+  },
+  "floatingWidget": {
+    "title": "任務總覽",
+    "collapse": "收起懸浮會話列表",
+    "empty": "目前還沒有 Agent 會話",
+    "executing": "進行中",
+    "sessionCount": "{count} 個會話",
+    "untitled": "新會話",
+    "status": {
+      "inProgress": "進行中",
+      "done": "已完成",
+      "error": "錯誤"
+    }
+  },
+  "subagents": {
+    "label": "subagent"
+  },
+  "spotlight": {
+    "placeholder": "搜尋會話、Agent、設定與動作…",
+    "searching": "搜尋中…",
+    "emptyTitle": "沒有符合結果",
+    "emptyDescription": "試試其他關鍵字，或直接開啟最近會話。",
+    "hints": "↑↓ 選擇 · Enter 開啟 · Esc 關閉 · Home/End 跳轉",
+    "kind": {
+      "session": "會話",
+      "message": "訊息",
+      "agent": "Agent",
+      "setting": "設定",
+      "action": "動作"
+    }
+  },
+  "inlineSearch": {
+    "placeholder": "搜尋目前會話",
+    "ariaLabel": "搜尋目前會話",
+    "previous": "上一個匹配",
+    "next": "下一個匹配",
+    "close": "關閉搜尋"
+  },
+  "onboarding": {
+    "agentSwitch": {
+      "title": "切換到 DeepChat Agent",
+      "description": "開始聊天前，先從 ACP Agent 切回 DeepChat 對話流程。"
+    },
+    "switchModel": {
+      "description": "為第一次 DeepChat 對話選擇你想使用的模型。",
+      "caption": "使用高亮的模型切換器，選擇任意可用模型即可。"
+    },
+    "firstChat": {
+      "description": "現在已經準備好了，在這裡傳送第一條訊息即可完成引導。",
+      "caption": "聚光會一直停留在輸入框，直到你真正送出第一條訊息。"
+    }
+  },
+  "messageReceipt": {
+    "unread": "未讀",
+    "read": "已讀"
+  },
+  "attachments": {
+    "chooseRepresentation": "選擇如何傳送 {name}",
+    "representation": "附件表示方式",
+    "auto": "自動",
+    "sendImage": "傳送圖片",
+    "useOcrText": "使用 OCR 文字",
+    "useEmbeddedText": "使用 PDF 原文",
+    "preparing": "正在處理附件…",
+    "actionRequiredTitle": "附件需要處理",
+    "actionRequiredDescription": "一個或多個附件無法使用，請選擇如何繼續。",
+    "attachmentNumber": "附件 {number}",
+    "moreIssues": "另有 {count} 個附件問題",
+    "genericUnavailable": "沒有可用的附件內容。",
+    "keepDraft": "保留草稿",
+    "switchVisionModel": "切換視覺模型",
+    "retry": "重試",
+    "sendWithoutImageContent": "忽略附件內容",
+    "inspectOcrText": "檢視 OCR 文字",
+    "ocrBadge": "OCR",
+    "embeddedTextBadge": "原文",
+    "ocrPartialBadge": "OCR · 部分",
+    "ocrLimitedBadge": "OCR · 受限",
+    "imageBadge": "圖片",
+    "unavailableBadge": "不可用",
+    "ocrPreviewTitle": "OCR 文字 — {name}",
+    "ocrPreviewDescription": "約 {tokens} 個 token，已作為不可信附件內容傳送。",
+    "ocrPageCoverage": "文字包含至第 {page} 頁。",
+    "ocrPageCoveragePartial": "文字包含至第 {page} 頁的一部分。",
+    "ocrTextTruncated": "這段 OCR 文字在傳送前已被截斷。",
+    "reasons": {
+      "automatic_ocr_disabled": "自動 OCR 已關閉。",
+      "document_limit_exceeded": "每次請求僅支援對一個 PDF 執行 OCR。",
+      "document_too_large": "PDF 超過檔案大小限制。",
+      "image_dimensions_exceeded": "圖片解碼後的尺寸超過安全限制。",
+      "image_limit_exceeded": "本輪圖片數量超過 OCR 處理上限。",
+      "image_payload_unavailable": "原始圖片資料已不可用。",
+      "image_too_large": "圖片超過單一檔案大小限制。",
+      "ocr_cancelled": "OCR 已取消。",
+      "ocr_empty": "OCR 未辨識到可用文字。",
+      "ocr_failed": "OCR 無法處理此附件。",
+      "ocr_queue_full": "OCR 正忙，請等待目前附件處理完成後重試。",
+      "ocr_resource_limited": "OCR 已在 PDF 處理資源上限處停止。",
+      "ocr_runtime_unavailable": "目前平台或安裝環境不支援 OCR。",
+      "invalid_attachment_snapshot": "已儲存的 OCR 資料無效。",
+      "turn_ocr_budget_exhausted": "OCR 文字超出此訊息的附件文字額度。",
+      "pdf_text_unavailable": "此 PDF 沒有可用的內嵌文字。",
+      "requested_image_requires_vision": "「傳送圖片」需要支援視覺能力的模型。",
+      "turn_image_bytes_exceeded": "本輪圖片總大小超過限制。",
+      "user_skipped_attachment_content": "已依照你的選擇省略附件內容。",
+      "user_skipped_image_content": "已依照你的選擇省略圖片內容。",
+      "unsupported_image_format": "OCR 不支援此圖片格式。"
+    },
+    "pending": {
+      "blockedCount": "{count} 條受阻",
+      "blocked": "受阻",
+      "retry": "重試 OCR",
+      "sendWithoutImageContent": "忽略附件內容",
+      "blockedDescription": "此項正在等待附件處理選擇。",
+      "blockedReasonMore": "{reason} 另有 {count} 個問題。",
+      "resolveFailed": "無法處理受阻訊息"
+    }
+  },
+  "skillDraft": {
+    "confirmationTitle": "技能草稿",
+    "confirmationQuestion": "已產生技能草稿：{name}",
+    "previewTitle": "草稿內容預覽",
+    "actions": {
+      "view": "檢視內容",
+      "viewDescription": "預覽草稿的 SKILL.md 內容",
+      "install": "安裝為技能",
+      "installDescription": "匯入到技能目錄並啟用管理",
+      "discard": "捨棄",
+      "discardDescription": "刪除這個暫存草稿"
+    },
+    "result": {
+      "viewed": "已開啟草稿內容預覽。請選擇安裝或捨棄。",
+      "installed": "已安裝技能草稿：{name}",
+      "discarded": "已捨棄技能草稿。",
+      "changed": "草稿已更新，請重新檢視所有檔案後再決定。",
+      "conflict": "此技能名稱已使用，請變更草稿名稱。",
+      "unavailable": "此草稿已失效。",
+      "failed": "處理技能草稿失敗：{error}"
+    }
+  },
+  "activityCollapse": {
+    "workedFor": "已經工作了 {duration}",
+    "reasoningCount": "{count} 段思考",
+    "toolCallCount": "{count} 次工具呼叫",
+    "expandLabel": "展開 {title}",
+    "collapseLabel": "收合 {title}",
+    "duration": {
+      "day": "天",
+      "hour": "小時",
+      "minute": "分鐘",
+      "second": "秒"
+    }
+  },
+  "memory": {
+    "toolbar": "本輪用到的記憶",
+    "status": {
+      "archived": "已忘掉"
+    },
+    "actions": {
+      "undo": "復原",
+      "forget": "忘掉",
+      "edit": "修改"
+    },
+    "chip": {
+      "title": "已更新記憶 {count}",
+      "heading": "已更新記憶",
+      "description": "這輪對話新增了以下記憶。"
+    },
+    "selection": {
+      "remember": "記住這個"
+    },
+    "turn": {
+      "title": "本輪用到的記憶",
+      "empty": "本輪未注入記憶",
+      "selected": "選中",
+      "dropped": "丟棄",
+      "tokens": "Token",
+      "budget": "預算",
+      "allocation": "貢獻預算分配",
+      "directive": "指令",
+      "persona": "人格",
+      "working": "工作投影",
+      "queryRecall": "查詢召回",
+      "overhead": "結構開銷",
+      "unused": "未使用",
+      "overheadSummary": "結構開銷 {overhead} · 未使用 {unused}",
+      "countOnly": "這筆記錄只包含計數摘要。",
+      "unavailable": "這條記憶已不可用。",
+      "noSelectedDetails": "本輪沒有可展示的記憶明細。",
+      "refreshFailed": "重新整理失敗，正在顯示上次載入的記憶。",
+      "error": "無法載入本輪使用的記憶。"
+    },
+    "toast": {
+      "undoSuccess": "已復原這條記憶",
+      "undoFailed": "復原記憶失敗",
+      "forgetSuccess": "已忘掉這條記憶",
+      "forgetFailed": "忘掉記憶失敗",
+      "amendFailed": "修改記憶失敗",
+      "rememberFailed": "儲存記憶失敗",
+      "add": {
+        "created": "已儲存為新記憶",
+        "updated": "已更新已有記憶",
+        "superseded": "已合併為更新後的記憶",
+        "challenged": "已記錄為待確認記憶",
+        "noop": "沒有新增記憶"
+      }
+    },
+    "errors": {
+      "actionFailed": "操作失敗，請稍後重試。",
+      "amendRetryable": "修改失敗，原記憶已還原。請保留輸入後重試。",
+      "amendRestoreFailed": "修改失敗，且原記憶未能還原。請手動重新記住這段內容。"
+    }
+  },
+  "orchestration": {
+    "actions": {
+      "openChild": "開啟子對話"
+    },
+    "activityTitle": "Agent 活動",
+    "proactive": {
+      "title": "主動協作",
+      "description": "允許主 Agent 在獨立或並行工作明顯有幫助時主動委派；可能使用更多時間、Token 與系統資源。",
+      "reasons": {
+        "session_unavailable": "目前對話已不可用。",
+        "agent_unavailable": "目前選取的 Agent 不可用。",
+        "deepchat_agent_required": "主動協作需要使用 DeepChat Agent。",
+        "regular_parent_required": "子對話中不能啟用主動協作。",
+        "agent_policy_unavailable": "無法載入協作策略。",
+        "subagents_disabled": "請先為此 Agent 啟用 Subagent，再使用主動協作。"
+      }
+    }
+  },
+  "guardStop": {
+    "maxToolCalls": "工具呼叫次數已達上限，任務尚未完成。",
+    "noProgress": "連續相同的工具結果沒有進展，已停止。",
+    "maxTurns": "已達到本輪對話上限，任務尚未完成。",
+    "continueMessage": "請從剛才停下的地方繼續。"
+  },
+  "acpExtensions": {
+    "inputTitle": "{agent} 請求輸入",
+    "expires": "將在 {time} 到期",
+    "answerFailed": "答案未能提交，請檢查表單後重試。",
+    "waitingExternal": "等待 Agent 確認瀏覽器中的操作已完成。",
+    "externalComplete": "Agent 已確認操作完成。",
+    "sessionStatus": "代理狀態",
+    "staleSnapshot": "當前展示上次快照；任務操作需要最新狀態。",
+    "operationFailed": "操作未能完成，請重試。",
+    "context_compaction": "上下文壓縮",
+    "retry": "正在重試",
+    "usage": "累計用量",
+    "incompleteUsage": "用量不完整，尚不能確認跨連接的連續性。",
+    "model": "模型",
+    "input": "輸入",
+    "output": "輸出",
+    "cache": "緩存讀取",
+    "cost": "費用",
+    "total": "合計",
+    "unknownCost": "未知",
+    "rateLimits": "額度限制",
+    "refresh": "刷新",
+    "noData": "尚無上報數據",
+    "resetsAt": "重置時間",
+    "balance": "餘額",
+    "monthlyUsed": "本月用量",
+    "goal": "目標",
+    "goalObjective": "描述目標",
+    "setGoal": "啟動目標",
+    "pause": "暫停",
+    "resume": "恢復",
+    "clear": "清除",
+    "tokens": "Token",
+    "iterations": "迭代次數",
+    "tasks": "任務",
+    "toolCalls": "工具調用",
+    "readOutput": "讀取輸出",
+    "cancelTask": "取消任務",
+    "subagentOutput": "子代理輸出",
+    "incompleteOutput": "輸出不完整。",
+    "reasoning": "思考",
+    "pending": "待處理",
+    "in_progress": "進行中",
+    "running": "運行中",
+    "completed": "已完成",
+    "complete": "已完成",
+    "active": "執行中",
+    "paused": "已暫停",
+    "blocked": "受阻",
+    "limited": "達到限制",
+    "failed": "失敗",
+    "cancelled": "已取消",
+    "unknown": "未知",
+    "timed_out": "超時",
+    "killed": "已取消",
+    "lost": "已失聯",
+    "subagent": "子代理",
+    "background": "後臺",
+    "scheduled": "定時",
+    "steer_accepted": "已接受，等待應用",
+    "steer_applied": "已應用於當前輪次",
+    "steer_failed": "未應用",
+    "steer_unknown": "送達結果未知，未自動重發",
+    "history": "遠端歷史",
+    "readHistory": "讀取歷史",
+    "historyPreviewOnly": "僅供預覽：尚未驗證該代理的回放完成邊界。",
+    "importHistory": "導入到空白會話",
+    "historyPreview": "查看歷史",
+    "user": "你",
+    "assistant": "助手",
+    "forkBaseline": "分叉時繼承的用量",
+    "forkUsage": "分叉後的用量",
+    "unknownBaseline": "繼承用量基線未知。",
+    "final_answer": "最終回答",
+    "commentary": "進度",
+    "usageDetails": "用量明細",
+    "cacheWrite": "緩存寫入",
+    "webSearch": "聯網搜索",
+    "latestUsage": "最近一次操作",
+    "parentTask": "父任務",
+    "parentRun": "父運行",
+    "contextWindow": "上下文視窗"
+  },
+  "terminal": {
+    "title": "終端機",
+    "label": "工作階段終端機",
+    "restart": "重新啟動",
+    "kill": "結束",
+    "workdirChanged": "目錄已變更 · 重新啟動後生效",
+    "status": {
+      "starting": "正在啟動 shell…",
+      "exited": "程序已結束（code {code}）",
+      "error": "終端機無法使用",
+      "capacity": "執行中的終端機過多，請先關閉一個再試。",
+      "otherWindow": "此終端機已在另一個視窗中開啟"
+    },
+    "noWorkdir": {
+      "title": "沒有工作目錄",
+      "description": "選擇一個資料夾，在其中開啟終端機"
+    },
+    "workdirMissing": {
+      "title": "找不到工作目錄",
+      "description": "資料夾可能已被移動或刪除，請重新選擇。"
+    }
+  },
+  "acp": {
+    "checkConfig": "檢查 ACP 設定"
+  },
+  "composer": {
+    "commands": {
+      "compact": "摘要較早輪次以壓縮對話上下文",
+      "new": "開啟新的對話工作階段",
+      "clear": "清除目前對話中的訊息",
+      "acpFallback": "ACP 工作階段命令"
+    },
+    "mentions": {
+      "workspace": "引用目前工作區目錄",
+      "session": "搜尋並引用先前的對話",
+      "skill": "呼叫已綁定的智能體技能"
+    },
+    "suggestionKind": {
+      "file": "檔案",
+      "skill": "技能",
+      "session": "對話",
+      "command": "命令",
+      "mention": "引用"
+    }
+  },
+  "interaction": {
+    "interrupted": "已中斷",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "等待回答時應用程式已關閉。",
+      "permission_interrupted": "等待權限確認時應用程式已關閉。",
+      "turn_interrupted": "回覆在完成前已中斷。"
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "已達到輸出長度上限。",
+    "maxTurnRequests": "已達到單輪請求上限。",
+    "generic": "回覆在完成前已被截斷。",
+    "continue": "繼續"
+  }
+}

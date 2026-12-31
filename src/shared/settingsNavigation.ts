@@ -35,12 +35,7 @@ export interface SettingsNavigationItem {
 }
 
 export type SettingsNavigationGroupKey =
-  | 'overview'
-  | 'setup'
-  | 'models'
-  | 'tools'
-  | 'knowledge'
-  | 'system'
+  'overview' | 'setup' | 'models' | 'tools' | 'knowledge' | 'system'
 
 export interface SettingsNavigationGroup {
   key: SettingsNavigationGroupKey

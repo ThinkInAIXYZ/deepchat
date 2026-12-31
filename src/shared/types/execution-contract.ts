@@ -24,8 +24,7 @@ export interface DeepChatExecutionToolCeiling {
 }
 
 export type DeepChatExecutionWorkspaceCeiling =
-  | { readonly kind: 'path'; readonly path: string }
-  | { readonly kind: 'runtime_default' }
+  { readonly kind: 'path'; readonly path: string } | { readonly kind: 'runtime_default' }
 
 export interface DeepChatExecutionContractRequest {
   readonly sessionId: string

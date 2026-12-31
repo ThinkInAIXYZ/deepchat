@@ -1,0 +1,192 @@
+{
+  "sensitive": {
+    "shared": {
+      "home_dirs": [
+        [".ssh"],
+        [".aws"],
+        [".gnupg"],
+        [".kube"],
+        [".azure"],
+        [".terraform.d"],
+        [".config", "gh"],
+        [".config", "gcloud"]
+      ],
+      "home_files": [
+        [".netrc"],
+        [".git-credentials"],
+        [".npmrc"],
+        [".cargo", "credentials.toml"],
+        [".cargo", "credentials"],
+        [".pypirc"],
+        [".docker", "config.json"],
+        [".terraformrc"]
+      ],
+      "env_dirs": [
+        { "env": "XDG_CONFIG_HOME", "path": ["gh"] },
+        { "env": "XDG_CONFIG_HOME", "path": ["gcloud"] }
+      ],
+      "env_files": [
+        { "env": "DOCKER_CONFIG", "path": ["config.json"] }
+      ]
+    },
+    "macos": {
+      "home_dirs": [
+        ["Library", "Keychains"],
+        ["Library", "Safari"],
+        ["Library", "Application Support", "Google", "Chrome"],
+        ["Library", "Application Support", "Chromium"],
+        ["Library", "Application Support", "BraveSoftware"],
+        ["Library", "Application Support", "Arc"],
+        ["Library", "Application Support", "Firefox"]
+      ],
+      "home_files": [],
+      "env_dirs": [],
+      "env_files": []
+    },
+    "linux": {
+      "home_dirs": [
+        [".local", "share", "keyrings"],
+        [".mozilla", "firefox"],
+        [".config", "google-chrome"],
+        [".config", "chromium"],
+        [".config", "BraveSoftware"]
+      ],
+      "home_files": [],
+      "env_dirs": [
+        { "env": "XDG_CONFIG_HOME", "path": ["google-chrome"] },
+        { "env": "XDG_CONFIG_HOME", "path": ["chromium"] },
+        { "env": "XDG_CONFIG_HOME", "path": ["BraveSoftware"] }
+      ],
+      "env_files": []
+    },
+    "windows": {
+      "home_dirs": [
+        ["AppData", "Local", "Google", "Chrome", "User Data"],
+        ["AppData", "Local", "Microsoft", "Edge", "User Data"],
+        ["AppData", "Local", "BraveSoftware", "Brave-Browser", "User Data"],
+        ["AppData", "Local", "Chromium", "User Data"],
+        ["AppData", "Local", "Vivaldi", "User Data"],
+        ["AppData", "Roaming", "Mozilla", "Firefox"],
+        ["AppData", "Roaming", "Opera Software"],
+        ["AppData", "Roaming", "GitHub CLI"],
+        ["AppData", "Roaming", "gcloud"]
+      ],
+      "home_files": [],
+      "env_dirs": [
+        { "env": "LOCALAPPDATA", "path": ["Google", "Chrome", "User Data"] },
+        { "env": "LOCALAPPDATA", "path": ["Microsoft", "Edge", "User Data"] },
+        { "env": "LOCALAPPDATA", "path": ["BraveSoftware", "Brave-Browser", "User Data"] },
+        { "env": "LOCALAPPDATA", "path": ["Chromium", "User Data"] },
+        { "env": "LOCALAPPDATA", "path": ["Vivaldi", "User Data"] },
+        { "env": "APPDATA", "path": ["Mozilla", "Firefox"] },
+        { "env": "APPDATA", "path": ["Opera Software"] },
+        { "env": "APPDATA", "path": ["GitHub CLI"] },
+        { "env": "APPDATA", "path": ["gcloud"] }
+      ],
+      "env_files": []
+    }
+  },
+  "environment": {
+    "shared": [
+      "PATH",
+      "HOME",
+      "LANG",
+      "LC_ALL",
+      "LC_CTYPE",
+      "LC_COLLATE",
+      "LC_MESSAGES",
+      "LC_MONETARY",
+      "LC_NUMERIC",
+      "LC_TIME",
+      "TERM",
+      "NO_COLOR",
+      "PAGER",
+      "GIT_PAGER",
+      "GH_PAGER",
+      "DIMCODE_HOME",
+      "CARGO_HOME",
+      "RUSTUP_HOME",
+      "GOPATH",
+      "GOROOT",
+      "GOMODCACHE",
+      "GOCACHE",
+      "VIRTUAL_ENV",
+      "CONDA_PREFIX",
+      "UV_CACHE_DIR",
+      "NVM_DIR",
+      "FNM_DIR",
+      "VOLTA_HOME",
+      "PNPM_HOME",
+      "BUN_INSTALL",
+      "JAVA_HOME",
+      "ANDROID_HOME",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "ALL_PROXY",
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "all_proxy",
+      "no_proxy"
+    ],
+    "unix": [
+      "USER",
+      "LOGNAME",
+      "SHELL",
+      "TMPDIR",
+      "TZ",
+      "XDG_CONFIG_HOME",
+      "XDG_CACHE_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME"
+    ],
+    "macos": [
+      "DEVELOPER_DIR",
+      "SDKROOT"
+    ],
+    "linux": [],
+    "windows": [
+      "SystemRoot",
+      "WINDIR",
+      "SystemDrive",
+      "ComSpec",
+      "PATHEXT",
+      "TEMP",
+      "TMP",
+      "USERPROFILE",
+      "HOMEDRIVE",
+      "HOMEPATH",
+      "APPDATA",
+      "LOCALAPPDATA",
+      "ProgramData",
+      "ProgramFiles",
+      "ProgramFiles(x86)",
+      "CommonProgramFiles",
+      "CommonProgramFiles(x86)",
+      "OS",
+      "NUMBER_OF_PROCESSORS",
+      "PROCESSOR_ARCHITECTURE"
+    ]
+  },
+  "platform_roots": {
+    "macos": [
+      "/System",
+      "/usr",
+      "/bin",
+      "/sbin",
+      "/Library/Apple",
+      "/private/etc",
+      "/etc",
+      "/var/select"
+    ],
+    "linux": [
+      "/usr",
+      "/bin",
+      "/sbin",
+      "/lib",
+      "/lib64",
+      "/etc"
+    ],
+    "windows": []
+  }
+}

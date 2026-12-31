@@ -1,39 +1,36 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
-import {
-  SkillSyncExternalToolConfigSchema,
-  SkillSyncNewDiscoverySchema,
-  SkillSyncScanResultSchema
+import { defineRouteContract, type } from '../common'
+import type {
+  SkillSyncExternalToolConfig,
+  SkillSyncNewDiscovery,
+  SkillSyncNewDiscoveryInput,
+  SkillSyncScanResult,
+  SkillSyncScanResultInput
 } from '../domainSchemas'
 
 export const skillSyncScanExternalToolsRoute = defineRouteContract({
   name: 'skillSync.scanExternalTools',
-  input: z.object({}).default({}),
-  output: z.object({
-    results: z.array(SkillSyncScanResultSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ results: SkillSyncScanResult[] }>()
 })
 
 export const skillSyncGetNewDiscoveriesRoute = defineRouteContract({
   name: 'skillSync.getNewDiscoveries',
-  input: z.object({}).default({}),
-  output: z.object({
-    discoveries: z.array(SkillSyncNewDiscoverySchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ discoveries: SkillSyncNewDiscovery[] }>()
 })
 
 export const skillSyncAcknowledgeDiscoveriesRoute = defineRouteContract({
   name: 'skillSync.acknowledgeDiscoveries',
-  input: z.object({}).default({}),
-  output: z.object({
-    acknowledged: z.boolean()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ acknowledged: boolean }>()
 })
 
 export const skillSyncGetRegisteredToolsRoute = defineRouteContract({
   name: 'skillSync.getRegisteredTools',
-  input: z.object({}).default({}),
-  output: z.object({
-    tools: z.array(SkillSyncExternalToolConfigSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ tools: SkillSyncExternalToolConfig[] }>()
 })

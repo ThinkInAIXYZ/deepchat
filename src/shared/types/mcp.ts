@@ -128,11 +128,7 @@ export interface MCPServerConfig {
 }
 
 export type McpAuthorizationMode =
-  | 'none'
-  | 'interactive'
-  | 'client_credentials'
-  | 'private_key_jwt'
-  | 'cross_app_access'
+  'none' | 'interactive' | 'client_credentials' | 'private_key_jwt' | 'cross_app_access'
 
 export interface McpAuthorizationConfig {
   mode: McpAuthorizationMode
@@ -211,12 +207,7 @@ export interface MCPConfig {
 }
 
 export type McpServerAuthState =
-  | 'unsupported'
-  | 'none'
-  | 'required'
-  | 'authenticating'
-  | 'authenticated'
-  | 'error'
+  'unsupported' | 'none' | 'required' | 'authenticating' | 'authenticated' | 'error'
 
 export interface McpServerAuthStatus {
   serverName: string

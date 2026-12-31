@@ -24,22 +24,24 @@ git pull --ff-only origin dev
 
 Then update:
 
-- `package.json`
+- `apps/desktop-nsh/nsh.json` (`version`, plus `build` if incrementing — single app version source of truth)
 - `CHANGELOG.md`
 
 Recommended checks:
 
 ```bash
-pnpm run format
-pnpm run i18n
-pnpm run lint
-pnpm run typecheck
+cargo xtask fmt --check
+cargo xtask locales --check
+cargo xtask icons --check
+cargo xtask lint
+cargo xtask check-boundaries --check-changelog
+nsh check apps/desktop-nsh
 ```
 
 Commit and push:
 
 ```bash
-git add package.json CHANGELOG.md
+git add apps/desktop-nsh/nsh.json CHANGELOG.md
 git commit -m "chore(release): prepare vX.Y.Z"
 git push origin dev
 ```
@@ -70,10 +72,12 @@ If a PR from `release/vX.Y.Z` to `main` already exists, let it update in place.
 ## 5. Publish after PR approval
 
 ```bash
-pnpm run release:ff -- release/vX.Y.Z --tag vX.Y.Z
+cargo xtask release-ff release/vX.Y.Z --tag vX.Y.Z
 git tag vX.Y.Z release/vX.Y.Z
 git push origin vX.Y.Z
 ```
+
+Pushing `vX.Y.Z` automatically triggers `.github/workflows/nsh-release.yml` (running `cargo xtask release-preflight` to verify `origin/main` ancestry, `apps/desktop-nsh/nsh.json` version parity, and `CHANGELOG.md`). Once the Draft Release finishes assembling all 6 targets plus signed `latest.json` / `latest.json.sig` and legacy `latest*.yml`, review and click **Publish release** in GitHub Releases. For prereleases (`vX.Y.Z-beta.N`), `.github/workflows/nsh-beta-channel.yml` automatically updates the rolling `nsh-beta` channel manifest.
 
 ## 6. Clean up the disposable release branch
 

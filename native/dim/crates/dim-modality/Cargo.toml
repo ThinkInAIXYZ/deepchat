@@ -1,0 +1,41 @@
+[package]
+name = "dim-modality"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Modality: the process owner of the non-conversational multimodal surface"
+autotests = false
+
+[dependencies]
+base64 = "0.22"
+jiff.workspace = true
+dim-agent-capabilities.workspace = true
+dim-agent-runtime.workspace = true
+dim-agent-types.workspace = true
+dim-ocr.workspace = true
+jsonschema = { version = "0.50.1", default-features = false }
+rutis.workspace = true
+rutis-bridge.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.10.9"
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
+[dev-dependencies]
+futures-util.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio-tungstenite.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

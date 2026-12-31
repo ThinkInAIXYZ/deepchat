@@ -57,8 +57,7 @@ export type ProviderInstallByTypePayload = {
 }
 
 export type ProviderInstallDeeplinkPayload =
-  | ProviderInstallByIdPayload
-  | ProviderInstallByTypePayload
+  ProviderInstallByIdPayload | ProviderInstallByTypePayload
 
 export type ProviderInstallPreview =
   | {

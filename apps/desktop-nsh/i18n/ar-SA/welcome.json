@@ -1,0 +1,97 @@
+{
+  "steps": {
+    "welcome": {
+      "title": "مرحبًا",
+      "description": "لنبدأ إعداد DeepChat"
+    },
+    "provider": {
+      "title": "المزوّد",
+      "description": "اختر مزوّد النماذج الذي تفضّله"
+    },
+    "configuration": {
+      "title": "التهيئة",
+      "description": "هيّئ النماذج التي تريد استخدامها"
+    },
+    "complete": {
+      "title": "الاكتمال",
+      "description": "كل شيء جاهز، لنبدأ!"
+    }
+  },
+  "title": "مرحبًا بك في DeepChat",
+  "description": "سنرشدك خلال خطوات الإعداد.",
+  "provider": {
+    "select": "اختر مزوّدًا",
+    "apiUrl": "عنوان URL لواجهة API",
+    "apiKey": "مفتاح API",
+    "verifyLink": "رابط التحقق"
+  },
+  "complete": {
+    "title": "تم الإعداد بالكامل!",
+    "description": "أنت جاهز تمامًا. لنبدأ!"
+  },
+  "buttons": {
+    "getStarted": "البدء",
+    "next": "التالي",
+    "back": "رجوع"
+  },
+  "page": {
+    "title": "مرحبًا بك في وكيل DeepChat",
+    "description": "اربط مزوّد نماذج للبدء",
+    "guide": {
+      "title": "دليل الإعداد",
+      "description": "الخطوة الحالية: {step}",
+      "or": "أو",
+      "coreProgress": "تقدّم الإعداد الأساسي",
+      "optional": "خطوات تالية اختيارية",
+      "actions": {
+        "continueSetup": "متابعة الإعداد",
+        "goToChat": "الانتقال إلى المحادثة"
+      },
+      "steps": {
+        "provider": "المزوّد",
+        "first-chat": "أول محادثة",
+        "switch-model": "تبديل النموذج",
+        "mcp": "MCP",
+        "skills": "المهارات",
+        "plugins": "الإضافات"
+      }
+    },
+    "browseProviders": "استعراض كل المزوّدين...",
+    "connectAgent": "أو اربط وكيلًا",
+    "acpTitle": "إعداد وكيل ACP",
+    "acpDescription": "Claude Code، Codex، Kimi، أو وكيلك الخاص",
+    "providers": {
+      "claude": "Claude",
+      "openai": "OpenAI",
+      "deepseek": "DeepSeek",
+      "gemini": "Gemini",
+      "ollama": "Ollama",
+      "openrouter": "OpenRouter"
+    },
+    "importProviders": "الاستيراد من وكلاء آخرين"
+  },
+  "nsh": {
+    "subtitle": "سجّل الدخول باستخدام ChatGPT أو اربط موفّر نماذج LLM أو استخدم Ollama محليًا لبدء المحادثة.",
+    "providerCardTitle": "إعداد أول موفّر نماذج لديك",
+    "providerCardDescription": "سجّل الدخول مباشرة عبر ChatGPT OAuth أو قم بإعداد OpenAI أو Anthropic أو Google Gemini أو DeepSeek أو Ollama أو واجهات API المتوافقة مع OpenAI.",
+    "configureProviders": "إعداد الموفّرين",
+    "signInWithChatGpt": "تسجيل الدخول باستخدام ChatGPT",
+    "skipToChat": "التخطي إلى المحادثة",
+    "tryPrompt": "جرّب المطالبة",
+    "coreUnavailable": "بيئة تشغيل Core غير متاحة. يُرجى إعادة الاتصال بـ Core أولاً.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "مراجعة تعديل أو قاعدة شيفرة",
+        "prompt": "حلّل بنية مساحة العمل هذه وحدّد أولويات إعادة الهيكلة الأساسية."
+      },
+      "debug": {
+        "title": "تشخيص أمر فاشل",
+        "prompt": "ساعدني خطوة بخطوة في تشخيص سبب فشل البناء المحلي أو حزمة الاختبارات."
+      },
+      "design": {
+        "title": "صياغة تصميم تقني",
+        "prompt": "اكتب مسودة RFC موجزة تغطي الأهداف وثوابت البنية وخطة الإطلاق."
+      }
+    }
+  }
+}

@@ -1,0 +1,79 @@
+--- a/crates/dim-agent-capabilities/tests/file_storage_flow.rs
++++ b/crates/dim-agent-capabilities/tests/file_storage_flow.rs
+@@ -1007,3 +1007,3 @@
+         &main_repo,
+-        &["worktree", "add", "--detach", &text(&linked), "HEAD"],
++        &["worktree", "add", "--detach", "../linked-checkout", "HEAD"],
+     );
+@@ -1386,2 +1386,4 @@
+     std::os::unix::fs::symlink(&secret, served.join("lens")).unwrap();
++    #[cfg(windows)]
++    std::os::windows::fs::symlink_dir(&secret, served.join("lens")).unwrap();
+     let boundary = FileToolBoundary {
+@@ -1397,3 +1399,3 @@
+             input: serde_json::from_value(serde_json::json!({
+-                "path": served.join("lens/passwords.txt").to_string_lossy().as_ref(),
++                "path": served.join("lens").join("passwords.txt").to_string_lossy().as_ref(),
+                 "content": "overwritten\n",
+--- a/crates/dim-agent-capabilities/tests/host_port_faces.rs
++++ b/crates/dim-agent-capabilities/tests/host_port_faces.rs
+@@ -165,2 +165,3 @@
+         async fn apply(&self, ctx: &Ctx, (): ()) -> rutis::Result {
++            let kits = std::env::temp_dir().join("compat");
+             self.host
+@@ -170,4 +171,4 @@
+                         plugin: "compat:kit-a".into(),
+-                        bin: "/opt/compat/kit-a/bin".into(),
+-                        root: "/opt/compat/kit-a".into(),
++                        bin: kits.join("kit-a/bin").display().to_string(),
++                        root: kits.join("kit-a").display().to_string(),
+                     },
+@@ -180,4 +181,4 @@
+                         plugin: "compat:kit-b".into(),
+-                        bin: "/opt/compat/kit-b/bin".into(),
+-                        root: "/opt/compat/kit-b".into(),
++                        bin: kits.join("kit-b/bin").display().to_string(),
++                        root: kits.join("kit-b").display().to_string(),
+                     },
+--- a/crates/dim-ocr/tests/contract.rs
++++ b/crates/dim-ocr/tests/contract.rs
+@@ -21,6 +21,5 @@
+ fn arguments_default_to_text_and_accept_one_mode() {
+-    let parsed =
+-        HelperArguments::parse(args(&["--input", "/in.png", "--artifacts", "/out"])).unwrap();
+-    assert_eq!(parsed.input, std::path::PathBuf::from("/in.png"));
+-    assert_eq!(parsed.artifacts, std::path::PathBuf::from("/out"));
++    let parsed = HelperArguments::parse(args(&ACCEPTED)).unwrap();
++    assert_eq!(parsed.input, std::path::PathBuf::from(ACCEPTED[1]));
++    assert_eq!(parsed.artifacts, std::path::PathBuf::from(ACCEPTED[3]));
+     assert_eq!(parsed.output_mode, OutputMode::Text);
+@@ -28,5 +27,9 @@
+         "--input",
+-        "/in.pdf",
++        if cfg!(windows) {
++            "C:/in.pdf"
++        } else {
++            "/in.pdf"
++        },
+         "--artifacts",
+-        "/out",
++        ACCEPTED[3],
+         "--output-mode",
+@@ -38,3 +41,6 @@
+
+-const ACCEPTED: [&str; 4] = ["--input", "/a", "--artifacts", "/o"];
++#[cfg(windows)]
++const ACCEPTED: [&str; 4] = ["--input", "C:/in.png", "--artifacts", "C:/out"];
++#[cfg(not(windows))]
++const ACCEPTED: [&str; 4] = ["--input", "/in.png", "--artifacts", "/out"];
+
+@@ -46,3 +52,3 @@
+             "repeated --input",
+-            [&ACCEPTED[..], &["--input", "/b"]].concat(),
++            [&ACCEPTED[..], &["--input", ACCEPTED[1]]].concat(),
+         ),
+@@ -50,3 +56,3 @@
+             "relative --input",
+-            ["--input", "rel.png", "--artifacts", "/o"].to_vec(),
++            ["--input", "rel.png", "--artifacts", ACCEPTED[3]].to_vec(),
+         ),

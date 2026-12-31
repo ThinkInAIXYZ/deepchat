@@ -1,0 +1,44 @@
+[package]
+name = "dim-agent-scheduler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Scheduled jobs: a native process owner and Session feature for Dim"
+autotests = false
+
+[dependencies]
+base64 = "0.22"
+dim-agent-runtime.workspace = true
+dim-agent-capabilities.workspace = true
+dim-agent-types.workspace = true
+rutis.workspace = true
+rutis-bridge.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+jiff.workspace = true
+# The jiff backend keeps chrono out of the graph (#1766).
+croner = { version = "4", default-features = false, features = ["jiff"] }
+
+[features]
+# Flow tests hold a target-gone disable between its read and its write, hold
+# the host's publication, and drive a line through the runtime's flow-test
+# fixture.
+testing = ["dim-agent-runtime/testing"]
+
+[dev-dependencies]
+dim-agent-scheduler = { path = ".", features = ["testing"] }
+tempfile = "3"
+tokio.workspace = true
+serde_json.workspace = true
+futures-util.workspace = true
+
+[lints]
+workspace = true

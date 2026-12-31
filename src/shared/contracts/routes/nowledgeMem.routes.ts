@@ -1,52 +1,35 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
+import { defineRouteContract, type } from '../common'
 
-export const NowledgeMemConfigSchema = z.object({
-  baseUrl: z.string().min(1),
-  apiKey: z.string().optional(),
-  timeout: z.number().int().positive()
-})
+export type NowledgeMemConfig = {
+  baseUrl: string
+  apiKey?: string
+  timeout: number
+}
 
-export const NowledgeMemConfigPatchSchema = NowledgeMemConfigSchema.partial().refine(
-  (value) => Object.keys(value).length > 0,
-  'At least one config field must be provided'
-)
+export type NowledgeMemConfigPatch = Partial<NowledgeMemConfig>
 
-export const NowledgeMemConnectionResultSchema = z.object({
-  success: z.boolean(),
-  message: z.string().optional(),
-  error: z.string().optional()
-})
+export type NowledgeMemConnectionResult = {
+  success: boolean
+  message?: string
+  error?: string
+}
 
 export const nowledgeMemGetConfigRoute = defineRouteContract({
   name: 'nowledgeMem.getConfig',
-  input: z.object({}).default({}),
-  output: z.object({
-    config: NowledgeMemConfigSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ config: NowledgeMemConfig }>()
 })
 
 export const nowledgeMemUpdateConfigRoute = defineRouteContract({
   name: 'nowledgeMem.updateConfig',
-  input: z.object({
-    config: NowledgeMemConfigPatchSchema
-  }),
-  output: z.object({
-    config: NowledgeMemConfigSchema
-  })
+  input: type<{ config: NowledgeMemConfigPatch }>(),
+  output: type<{ config: NowledgeMemConfig }>()
 })
 
 export const nowledgeMemTestConnectionRoute = defineRouteContract({
   name: 'nowledgeMem.testConnection',
-  input: z
-    .object({
-      config: NowledgeMemConfigSchema.optional()
-    })
-    .default({}),
-  output: z.object({
-    result: NowledgeMemConnectionResultSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<{ config?: NowledgeMemConfig }>(),
+  output: type<{ result: NowledgeMemConnectionResult }>()
 })
-
-export type NowledgeMemConfig = z.infer<typeof NowledgeMemConfigSchema>
-export type NowledgeMemConnectionResult = z.infer<typeof NowledgeMemConnectionResultSchema>

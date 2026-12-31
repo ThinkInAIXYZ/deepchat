@@ -1,9 +1,5 @@
 export type XaiGrokAuthState =
-  | 'disabled'
-  | 'signed-out'
-  | 'pending-device'
-  | 'authenticated'
-  | 'error'
+  'disabled' | 'signed-out' | 'pending-device' | 'authenticated' | 'error'
 
 export type XaiGrokAuthStatus = {
   state: XaiGrokAuthState

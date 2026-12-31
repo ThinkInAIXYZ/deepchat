@@ -1,0 +1,816 @@
+{
+  "sessionReference": {
+    "copy": "کپی ارجاع گفتگو",
+    "groups": {
+      "session": "نشست‌ها",
+      "file": "فایل‌ها"
+    },
+    "open": "باز کردن {title}",
+    "unavailableTitle": "ارجاع نشست در دسترس نیست",
+    "unavailableDescription": "این نشست حذف یا بازنشانی شده یا دیگر در دسترس نیست.",
+    "unsupportedTitle": "ارجاع نشست پشتیبانی نمی‌شود",
+    "unsupportedDescription": "ارجاع نشست در نشست‌های ACP قابل استفاده نیست.",
+    "targetChangedDescription": "پیش‌نویس پیش از آماده شدن ارجاع تغییر کرد. دوباره آن را اضافه کنید."
+  },
+  "input": {
+    "reviewDraft": "پیش از ارسال، پیش‌نویس پیوند را بررسی کنید.",
+    "invalidLink": "پیوند نامعتبر یا پشتیبانی‌نشده",
+    "reviewSettings": "پیش از اعمال، تنظیمات پیوند را بررسی کنید. مقادیر حساس پنهان هستند.",
+    "transcribeFile": "تبدیل فایل صوتی به متن",
+    "noSpeech": "گفتاری تشخیص داده نشد",
+    "selectTranscriptionModel": "ابتدا مدل تبدیل گفتار به متن را انتخاب کنید.",
+    "recording": "در حال ضبط…",
+    "invalidCompaction": "آستانه را بین ۵ تا ۹۵ و تعداد جفت‌ها را عدد صحیح نامنفی وارد کنید.",
+    "suggestions": "پیشنهادها",
+    "placeholder": "هر چیزی از DeepChat بپرسید، با {'@'} به فایل‌ها اشاره کنید و با / از دستورها استفاده کنید",
+    "fileArea": "ناحیه پرونده",
+    "inputArea": "ناحیه ورودی",
+    "functionSwitch": "کلید کارکرد",
+    "fileSelect": "انتخاب فایل",
+    "pasteFiles": "چسباندن فایل‌ها از بریده‌دان",
+    "dropFiles": "پرونده‌ها را اینجا رها کنید",
+    "promptFilesAdded": "پرونده‌ها افزوده شد",
+    "promptFilesAddedDesc": "{count} پرونده با موفقیت افزوده شد",
+    "promptFilesError": "خطا در پردازش پرونده",
+    "promptFilesErrorDesc": "پردازش {count} پرونده ناموفق بود",
+    "historyPlaceholder": "(برای تکمیل، Tab را فشار دهید)",
+    "rateLimitQueue": "صف {count}",
+    "rateLimitWait": "انتظار {seconds}ث",
+    "rateLimitQueueTooltip": "{count} درخواست در صف، فاصله {interval} ثانیه",
+    "rateLimitReadyTooltip": "آماده ارسال، فاصله {interval} ثانیه",
+    "rateLimitWaitingTooltip": "باید {seconds} ثانیه دیگر منتظر بمانید، فاصله {interval} ثانیه",
+    "acpWorkdir": "دایرکتوری کاری ACP",
+    "acpWorkdirTooltip": "تنظیم دایرکتوری کاری ACP",
+    "acpWorkdirSelect": "یک پوشه برای استفاده به عنوان دایرکتوری کاری ACP انتخاب کنید",
+    "acpWorkdirCurrent": "دایرکتوری جاری: {path}",
+    "acpMode": "حالت",
+    "acpModeTooltip": "حالت فعلی: {mode}",
+    "agentWorkspaceCurrent": "فهرست کاری فعلی: {path}",
+    "workspaceUnavailableTooltip": "فهرست وجود ندارد یا قابل دسترسی نیست: {path}",
+    "agentWorkspaceSelect": "پوشه کاری را انتخاب کنید",
+    "agentWorkspaceTooltip": "دایرکتوری کاری عامل را تنظیم کنید",
+    "attach": "پیوست",
+    "voiceInput": "ورودی صوتی",
+    "voiceInputStop": "توقف ورودی صوتی",
+    "voiceRecognitionUnsupportedTitle": "محیط فعلی از تشخیص گفتار پشتیبانی نمی‌کند",
+    "voiceRecognitionUnsupportedDescription": "از این قابلیت در مرورگر یا محیط دسکتاپی که از تشخیص گفتار پشتیبانی می‌کند استفاده کنید.",
+    "voiceRecognitionPermissionDeniedTitle": "امکان دسترسی به میکروفون وجود ندارد",
+    "voiceRecognitionPermissionDeniedDescription": "اجازه استفاده از میکروفون را به DeepChat بدهید و دوباره تلاش کنید.",
+    "voiceRecognitionErrorTitle": "تشخیص گفتار ناموفق بود",
+    "voiceRecognitionErrorDescription": "تشخیص گفتار کامل نشد. لطفاً بعداً دوباره تلاش کنید.",
+    "send": "ارسال",
+    "steer": "هدایت",
+    "queue": "افزودن به صف",
+    "stop": "توقف",
+    "mcp": {
+      "badge": "MCP {count}",
+      "title": "MCPهای فعال",
+      "empty": "سرویسی فعال نشده است",
+      "openSettings": "باز کردن تنظیمات MCP"
+    },
+    "tools": {
+      "badge": "Tools",
+      "title": "Tools",
+      "mcpSection": "MCP",
+      "pluginSection": "Plugins",
+      "builtinSection": "ابزارهای داخلی",
+      "loading": "Loading tools...",
+      "builtinEmpty": "No built-in tools available",
+      "groups": {
+        "agentFilesystem": "Agent Filesystem",
+        "agentCore": "Agent Core",
+        "agentImageGeneration": "تولید تصویر",
+        "agentSkills": "Agent Skills",
+        "deepchatSettings": "DeepChat Settings",
+        "yobrowser": "YoBrowser"
+      }
+    },
+    "toolMode": {
+      "title": "حالت",
+      "modelDefault": "پیش‌فرض مدل",
+      "options": {
+        "agent": "Agent",
+        "code": "Code",
+        "minimal": "Minimal"
+      },
+      "descriptions": {
+        "agent": "از مجموعه ابزار استاندارد عامل استفاده کنید.",
+        "code": "حالت Agent را با ابزارهای تفویض وظیفه، شاخه‌سازی، پیگیری هدف و تأیید اعضا در صورت پشتیبانی نشست گسترش می‌دهد.",
+        "minimal": "عملیات فایل را ساده می‌کند و سایر ابزارهای فعال را نگه می‌دارد."
+      },
+      "useModelDefault": "استفاده از پیش‌فرض مدل",
+      "saving": "در حال ذخیره حالت...",
+      "locked": "پس از پایان این پاسخ می‌توانید حالت را تغییر دهید.",
+      "updateFailed": "حالت ابزار به‌روزرسانی نشد."
+    },
+    "sendFailed": "پیام ارسال نشد",
+    "sendUnconfirmed": "ارسال پیام تأیید نشده است",
+    "fileUploadFailed": "خطا در پردازش پیوست",
+    "fileUploadFailedDesc": "امکان پردازش {count} فایل وجود نداشت: {names}",
+    "fileUploadFailedMore": " و {count} مورد دیگر",
+    "unnamedFile": "فایل بدون نام",
+    "audioInputUnsupportedTitle": "مدل فعلی از پیوست صوتی پشتیبانی نمی‌کند",
+    "audioInputUnsupportedDescription": "مدل {model} از ورودی صوتی پشتیبانی نمی‌کند. {count} پیوست صوتی نادیده گرفته شد.",
+    "pasteUnsupported": "خواندن محتوای فایل چسبانده‌شده ممکن نشد. فایل را بکشید و رها کنید، از Finder کپی کنید یا برای پیوست روی + کلیک کنید."
+  },
+  "pendingInput": {
+    "resume": "ادامه صف",
+    "resumeFailed": "ازسرگیری صف انجام نشد",
+    "retry": "تلاش مجدد",
+    "retryRequired": "نیاز به تلاش مجدد",
+    "retryRequiredDescription": "این پیام ارسال نشد. برای ادامه صف دوباره تلاش کنید.",
+    "retryFailed": "تلاش مجدد برای پیام صف‌شده انجام نشد",
+    "steer": "هدایت",
+    "queueCount": "در انتظار ارسال {count}/{max}",
+    "toSteer": "وقفه و ارسال",
+    "locked": "قفل‌شده",
+    "reorder": "تغییر ترتیب",
+    "files": "{count} فایل",
+    "attachmentsOnly": "{count} پیوست",
+    "empty": "پیام خالی",
+    "limitReached": "بخش انتظار پر است (حداکثر {max}).",
+    "remove": "حذف",
+    "steerUnavailable": "اکنون نمی‌توان وقفه داد",
+    "steerFailed": "وقفه در این نوبت ناموفق بود"
+  },
+  "features": {
+    "webSearch": "جستجوی وب",
+    "artifactThinking": "تفکر مصنوعی",
+    "thoughtForLessThanOneSecond": "تفکر به مدت کمتر از ۱ ثانیه",
+    "thoughtForSeconds": "تفکر به مدت {seconds} ثانیه",
+    "thoughtForSecondsLoading": "در حال تفکر ({seconds} ثانیه)",
+    "modeChanged": "تغییر حالت به: {mode}"
+  },
+  "search": {
+    "results": "{0} صفحه وب یافت شد",
+    "searching": "در حال جستجو...",
+    "title": "یافته‌های جستجو",
+    "description": "{0} نتیجه مرتبط یافت شد",
+    "optimizing": "در حال بهینه‌سازی عبارت جستجو...",
+    "reading": "در حال جستجو و خواندن صفحات وب...",
+    "error": "جستجو ناموفق بود"
+  },
+  "messages": {
+    "loadEarlier": "بارگیری پیام‌های قدیمی‌تر",
+    "scrollToLatest": "رفتن به جدیدترین",
+    "minimap": "نقشه پیام‌ها",
+    "thinking": "در حال تفکر...",
+    "rateLimitWaiting": "محدودیت نرخ درخواست، در صف انتظار...",
+    "rateLimitCompactLoading": "در محدودیت نرخ ({seconds}ث)",
+    "rateLimitTitle": "محدودیت نرخ درخواست",
+    "rateLimitQueue": "موقعیت صف",
+    "rateLimitEstimated": "زمان تخمینی انتظار",
+    "rateLimitQuickSettings": "تنظیم محدودیت",
+    "rateLimitSwitchProvider": "تغییر ارائه‌دهنده",
+    "rateLimitImmediately": "فوری",
+    "rateLimitSeconds": "ثانیه",
+    "rateLimitMinutes": "دقیقه"
+  },
+  "rateLimit": {
+    "queueTooltip": "{count} درخواست در صف، فاصله {interval} ثانیه",
+    "readyTooltip": "آماده ارسال، فاصله {interval} ثانیه",
+    "waitingTooltip": "باید {seconds} ثانیه دیگر منتظر بمانید، فاصله {interval} ثانیه"
+  },
+  "notify": {
+    "generationComplete": "ساخت تکمیل شد",
+    "generationError": "ساخت ناموفق بود"
+  },
+  "toolCall": {
+    "title": "فراخوانی ابزار",
+    "calling": "فراخوانی ابزار در حال انجام است",
+    "response": "پاسخ ابزار",
+    "end": "فراخوانی ابزار پایان یافت",
+    "error": "خطای فراخوانی ابزار",
+    "clickToView": "برای مشاهده جزئیات کلیک کنید",
+    "functionName": "نام تابع",
+    "params": "پارامترها",
+    "responseData": "داده‌های پاسخ",
+    "subagents": {
+      "summary": "{mode} · {count} زیرایجنت",
+      "unnamedTask": "وظیفه بی‌نام",
+      "mode": {
+        "parallel": "موازی",
+        "chain": "زنجیره‌ای"
+      },
+      "status": {
+        "queued": "در صف",
+        "running": "در حال اجرا",
+        "completed": "تکمیل‌شده",
+        "error": "خطا",
+        "cancelled": "لغوشده",
+        "waiting_permission": "در انتظار مجوز",
+        "waiting_question": "در انتظار ورودی"
+      }
+    },
+    "unconfirmed": "تأیید نشده"
+  },
+  "mode": {
+    "acpAgent": "نماینده ACP",
+    "agent": "عامل",
+    "current": "حالت فعلی: {mode}",
+    "saveFailed": "ذخیره انتخاب حالت ناموفق بود"
+  },
+  "topbar": {
+    "share": "اشتراک‌گذاری",
+    "more": "بیشتر",
+    "backToParent": "بازگشت به نشست والد"
+  },
+  "advancedSettings": {
+    "button": "پیشرفته",
+    "title": "تنظیمات پیشرفته",
+    "closeHint": "برای بستن Esc را بزنید",
+    "systemPrompt": "پرامپت سیستم",
+    "systemPromptPlaceholder": "یک پیش‌تنظیم را انتخاب کنید",
+    "temperature": "دما",
+    "topP": "Top P",
+    "topPDescription": "Nucleus sampling; leave blank to use provider default",
+    "contextLength": "طول زمینه",
+    "maxTokens": "حداکثر توکن",
+    "thinkingBudget": "بودجه تفکر",
+    "verbosity": "میزان جزئیات پاسخ",
+    "verbosityPlaceholder": "سطح جزئیات را انتخاب کنید",
+    "currentCustomPrompt": "سفارشی فعلی",
+    "useDefault": "استفاده از پیش‌فرض",
+    "decreaseValue": "کاهش {label}",
+    "increaseValue": "افزایش {label}",
+    "toggleValue": "روشن یا خاموش کردن {label}",
+    "validation": {
+      "finiteNumber": "باید یک عدد متناهی باشد",
+      "nonNegativeInteger": "باید یک عدد صحیح نامنفی باشد",
+      "contextLengthAtLeastMaxTokens": "باید بزرگ‌تر یا مساوی حداکثر توکن‌ها باشد",
+      "maxTokensWithinContextLength": "باید کوچک‌تر یا مساوی طول زمینه باشد",
+      "topPRange": "Must be greater than 0 and less than or equal to 1"
+    }
+  },
+  "workspace": {
+    "collapse": "بستن",
+    "expand": "گسترش",
+    "sections": {
+      "files": "فایل‌ها",
+      "git": "Git",
+      "subagents": "زیرایجنت‌ها"
+    },
+    "files": {
+      "contextMenu": {
+        "insertPath": "در جعبه ورودی وارد کنید",
+        "openFile": "باز کردن فایل",
+        "openInApp": "باز کردن در {app}",
+        "openInTerminalApp": "باز کردن پوشه در {app}",
+        "openFailed": "باز کردن فایل با آن برنامه ممکن نشد",
+        "preferredAppUnavailable": "برنامه ترجیحی فعلاً در دسترس نیست. با برنامه پیش‌فرض سیستم باز می‌شود.",
+        "openWith": "باز کردن با",
+        "openWithSystemDefault": "باز کردن با برنامه پیش‌فرض سیستم",
+        "revealInFolder": "در فایل منیجر باز کنید"
+      },
+      "empty": "هنوز فایلی وجود ندارد",
+      "loading": "در حال بارگیری فایل ها...",
+      "section": "سند",
+      "noWorkspace": {
+        "title": "بدون فضای کاری",
+        "description": "پوشه‌ای را انتخاب یا بکشید تا فضای کاری را تنظیم کنید",
+        "button": "انتخاب پوشه"
+      },
+      "watchStatus": {
+        "degraded": "پایش در حالت جایگزین اجرا می‌شود. تغییرات ممکن است کندتر تازه‌سازی شوند.",
+        "failed": "پایش فایل در دسترس نیست. تازه‌سازی کنید یا فضای کاری را دوباره انتخاب کنید."
+      }
+    },
+    "git": {
+      "empty": "diff برای نمایش وجود ندارد",
+      "clean": "درخت کاری تمیز است",
+      "staged": "Stage شده",
+      "unstaged": "Stage نشده",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
+    },
+    "browser": {
+      "section": "مرورگر",
+      "empty": "هیچ برگه‌ای نیست"
+    },
+    "plan": {
+      "empty": "هنوز هیچ تکلیفی وجود ندارد",
+      "section": "برنامه ریزی کنید",
+      "itemAriaLabel": "{status}: {step}",
+      "status": {
+        "completed": "تکمیل شد",
+        "in_progress": "در حال انجام است",
+        "pending": "در انتظار"
+      },
+      "completedCount": "{completed}/{total} تکمیل شد"
+    },
+    "terminal": {
+      "empty": "هنوز خروجی وجود ندارد",
+      "section": "ترمینال",
+      "status": {
+        "aborted": "سقط شد",
+        "completed": "تکمیل شد",
+        "running": "در حال دویدن",
+        "timed_out": "زمان تمام شد",
+        "failed": "شکست بخورد"
+      },
+      "contextMenu": {
+        "delete": "حذف رکورد",
+        "terminate": "دستور خاتمه",
+        "collapse": "تا زدن",
+        "expand": "نمایش کامل"
+      },
+      "output": {
+        "truncated": "[قطع شده]"
+      },
+      "noOutput": "بدون خروجی",
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
+    },
+    "title": "فضای کار",
+    "subagents": {
+      "empty": "هنوز هیچ نشست فرزندی وجود ندارد",
+      "self": "همین ایجنت",
+      "status": {
+        "working": "در حال اجرا",
+        "error": "خطا",
+        "idle": "بیکار"
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
+    }
+  },
+  "modelPicker": {
+    "empty": "هیچ مدلی پیدا نشد",
+    "audioInputSupported": "پشتیبانی از ورودی صوتی"
+  },
+  "audio": {
+    "play": "پخش",
+    "pause": "مکث"
+  },
+  "call": {
+    "title": "تماس Voice.ai",
+    "description": "برای اتصال به عامل صوتی Voice.ai کلیک کنید؛ پس از برقراری تماس صحبت کنید.",
+    "start": "شروع تماس صوتی",
+    "stop": "پایان تماس",
+    "end": "قطع تماس"
+  },
+  "skills": {
+    "indicator": {
+      "active": "{count} مهارت فعال شده",
+      "none": "بدون مهارت فعال"
+    },
+    "panel": {
+      "empty": "هیچ مهارتی نصب نشده است",
+      "manage": "مدیریت",
+      "title": "مهارت"
+    }
+  },
+  "compaction": {
+    "compacting": "در حال فشرده سازی زمینه...",
+    "compacted": "زمینه فشرده شد",
+    "compactedWithoutSummary": "زمینه بدون خلاصه فشرده شد",
+    "compactedWithoutLargerSummary": "زمینه بدون استفاده از خلاصه بزرگ تر فشرده شد",
+    "commandDescription": "فشرده سازی زمینه گفتگو",
+    "noopTitle": "زمینه ای برای فشرده سازی نیست",
+    "noopDescription": "هنوز تاریخچه گفت وگوی جدیدی برای فشرده سازی وجود ندارد.",
+    "failedTitle": "فشرده سازی ناموفق بود"
+  },
+  "contextOccupancy": {
+    "label": "میزان استفاده از زمینه",
+    "details": "{used} از {capacity} توکن",
+    "provider": "اندازه گیری شده توسط ارائه دهنده",
+    "estimated": "برآورد شده از نمای درخواست",
+    "stale": "پس از تغییر مدل، پنجره یا فشرده سازی قدیمی شده است"
+  },
+  "newThread": {
+    "title": "بسازید و کاوش کنید"
+  },
+  "permissionMode": {
+    "default": "مجوزهای پیش‌فرض",
+    "fullAccess": "دسترسی کامل",
+    "autoApprove": "به جای من تأیید کن"
+  },
+  "sidebar": {
+    "showMore": "نمایش بیشتر",
+    "loadMoreFailed": "بارگیری ناموفق بود. تلاش دوباره",
+    "allAgents": "همه عامل‌ها",
+    "expandSidebar": "گسترش نوار کناری",
+    "collapseSidebar": "جمع کردن نوار کناری",
+    "themeToggle": "تغییر پوسته",
+    "themeLight": "روشن",
+    "themeDark": "تیره",
+    "themeSystem": "سیستم",
+    "remoteControlStatus": {
+      "disabled": "کنترل از راه دور غیرفعال است",
+      "stopped": "کنترل از راه دور متوقف شده است",
+      "starting": "کنترل از راه دور در حال راه‌اندازی است",
+      "running": "کنترل از راه دور در حال اجرا است",
+      "backoff": "کنترل از راه دور در حال تلاش مجدد است",
+      "error": "خطای کنترل از راه دور"
+    },
+    "groupByDate": "گروه‌بندی بر اساس تاریخ",
+    "groupByProject": "گروه‌بندی بر اساس پروژه",
+    "pinned": "سنجاق‌شده‌ها",
+    "chats": "چت‌ها",
+    "emptyTitle": "هنوز گفت‌وگویی وجود ندارد",
+    "emptyDescription": "برای شروع، یک گفت‌وگوی جدید آغاز کنید",
+    "remoteControlDisabled": "غیرفعال",
+    "projectGroupActions": "اقدام‌های گروه پروژه",
+    "moveProjectGroupTop": "انتقال به بالاترین جایگاه",
+    "moveProjectGroupUp": "انتقال به بالا",
+    "moveProjectGroupDown": "انتقال به پایین",
+    "moveProjectGroupBottom": "انتقال به پایین‌ترین جایگاه",
+    "searchCommand": "Search",
+    "chatSection": "Chat",
+    "workspace": "Workspace",
+    "addWorkspace": "افزودن فضای کاری",
+    "manageWorkspaces": "مدیریت فضاهای کاری",
+    "openWorkspaceFolder": "باز کردن پوشه",
+    "emptyWorkspace": "خالی",
+    "addWorkspaceFailed": "افزودن فضای کاری ناموفق بود"
+  },
+  "floatingWidget": {
+    "title": "نمای کلی کارها",
+    "collapse": "جمع کردن نشست‌های شناور",
+    "empty": "هنوز هیچ نشست عامل وجود ندارد",
+    "executing": "فعال",
+    "sessionCount": "{count} نشست",
+    "untitled": "گفت‌وگوی جدید",
+    "status": {
+      "inProgress": "در حال انجام",
+      "done": "انجام شد",
+      "error": "خطا"
+    }
+  },
+  "subagents": {
+    "label": "زیرایجنت‌ها"
+  },
+  "spotlight": {
+    "placeholder": "جست‌وجوی گفتگوها، Agentها، تنظیمات و اقدامات…",
+    "searching": "در حال جست‌وجو…",
+    "emptyTitle": "نتیجهٔ مطابقی پیدا نشد",
+    "emptyDescription": "یک کلیدواژهٔ دیگر را امتحان کنید یا یک نشست اخیر را باز کنید.",
+    "hints": "↑↓ جابه‌جایی · Enter باز کردن · Esc بستن · Home/End پرش",
+    "kind": {
+      "session": "گفتگو",
+      "message": "پیام",
+      "agent": "Agent",
+      "setting": "تنظیمات",
+      "action": "اقدام"
+    }
+  },
+  "inlineSearch": {
+    "placeholder": "جستجو در گفتگو",
+    "ariaLabel": "جستجو در گفتگوی فعلی",
+    "previous": "نتیجه قبلی",
+    "next": "نتیجه بعدی",
+    "close": "بستن جستجو"
+  },
+  "onboarding": {
+    "agentSwitch": {
+      "title": "به عامل DeepChat بروید",
+      "description": "قبل از شروع گفتگو، از ACP خارج شوید و به جریان داخلی DeepChat برگردید."
+    },
+    "switchModel": {
+      "description": "مدلی را که می‌خواهید برای اولین گفتگوی DeepChat استفاده کنید انتخاب کنید.",
+      "caption": "از انتخاب‌گر مدلِ هایلایت‌شده استفاده کنید و هر مدل در دسترس را برگزینید."
+    },
+    "firstChat": {
+      "description": "همه‌چیز آماده است. برای پایان دادن به فرایند راه‌اندازی، اولین پیام خود را اینجا بنویسید.",
+      "caption": "تا زمانی که اولین پیام خود را ارسال کنید، نورافکن روی کادر ورودی می‌ماند."
+    }
+  },
+  "messageReceipt": {
+    "unread": "خوانده‌نشده",
+    "read": "خوانده‌شده"
+  },
+  "attachments": {
+    "chooseRepresentation": "نحوهٔ ارسال {name} را انتخاب کنید",
+    "representation": "شیوهٔ نمایش پیوست",
+    "auto": "خودکار",
+    "sendImage": "ارسال تصویر",
+    "useOcrText": "استفاده از متن OCR",
+    "useEmbeddedText": "استفاده از متن تعبیه‌شده",
+    "preparing": "در حال پردازش پیوست‌ها…",
+    "actionRequiredTitle": "پیوست نیاز به بررسی دارد",
+    "actionRequiredDescription": "یک یا چند پیوست قابل‌استفاده نیست. نحوهٔ ادامه را انتخاب کنید.",
+    "attachmentNumber": "پیوست {number}",
+    "moreIssues": "{count} مشکل دیگر برای پیوست‌ها",
+    "genericUnavailable": "هیچ محتوای پیوست قابل‌استفاده‌ای وجود ندارد.",
+    "keepDraft": "نگه‌داشتن پیش‌نویس",
+    "switchVisionModel": "تغییر به مدل دارای قابلیت بینایی",
+    "retry": "تلاش دوباره",
+    "sendWithoutImageContent": "نادیده‌گرفتن محتوای پیوست",
+    "inspectOcrText": "مشاهدهٔ متن OCR",
+    "ocrBadge": "OCR",
+    "embeddedTextBadge": "متن",
+    "ocrPartialBadge": "OCR · بخشی",
+    "ocrLimitedBadge": "OCR · محدود",
+    "imageBadge": "تصویر",
+    "unavailableBadge": "در دسترس نیست",
+    "ocrPreviewTitle": "متن OCR — {name}",
+    "ocrPreviewDescription": "حدود {tokens} توکن به‌صورت محتوای پیوست نامطمئن ارسال شد.",
+    "ocrPageCoverage": "متن تا صفحهٔ {page} را شامل می‌شود.",
+    "ocrPageCoveragePartial": "بخشی از صفحهٔ {page} را شامل می‌شود.",
+    "ocrTextTruncated": "این متن OCR پیش از ارسال کوتاه شد.",
+    "reasons": {
+      "automatic_ocr_disabled": "OCR خودکار خاموش است.",
+      "document_limit_exceeded": "در هر درخواست فقط یک PDF می‌تواند از OCR استفاده کند.",
+      "document_too_large": "اندازهٔ PDF از محدودیت فایل بیشتر است.",
+      "image_dimensions_exceeded": "ابعاد تصویر رمزگشایی‌شده از حد ایمنی بیشتر است.",
+      "image_limit_exceeded": "تعداد تصاویر این نوبت بیشتر از ظرفیت پردازش OCR است.",
+      "image_payload_unavailable": "داده‌های تصویر اصلی دیگر در دسترس نیست.",
+      "image_too_large": "اندازهٔ تصویر از محدودیت هر فایل بیشتر است.",
+      "ocr_cancelled": "OCR لغو شد.",
+      "ocr_empty": "OCR هیچ متن قابل‌استفاده‌ای پیدا نکرد.",
+      "ocr_failed": "OCR نتوانست این پیوست را پردازش کند.",
+      "ocr_queue_full": "OCR مشغول است. پس از پایان پردازش پیوست فعلی دوباره تلاش کنید.",
+      "ocr_resource_limited": "OCR در محدودیت پردازش PDF متوقف شد.",
+      "ocr_runtime_unavailable": "OCR در این پلتفرم یا نصب در دسترس نیست.",
+      "invalid_attachment_snapshot": "دادهٔ ذخیره‌شدهٔ OCR نامعتبر است.",
+      "turn_ocr_budget_exhausted": "متن OCR از محدودیت متن پیوست این پیام فراتر رفته است.",
+      "pdf_text_unavailable": "هیچ متن تعبیه‌شده‌ای در این PDF موجود نیست.",
+      "requested_image_requires_vision": "گزینهٔ «ارسال تصویر» به مدلی با قابلیت بینایی نیاز دارد.",
+      "turn_image_bytes_exceeded": "حجم کل تصاویر این نوبت از محدودیت بیشتر است.",
+      "user_skipped_attachment_content": "محتوای پیوست بنا به انتخاب شما حذف شد.",
+      "user_skipped_image_content": "محتوای تصویر بنا به انتخاب شما حذف شد.",
+      "unsupported_image_format": "این قالب تصویر توسط OCR پشتیبانی نمی‌شود."
+    },
+    "pending": {
+      "blockedCount": "{count} مورد مسدود",
+      "blocked": "مسدود",
+      "retry": "تلاش دوباره برای OCR",
+      "sendWithoutImageContent": "نادیده‌گرفتن محتوای پیوست",
+      "blockedDescription": "این مورد در انتظار تصمیم دربارهٔ پیوست است.",
+      "blockedReasonMore": "{reason} همچنین {count} مشکل دیگر وجود دارد.",
+      "resolveFailed": "پیام مسدودشده قابل‌رسیدگی نبود"
+    }
+  },
+  "skillDraft": {
+    "confirmationTitle": "پیش‌نویس مهارت",
+    "confirmationQuestion": "یک پیش‌نویس مهارت ایجاد شد: {name}",
+    "previewTitle": "پیش‌نمایش محتوای پیش‌نویس",
+    "actions": {
+      "view": "مشاهدهٔ محتوا",
+      "viewDescription": "پیش‌نمایش محتوای SKILL.md پیش‌نویس",
+      "install": "نصب به‌عنوان مهارت",
+      "installDescription": "درون‌ریزی به پوشهٔ مهارت‌ها برای مدیریت",
+      "discard": "دور انداختن",
+      "discardDescription": "حذف این پیش‌نویس موقت"
+    },
+    "result": {
+      "viewed": "پیش‌نمایش محتوای پیش‌نویس باز است. نصب یا دور انداختن را انتخاب کنید.",
+      "installed": "پیش‌نویس مهارت نصب شد: {name}",
+      "discarded": "پیش‌نویس مهارت دور انداخته شد.",
+      "changed": "پیش‌نویس تغییر کرده است. پیش از تصمیم‌گیری فایل‌های جدید را بررسی کنید.",
+      "conflict": "این نام مهارت قبلاً استفاده شده است. نام دیگری برای پیش‌نویس انتخاب کنید.",
+      "unavailable": "این پیش‌نویس دیگر در دسترس نیست.",
+      "failed": "رسیدگی به پیش‌نویس مهارت ناموفق بود: {error}"
+    }
+  },
+  "activityCollapse": {
+    "workedFor": "به مدت {duration} کار کرده است",
+    "reasoningCount": "{count} مورد تفکر",
+    "toolCallCount": "{count} فراخوانی ابزار",
+    "expandLabel": "گسترش {title}",
+    "collapseLabel": "جمع کردن {title}",
+    "duration": {
+      "day": " روز ",
+      "hour": " ساعت ",
+      "minute": " دقیقه ",
+      "second": " ثانیه"
+    }
+  },
+  "memory": {
+    "toolbar": "حافظه‌های استفاده‌شده",
+    "status": {
+      "archived": "فراموش‌شده"
+    },
+    "actions": {
+      "undo": "واگرد",
+      "forget": "فراموش کن",
+      "edit": "ویرایش"
+    },
+    "chip": {
+      "title": "حافظه به‌روزرسانی شد {count}",
+      "heading": "حافظه به‌روزرسانی شد",
+      "description": "در این نوبت حافظه‌های زیر اضافه شدند."
+    },
+    "selection": {
+      "remember": "این را به خاطر بسپار"
+    },
+    "turn": {
+      "title": "حافظه‌های استفاده‌شده در این نوبت",
+      "empty": "در این نوبت هیچ حافظه‌ای تزریق نشد",
+      "selected": "انتخاب‌شده",
+      "dropped": "کنارگذاشته‌شده",
+      "tokens": "توکن",
+      "budget": "بودجه",
+      "allocation": "تخصیص بودجهٔ مشارکت",
+      "directive": "دستورالعمل",
+      "persona": "پرسونا",
+      "working": "حافظهٔ کاری",
+      "queryRecall": "بازیابی بر اساس پرس‌وجو",
+      "overhead": "سربار",
+      "unused": "استفاده‌نشده",
+      "overheadSummary": "سربار {overhead} · استفاده‌نشده {unused}",
+      "countOnly": "این رکورد فقط خلاصهٔ شمارشی دارد.",
+      "unavailable": "این حافظه دیگر در دسترس نیست.",
+      "noSelectedDetails": "برای این نوبت جزئیات حافظه‌ای برای نمایش وجود ندارد.",
+      "refreshFailed": "بازخوانی ناموفق بود. آخرین حافظه‌های بارگذاری‌شده نمایش داده می‌شوند.",
+      "error": "امکان بارگیری حافظه‌های این نوبت وجود ندارد."
+    },
+    "toast": {
+      "undoSuccess": "حافظه واگرد شد",
+      "undoFailed": "واگرد حافظه ممکن نبود",
+      "forgetSuccess": "حافظه فراموش شد",
+      "forgetFailed": "فراموش کردن حافظه ممکن نبود",
+      "amendFailed": "به‌روزرسانی حافظه ممکن نبود",
+      "rememberFailed": "ذخیرهٔ حافظه ممکن نبود",
+      "add": {
+        "created": "به‌عنوان حافظهٔ جدید ذخیره شد",
+        "updated": "حافظهٔ موجود به‌روزرسانی شد",
+        "superseded": "در یک حافظهٔ به‌روزشده ادغام شد",
+        "challenged": "به‌عنوان حافظهٔ نیازمند بررسی ثبت شد",
+        "noop": "حافظهٔ جدیدی اضافه نشد"
+      }
+    },
+    "errors": {
+      "actionFailed": "عملیات ناموفق بود. دوباره تلاش کنید.",
+      "amendRetryable": "ویرایش ناموفق بود. حافظه اصلی بازیابی شد؛ دوباره تلاش کنید.",
+      "amendRestoreFailed": "ویرایش ناموفق بود و حافظه اصلی هم بازیابی نشد."
+    }
+  },
+  "orchestration": {
+    "actions": {
+      "openChild": "باز کردن Agent فرزند"
+    },
+    "activityTitle": "فعالیت Agent",
+    "proactive": {
+      "title": "همکاری فعال",
+      "description": "به Agent اصلی اجازه می‌دهد وقتی کار مستقل یا موازی سود روشنی دارد، وظایف را واگذار کند. ممکن است زمان، Token و منابع بیشتری مصرف شود.",
+      "reasons": {
+        "session_unavailable": "این نشست دیگر در دسترس نیست.",
+        "agent_unavailable": "Agent انتخاب‌شده در دسترس نیست.",
+        "deepchat_agent_required": "همکاری فعال به یک DeepChat Agent نیاز دارد.",
+        "regular_parent_required": "همکاری فعال در نشست فرزند در دسترس نیست.",
+        "agent_policy_unavailable": "خط‌مشی همکاری بارگیری نشد.",
+        "subagents_disabled": "برای استفاده از همکاری فعال، Subagentها را برای این Agent فعال کنید."
+      }
+    }
+  },
+  "guardStop": {
+    "maxToolCalls": "قبل از اتمام کار، به سقف تعداد فراخوانی ابزار رسید.",
+    "noProgress": "نتایج یکسان و تکراری ابزار پیشرفتی نداشت، بنابراین Agent متوقف شد.",
+    "maxTurns": "قبل از اتمام کار، به سقف نوبت‌های ارائه‌دهنده رسید.",
+    "continueMessage": "از همان‌جا که متوقف شد ادامه بده."
+  },
+  "acpExtensions": {
+    "inputTitle": "Input requested by {agent}",
+    "expires": "Expires at {time}",
+    "answerFailed": "The answer could not be submitted. Check the form and try again.",
+    "waitingExternal": "Waiting for the agent to confirm completion in the browser.",
+    "externalComplete": "The agent confirmed completion.",
+    "sessionStatus": "Agent status",
+    "staleSnapshot": "Showing the last snapshot. Task actions require a fresh update.",
+    "operationFailed": "The operation could not be completed. Please try again.",
+    "context_compaction": "Context compaction",
+    "retry": "Retrying",
+    "usage": "Cumulative usage",
+    "incompleteUsage": "Usage is incomplete; continuity could not be verified.",
+    "model": "Model",
+    "input": "Input",
+    "output": "Output",
+    "cache": "Cache read",
+    "cost": "Cost",
+    "total": "Total",
+    "unknownCost": "Unknown",
+    "rateLimits": "Rate limits",
+    "refresh": "Refresh",
+    "noData": "No data reported",
+    "resetsAt": "Resets",
+    "balance": "Balance",
+    "monthlyUsed": "Monthly usage",
+    "goal": "Goal",
+    "goalObjective": "Describe the goal",
+    "setGoal": "Start goal",
+    "pause": "Pause",
+    "resume": "Resume",
+    "clear": "Clear",
+    "tokens": "Tokens",
+    "iterations": "Iterations",
+    "tasks": "Tasks",
+    "toolCalls": "Tool calls",
+    "readOutput": "Read output",
+    "cancelTask": "Cancel task",
+    "subagentOutput": "Subagent output",
+    "incompleteOutput": "Output is incomplete.",
+    "reasoning": "Reasoning",
+    "pending": "Pending",
+    "in_progress": "In progress",
+    "running": "Running",
+    "completed": "Completed",
+    "complete": "Complete",
+    "active": "Active",
+    "paused": "Paused",
+    "blocked": "Blocked",
+    "limited": "Limit reached",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "unknown": "Unknown",
+    "timed_out": "Timed out",
+    "killed": "Cancelled",
+    "lost": "Lost",
+    "subagent": "Subagent",
+    "background": "Background",
+    "scheduled": "Scheduled",
+    "steer_accepted": "Accepted; waiting to apply",
+    "steer_applied": "Applied to the current turn",
+    "steer_failed": "Not applied",
+    "steer_unknown": "Delivery unknown; not sent again",
+    "history": "Remote history",
+    "readHistory": "Read history",
+    "historyPreviewOnly": "Preview only: this adapter has no verified replay boundary.",
+    "importHistory": "Import into an empty conversation",
+    "historyPreview": "View history",
+    "user": "You",
+    "assistant": "Assistant",
+    "forkBaseline": "Usage inherited at fork",
+    "forkUsage": "Usage since fork",
+    "unknownBaseline": "The inherited usage baseline is unknown.",
+    "final_answer": "Final answer",
+    "commentary": "Progress",
+    "usageDetails": "Usage details",
+    "cacheWrite": "Cache write",
+    "webSearch": "Web searches",
+    "latestUsage": "Latest operation",
+    "parentTask": "Parent task",
+    "parentRun": "Parent run",
+    "contextWindow": "Context window"
+  },
+  "terminal": {
+    "title": "ترمینال",
+    "label": "ترمینال نشست",
+    "restart": "راه‌اندازی مجدد",
+    "kill": "پایان",
+    "workdirChanged": "پوشه تغییر کرد · برای اعمال، دوباره راه‌اندازی کنید",
+    "status": {
+      "starting": "در حال اجرای پوسته…",
+      "exited": "فرایند پایان یافت (کد {code})",
+      "error": "ترمینال در دسترس نیست",
+      "capacity": "ترمینال‌های زیادی در حال اجرا هستند. یکی را ببندید و دوباره تلاش کنید.",
+      "otherWindow": "این ترمینال در پنجرهٔ دیگری باز است"
+    },
+    "noWorkdir": {
+      "title": "پوشهٔ کاری وجود ندارد",
+      "description": "برای باز کردن ترمینال، یک پوشه انتخاب کنید"
+    },
+    "workdirMissing": {
+      "title": "پوشهٔ کاری پیدا نشد",
+      "description": "ممکن است پوشه جابه‌جا یا حذف شده باشد. پوشهٔ دیگری انتخاب کنید."
+    }
+  },
+  "acp": {
+    "checkConfig": "بررسی پیکربندی ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "خلاصه‌سازی نوبت‌های قبلی برای فشرده‌سازی زمینه گفتگو",
+      "new": "شروع یک رشته گفتگوی جدید",
+      "clear": "پاک کردن پیام‌های گفتگوی فعلی",
+      "acpFallback": "فرمان نشست ACP"
+    },
+    "mentions": {
+      "workspace": "ارجاع به پوشه فضای کاری فعال",
+      "session": "جستجو و ارجاع به یک گفتگوی قبلی",
+      "skill": "فراخوانی مهارت متصل به عامل"
+    },
+    "suggestionKind": {
+      "file": "فایل",
+      "skill": "مهارت",
+      "session": "گفتگو",
+      "command": "فرمان",
+      "mention": "اشاره"
+    }
+  },
+  "interaction": {
+    "interrupted": "متوقف شد",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "برنامه پیش از پاسخ شما بسته شد.",
+      "permission_interrupted": "برنامه پیش از تعیین تکلیف مجوز بسته شد.",
+      "turn_interrupted": "پاسخ پیش از تکمیل متوقف شد."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "به محدودیت طول خروجی رسید.",
+    "maxTurnRequests": "به محدودیت تعداد درخواست در این نوبت رسید.",
+    "generic": "پاسخ پیش از تکمیل کوتاه شد.",
+    "continue": "ادامه"
+  }
+}
