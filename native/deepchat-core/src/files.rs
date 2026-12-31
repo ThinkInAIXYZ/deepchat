@@ -1354,13 +1354,15 @@ pub fn extract_xlsx(path: &Path) -> Result<String, String> {
     }
     sheet_names.sort_by_key(|s| extract_trailing_number(s));
 
+    // Bounds the empty cells an untrusted workbook can ask for. Text this long is cut off anyway.
+    let mut padding_left = 1_000_000usize;
     let mut sections = Vec::new();
     for (idx, sheet_name) in sheet_names.iter().enumerate() {
         let mut xml = String::new();
         if let Ok(mut entry) = zip.by_name(sheet_name) {
             let _ = entry.read_to_string(&mut xml);
         }
-        let rows = parse_xlsx_sheet(&xml, &shared_strings);
+        let rows = parse_xlsx_sheet(&xml, &shared_strings, &mut padding_left);
         if rows.is_empty() {
             continue;
         }
@@ -1381,6 +1383,9 @@ pub fn extract_xlsx(path: &Path) -> Result<String, String> {
             }
         }
         sections.push(section);
+        if padding_left == 0 {
+            break;
+        }
     }
     Ok(sections.join("\n").trim().to_string())
 }
@@ -1436,7 +1441,12 @@ fn xlsx_column(reference: &str) -> Option<usize> {
     column.checked_sub(1)
 }
 
-fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
+/// Reads the rows of a sheet. Stops when `padding_left` cannot keep a cell in its column.
+fn parse_xlsx_sheet(
+    xml: &str,
+    shared_strings: &[String],
+    padding_left: &mut usize,
+) -> Vec<Vec<String>> {
     let mut reader = XmlReader::from_str(xml);
     let mut buf = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -1445,8 +1455,6 @@ fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
     let mut cell_val = String::new();
     let mut in_v = false;
     let mut in_t = false;
-    // Bounds the empty cells an untrusted file can ask for.
-    let mut padding_left = 1_000_000usize;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -1470,10 +1478,12 @@ fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
                             && let Some(column) = xlsx_column(attr.value.as_ref())
                         {
                             let missing = column.saturating_sub(cur_row.len());
-                            if missing <= padding_left {
-                                padding_left -= missing;
-                                cur_row.resize(cur_row.len() + missing, String::new());
+                            if missing > *padding_left {
+                                *padding_left = 0;
+                                return rows;
                             }
+                            *padding_left -= missing;
+                            cur_row.resize(cur_row.len() + missing, String::new());
                         }
                     }
                 } else if local == "v" {
@@ -4440,7 +4450,7 @@ mod tests {
 
     #[test]
     fn excel_cells_stay_in_their_column() {
-        let sheet = |xml: &str| parse_xlsx_sheet(xml, &[]);
+        let sheet = |xml: &str| parse_xlsx_sheet(xml, &[], &mut 1_000);
         assert_eq!(
             sheet(
                 r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c></row>
@@ -4454,9 +4464,15 @@ mod tests {
         assert_eq!(xlsx_column("XFD1"), Some(16_383));
         assert_eq!(xlsx_column("XFE1"), None);
 
-        let far = r#"<row><c r="XFD1"><v>8</v></c></row>"#.repeat(200);
-        let cells: usize = sheet(&far).iter().map(Vec::len).sum();
-        assert!(cells < 1_001_000);
+        // The budget is shared by all sheets, and no cell ends up in a wrong column without it.
+        let mut left = 5;
+        let far = r#"<row><c r="C1"><v>8</v></c></row>"#.repeat(9);
+        assert_eq!(
+            parse_xlsx_sheet(&far, &[], &mut left),
+            [["", "", "8"], ["", "", "8"]]
+        );
+        assert_eq!(left, 0);
+        assert!(parse_xlsx_sheet(&far, &[], &mut left).is_empty());
     }
 
     #[test]
