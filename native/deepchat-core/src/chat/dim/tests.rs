@@ -5232,6 +5232,23 @@ async fn capabilities_policies_model_configs_set_model_and_video_gating() {
     assert_eq!(haiku["thinkingBudgetRange"]["min"], json!(1024));
     assert_eq!(haiku["thinkingBudgetRange"]["minOutputTokens"], 2048);
 
+    let opus45 = core
+        .providers
+        .build_full_model_capabilities_json("anthropic", "claude-opus-4-5");
+    let opus46 = core
+        .providers
+        .build_full_model_capabilities_json("anthropic", "claude-opus-4-6");
+    assert_eq!(
+        opus45["thinkingBudgetRange"]["minOutputTokensForEffort"],
+        2048
+    );
+    assert_eq!(opus46["supportsReasoningEffort"], true);
+    assert!(
+        opus46["thinkingBudgetRange"]
+            .get("minOutputTokensForEffort")
+            .is_none()
+    );
+
     // B3: Temperature & Top-P request policies honor reasoningEnabled
     let k3 = core
         .handle_route(

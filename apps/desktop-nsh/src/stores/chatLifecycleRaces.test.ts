@@ -1482,6 +1482,40 @@ describe('Composer settings mapping, write serialization, and capability alignme
     expect(getFirstTurnGenerationSettings()).toEqual({ thinkingBudget: 1024, maxTokens: 2048 })
   })
 
+  test('effort converted to a budget constrains either edit order but adaptive effort does not', async () => {
+    for (const adaptive of [false, true]) {
+      resetDraftGenerationOverrides()
+      activateNewThreadGenerationSettings()
+      setHandler('models.getConfig', () => ({ config: { maxTokens: 8192 } }))
+      setHandler('models.getCapabilities', () => ({
+        capabilities: {
+          supportsReasoning: true,
+          reasoningPortrait: {
+            mode: 'mixed',
+            defaultEnabled: adaptive,
+            effortOptions: ['none', 'high'],
+            budget: { min: 1024, default: 4096 }
+          },
+          thinkingBudgetRange: {
+            minOutputTokens: 2048,
+            ...(!adaptive ? { minOutputTokensForEffort: 2048 } : {})
+          }
+        }
+      }))
+      await refreshActiveModelCapabilities(
+        'anthropic',
+        adaptive ? 'claude-opus-4-6' : 'claude-opus-4-5'
+      )
+      await updateActiveGenerationSettings(null, { reasoningEffort: 'none', maxTokens: 1024 })
+      expect(maxTokensSetting()).toBe(1024)
+      await updateActiveGenerationSettings(null, { reasoningEffort: 'high' })
+      const expected = { reasoningEffort: 'high', maxTokens: adaptive ? 1024 : 2048 }
+      expect(getFirstTurnGenerationSettings()).toEqual(expected)
+      await updateActiveGenerationSettings(null, { maxTokens: 1024 })
+      expect(getFirstTurnGenerationSettings()).toEqual(expected)
+    }
+  })
+
   test('budget-mode, effort-mode, and fixed-mode capabilities avoid fabrication and sync NewThread defaults', async () => {
     // 1. Budget-only model (Gemini 2.5 Flash) — must NOT fabricate effort options!
     setHandler('models.getCapabilities', () => ({

@@ -4472,12 +4472,16 @@ impl ProviderCatalogService {
         let effective_reasoning_enabled =
             reasoning_enabled.or_else(|| portrait.as_ref().and_then(|p| p.default_enabled));
         let raw_temp_supported = self.raw_temperature_supported(provider_id, model_id);
-        let request_policy = self.resolve_request_policy_with_conn(
-            conn,
+        let is_anthropic =
+            Self::is_anthropic_route_with_conn(conn, provider_id, model_id, route_override);
+        let is_bedrock = Self::is_bedrock_route_with_conn(conn, provider_id);
+        let request_policy = resolve_model_request_policy_rules(
             provider_id,
             model_id,
             effective_reasoning_enabled,
-            route_override,
+            raw_temp_supported,
+            is_anthropic,
+            is_bedrock,
             supports_reasoning,
         );
         let supports_audio = matched
@@ -4535,15 +4539,22 @@ impl ProviderCatalogService {
             json!({})
         };
 
-        if portrait
-            .as_ref()
-            .is_some_and(|p| p.has_budget_support() || p.mode.as_deref() == Some("budget"))
-            && (Self::is_anthropic_route_with_conn(conn, provider_id, model_id, route_override)
-                || Self::is_bedrock_route_with_conn(conn, provider_id))
+        if let Some(p) = &portrait
+            && (is_bedrock || is_anthropic)
         {
-            // Dim reserves half of small allowances for the answer. These routes
-            // require at least 1024 tokens left for explicit thinking.
-            thinking_budget_range["minOutputTokens"] = json!(2048);
+            // Dim reserves half of small allowances for the answer. A thinking
+            // budget, including one derived from effort, needs at least 1024 tokens.
+            let mode = p.mode.as_deref();
+            if p.has_budget_support() || mode == Some("budget") {
+                thinking_budget_range["minOutputTokens"] = json!(2048);
+            }
+            if supports_effort
+                && (is_bedrock
+                    || (matches!(mode, Some("budget" | "mixed"))
+                        && !crate::llm::anthropic_uses_adaptive_thinking(model_id, mode, None)))
+            {
+                thinking_budget_range["minOutputTokensForEffort"] = json!(2048);
+            }
         }
         let ml = model_id.to_ascii_lowercase();
         let route_type = route_override

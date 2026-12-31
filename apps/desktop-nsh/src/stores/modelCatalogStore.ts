@@ -73,6 +73,7 @@ export interface ThinkingBudgetBounds {
   min?: number
   max?: number
   minOutputTokens?: number
+  minOutputTokensForEffort?: number
   default?: number
   auto?: number
   off?: number
@@ -1323,18 +1324,47 @@ export function flushDebouncedGenerationUpdate(sessionId: string): Promise<boole
   return enqueueSessionGenerationPatch(sessionId, queued, shouldRefresh)
 }
 
+export function minimumOutputTokensForThinking(
+  patch: Partial<SessionGenerationSettings> = {}
+): number {
+  const caps = activeModelCapabilities()
+  const range = caps.thinkingBudgetRange
+  if (caps.effortOptions.length > 0) {
+    const effort = parseThinkingEffort(patch.reasoningEffort) ?? thinkingEffort()
+    if (effort === 'off') return 0
+    // Mixed models can show a default budget that is never sent with effort.
+    const session = activeGenerationOwnerId
+      ? sessionGenerationById()[activeGenerationOwnerId]
+      : null
+    const saved = session
+      ? session.hasExplicitThinkingBudget
+        ? session.thinkingBudget
+        : null
+      : draftGenerationOverrides().thinkingBudget
+    const budget =
+      (patch.thinkingBudget === undefined ? saved : patch.thinkingBudget) ??
+      caps.configuredThinkingBudget
+    if (budget === 0) return 0
+    if (!budget || budget < 0) return range.minOutputTokensForEffort ?? 0
+    return range.minOutputTokens ?? range.minOutputTokensForEffort ?? 0
+  }
+  const budget = patch.thinkingBudget === undefined ? thinkingBudgetSetting() : patch.thinkingBudget
+  return (budget ?? 0) > 0 ? (range.minOutputTokens ?? 0) : 0
+}
+
 export async function updateActiveGenerationSettings(
   sessionId: string | null,
   patch: Partial<SessionGenerationSettings>,
   options?: { debounceMs?: number; refreshCapabilities?: boolean }
 ): Promise<boolean> {
-  if (patch.thinkingBudget !== undefined || patch.maxTokens !== undefined) {
-    const caps = activeModelCapabilities()
-    const min = caps.thinkingBudgetRange.minOutputTokens
-    const budget =
-      patch.thinkingBudget === undefined ? thinkingBudgetSetting() : patch.thinkingBudget
-    if (min && budget && budget > 0 && (patch.maxTokens ?? maxTokensSetting()) < min) {
-      if (caps.maxTokensLimit < min) return false
+  if (
+    patch.thinkingBudget !== undefined ||
+    patch.reasoningEffort !== undefined ||
+    patch.maxTokens !== undefined
+  ) {
+    const min = minimumOutputTokensForThinking(patch)
+    if (min && (patch.maxTokens ?? maxTokensSetting()) < min) {
+      if (activeModelCapabilities().maxTokensLimit < min) return false
       patch = { ...patch, maxTokens: min }
     }
   }
@@ -1584,6 +1614,9 @@ export async function refreshActiveModelCapabilities(
     const rangeFromCaps = caps?.thinkingBudgetRange ?? {}
     const thinkingBudgetRange: ThinkingBudgetBounds = {
       ...(rangeFromCaps.minOutputTokens ? { minOutputTokens: rangeFromCaps.minOutputTokens } : {}),
+      ...(rangeFromCaps.minOutputTokensForEffort
+        ? { minOutputTokensForEffort: rangeFromCaps.minOutputTokensForEffort }
+        : {}),
       ...(typeof (portraitBudget?.min ?? rangeFromCaps.min) === 'number'
         ? { min: portraitBudget?.min ?? rangeFromCaps.min }
         : {}),

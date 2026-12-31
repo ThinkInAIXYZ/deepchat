@@ -1242,6 +1242,20 @@ fn is_anthropic_adaptive_mixed_model(model_id: &str) -> bool {
         || canonical.contains("claude-fable-5")
 }
 
+pub(crate) fn anthropic_uses_adaptive_thinking(
+    model_id: &str,
+    mode: Option<&str>,
+    budget: Option<i64>,
+) -> bool {
+    mode == Some("effort")
+        || (mode == Some("mixed")
+            && budget.is_none_or(|b| b <= 0)
+            && is_anthropic_adaptive_mixed_model(model_id))
+        || crate::providers::is_anthropic_rejects_thinking_disabled(model_id)
+        || is_minimax_m3_adaptive_thinking_model_id(model_id)
+        || is_minimax_m4_adaptive_thinking_model_id(model_id)
+}
+
 pub(crate) fn resolve_anthropic_thinking_with_portrait(
     model_id: &str,
     portrait: Option<&ResolvedReasoningPortrait>,
@@ -1267,13 +1281,8 @@ pub(crate) fn resolve_anthropic_thinking_with_portrait(
     }
 
     let rejects_disabled = crate::providers::is_anthropic_rejects_thinking_disabled(model_id);
-    let adaptive_by_default = is_minimax_m3_adaptive_thinking_model_id(model_id);
     let mode = portrait.and_then(|p| p.mode.as_deref());
-    let adaptive_mixed = mode == Some("mixed") && is_anthropic_adaptive_mixed_model(model_id);
-    let adaptive = rejects_disabled
-        || adaptive_by_default
-        || mode == Some("effort")
-        || (adaptive_mixed && budget.is_none_or(|b| b <= 0));
+    let adaptive = anthropic_uses_adaptive_thinking(model_id, mode, budget);
     let always_on = rejects_disabled
         || (adaptive
             && portrait.is_some_and(|p| {
@@ -1294,7 +1303,7 @@ pub(crate) fn resolve_anthropic_thinking_with_portrait(
         };
     }
     if adaptive {
-        let should_enable = adaptive_by_default
+        let should_enable = is_minimax_m3_adaptive_thinking_model_id(model_id)
             || always_on
             || effort.is_some()
             || budget.is_some_and(|b| b > 0)

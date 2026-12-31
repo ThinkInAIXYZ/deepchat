@@ -2935,7 +2935,7 @@ mod tests {
         let p_opus45 = EffectiveGenerationParams {
             temperature: Some(0.6),
             top_p: Some(0.9),
-            max_tokens: 64_000,
+            max_tokens: 2048,
             context_length: 200_000,
             thinking_budget: None,
             reasoning_effort: Some("high".into()),
@@ -2965,7 +2965,7 @@ mod tests {
                 .is_some_and(|b| b >= 1024),
             "{body}"
         );
-        assert!(body["max_tokens"].as_u64().unwrap() <= 64_000, "{body}");
+        assert_eq!(body["max_tokens"], 2048, "{body}");
 
         // 3. Anthropic claude-haiku-4-5 thinking OFF with temp=1.8 & top_p=0.95:
         //    must clamp temp to 1.0 and drop top_p so zero Warning::Unsupported fires.

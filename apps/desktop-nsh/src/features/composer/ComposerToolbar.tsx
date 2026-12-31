@@ -26,6 +26,7 @@ import {
   enabledProviderGroups,
   ensureAcpComposerState,
   maxTokensSetting,
+  minimumOutputTokensForThinking,
   permissionMode,
   selectedModelId,
   selectedModelInfo,
@@ -412,8 +413,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               : limit >= 16 && limit % 8 === 0
                 ? 8
                 : 1
-    const required =
-      (thinkingBudgetSetting() ?? 0) > 0 ? (caps.thinkingBudgetRange.minOutputTokens ?? 0) : 0
+    const required = minimumOutputTokensForThinking()
     const min = Math.min(limit, Math.max(required, limit >= 1024 ? 512 : step))
     const value = Math.max(min, Math.min(limit, maxTokensSetting()))
     return { min, max: limit, step, value, required }
@@ -928,6 +928,12 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                             thinkingOptionRefs.set(opt().value, r)
                           }}
                           testID={`thinking-option-${opt().value}`}
+                          disabled={
+                            opt().value !== 'off' &&
+                            (activeModelCapabilities().thinkingBudgetRange
+                              .minOutputTokensForEffort ?? 0) >
+                              activeModelCapabilities().maxTokensLimit
+                          }
                           role="option"
                           selected={isSelected()}
                           onMouseEnter={() => hoveredThinkingId.set(opt().value)}
@@ -1268,13 +1274,15 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                       variant="outline"
                       label={
                         maxTokensSliderSpec().required > maxTokensSliderSpec().max
-                          ? `${tr('settings.model.modelConfig.thinkingBudget.label')} → ${tr('settings.model.modelConfig.reasoningEffort.options.none')}`
+                          ? `${allowedEffortOptions().length ? tr('settings.model.modelConfig.reasoningEffort.label') : tr('settings.model.modelConfig.thinkingBudget.label')} → ${tr('settings.model.modelConfig.reasoningEffort.options.none')}`
                           : `${tr('chat.advancedSettings.maxTokens')}  ${maxTokensSetting()} → ${maxTokensSliderSpec().required}`
                       }
                       onPress={() => {
                         const spec = maxTokensSliderSpec()
-                        if (spec.required > spec.max) handleSelectThinkingBudget(0)
-                        else
+                        if (spec.required > spec.max) {
+                          if (allowedEffortOptions().length) handleSelectEffort('off')
+                          else handleSelectThinkingBudget(0)
+                        } else
                           void updateActiveGenerationSettings(activeSessionId(), {
                             maxTokens: spec.required
                           })
