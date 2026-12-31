@@ -51,10 +51,9 @@ const parseMarkdownTableRow = (line: string): string[] | null => {
       cell += char
     }
   }
-  // An opening pipe starts the first cell. A closing one is optional after it.
-  const hasOpeningPipe = trimmed.startsWith('|')
-  if (hasOpeningPipe) cells.shift()
-  if (!hasOpeningPipe || cell !== '') cells.push(cell.trim())
+  // The two outer pipes are optional independently.
+  if (trimmed.startsWith('|')) cells.shift()
+  if (cell !== '') cells.push(cell.trim())
 
   return cells.length > 0 ? cells : null
 }

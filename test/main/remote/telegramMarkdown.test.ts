@@ -13,6 +13,11 @@ describe('convertMarkdownToTelegramHtml', () => {
     )
   })
 
+  it('accepts a closing pipe without an opening pipe', () => {
+    const input = 'Item | Qty |\n--- | --- |\nTea | 3 |'
+    expect(convertMarkdownToTelegramHtml(input)).toBe('<pre>Item | Qty\n-----|----\nTea  | 3</pre>')
+  })
+
   it('keeps escaped pipes in their GFM table cell', () => {
     const input = '| Today | Qty |\n| --- | --- |\n| Coffee\\|tea | 10 |\n| Sleep | 2 |'
     expect(convertMarkdownToTelegramHtml(input)).toBe(
