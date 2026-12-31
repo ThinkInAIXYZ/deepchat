@@ -1441,6 +1441,14 @@ fn xlsx_column(reference: &str) -> Option<usize> {
     column.checked_sub(1)
 }
 
+/// Column in the optional reference of a cell.
+fn xlsx_cell_column(cell: &quick_xml::events::BytesStart<'_>) -> Option<usize> {
+    cell.attributes()
+        .flatten()
+        .find(|attr| attr.key.as_ref() == "r")
+        .and_then(|attr| xlsx_column(attr.value.as_ref()))
+}
+
 /// Reads the rows of a sheet. Stops when `padding_left` cannot keep a cell in its column.
 fn parse_xlsx_sheet(
     xml: &str,
@@ -1451,6 +1459,8 @@ fn parse_xlsx_sheet(
     let mut buf = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut cur_row: Vec<String> = Vec::new();
+    // Column after the last cell read, blank or not.
+    let mut next_column = 0usize;
     let mut cell_type = String::new();
     let mut cell_val = String::new();
     let mut in_v = false;
@@ -1458,34 +1468,23 @@ fn parse_xlsx_sheet(
 
     loop {
         match reader.read_event_into(&mut buf) {
-            // An empty cell with a reference is covered by the padding of the next cell.
             Ok(XmlEvent::Empty(e)) if local_name(e.name().as_ref()) == "c" => {
-                if !e.attributes().flatten().any(|a| a.key.as_ref() == "r") {
-                    cur_row.push(String::new());
-                }
+                next_column = xlsx_cell_column(&e).unwrap_or(0).max(next_column) + 1;
             }
             Ok(XmlEvent::Start(e)) => {
                 let local = local_name(e.name().as_ref());
                 if local == "row" {
                     cur_row.clear();
+                    next_column = 0;
                 } else if local == "c" {
                     cell_type.clear();
                     cell_val.clear();
                     for attr in e.attributes().flatten() {
                         if attr.key.as_ref() == "t" {
                             cell_type = attr.value.to_string();
-                        } else if attr.key.as_ref() == "r"
-                            && let Some(column) = xlsx_column(attr.value.as_ref())
-                        {
-                            let missing = column.saturating_sub(cur_row.len());
-                            if missing > *padding_left {
-                                *padding_left = 0;
-                                return rows;
-                            }
-                            *padding_left -= missing;
-                            cur_row.resize(cur_row.len() + missing, String::new());
                         }
                     }
+                    next_column = xlsx_cell_column(&e).unwrap_or(0).max(next_column) + 1;
                 } else if local == "v" {
                     in_v = true;
                 } else if local == "t" {
@@ -1513,7 +1512,17 @@ fn parse_xlsx_sheet(
                     } else {
                         cell_val.clone()
                     };
-                    cur_row.push(resolved);
+                    // Blank cells are only added once a value follows them in the row.
+                    if !resolved.is_empty() {
+                        let missing = (next_column - 1).saturating_sub(cur_row.len());
+                        if missing > *padding_left {
+                            *padding_left = 0;
+                            return rows;
+                        }
+                        *padding_left -= missing;
+                        cur_row.resize(cur_row.len() + missing, String::new());
+                        cur_row.push(resolved);
+                    }
                 } else if local == "row" && !cur_row.is_empty() {
                     rows.push(cur_row.clone());
                 }
@@ -4461,6 +4470,21 @@ mod tests {
         );
         // The reference is optional.
         assert_eq!(sheet("<row><c/><c><v>7</v></c></row>"), [["", "7"]]);
+        // Blank cells count with and without a reference, in both notations.
+        for blank in [r#"<c r="B2"/>"#, r#"<c r="B2"></c>"#, "<c/>", "<c></c>"] {
+            assert_eq!(
+                sheet(&format!(
+                    r#"<row r="2"><c r="A2"><v>8</v></c>{blank}<c><v>9</v></c><c/></row>"#
+                )),
+                [["8", "", "9"]],
+                "{blank}"
+            );
+        }
+        // A row without a value is left out, so it does not become the header.
+        assert_eq!(
+            sheet("<row><c/></row><row><c></c></row><row><c><v>1</v></c></row>"),
+            [["1"]]
+        );
         assert_eq!(xlsx_column("XFD1"), Some(16_383));
         assert_eq!(xlsx_column("XFE1"), None);
 
