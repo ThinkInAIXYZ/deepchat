@@ -1260,6 +1260,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "croner",
+ "deepchat-cli",
  "deepchat-infra",
  "deepchat-storage",
  "dim-agent-aimux",

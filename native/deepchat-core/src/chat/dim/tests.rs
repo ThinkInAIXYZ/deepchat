@@ -111,7 +111,6 @@ async fn cli_request(core: &Arc<DeepChatCore>, path: &str) -> reqwest::RequestBu
         .bearer_auth(core.cli.token_for_test())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn cli_streams_model_deltas_and_targeted_run_snapshots_before_the_result() {
     let dir = tempfile::tempdir().unwrap();
@@ -132,15 +131,41 @@ async fn cli_streams_model_deltas_and_targeted_run_snapshots_before_the_result()
             .into_response()
     })
     .await;
-    let request = cli_request(&core, "stream").await;
-    let stream = |method: &str, params: Value| {
-        let req = request
-            .try_clone()
-            .unwrap()
-            .json(&json!({"id":"req","method":method,"params":params}));
+    core.start_background_services();
+    wait_until(|| core.cli.descriptor_path().exists()).await;
+    let stream = |args: &[&str]| {
+        let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        args.extend([
+            "--jsonl".into(),
+            "--user-data-dir".into(),
+            dir.path().display().to_string(),
+            "--timeout".into(),
+            "15000".into(),
+        ]);
         async move {
-            let body = req.send().await.unwrap().text().await.unwrap();
-            let mut records: Vec<Value> = body
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let code = deepchat_cli::run_cli_with_io(
+                &args,
+                deepchat_cli::CliIo {
+                    env: Default::default(),
+                    discovery: Default::default(),
+                    stdin: std::io::Cursor::new(b"burst".to_vec()),
+                    stdout: &mut stdout,
+                    stderr: &mut stderr,
+                    request_id: Some("req".into()),
+                    install_signal_handlers: false,
+                },
+            )
+            .await;
+            assert_eq!(
+                code,
+                deepchat_cli::CliExitCode::Success,
+                "{}",
+                String::from_utf8_lossy(&stderr)
+            );
+            let mut records: Vec<Value> = std::str::from_utf8(&stdout)
+                .unwrap()
                 .lines()
                 .map(|s| serde_json::from_str(s).unwrap())
                 .collect();
@@ -153,12 +178,15 @@ async fn cli_streams_model_deltas_and_targeted_run_snapshots_before_the_result()
             (records, result["result"].clone())
         }
     };
-    let (events, result) = stream(
-        "models.invoke",
-        json!({
-            "providerId":"openai","modelId":"gpt-4o","messages":[{"role":"user","content":"burst"}]
-        }),
-    )
+    let (events, result) = stream(&[
+        "model",
+        "invoke",
+        "--provider",
+        "openai",
+        "--model",
+        "gpt-4o",
+        "--stdin",
+    ])
     .await;
     assert!(events.iter().all(|event| event["event"] == "models.invoke"));
     let text: String = events
@@ -183,10 +211,14 @@ async fn cli_streams_model_deltas_and_targeted_run_snapshots_before_the_result()
         )
         .await
         .unwrap();
-    let (events, result) = stream(
-        "events.subscribe",
-        json!({"runId":run["runId"],"messageLimit":1}),
-    )
+    let (events, result) = stream(&[
+        "run",
+        "watch",
+        "--run",
+        run["runId"].as_str().unwrap(),
+        "--limit",
+        "1",
+    ])
     .await;
     assert!(events.iter().all(|e| e["runId"] == run["runId"]));
     let last = events.last().unwrap();

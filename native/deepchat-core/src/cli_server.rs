@@ -4,26 +4,28 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as BASE64URL}
 use rand::RngCore;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-#[cfg(unix)]
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
-#[cfg(unix)]
 const MAX_CLI_FRAME_BYTES: usize = 16 * 1024 * 1024;
-#[cfg(unix)]
 const MAX_UPLOAD_BODY_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(not(target_os = "windows"))]
 const MAX_POSIX_SOCKET_PATH_BYTES: usize = 100;
 const PROTOCOL_VERSION: u32 = 1;
 const SURFACE_VERSION: u32 = 2;
+
+#[cfg(unix)]
+type CliStream = tokio::net::UnixStream;
+#[cfg(windows)]
+type CliStream = tokio::net::windows::named_pipe::NamedPipeServer;
+type CliReader = BufReader<tokio::io::ReadHalf<CliStream>>;
+type CliWriter = tokio::io::WriteHalf<CliStream>;
 
 pub enum CliTransport {
     Rpc,
@@ -206,24 +208,35 @@ impl CliControlServer {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub async fn start_listener(&self) -> Result<(), String> {
         if self.running.load(Ordering::SeqCst) {
             return Ok(());
         }
-        if let Some(parent) = self.socket_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
-        let _ = std::fs::remove_file(&self.socket_path);
-        let listener = tokio::net::UnixListener::bind(&self.socket_path)
-            .map_err(|e| format!("failed binding cli socket: {e}"))?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ =
-                std::fs::set_permissions(&self.socket_path, std::fs::Permissions::from_mode(0o600));
-        }
+        #[cfg(unix)]
+        let listener = {
+            if let Some(parent) = self.socket_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+            let _ = std::fs::remove_file(&self.socket_path);
+            let listener = tokio::net::UnixListener::bind(&self.socket_path)
+                .map_err(|e| format!("failed binding cli socket: {e}"))?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &self.socket_path,
+                    std::fs::Permissions::from_mode(0o600),
+                );
+            }
+            listener
+        };
+        #[cfg(windows)]
+        let mut listener = tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(&self.socket_path)
+            .map_err(|e| format!("failed binding CLI pipe: {e}"))?;
         self.write_descriptor_file()?;
 
         self.running.store(true, Ordering::SeqCst);
@@ -252,27 +265,44 @@ impl CliControlServer {
 
         tokio::spawn(async move {
             loop {
-                tokio::select! {
+                #[cfg(unix)]
+                let stream = tokio::select! {
                     _ = &mut rx => break,
-                    accept_res = listener.accept() => {
-                        let Ok((stream, _)) = accept_res else { continue };
-                        let st = Arc::clone(&state);
-                        tokio::spawn(async move {
-                            st.active_connections.fetch_add(1, Ordering::SeqCst);
-                            handle_cli_connection(stream, st.clone()).await;
-                            st.active_connections.fetch_sub(1, Ordering::SeqCst);
-                        });
+                    accepted = listener.accept() => match accepted {
+                        Ok((stream, _)) => stream,
+                        Err(_) => continue,
                     }
-                }
+                };
+                #[cfg(windows)]
+                let stream = {
+                    let connected = tokio::select! {
+                        _ = &mut rx => break,
+                        result = listener.connect() => result,
+                    };
+                    // Keep an instance bound while replacing the one handed to the client.
+                    let Ok(next) = tokio::net::windows::named_pipe::ServerOptions::new()
+                        .reject_remote_clients(true)
+                        .create(&state.socket_path)
+                    else {
+                        state.running.store(false, Ordering::SeqCst);
+                        state.descriptor_ready.store(false, Ordering::SeqCst);
+                        let _ = std::fs::remove_file(&state.descriptor_path);
+                        break;
+                    };
+                    let stream = std::mem::replace(&mut listener, next);
+                    if connected.is_err() {
+                        continue;
+                    }
+                    stream
+                };
+                let st = Arc::clone(&state);
+                tokio::spawn(async move {
+                    st.active_connections.fetch_add(1, Ordering::SeqCst);
+                    handle_cli_connection(stream, st.clone()).await;
+                    st.active_connections.fetch_sub(1, Ordering::SeqCst);
+                });
             }
         });
-        Ok(())
-    }
-
-    #[cfg(not(unix))]
-    pub async fn start_listener(&self) -> Result<(), String> {
-        let _ = self.write_descriptor_file();
-        self.running.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -346,7 +376,6 @@ impl CliControlServer {
     }
 }
 
-#[cfg(unix)]
 struct ListenerState {
     auth_token: String,
     app_version: String,
@@ -363,9 +392,8 @@ struct ListenerState {
     ctx: Arc<OnceLock<Arc<CoreRuntimeContext>>>,
 }
 
-#[cfg(unix)]
-async fn handle_cli_connection(stream: tokio::net::UnixStream, state: Arc<ListenerState>) {
-    let (read_half, write_half) = stream.into_split();
+async fn handle_cli_connection(stream: CliStream, state: Arc<ListenerState>) {
+    let (read_half, write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
 
     // Auto-detect protocol on first byte: `{` -> legacy NDJSON (Wave 4 test), otherwise HTTP/1.1 (`src/cli/transport.ts`)
@@ -380,10 +408,9 @@ async fn handle_cli_connection(stream: tokio::net::UnixStream, state: Arc<Listen
     }
 }
 
-#[cfg(unix)]
 async fn handle_legacy_ndjson_connection(
-    mut reader: BufReader<tokio::net::unix::OwnedReadHalf>,
-    mut write_half: tokio::net::unix::OwnedWriteHalf,
+    mut reader: CliReader,
+    mut write_half: CliWriter,
     state: Arc<ListenerState>,
 ) {
     let mut line = String::new();
@@ -425,10 +452,9 @@ async fn handle_legacy_ndjson_connection(
     }
 }
 
-#[cfg(unix)]
 async fn handle_http1_connection(
-    mut reader: BufReader<tokio::net::unix::OwnedReadHalf>,
-    mut write_half: tokio::net::unix::OwnedWriteHalf,
+    mut reader: CliReader,
+    mut write_half: CliWriter,
     state: Arc<ListenerState>,
 ) {
     // 1. Parse HTTP/1.1 request line
@@ -862,15 +888,16 @@ async fn handle_http1_connection(
                                 )
                                 .await;
                             } else {
-                                use std::os::unix::fs::PermissionsExt;
-                                let _ = std::fs::set_permissions(
-                                    &bin_path,
-                                    std::fs::Permissions::from_mode(0o600),
-                                );
-                                let _ = std::fs::set_permissions(
-                                    &meta_path,
-                                    std::fs::Permissions::from_mode(0o600),
-                                );
+                                #[cfg(unix)]
+                                {
+                                    use std::os::unix::fs::PermissionsExt;
+                                    for path in [&bin_path, &meta_path] {
+                                        let _ = std::fs::set_permissions(
+                                            path,
+                                            std::fs::Permissions::from_mode(0o600),
+                                        );
+                                    }
+                                }
 
                                 let method_opt = upload_hdr
                                     .as_ref()
@@ -1006,9 +1033,8 @@ async fn handle_http1_connection(
     state.pending_requests.fetch_sub(1, Ordering::SeqCst);
 }
 
-#[cfg(unix)]
 async fn write_cli_stream(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    writer: &mut CliWriter,
     state: &ListenerState,
     req_id: &str,
     method: &str,
@@ -1064,7 +1090,6 @@ async fn write_cli_stream(
     writer.write_all(frame(&terminal).as_bytes()).await
 }
 
-#[cfg(unix)]
 async fn dispatch_cli_method(
     state: &ListenerState,
     method: &str,
@@ -1123,11 +1148,7 @@ async fn dispatch_cli_method(
     }
 }
 
-#[cfg(unix)]
-async fn read_exact_body(
-    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
-    len: usize,
-) -> Result<Vec<u8>, String> {
+async fn read_exact_body(reader: &mut CliReader, len: usize) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     if len > 0 {
         reader
@@ -1138,9 +1159,8 @@ async fn read_exact_body(
     Ok(buf)
 }
 
-#[cfg(unix)]
 async fn write_http_json(
-    write_half: &mut tokio::net::unix::OwnedWriteHalf,
+    write_half: &mut CliWriter,
     status_code: u16,
     reason: &str,
     body: &Value,
@@ -1154,7 +1174,6 @@ async fn write_http_json(
     write_half.flush().await
 }
 
-#[cfg(unix)]
 fn rpc_success(id: &str, result: Value) -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
@@ -1165,7 +1184,6 @@ fn rpc_success(id: &str, result: Value) -> Value {
     })
 }
 
-#[cfg(unix)]
 fn rpc_error(id: &str, code: &str, message: &str, retriable: bool) -> Value {
     let valid_code = match code {
         "invalid_request"
@@ -1198,7 +1216,6 @@ fn rpc_error(id: &str, code: &str, message: &str, retriable: bool) -> Value {
     })
 }
 
-#[cfg(unix)]
 fn error_code_to_http_status(code: &str) -> (u16, &'static str) {
     match code {
         "invalid_request" => (400, "Bad Request"),
@@ -1214,7 +1231,6 @@ fn error_code_to_http_status(code: &str) -> (u16, &'static str) {
     }
 }
 
-#[cfg(unix)]
 fn extract_safe_req_id(req: &Value) -> String {
     let raw = req.get("id").and_then(Value::as_str).unwrap_or("unknown");
     if !raw.is_empty()
@@ -1229,7 +1245,6 @@ fn extract_safe_req_id(req: &Value) -> String {
     }
 }
 
-#[cfg(unix)]
 fn check_protocol_versions(req: &Value) -> bool {
     let pv_ok = req
         .get("protocolVersion")
@@ -1242,7 +1257,6 @@ fn check_protocol_versions(req: &Value) -> bool {
     pv_ok && sv_ok
 }
 
-#[cfg(unix)]
 fn is_valid_artifact_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -1254,6 +1268,7 @@ fn is_valid_artifact_id(id: &str) -> bool {
 fn resolve_socket_path(user_data_dir: &Path, control_dir: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
+        let _ = control_dir;
         let hash: String = Sha256::digest(user_data_dir.display().to_string().as_bytes())
             .iter()
             .take(8)
@@ -1841,7 +1856,6 @@ fn build_surface_v2_capabilities() -> Vec<Value> {
     list
 }
 
-#[cfg(unix)]
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

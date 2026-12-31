@@ -64,6 +64,7 @@ uuid = { version = "1", features = ["v4"] }
 zip = "9"
 
 [dev-dependencies]
+deepchat-cli = { path = "../deepchat-cli" }
 tempfile = "3"
 
 [lints]
