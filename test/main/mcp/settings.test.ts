@@ -255,6 +255,23 @@ describe('McpSettings', () => {
     })
   })
 
+  it('adds the disabled Grades.com preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.grades).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://mcp.grades.com/mcp',
+      enabled: false
+    })
+    expect(servers.grades.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled TranscriptFetch preset with browser sign-in for existing users', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()

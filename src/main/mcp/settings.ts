@@ -692,6 +692,17 @@ const DEFAULT_MCP_SERVERS = {
       type: 'http' as MCPServerType,
       baseUrl: 'https://api.martllm.com/mcp/connect'
     },
+    grades: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Grades.com Reviews MCP: read and search the online reviews of your businesses from Google and other review sites, see what needs a reply, draft replies and send review requests. Sign in with your Grades.com account in the browser (OAuth) and pick which businesses DeepChat may see; no API key needed. Needs a Grades.com account. Tools that post a reply, file a dispute or send a request only preview until you confirm. Docs: https://www.grades.com/developers/mcp',
+      icons: '⭐',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.grades.com/mcp'
+    },
     healthVietnam: {
       command: '',
       args: [],
