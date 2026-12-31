@@ -1,129 +1,82 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
-import {
-  KnowledgeFileMessageSchema,
-  KnowledgeFileResultSchema,
-  KnowledgeFileValidationResultSchema,
-  KnowledgeQueryResultSchema
+import { defineRouteContract, type } from '../common'
+import type {
+  KnowledgeFileMessage,
+  KnowledgeFileResult,
+  KnowledgeFileValidationResult,
+  KnowledgeQueryResult
 } from '../domainSchemas'
-
-const KnowledgeBaseIdSchema = z.string().min(1)
-const FileIdSchema = z.string().min(1)
 
 export const knowledgeIsSupportedRoute = defineRouteContract({
   name: 'knowledge.isSupported',
-  input: z.object({}).default({}),
-  output: z.object({
-    supported: z.boolean()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ supported: boolean }>()
 })
 
 export const knowledgeGetSupportedLanguagesRoute = defineRouteContract({
   name: 'knowledge.getSupportedLanguages',
-  input: z.object({}).default({}),
-  output: z.object({
-    languages: z.array(z.string())
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ languages: string[] }>()
 })
 
 export const knowledgeGetSeparatorsForLanguageRoute = defineRouteContract({
   name: 'knowledge.getSeparatorsForLanguage',
-  input: z.object({
-    language: z.string().min(1)
-  }),
-  output: z.object({
-    separators: z.array(z.string())
-  })
+  input: type<{ language: string }>(),
+  output: type<{ separators: string[] }>()
 })
 
 export const knowledgeGetSupportedFileExtensionsRoute = defineRouteContract({
   name: 'knowledge.getSupportedFileExtensions',
-  input: z.object({}).default({}),
-  output: z.object({
-    extensions: z.array(z.string())
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ extensions: string[] }>()
 })
 
 export const knowledgeListFilesRoute = defineRouteContract({
   name: 'knowledge.listFiles',
-  input: z.object({
-    knowledgeBaseId: KnowledgeBaseIdSchema
-  }),
-  output: z.object({
-    files: z.array(KnowledgeFileMessageSchema)
-  })
+  input: type<{ knowledgeBaseId: string }>(),
+  output: type<{ files: KnowledgeFileMessage[] }>()
 })
 
 export const knowledgeSimilarityQueryRoute = defineRouteContract({
   name: 'knowledge.similarityQuery',
-  input: z.object({
-    knowledgeBaseId: KnowledgeBaseIdSchema,
-    query: z.string().min(1)
-  }),
-  output: z.object({
-    results: z.array(KnowledgeQueryResultSchema)
-  })
+  input: type<{ knowledgeBaseId: string; query: string }>(),
+  output: type<{ results: KnowledgeQueryResult[] }>()
 })
 
 export const knowledgeValidateFileRoute = defineRouteContract({
   name: 'knowledge.validateFile',
-  input: z.object({
-    filePath: z.string().min(1)
-  }),
-  output: z.object({
-    result: KnowledgeFileValidationResultSchema
-  })
+  input: type<{ filePath: string }>(),
+  output: type<{ result: KnowledgeFileValidationResult }>()
 })
 
 export const knowledgeAddFileRoute = defineRouteContract({
   name: 'knowledge.addFile',
-  input: z.object({
-    knowledgeBaseId: KnowledgeBaseIdSchema,
-    filePath: z.string().min(1)
-  }),
-  output: z.object({
-    result: KnowledgeFileResultSchema
-  })
+  input: type<{ knowledgeBaseId: string; filePath: string }>(),
+  output: type<{ result: KnowledgeFileResult }>()
 })
 
 export const knowledgeDeleteFileRoute = defineRouteContract({
   name: 'knowledge.deleteFile',
-  input: z.object({
-    knowledgeBaseId: KnowledgeBaseIdSchema,
-    fileId: FileIdSchema
-  }),
-  output: z.object({
-    deleted: z.boolean()
-  })
+  input: type<{ knowledgeBaseId: string; fileId: string }>(),
+  output: type<{ deleted: boolean }>()
 })
 
 export const knowledgeReAddFileRoute = defineRouteContract({
   name: 'knowledge.reAddFile',
-  input: z.object({
-    knowledgeBaseId: KnowledgeBaseIdSchema,
-    fileId: FileIdSchema
-  }),
-  output: z.object({
-    result: KnowledgeFileResultSchema
-  })
+  input: type<{ knowledgeBaseId: string; fileId: string }>(),
+  output: type<{ result: KnowledgeFileResult }>()
 })
 
 export const knowledgePauseAllRunningTasksRoute = defineRouteContract({
   name: 'knowledge.pauseAllRunningTasks',
-  input: z.object({
-    knowledgeBaseId: KnowledgeBaseIdSchema
-  }),
-  output: z.object({
-    paused: z.boolean()
-  })
+  input: type<{ knowledgeBaseId: string }>(),
+  output: type<{ paused: boolean }>()
 })
 
 export const knowledgeResumeAllPausedTasksRoute = defineRouteContract({
   name: 'knowledge.resumeAllPausedTasks',
-  input: z.object({
-    knowledgeBaseId: KnowledgeBaseIdSchema
-  }),
-  output: z.object({
-    resumed: z.boolean()
-  })
+  input: type<{ knowledgeBaseId: string }>(),
+  output: type<{ resumed: boolean }>()
 })

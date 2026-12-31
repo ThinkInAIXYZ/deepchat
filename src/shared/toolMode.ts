@@ -1,8 +1,4 @@
-import { z } from 'zod'
-
-export const ToolModeSchema = z.enum(['agent', 'code', 'minimal'])
-
-export type ToolMode = z.infer<typeof ToolModeSchema>
+export type ToolMode = 'agent' | 'code' | 'minimal'
 export type ToolModeOverride = ToolMode | null
 export const AVAILABLE_TOOL_MODES: readonly ToolMode[] = ['agent', 'code', 'minimal']
 export type ToolModeResolutionSource = 'session' | 'model-catalog' | 'fallback'
@@ -12,13 +8,15 @@ export interface ResolvedToolMode {
   source: ToolModeResolutionSource
 }
 
+export function isToolMode(value: unknown): value is ToolMode {
+  return value === 'agent' || value === 'code' || value === 'minimal'
+}
+
 export function normalizeToolModeOverride(value: unknown): ToolModeOverride {
   if (value === null || value === undefined || value === '') {
     return null
   }
-
-  const parsed = ToolModeSchema.safeParse(value)
-  return parsed.success ? parsed.data : null
+  return isToolMode(value) ? value : null
 }
 
 export function resolveToolMode(

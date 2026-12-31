@@ -22,13 +22,7 @@ export type WorkspaceFileOpenApp = {
 }
 
 export type WorkspaceFilePreviewKind =
-  | 'text'
-  | 'markdown'
-  | 'html'
-  | 'pdf'
-  | 'svg'
-  | 'image'
-  | 'binary'
+  'text' | 'markdown' | 'html' | 'pdf' | 'svg' | 'image' | 'binary'
 
 export type WorkspaceFileMetadata = {
   fileName: string
@@ -52,14 +46,7 @@ export type WorkspaceFilePreview = {
 }
 
 export type WorkspaceGitChangeType =
-  | 'modified'
-  | 'added'
-  | 'deleted'
-  | 'renamed'
-  | 'copied'
-  | 'untracked'
-  | 'ignored'
-  | 'unmerged'
+  'modified' | 'added' | 'deleted' | 'renamed' | 'copied' | 'untracked' | 'ignored' | 'unmerged'
 
 export type WorkspaceGitFileChange = {
   path: string
@@ -154,6 +141,10 @@ export interface WorkspaceServicePort {
   openFileWithApp(filePath: string, appId: string): Promise<void>
 
   readFilePreview(filePath: string): Promise<WorkspaceFilePreview | null>
+
+  writeFile(filePath: string, content: string): Promise<void>
+
+  readFileBase64(filePath: string, maxBytes?: number): Promise<{ base64: string; size: number }>
 
   resolveMarkdownLinkedFile(
     input: ResolveMarkdownLinkedFileInput

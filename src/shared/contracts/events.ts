@@ -3,8 +3,7 @@ import {
   acpExtensionsChangedEvent
 } from './events/acp-extensions.events'
 export * from './events/acp-extensions.events'
-import type { z } from 'zod'
-import type { EventContract } from './common'
+import type { EventContract, EventContractPayload } from './common'
 import { acpAuthOutputEvent, acpAuthStateChangedEvent } from './events/acp-auth.events'
 import { terminalExitEvent, terminalOutputEvent } from './events/terminal.events'
 import { approvalClosedEvent, approvalRequestedEvent } from './events/approvals.events'
@@ -42,7 +41,11 @@ import {
   contextMenuTranslateRequestedEvent
 } from './events/context-menu.events'
 import { dialogRequestedEvent } from './events/dialog.events'
-import { knowledgeFileProgressEvent, knowledgeFileUpdatedEvent } from './events/knowledge.events'
+import {
+  knowledgeChangedEvent,
+  knowledgeFileProgressEvent,
+  knowledgeFileUpdatedEvent
+} from './events/knowledge.events'
 import { memoryUpdatedEvent } from './events/memory.events'
 import {
   configCustomPromptsChangedEvent,
@@ -258,6 +261,7 @@ export const DEEPCHAT_EVENT_CATALOG = {
   [providersRateLimitRequestExecutedEvent.name]: providersRateLimitRequestExecutedEvent,
   [providersAcpDebugEvent.name]: providersAcpDebugEvent,
   [providersOllamaPullProgressEvent.name]: providersOllamaPullProgressEvent,
+  [knowledgeChangedEvent.name]: knowledgeChangedEvent,
   [knowledgeFileUpdatedEvent.name]: knowledgeFileUpdatedEvent,
   [knowledgeFileProgressEvent.name]: knowledgeFileProgressEvent,
   [memoryUpdatedEvent.name]: memoryUpdatedEvent,
@@ -311,8 +315,8 @@ export const DEEPCHAT_EVENT_CATALOG = {
 export type DeepchatEventCatalog = typeof DEEPCHAT_EVENT_CATALOG
 export type DeepchatEventName = keyof DeepchatEventCatalog
 export type DeepchatEventContract<T extends DeepchatEventName> = DeepchatEventCatalog[T]
-export type DeepchatEventPayload<T extends DeepchatEventName> = z.output<
-  DeepchatEventContract<T>['payload']
+export type DeepchatEventPayload<T extends DeepchatEventName> = EventContractPayload<
+  DeepchatEventContract<T>
 >
 export type DeepchatEventPublisher = <T extends DeepchatEventName>(
   name: T,
@@ -341,6 +345,6 @@ export function createDeepchatEventEnvelope<T extends DeepchatEventName>(
   const contract = getDeepchatEventContract(name)
   return {
     name,
-    payload: contract.payload.parse(payload) as DeepchatEventPayload<T>
+    payload: (contract.transform ? contract.transform(payload) : payload) as DeepchatEventPayload<T>
   }
 }

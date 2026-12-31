@@ -1,88 +1,62 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
-import { PreparedMessageFileSchema } from '../domainSchemas'
+import { defineRouteContract, type } from '../common'
+import type { PreparedMessageFile } from '../domainSchemas'
 
-const FileImageActionInputSchema = z.object({
-  source: z.string().min(1),
-  mimeType: z.string().optional(),
-  suggestedName: z.string().optional()
-})
+type FileImageActionInput = {
+  source: string
+  mimeType?: string
+  suggestedName?: string
+}
 
 export const fileGetMimeTypeRoute = defineRouteContract({
   name: 'file.getMimeType',
-  input: z.object({
-    path: z.string().min(1)
-  }),
-  output: z.object({
-    mimeType: z.string()
-  })
+  input: type<{ path: string }>(),
+  output: type<{ mimeType: string }>()
 })
 
 export const filePrepareFileRoute = defineRouteContract({
   name: 'file.prepareFile',
-  input: z.object({
-    path: z.string().min(1),
-    mimeType: z.string().optional()
-  }),
-  output: z.object({
-    file: PreparedMessageFileSchema
-  })
+  input: type<{ path: string; mimeType?: string }>(),
+  output: type<{ file: PreparedMessageFile }>()
 })
 
 export const filePrepareDirectoryRoute = defineRouteContract({
   name: 'file.prepareDirectory',
-  input: z.object({
-    path: z.string().min(1)
-  }),
-  output: z.object({
-    file: PreparedMessageFileSchema
-  })
+  input: type<{ path: string }>(),
+  output: type<{ file: PreparedMessageFile }>()
 })
 
 export const fileReadFileRoute = defineRouteContract({
   name: 'file.readFile',
-  input: z.object({
-    path: z.string().min(1)
-  }),
-  output: z.object({
-    content: z.string()
-  })
+  input: type<{ path: string }>(),
+  output: type<{ content: string }>()
 })
 
 export const fileIsDirectoryRoute = defineRouteContract({
   name: 'file.isDirectory',
-  input: z.object({
-    path: z.string().min(1)
-  }),
-  output: z.object({
-    isDirectory: z.boolean()
-  })
+  input: type<{ path: string }>(),
+  output: type<{ isDirectory: boolean }>()
 })
 
 export const fileWriteImageBase64Route = defineRouteContract({
   name: 'file.writeImageBase64',
-  input: z.object({
-    name: z.string().min(1),
-    content: z.string().min(1)
-  }),
-  output: z.object({
-    path: z.string()
-  })
+  input: type<{ name: string; content: string }>(),
+  output: type<{ path: string }>()
+})
+
+export const fileWriteTempBase64Route = defineRouteContract({
+  name: 'file.writeTempBase64',
+  input: type<{ name: string; contentBase64: string }>(),
+  output: type<{ path: string }>()
 })
 
 export const fileSaveImageRoute = defineRouteContract({
   name: 'file.saveImage',
-  input: FileImageActionInputSchema,
-  output: z.object({
-    canceled: z.boolean(),
-    path: z.string().optional()
-  })
+  input: type<FileImageActionInput>(),
+  output: type<{ canceled: boolean; path?: string }>()
 })
 
 export const fileCopyImageRoute = defineRouteContract({
   name: 'file.copyImage',
-  input: FileImageActionInputSchema,
-  output: z.object({
-    copied: z.boolean()
-  })
+  input: type<FileImageActionInput>(),
+  output: type<{ copied: boolean }>()
 })

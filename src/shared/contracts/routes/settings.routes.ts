@@ -1,10 +1,15 @@
-import { z } from 'zod'
-import {
-  AgentCommandShellConfigSchema,
-  GitBashAvailabilitySchema,
-  WslAvailabilitySchema
+import type {
+  AgentCommandShellConfig,
+  GitBashAvailability,
+  WslAvailability
 } from '../../commandShell'
-import { TimestampMsSchema, defineRouteContract } from '../common'
+import {
+  type TimestampMs,
+  defineRouteContract,
+  type,
+  type RouteContractInput,
+  type RouteContractOutput
+} from '../common'
 
 export const SETTINGS_KEYS = [
   'fontSizeLevel',
@@ -25,244 +30,148 @@ export const SETTINGS_KEYS = [
   'ocrBackend'
 ] as const
 
-export const SettingsKeySchema = z.enum(SETTINGS_KEYS)
+export type SettingsKey = (typeof SETTINGS_KEYS)[number]
 
-export const SettingsSnapshotValuesSchema = z.object({
-  fontSizeLevel: z.number().int(),
-  fontFamily: z.string(),
-  codeFontFamily: z.string(),
-  autoScrollEnabled: z.boolean(),
-  autoCompactionEnabled: z.boolean(),
-  autoCompactionTriggerThreshold: z.number().finite(),
-  autoCompactionRetainRecentPairs: z.number().int(),
-  contentProtectionEnabled: z.boolean(),
-  privacyModeEnabled: z.boolean(),
-  notificationsEnabled: z.boolean(),
-  launchAtLoginEnabled: z.boolean(),
-  traceDebugEnabled: z.boolean(),
-  copyWithCotEnabled: z.boolean(),
-  loggingEnabled: z.boolean(),
-  ocrAutoExtractForNonVisionModels: z.boolean(),
-  ocrBackend: z.enum(['auto', 'cpu'])
-})
+export type SettingsSnapshotValues = {
+  fontSizeLevel: number
+  fontFamily: string
+  codeFontFamily: string
+  autoScrollEnabled: boolean
+  autoCompactionEnabled: boolean
+  autoCompactionTriggerThreshold: number
+  autoCompactionRetainRecentPairs: number
+  contentProtectionEnabled: boolean
+  privacyModeEnabled: boolean
+  notificationsEnabled: boolean
+  launchAtLoginEnabled: boolean
+  traceDebugEnabled: boolean
+  copyWithCotEnabled: boolean
+  loggingEnabled: boolean
+  ocrAutoExtractForNonVisionModels: boolean
+  ocrBackend: 'auto' | 'cpu'
+}
 
-export const SettingsChangeSchema = z.discriminatedUnion('key', [
-  z.object({
-    key: z.literal('fontSizeLevel'),
-    value: z.number().int().min(0).max(4)
-  }),
-  z.object({
-    key: z.literal('fontFamily'),
-    value: z.string()
-  }),
-  z.object({
-    key: z.literal('codeFontFamily'),
-    value: z.string()
-  }),
-  z.object({
-    key: z.literal('autoScrollEnabled'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('autoCompactionEnabled'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('autoCompactionTriggerThreshold'),
-    value: z.number().finite().min(5).max(95)
-  }),
-  z.object({
-    key: z.literal('autoCompactionRetainRecentPairs'),
-    value: z.number().int().min(1).max(10)
-  }),
-  z.object({
-    key: z.literal('contentProtectionEnabled'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('privacyModeEnabled'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('notificationsEnabled'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('launchAtLoginEnabled'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('traceDebugEnabled'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('copyWithCotEnabled'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('loggingEnabled'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('ocrAutoExtractForNonVisionModels'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('ocrBackend'),
-    value: z.enum(['auto', 'cpu'])
-  })
-])
+export type SettingsChange =
+  | { key: 'fontSizeLevel'; value: number }
+  | { key: 'fontFamily'; value: string }
+  | { key: 'codeFontFamily'; value: string }
+  | { key: 'autoScrollEnabled'; value: boolean }
+  | { key: 'autoCompactionEnabled'; value: boolean }
+  | { key: 'autoCompactionTriggerThreshold'; value: number }
+  | { key: 'autoCompactionRetainRecentPairs'; value: number }
+  | { key: 'contentProtectionEnabled'; value: boolean }
+  | { key: 'privacyModeEnabled'; value: boolean }
+  | { key: 'notificationsEnabled'; value: boolean }
+  | { key: 'launchAtLoginEnabled'; value: boolean }
+  | { key: 'traceDebugEnabled'; value: boolean }
+  | { key: 'copyWithCotEnabled'; value: boolean }
+  | { key: 'loggingEnabled'; value: boolean }
+  | { key: 'ocrAutoExtractForNonVisionModels'; value: boolean }
+  | { key: 'ocrBackend'; value: 'auto' | 'cpu' }
 
 export const settingsGetSnapshotRoute = defineRouteContract({
   name: 'settings.getSnapshot',
-  input: z
-    .object({
-      keys: z.array(SettingsKeySchema).optional()
-    })
-    .default({}),
-  output: z.object({
-    version: TimestampMsSchema,
-    values: SettingsSnapshotValuesSchema.partial()
-  })
+  acceptsEmptyInput: true,
+  input: type<{ keys?: SettingsKey[] }>(),
+  output: type<{ version: TimestampMs; values: Partial<SettingsSnapshotValues> }>()
 })
 
 export const settingsListSystemFontsRoute = defineRouteContract({
   name: 'settings.listSystemFonts',
-  input: z.object({}).default({}),
-  output: z.object({
-    fonts: z.array(z.string())
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ fonts: string[] }>()
 })
 
 export const settingsGetCommandShellRoute = defineRouteContract({
   name: 'settings.commandShell.get',
-  input: z.object({}).default({}),
-  output: z.object({
-    config: AgentCommandShellConfigSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ config: AgentCommandShellConfig }>()
 })
 
 export const settingsUpdateCommandShellRoute = defineRouteContract({
   name: 'settings.commandShell.update',
-  input: z.object({
-    config: AgentCommandShellConfigSchema
-  }),
-  output: z.object({
-    config: AgentCommandShellConfigSchema
-  })
+  input: type<{ config: AgentCommandShellConfig }>(),
+  output: type<{ config: AgentCommandShellConfig }>()
 })
 
 export const settingsCheckCommandShellRoute = defineRouteContract({
   name: 'settings.commandShell.check',
-  input: z
-    .object({
-      forceRefresh: z.boolean().optional()
-    })
-    .default({}),
-  output: z.object({
-    gitBash: GitBashAvailabilitySchema,
-    wsl: WslAvailabilitySchema
-  })
+  acceptsEmptyInput: true,
+  input: type<{ forceRefresh?: boolean }>(),
+  output: type<{ gitBash: GitBashAvailability; wsl: WslAvailability }>()
 })
 
 export const settingsUpdateRoute = defineRouteContract({
   name: 'settings.update',
-  input: z.object({
-    changes: z.array(SettingsChangeSchema).min(1)
-  }),
-  output: z.object({
-    version: TimestampMsSchema,
-    changedKeys: z.array(SettingsKeySchema).min(1),
-    values: SettingsSnapshotValuesSchema.partial()
-  })
+  input: type<{ changes: SettingsChange[] }>(),
+  output: type<{
+    version: TimestampMs
+    changedKeys: SettingsKey[]
+    values: Partial<SettingsSnapshotValues>
+  }>()
 })
 
 export const settingsGetPublicRoute = defineRouteContract({
   name: 'settings.getPublic',
-  input: settingsGetSnapshotRoute.input,
-  output: settingsGetSnapshotRoute.output
+  acceptsEmptyInput: true,
+  input: type<RouteContractInput<typeof settingsGetSnapshotRoute>>(),
+  output: type<RouteContractOutput<typeof settingsGetSnapshotRoute>>()
 })
 
 export const settingsUpdatePublicRoute = defineRouteContract({
   name: 'settings.updatePublic',
-  input: z
-    .object({
-      changes: z.array(SettingsChangeSchema).length(1)
-    })
-    .strict(),
-  output: settingsUpdateRoute.output
+  input: type<{ changes: SettingsChange[] }>(),
+  output: type<RouteContractOutput<typeof settingsUpdateRoute>>()
 })
 
-export const SettingsActivityCategorySchema = z.enum([
-  'provider',
-  'model',
-  'mcp',
-  'data',
-  'privacy',
-  'appearance',
-  'agent',
-  'knowledge',
-  'prompt',
-  'shortcut',
-  'system'
-])
+export type SettingsActivityCategory =
+  | 'provider'
+  | 'model'
+  | 'mcp'
+  | 'data'
+  | 'privacy'
+  | 'appearance'
+  | 'agent'
+  | 'knowledge'
+  | 'prompt'
+  | 'shortcut'
+  | 'system'
 
-export const SettingsActivityActionSchema = z.enum([
-  'created',
-  'updated',
-  'enabled',
-  'disabled',
-  'verified',
-  'refreshed',
-  'backup_created',
-  'imported',
-  'reset',
-  'repaired',
-  'cleared',
-  'removed'
-])
+export type SettingsActivityAction =
+  | 'created'
+  | 'updated'
+  | 'enabled'
+  | 'disabled'
+  | 'verified'
+  | 'refreshed'
+  | 'backup_created'
+  | 'imported'
+  | 'reset'
+  | 'repaired'
+  | 'cleared'
+  | 'removed'
 
-export const SettingsActivityRecordSchema = z.object({
-  id: z.string(),
-  category: SettingsActivityCategorySchema,
-  action: SettingsActivityActionSchema,
-  targetType: z.string(),
-  targetId: z.string().nullable(),
-  targetLabel: z.string(),
-  routeName: z.string().nullable(),
-  routeParams: z.record(z.string(), z.string()),
-  summaryKey: z.string(),
-  summaryParams: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
-  createdAt: TimestampMsSchema
-})
+export type SettingsActivityRecord = {
+  id: string
+  category: SettingsActivityCategory
+  action: SettingsActivityAction
+  targetType: string
+  targetId: string | null
+  targetLabel: string
+  routeName: string | null
+  routeParams: Record<string, string>
+  summaryKey: string
+  summaryParams: Record<string, string | number | boolean>
+  createdAt: TimestampMs
+}
 
-export const SettingsActivityInputSchema = SettingsActivityRecordSchema.omit({
-  id: true,
-  createdAt: true
-}).partial({
-  targetId: true,
-  targetLabel: true,
-  routeName: true,
-  routeParams: true,
-  summaryParams: true
-})
+export type SettingsActivityInput = Partial<Omit<SettingsActivityRecord, 'id' | 'createdAt'>>
 
 export const settingsActivityListRoute = defineRouteContract({
   name: 'settings.activity.list',
-  input: z
-    .object({
-      limit: z.number().int().min(1).max(200).optional()
-    })
-    .default({}),
-  output: z.object({
-    activities: z.array(SettingsActivityRecordSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<{ limit?: number }>(),
+  output: type<{ activities: SettingsActivityRecord[] }>()
 })
-
-export type SettingsKey = z.infer<typeof SettingsKeySchema>
-export type SettingsSnapshotValues = z.infer<typeof SettingsSnapshotValuesSchema>
-export type SettingsChange = z.infer<typeof SettingsChangeSchema>
-export type SettingsActivityCategory = z.infer<typeof SettingsActivityCategorySchema>
-export type SettingsActivityAction = z.infer<typeof SettingsActivityActionSchema>
-export type SettingsActivityRecord = z.infer<typeof SettingsActivityRecordSchema>
-export type SettingsActivityInput = z.infer<typeof SettingsActivityInputSchema>

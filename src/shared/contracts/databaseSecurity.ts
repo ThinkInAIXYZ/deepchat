@@ -7,10 +7,7 @@ export const DATABASE_RECOVERY_SUBMIT_CHANNEL = 'database-security:recovery-subm
 export const DATABASE_RECOVERY_CANCEL_CHANNEL = 'database-security:recovery-cancel'
 
 export type DatabaseUnlockReason =
-  | 'manual-required'
-  | 'safe-storage-unavailable'
-  | 'system-key-missing'
-  | 'invalid'
+  'manual-required' | 'safe-storage-unavailable' | 'system-key-missing' | 'invalid'
 
 export type DatabaseUnlockRequestPayload = {
   requestId: string
@@ -44,5 +41,4 @@ export type DatabaseRecoverySubmitPayload =
   | { requestId: string; action: 'password'; password: string }
 
 export type DatabaseRecoveryChoice =
-  | { action: 'start-empty' }
-  | { action: 'password'; password: string }
+  { action: 'start-empty' } | { action: 'password'; password: string }

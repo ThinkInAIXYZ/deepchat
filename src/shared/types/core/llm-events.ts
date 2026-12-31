@@ -86,11 +86,7 @@ export interface UsageStreamEvent {
 }
 
 export type ProviderRoundStopReason =
-  | 'tool_use'
-  | 'max_tokens'
-  | 'max_turn_requests'
-  | 'error'
-  | 'complete'
+  'tool_use' | 'max_tokens' | 'max_turn_requests' | 'error' | 'complete'
 
 export interface StopStreamEvent {
   type: 'stop'

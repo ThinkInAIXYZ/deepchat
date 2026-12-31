@@ -1,0 +1,8 @@
+--- a/crates/dim-agent-capabilities/src/host_platform/isolation.rs
++++ b/crates/dim-agent-capabilities/src/host_platform/isolation.rs
+@@ -117,4 +117,5 @@
++    #[cfg(any(test, feature = "testing"))]
+     pub(super) fn set_probe_timing(
+         &mut self,
+         success_ttl: Duration,
+         retry_cooldown: Duration,

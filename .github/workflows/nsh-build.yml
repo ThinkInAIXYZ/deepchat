@@ -1,0 +1,109 @@
+name: NSH Desktop CI
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop-nsh/**'
+      - 'native/**'
+      - 'src/shared/**'
+      - 'xtask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'biome.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-nsh:
+    name: NSH Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      # Match the workspace's nsh-core and QuickJS ABI.
+      NSH_VERSION: v0.10.1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos
+          - os: windows-latest
+            target: windows
+          - os: ubuntu-24.04
+            target: linux
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Install Linux GTK4 / WebKitGTK 6 / libsecret dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config \
+            bubblewrap apparmor-profiles
+          # Ubuntu 24.04 ships a dedicated user namespace profile for Bubblewrap.
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --cap-drop ALL \
+            --ro-bind / / --proc /proc --dev /dev -- /bin/true
+
+      - name: Install NSH CLI (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Install NSH CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Resolve Strawberry Perl before Git Bash puts its minimal Perl first on PATH.
+          "OPENSSL_SRC_PERL=$((Get-Command perl.exe).Source)" >> $env:GITHUB_ENV
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Cache Cargo registry and workspace build targets
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-deepchat-nsh-build-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-deepchat-nsh-build-
+
+      - name: Verify boundaries, locales, icons & Dim digests
+        shell: bash
+        run: |
+          cargo xtask check-boundaries --check-changelog
+          cargo xtask locales --check
+          cargo xtask icons --check
+          cargo xtask sync-dim --check
+
+      - name: Run Rust workspace test suites
+        shell: bash
+        env:
+          RUST_TEST_THREADS: '2'
+          # Windows symbol resolution can outlast the 3s deadline in Dim's intentional panic test.
+          RUST_BACKTRACE: ${{ runner.os == 'Windows' && '0' || '1' }}
+        run: |
+          # Use the system Perl inside Dim's macOS sandbox read roots.
+          if [[ "$RUNNER_OS" == macOS ]]; then export PATH="/usr/bin:$PATH"; fi
+          cargo test --workspace --no-fail-fast
+
+      - name: Check & test NSH desktop app
+        shell: bash
+        run: |
+          nsh check apps/desktop-nsh
+          cargo xtask test --nsh-only
+
+      - name: Build native CLI
+        shell: bash
+        run: cargo build --release -p deepchat-cli
+
+      - name: Validate packaging assembly plan (secret-free PR check)
+        shell: bash
+        run: cargo xtask package --target ${{ matrix.target }} --dry-run

@@ -1,0 +1,816 @@
+{
+  "sessionReference": {
+    "copy": "Sao chép tham chiếu cuộc trò chuyện",
+    "groups": {
+      "session": "Phiên",
+      "file": "Tệp"
+    },
+    "open": "Mở {title}",
+    "unavailableTitle": "Tham chiếu phiên không khả dụng",
+    "unavailableDescription": "Phiên này đã bị xóa, đặt lại hoặc không còn khả dụng.",
+    "unsupportedTitle": "Không hỗ trợ tham chiếu phiên",
+    "unsupportedDescription": "Không thể dùng tham chiếu phiên trong phiên ACP.",
+    "targetChangedDescription": "Bản nháp đã thay đổi trước khi tham chiếu sẵn sàng. Hãy thêm lại."
+  },
+  "input": {
+    "reviewDraft": "Kiểm tra bản nháp từ liên kết trước khi gửi.",
+    "invalidLink": "Liên kết không hợp lệ hoặc không được hỗ trợ",
+    "reviewSettings": "Kiểm tra cài đặt từ liên kết trước khi áp dụng. Các giá trị nhạy cảm đã được ẩn.",
+    "transcribeFile": "Chuyển tệp âm thanh thành văn bản",
+    "noSpeech": "Không phát hiện giọng nói",
+    "selectTranscriptionModel": "Hãy chọn mô hình nhận dạng giọng nói trước.",
+    "recording": "Đang ghi âm…",
+    "invalidCompaction": "Nhập ngưỡng từ 5 đến 95 và số cặp là số nguyên không âm.",
+    "suggestions": "Gợi ý",
+    "placeholder": "Hỏi DeepChat bất cứ điều gì, {'@'} đề cập đến các tập tin, / cho các lệnh",
+    "fileArea": "Vùng tệp",
+    "inputArea": "Khu vực đầu vào",
+    "functionSwitch": "Chuyển đổi chức năng",
+    "attach": "Đính kèm",
+    "voiceInput": "Ghi âm cục bộ",
+    "voiceInputStop": "Dừng ghi cục bộ",
+    "voiceRecognitionUnsupportedTitle": "Ghi âm cục bộ không có sẵn ở đây",
+    "voiceRecognitionUnsupportedDescription": "Sử dụng tính năng này trong môi trường trình duyệt hoặc máy tính để bàn có hỗ trợ ghi âm micrô.",
+    "voiceRecognitionPermissionDeniedTitle": "Truy cập micrô không khả dụng",
+    "voiceRecognitionPermissionDeniedDescription": "Cho phép DeepChat sử dụng micrô và thử lại.",
+    "voiceRecognitionErrorTitle": "Phiên âm âm thanh không thành công",
+    "voiceRecognitionErrorDescription": "Không thể hoàn tất việc chép âm thanh. Vui lòng thử lại sau.",
+    "send": "Gửi",
+    "steer": "Chỉ đạo",
+    "queue": "Hàng đợi",
+    "stop": "Dừng lại",
+    "fileSelect": "Chọn tệp",
+    "pasteFiles": "Dán tập tin từ clipboard",
+    "dropFiles": "Thả tập tin vào đây",
+    "promptFilesAdded": "Đã thêm tệp Prompt",
+    "promptFilesAddedDesc": "Đã thêm thành công tệp {count}",
+    "promptFilesError": "Lỗi xử lý tệp",
+    "promptFilesErrorDesc": "Không thể xử lý tệp {count}",
+    "historyPlaceholder": "(Nhấn Tab để tự động hoàn thành)",
+    "rateLimitQueue": "Hàng đợi {count}",
+    "rateLimitWait": "Đợi {seconds}",
+    "rateLimitQueueTooltip": "Yêu cầu {count} trong hàng đợi, khoảng thời gian {interval}",
+    "rateLimitReadyTooltip": "Sẵn sàng gửi, khoảng thời gian {interval}",
+    "rateLimitWaitingTooltip": "Đợi thêm {seconds}, khoảng {interval}",
+    "acpWorkdir": "Công việc ACP",
+    "acpWorkdirTooltip": "Đặt thư mục làm việc ACP",
+    "acpWorkdirSelect": "Chọn thư mục để sử dụng làm thư mục công việc ACP",
+    "acpWorkdirCurrent": "Công việc hiện tại: {path}",
+    "acpMode": "Chế độ",
+    "acpModeTooltip": "Chế độ hiện tại: {mode}",
+    "agentWorkspaceTooltip": "Đặt thư mục không gian làm việc Agent",
+    "agentWorkspaceSelect": "Chọn thư mục để sử dụng làm không gian làm việc",
+    "agentWorkspaceCurrent": "Không gian làm việc hiện tại: {path}",
+    "workspaceUnavailableTooltip": "Thư mục không tồn tại hoặc không thể truy cập: {path}",
+    "mcp": {
+      "badge": "MCP {count}",
+      "title": "Đã bật MCP",
+      "empty": "Không có dịch vụ nào được kích hoạt",
+      "openSettings": "Mở cài đặt MCP"
+    },
+    "tools": {
+      "badge": "Công cụ",
+      "title": "Công cụ",
+      "mcpSection": "MCP",
+      "pluginSection": "Plugin",
+      "builtinSection": "Công cụ tích hợp",
+      "loading": "Đang tải công cụ...",
+      "builtinEmpty": "Không có công cụ tích hợp sẵn",
+      "groups": {
+        "agentFilesystem": "Hệ thống tập tin Agent",
+        "agentCore": "Lõi Agent",
+        "agentImageGeneration": "Tạo hình ảnh",
+        "agentSkills": "Agent Skills",
+        "deepchatSettings": "Cài đặt DeepChat",
+        "yobrowser": "Trình duyệt Yo"
+      }
+    },
+    "toolMode": {
+      "title": "Chế độ",
+      "modelDefault": "Mặc định của mô hình",
+      "options": {
+        "agent": "Agent",
+        "code": "Code",
+        "minimal": "Minimal"
+      },
+      "descriptions": {
+        "agent": "Sử dụng bộ công cụ Agent tiêu chuẩn.",
+        "code": "Mở rộng chế độ Agent với các công cụ ủy quyền, phân nhánh, theo dõi mục tiêu và phê duyệt thành viên khi phiên hỗ trợ.",
+        "minimal": "Đơn giản hóa thao tác tệp và giữ các công cụ đã bật khác."
+      },
+      "useModelDefault": "Dùng mặc định của mô hình",
+      "saving": "Đang lưu chế độ...",
+      "locked": "Bạn có thể đổi chế độ sau khi phản hồi này hoàn tất.",
+      "updateFailed": "Không thể cập nhật chế độ công cụ."
+    },
+    "sendFailed": "Không gửi được tin nhắn",
+    "sendUnconfirmed": "Chưa thể xác nhận tin nhắn đã được gửi hay chưa",
+    "fileUploadFailed": "Tệp đính kèm không thành công",
+    "fileUploadFailedDesc": "Không thể xử lý tệp {count}: {names}",
+    "fileUploadFailedMore": " và {count} khác",
+    "unnamedFile": "tập tin không tên",
+    "audioInputUnsupportedTitle": "Model hiện tại không hỗ trợ tệp đính kèm âm thanh",
+    "audioInputUnsupportedDescription": "Model {model} không hỗ trợ đầu vào âm thanh. Đã bỏ qua (các) tệp đính kèm âm thanh {count}.",
+    "pasteUnsupported": "Không thể đọc nội dung tệp đã dán. Hãy kéo và thả tệp, sao chép từ Finder hoặc nhấp vào + để đính kèm."
+  },
+  "pendingInput": {
+    "resume": "Tiếp tục hàng đợi",
+    "resumeFailed": "Không thể tiếp tục hàng đợi",
+    "retry": "Thử lại",
+    "retryRequired": "Cần thử lại",
+    "retryRequiredDescription": "Tin nhắn này chưa được gửi. Hãy thử lại để tiếp tục hàng đợi.",
+    "retryFailed": "Không thể thử lại tin nhắn trong hàng đợi",
+    "steer": "Chỉ đạo",
+    "queueCount": "Đang chờ gửi {count}/{max}",
+    "toSteer": "Ngắt & gửi",
+    "locked": "Đã khóa",
+    "reorder": "Sắp xếp lại",
+    "files": "Các tập tin {count}",
+    "attachmentsOnly": "Tệp đính kèm {count}",
+    "empty": "Tin nhắn trống",
+    "limitReached": "Làn chờ đã đầy (tối đa {max}).",
+    "remove": "Xóa",
+    "steerUnavailable": "Hiện không thể ngắt",
+    "steerFailed": "Không thể ngắt lượt này"
+  },
+  "features": {
+    "webSearch": "Tìm kiếm trên web",
+    "thoughtForLessThanOneSecond": "Đã suy nghĩ chưa đến 1 giây",
+    "thoughtForSeconds": "Suy nghĩ cho {seconds}",
+    "thoughtForSecondsLoading": "Đang suy nghĩ về {seconds}...",
+    "artifactThinking": "Tư duy tạo tác",
+    "modeChanged": "Chế độ đã thay đổi thành: {mode}"
+  },
+  "search": {
+    "results": "Đã tìm thấy trang web {0}",
+    "searching": "Đang tìm kiếm...",
+    "title": "Kết quả tìm kiếm",
+    "description": "Đã tìm thấy kết quả liên quan đến {0}",
+    "optimizing": "Tối ưu hóa truy vấn tìm kiếm...",
+    "reading": "Tìm kiếm và đọc các trang web...",
+    "error": "Tìm kiếm không thành công"
+  },
+  "messages": {
+    "loadEarlier": "Tải tin nhắn trước đó",
+    "scrollToLatest": "Đi đến mới nhất",
+    "minimap": "Bản đồ tin nhắn",
+    "thinking": "Đang suy nghĩ...",
+    "rateLimitWaiting": "Đã đạt đến giới hạn tốc độ, đang chờ xếp hàng...",
+    "rateLimitCompactLoading": "Tỷ lệ giới hạn cho {seconds}...",
+    "rateLimitTitle": "Giới hạn tỷ lệ đang hoạt động",
+    "rateLimitQueue": "Vị trí xếp hàng",
+    "rateLimitEstimated": "Thời gian chờ ước tính",
+    "rateLimitQuickSettings": "Điều chỉnh giới hạn",
+    "rateLimitSwitchProvider": "Chuyển đổi nhà cung cấp",
+    "rateLimitImmediately": "bây giờ",
+    "rateLimitSeconds": "s",
+    "rateLimitMinutes": "tôi"
+  },
+  "compaction": {
+    "compacting": "Đang nén ngữ cảnh...",
+    "compacted": "Ngữ cảnh đã được nén",
+    "compactedWithoutSummary": "Ngữ cảnh đã được nén mà không có bản tóm tắt",
+    "compactedWithoutLargerSummary": "Ngữ cảnh đã được nén mà không dùng bản tóm tắt lớn hơn",
+    "commandDescription": "Nén ngữ cảnh phiên",
+    "noopTitle": "Không có ngữ cảnh để nén",
+    "noopDescription": "Chưa có lịch sử hội thoại mới nào để nén.",
+    "failedTitle": "Nén không thành công"
+  },
+  "contextOccupancy": {
+    "label": "Mức dùng ngữ cảnh",
+    "details": "{used} trên {capacity} token",
+    "provider": "Do nhà cung cấp đo",
+    "estimated": "Ước tính từ chế độ xem yêu cầu",
+    "stale": "Đã cũ sau khi đổi mô hình, cửa sổ hoặc nén"
+  },
+  "rateLimit": {
+    "queueTooltip": "Yêu cầu {count} trong hàng đợi, khoảng thời gian {interval}",
+    "readyTooltip": "Sẵn sàng gửi, khoảng thời gian {interval}",
+    "waitingTooltip": "Đợi thêm {seconds}, khoảng {interval}"
+  },
+  "notify": {
+    "generationComplete": "Thế hệ đã hoàn tất",
+    "generationError": "Thế hệ không thành công"
+  },
+  "toolCall": {
+    "title": "Cuộc gọi công cụ",
+    "calling": "Cuộc gọi công cụ đang diễn ra",
+    "response": "Phản hồi của công cụ",
+    "end": "Cuộc gọi công cụ đã kết thúc",
+    "error": "Lỗi gọi công cụ",
+    "clickToView": "Nhấn vào đây để xem chi tiết",
+    "functionName": "chức năng",
+    "params": "Thông số",
+    "responseData": "Dữ liệu phản hồi",
+    "subagents": {
+      "summary": "{mode} · {count} subagent",
+      "unnamedTask": "Nhiệm vụ không tên",
+      "mode": {
+        "parallel": "Song song",
+        "chain": "chuỗi"
+      },
+      "status": {
+        "queued": "Đã xếp hàng",
+        "running": "Đang chạy",
+        "completed": "Đã hoàn thành",
+        "error": "Lỗi",
+        "cancelled": "Đã hủy",
+        "waiting_permission": "Đang chờ sự cho phép",
+        "waiting_question": "Đang chờ đầu vào"
+      }
+    },
+    "unconfirmed": "Chưa xác nhận"
+  },
+  "mode": {
+    "current": "Chế độ hiện tại: {mode}",
+    "agent": "Agent",
+    "acpAgent": "ACP Agent",
+    "saveFailed": "Không thể lưu lựa chọn chế độ"
+  },
+  "topbar": {
+    "backToParent": "Quay lại trang gốc",
+    "share": "Chia sẻ",
+    "more": "Thêm"
+  },
+  "subagents": {
+    "label": "Chất phụ"
+  },
+  "advancedSettings": {
+    "button": "Nâng cao",
+    "title": "Cài đặt nâng cao",
+    "closeHint": "Esc để đóng",
+    "systemPrompt": "System Prompt",
+    "systemPromptPlaceholder": "Chọn một cài đặt trước",
+    "temperature": "Nhiệt độ",
+    "topP": "Top P",
+    "topPDescription": "Nucleus sampling; leave blank to use provider default",
+    "contextLength": "Độ dài ngữ cảnh",
+    "maxTokens": "Tối đa Tokens",
+    "thinkingBudget": "Suy nghĩ về ngân sách",
+    "verbosity": "Độ dài",
+    "verbosityPlaceholder": "Chọn mức độ chi tiết",
+    "currentCustomPrompt": "tùy chỉnh hiện tại",
+    "useDefault": "Sử dụng mặc định",
+    "decreaseValue": "Giảm {label}",
+    "increaseValue": "Tăng {label}",
+    "toggleValue": "Chuyển đổi {label}",
+    "validation": {
+      "finiteNumber": "Phải là số hữu hạn",
+      "nonNegativeInteger": "Phải là số nguyên không âm",
+      "contextLengthAtLeastMaxTokens": "Phải lớn hơn hoặc bằng Max Tokens",
+      "maxTokensWithinContextLength": "Phải nhỏ hơn hoặc bằng Độ dài ngữ cảnh",
+      "topPRange": "Must be greater than 0 and less than or equal to 1"
+    }
+  },
+  "modelPicker": {
+    "empty": "Không tìm thấy mô hình nào",
+    "audioInputSupported": "Hỗ trợ đầu vào âm thanh"
+  },
+  "audio": {
+    "play": "Chơi",
+    "pause": "Tạm dừng"
+  },
+  "call": {
+    "title": "Cuộc gọi Voice.ai",
+    "description": "Nhấp để kết nối với nhân viên thoại Voice.ai, nói sau khi cuộc gọi được kết nối.",
+    "start": "Bắt đầu cuộc gọi thoại",
+    "stop": "Kết thúc cuộc gọi",
+    "end": "Cúp máy"
+  },
+  "skills": {
+    "indicator": {
+      "active": "Kỹ năng được ghim {count}",
+      "none": "Không có kỹ năng được ghim"
+    },
+    "panel": {
+      "title": "Đã ghim Skills",
+      "manage": "Quản lý",
+      "empty": "Không có kỹ năng nào được cài đặt"
+    }
+  },
+  "workspace": {
+    "title": "Không gian làm việc",
+    "collapse": "Thu gọn",
+    "expand": "Mở rộng",
+    "sections": {
+      "files": "Tập tin",
+      "git": "Git",
+      "subagents": "Chất phụ"
+    },
+    "plan": {
+      "section": "kế hoạch",
+      "empty": "Chưa có nhiệm vụ nào",
+      "itemAriaLabel": "{status}: {step}",
+      "status": {
+        "pending": "Đang chờ xử lý",
+        "in_progress": "Đang tiến hành",
+        "completed": "Đã hoàn thành"
+      },
+      "completedCount": "{completed}/{total} đã hoàn thành"
+    },
+    "files": {
+      "section": "Tập tin",
+      "empty": "Không có tập tin",
+      "loading": "Đang tải tập tin...",
+      "noWorkspace": {
+        "title": "Không có không gian làm việc",
+        "description": "Chọn hoặc kéo thư mục để đặt không gian làm việc",
+        "button": "Chọn thư mục"
+      },
+      "contextMenu": {
+        "openFile": "Mở tập tin",
+        "openWith": "Mở bằng",
+        "openInApp": "Mở trong {app}",
+        "openInTerminalApp": "Mở thư mục trong {app}",
+        "openFailed": "Không thể mở tệp bằng ứng dụng đó",
+        "preferredAppUnavailable": "Ứng dụng ưa thích tạm thời không khả dụng. Đang mở bằng ứng dụng mặc định của hệ thống.",
+        "revealInFolder": "Hiển thị trong trình quản lý tập tin",
+        "insertPath": "Chèn vào đầu vào",
+        "openWithSystemDefault": "Mở bằng ứng dụng mặc định của hệ thống"
+      },
+      "watchStatus": {
+        "degraded": "Đang theo dõi ở chế độ dự phòng. Thay đổi có thể được làm mới chậm hơn.",
+        "failed": "Tính năng theo dõi tệp không khả dụng. Hãy làm mới hoặc chọn lại không gian làm việc."
+      }
+    },
+    "git": {
+      "empty": "Không có sự khác biệt",
+      "clean": "Làm sạch cây làm việc",
+      "staged": "Đã dàn dựng",
+      "unstaged": "Chưa được dàn dựng",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
+    },
+    "subagents": {
+      "empty": "Chưa có phiên con nào",
+      "self": "bản thân",
+      "status": {
+        "working": "Đang chạy",
+        "error": "Lỗi",
+        "idle": "Nhàn rỗi"
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
+    },
+    "browser": {
+      "section": "Trình duyệt",
+      "empty": "Chưa có tab nào"
+    },
+    "terminal": {
+      "section": "thiết bị đầu cuối",
+      "empty": "Chưa có đầu ra",
+      "contextMenu": {
+        "terminate": "Chấm dứt",
+        "delete": "Xóa bản ghi",
+        "expand": "Mở rộng",
+        "collapse": "Thu gọn"
+      },
+      "output": {
+        "truncated": "[cắt ngắn]"
+      },
+      "noOutput": "Không có đầu ra",
+      "status": {
+        "running": "Đang chạy",
+        "completed": "thành công",
+        "failed": "thất bại",
+        "timed_out": "Đã hết thời gian",
+        "aborted": "Đã hủy bỏ"
+      },
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
+    }
+  },
+  "newThread": {
+    "title": "Xây dựng và khám phá"
+  },
+  "floatingWidget": {
+    "title": "Tổng quan về nhiệm vụ",
+    "collapse": "Thu gọn các phiên nổi",
+    "empty": "Chưa có phiên đại lý nào",
+    "executing": "hoạt động",
+    "sessionCount": "Phiên {count}",
+    "untitled": "Trò chuyện mới",
+    "status": {
+      "inProgress": "Đang tiến hành",
+      "done": "Xong",
+      "error": "Lỗi"
+    }
+  },
+  "permissionMode": {
+    "default": "Quyền mặc định",
+    "fullAccess": "Toàn quyền truy cập",
+    "autoApprove": "Phê duyệt thay tôi"
+  },
+  "sidebar": {
+    "showMore": "Hiển thị thêm",
+    "loadMoreFailed": "Không tải được. Thử lại",
+    "allAgents": "Tất cả Agents",
+    "expandSidebar": "Mở rộng thanh bên",
+    "collapseSidebar": "Thu gọn thanh bên",
+    "themeToggle": "Đổi giao diện",
+    "themeLight": "Sáng",
+    "themeDark": "Tối",
+    "themeSystem": "Hệ thống",
+    "remoteControlDisabled": "Đã tắt",
+    "remoteControlStatus": {
+      "disabled": "Điều khiển từ xa bị vô hiệu hóa",
+      "stopped": "Điều khiển từ xa đã dừng",
+      "starting": "Khởi động điều khiển từ xa",
+      "running": "Điều khiển từ xa đang chạy",
+      "backoff": "Đang thử lại điều khiển từ xa",
+      "error": "Lỗi điều khiển từ xa"
+    },
+    "groupByDate": "Nhóm theo ngày",
+    "groupByProject": "Nhóm theo dự án",
+    "pinned": "Đã ghim",
+    "chats": "Trò chuyện",
+    "emptyTitle": "Chưa có cuộc trò chuyện nào",
+    "emptyDescription": "Bắt đầu một cuộc trò chuyện mới để bắt đầu",
+    "projectGroupActions": "Thao tác nhóm dự án",
+    "moveProjectGroupTop": "Di chuyển lên đầu",
+    "moveProjectGroupUp": "Di chuyển lên",
+    "moveProjectGroupDown": "Di chuyển xuống",
+    "moveProjectGroupBottom": "Di chuyển xuống cuối",
+    "searchCommand": "Search",
+    "chatSection": "Chat",
+    "workspace": "Workspace",
+    "addWorkspace": "Thêm không gian làm việc",
+    "manageWorkspaces": "Quản lý không gian làm việc",
+    "openWorkspaceFolder": "Mở thư mục",
+    "emptyWorkspace": "Trống",
+    "addWorkspaceFailed": "Không thể thêm không gian làm việc"
+  },
+  "spotlight": {
+    "placeholder": "Tìm kiếm cuộc trò chuyện, đại lý, cài đặt, hành động…",
+    "searching": "Đang tìm kiếm…",
+    "emptyTitle": "Không có kết quả phù hợp",
+    "emptyDescription": "Hãy thử từ khóa khác hoặc mở một phiên gần đây.",
+    "hints": "↑↓ di chuyển · Vào mở · Esc đóng · Home/End nhảy",
+    "kind": {
+      "session": "Phiên",
+      "message": "Tin nhắn",
+      "agent": "Agent",
+      "setting": "Cài đặt",
+      "action": "hành động"
+    }
+  },
+  "inlineSearch": {
+    "placeholder": "Tìm kiếm trong cuộc trò chuyện",
+    "ariaLabel": "Tìm kiếm trong cuộc trò chuyện hiện tại",
+    "previous": "Trận đấu trước",
+    "next": "Trận đấu tiếp theo",
+    "close": "Đóng tìm kiếm"
+  },
+  "onboarding": {
+    "agentSwitch": {
+      "title": "Chuyển sang DeepChat Agent",
+      "description": "Trước khi trò chuyện, hãy thoát khỏi ACP và quay lại luồng DeepChat tích hợp sẵn."
+    },
+    "switchModel": {
+      "description": "Chọn mô hình bạn muốn sử dụng cho cuộc trò chuyện DeepChat đầu tiên của mình.",
+      "caption": "Sử dụng trình chuyển đổi mô hình được đánh dấu và chọn bất kỳ mô hình nào có sẵn."
+    },
+    "firstChat": {
+      "description": "Mọi thứ đã sẵn sàng. Nhập tin nhắn đầu tiên của bạn vào đây để hoàn tất quy trình giới thiệu.",
+      "caption": "Đèn chiếu vẫn ở trên hộp nhập cho đến khi bạn gửi tin nhắn đầu tiên."
+    }
+  },
+  "messageReceipt": {
+    "unread": "Chưa đọc",
+    "read": "Đã đọc"
+  },
+  "attachments": {
+    "chooseRepresentation": "Chọn cách gửi {name}",
+    "representation": "Dạng biểu diễn tệp đính kèm",
+    "auto": "Tự động",
+    "sendImage": "Gửi hình ảnh",
+    "useOcrText": "Dùng văn bản OCR",
+    "useEmbeddedText": "Dùng văn bản nhúng",
+    "preparing": "Đang xử lý tệp đính kèm…",
+    "actionRequiredTitle": "Tệp đính kèm cần được xử lý",
+    "actionRequiredDescription": "Không thể sử dụng một hoặc nhiều tệp đính kèm. Hãy chọn cách tiếp tục.",
+    "attachmentNumber": "Tệp đính kèm {number}",
+    "moreIssues": "Thêm {count} sự cố với tệp đính kèm",
+    "genericUnavailable": "Không có nội dung tệp đính kèm dùng được.",
+    "keepDraft": "Giữ bản nháp",
+    "switchVisionModel": "Chuyển sang mô hình có khả năng thị giác",
+    "retry": "Thử lại",
+    "sendWithoutImageContent": "Bỏ qua nội dung đính kèm",
+    "inspectOcrText": "Xem văn bản OCR",
+    "ocrBadge": "OCR",
+    "embeddedTextBadge": "Văn bản",
+    "ocrPartialBadge": "OCR · Một phần",
+    "ocrLimitedBadge": "OCR · Giới hạn",
+    "imageBadge": "Hình ảnh",
+    "unavailableBadge": "Không khả dụng",
+    "ocrPreviewTitle": "Văn bản OCR — {name}",
+    "ocrPreviewDescription": "Khoảng {tokens} token đã được gửi dưới dạng nội dung tệp đính kèm không đáng tin cậy.",
+    "ocrPageCoverage": "Bao gồm văn bản đến trang {page}.",
+    "ocrPageCoveragePartial": "Bao gồm một phần trang {page}.",
+    "ocrTextTruncated": "Văn bản OCR này đã bị cắt bớt trước khi gửi.",
+    "reasons": {
+      "automatic_ocr_disabled": "OCR tự động đang tắt.",
+      "document_limit_exceeded": "Mỗi yêu cầu chỉ có thể dùng OCR cho một tệp PDF.",
+      "document_too_large": "Tệp PDF vượt quá giới hạn dung lượng.",
+      "image_dimensions_exceeded": "Kích thước hình ảnh sau khi giải mã vượt quá giới hạn an toàn.",
+      "image_limit_exceeded": "Lượt này có nhiều hình ảnh hơn mức OCR có thể xử lý.",
+      "image_payload_unavailable": "Dữ liệu hình ảnh gốc không còn khả dụng.",
+      "image_too_large": "Hình ảnh vượt quá giới hạn dung lượng cho mỗi tệp.",
+      "ocr_cancelled": "Đã hủy OCR.",
+      "ocr_empty": "OCR không tìm thấy văn bản dùng được.",
+      "ocr_failed": "OCR không thể xử lý tệp đính kèm này.",
+      "ocr_queue_full": "OCR đang bận. Hãy thử lại sau khi xử lý xong tệp đính kèm hiện tại.",
+      "ocr_resource_limited": "OCR đã dừng ở giới hạn xử lý PDF.",
+      "ocr_runtime_unavailable": "OCR không khả dụng trên nền tảng hoặc bản cài đặt này.",
+      "invalid_attachment_snapshot": "Dữ liệu OCR đã lưu không hợp lệ.",
+      "turn_ocr_budget_exhausted": "Văn bản OCR vượt quá giới hạn văn bản đính kèm của tin nhắn này.",
+      "pdf_text_unavailable": "Không có văn bản nhúng trong tệp PDF này.",
+      "requested_image_requires_vision": "“Gửi hình ảnh” yêu cầu mô hình có khả năng thị giác.",
+      "turn_image_bytes_exceeded": "Các hình ảnh trong lượt này vượt quá giới hạn tổng dung lượng.",
+      "user_skipped_attachment_content": "Nội dung tệp đính kèm đã được bỏ qua theo lựa chọn của bạn.",
+      "user_skipped_image_content": "Nội dung hình ảnh đã được bỏ qua theo lựa chọn của bạn.",
+      "unsupported_image_format": "Định dạng hình ảnh này không được OCR hỗ trợ."
+    },
+    "pending": {
+      "blockedCount": "{count} mục bị chặn",
+      "blocked": "Bị chặn",
+      "retry": "Thử lại OCR",
+      "sendWithoutImageContent": "Bỏ qua nội dung đính kèm",
+      "blockedDescription": "Mục này đang chờ quyết định về tệp đính kèm.",
+      "blockedReasonMore": "{reason} Ngoài ra còn {count} sự cố khác.",
+      "resolveFailed": "Không thể xử lý tin nhắn bị chặn"
+    }
+  },
+  "skillDraft": {
+    "confirmationTitle": "Bản nháp kỹ năng",
+    "confirmationQuestion": "Đã tạo bản nháp kỹ năng: {name}",
+    "previewTitle": "Xem trước nội dung bản nháp",
+    "actions": {
+      "view": "Xem nội dung",
+      "viewDescription": "Xem trước nội dung SKILL.md của bản nháp",
+      "install": "Cài đặt làm kỹ năng",
+      "installDescription": "Nhập vào thư mục kỹ năng để quản lý",
+      "discard": "Loại bỏ",
+      "discardDescription": "Xóa bản nháp tạm thời này"
+    },
+    "result": {
+      "viewed": "Bản xem trước nội dung bản nháp đang mở. Hãy chọn cài đặt hoặc loại bỏ.",
+      "installed": "Đã cài đặt bản nháp kỹ năng: {name}",
+      "discarded": "Đã loại bỏ bản nháp kỹ năng.",
+      "changed": "Bản thảo đã thay đổi. Hãy xem lại các tệp mới nhất trước khi quyết định.",
+      "conflict": "Tên kỹ năng này đã được dùng. Hãy chọn tên khác cho bản thảo.",
+      "unavailable": "Bản thảo này không còn khả dụng.",
+      "failed": "Không thể xử lý bản nháp kỹ năng: {error}"
+    }
+  },
+  "activityCollapse": {
+    "workedFor": "Hoạt động trong {duration}",
+    "reasoningCount": "{count} suy nghĩ",
+    "toolCallCount": "{count} lần gọi công cụ",
+    "expandLabel": "Mở rộng {title}",
+    "collapseLabel": "Thu gọn {title}",
+    "duration": {
+      "day": "ng ",
+      "hour": "g ",
+      "minute": "p ",
+      "second": "gi"
+    }
+  },
+  "memory": {
+    "toolbar": "Bộ nhớ đã dùng",
+    "status": {
+      "archived": "Đã quên"
+    },
+    "actions": {
+      "undo": "Hoàn tác",
+      "forget": "Quên",
+      "edit": "Sửa"
+    },
+    "chip": {
+      "title": "Đã cập nhật bộ nhớ {count}",
+      "heading": "Đã cập nhật bộ nhớ",
+      "description": "Lượt này đã thêm các bộ nhớ sau."
+    },
+    "selection": {
+      "remember": "Ghi nhớ nội dung này"
+    },
+    "turn": {
+      "title": "Bộ nhớ dùng trong lượt này",
+      "empty": "Không có bộ nhớ nào được chèn trong lượt này",
+      "selected": "Đã chọn",
+      "dropped": "Đã bỏ",
+      "tokens": "Token",
+      "budget": "Ngân sách",
+      "allocation": "Phân bổ ngân sách đóng góp",
+      "directive": "Chỉ dẫn",
+      "persona": "Chân dung",
+      "working": "Bộ nhớ làm việc",
+      "queryRecall": "Truy hồi theo truy vấn",
+      "overhead": "Chi phí phụ",
+      "unused": "Chưa dùng",
+      "overheadSummary": "Chi phí phụ {overhead} · Chưa dùng {unused}",
+      "countOnly": "Bản ghi này chỉ có tóm tắt số lượng.",
+      "unavailable": "Bộ nhớ này không còn khả dụng.",
+      "noSelectedDetails": "Không có chi tiết bộ nhớ để hiển thị cho lượt này.",
+      "refreshFailed": "Không thể làm mới. Đang hiển thị các bộ nhớ đã tải gần nhất.",
+      "error": "Không thể tải ký ức cho lượt này."
+    },
+    "toast": {
+      "undoSuccess": "Đã hoàn tác bộ nhớ",
+      "undoFailed": "Không thể hoàn tác bộ nhớ",
+      "forgetSuccess": "Đã quên bộ nhớ",
+      "forgetFailed": "Không thể quên bộ nhớ",
+      "amendFailed": "Không thể cập nhật bộ nhớ",
+      "rememberFailed": "Không thể lưu bộ nhớ",
+      "add": {
+        "created": "Đã lưu thành bộ nhớ mới",
+        "updated": "Đã cập nhật bộ nhớ hiện có",
+        "superseded": "Đã hợp nhất vào bộ nhớ đã cập nhật",
+        "challenged": "Đã ghi nhận là bộ nhớ cần xem lại",
+        "noop": "Không thêm bộ nhớ mới"
+      }
+    },
+    "errors": {
+      "actionFailed": "Thao tác thất bại. Vui lòng thử lại.",
+      "amendRetryable": "Chỉnh sửa thất bại. Ký ức ban đầu đã được khôi phục, hãy thử lại.",
+      "amendRestoreFailed": "Chỉnh sửa thất bại và không thể khôi phục ký ức ban đầu."
+    }
+  },
+  "orchestration": {
+    "actions": {
+      "openChild": "Mở Agent con"
+    },
+    "activityTitle": "Hoạt động của Agent",
+    "proactive": {
+      "title": "Cộng tác chủ động",
+      "description": "Cho phép Agent chính ủy quyền khi công việc độc lập hoặc song song mang lại lợi ích rõ ràng. Có thể dùng thêm thời gian, token và tài nguyên.",
+      "reasons": {
+        "session_unavailable": "Phiên này không còn khả dụng.",
+        "agent_unavailable": "Agent đã chọn không khả dụng.",
+        "deepchat_agent_required": "Cộng tác chủ động yêu cầu một DeepChat Agent.",
+        "regular_parent_required": "Cộng tác chủ động không khả dụng trong phiên con.",
+        "agent_policy_unavailable": "Không thể tải chính sách cộng tác.",
+        "subagents_disabled": "Hãy bật Subagents cho Agent này để dùng cộng tác chủ động."
+      }
+    }
+  },
+  "guardStop": {
+    "maxToolCalls": "Đã đạt giới hạn số lần gọi công cụ trước khi hoàn thành tác vụ.",
+    "noProgress": "Kết quả công cụ giống nhau lặp lại không mang lại tiến triển, nên Agent đã dừng.",
+    "maxTurns": "Đã đạt giới hạn số vòng của nhà cung cấp trước khi hoàn thành tác vụ.",
+    "continueMessage": "Tiếp tục từ chỗ vừa dừng."
+  },
+  "acpExtensions": {
+    "inputTitle": "Input requested by {agent}",
+    "expires": "Expires at {time}",
+    "answerFailed": "The answer could not be submitted. Check the form and try again.",
+    "waitingExternal": "Waiting for the agent to confirm completion in the browser.",
+    "externalComplete": "The agent confirmed completion.",
+    "sessionStatus": "Agent status",
+    "staleSnapshot": "Showing the last snapshot. Task actions require a fresh update.",
+    "operationFailed": "The operation could not be completed. Please try again.",
+    "context_compaction": "Context compaction",
+    "retry": "Retrying",
+    "usage": "Cumulative usage",
+    "incompleteUsage": "Usage is incomplete; continuity could not be verified.",
+    "model": "Model",
+    "input": "Input",
+    "output": "Output",
+    "cache": "Cache read",
+    "cost": "Cost",
+    "total": "Total",
+    "unknownCost": "Unknown",
+    "rateLimits": "Rate limits",
+    "refresh": "Refresh",
+    "noData": "No data reported",
+    "resetsAt": "Resets",
+    "balance": "Balance",
+    "monthlyUsed": "Monthly usage",
+    "goal": "Goal",
+    "goalObjective": "Describe the goal",
+    "setGoal": "Start goal",
+    "pause": "Pause",
+    "resume": "Resume",
+    "clear": "Clear",
+    "tokens": "Tokens",
+    "iterations": "Iterations",
+    "tasks": "Tasks",
+    "toolCalls": "Tool calls",
+    "readOutput": "Read output",
+    "cancelTask": "Cancel task",
+    "subagentOutput": "Subagent output",
+    "incompleteOutput": "Output is incomplete.",
+    "reasoning": "Reasoning",
+    "pending": "Pending",
+    "in_progress": "In progress",
+    "running": "Running",
+    "completed": "Completed",
+    "complete": "Complete",
+    "active": "Active",
+    "paused": "Paused",
+    "blocked": "Blocked",
+    "limited": "Limit reached",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "unknown": "Unknown",
+    "timed_out": "Timed out",
+    "killed": "Cancelled",
+    "lost": "Lost",
+    "subagent": "Subagent",
+    "background": "Background",
+    "scheduled": "Scheduled",
+    "steer_accepted": "Accepted; waiting to apply",
+    "steer_applied": "Applied to the current turn",
+    "steer_failed": "Not applied",
+    "steer_unknown": "Delivery unknown; not sent again",
+    "history": "Remote history",
+    "readHistory": "Read history",
+    "historyPreviewOnly": "Preview only: this adapter has no verified replay boundary.",
+    "importHistory": "Import into an empty conversation",
+    "historyPreview": "View history",
+    "user": "You",
+    "assistant": "Assistant",
+    "forkBaseline": "Usage inherited at fork",
+    "forkUsage": "Usage since fork",
+    "unknownBaseline": "The inherited usage baseline is unknown.",
+    "final_answer": "Final answer",
+    "commentary": "Progress",
+    "usageDetails": "Usage details",
+    "cacheWrite": "Cache write",
+    "webSearch": "Web searches",
+    "latestUsage": "Latest operation",
+    "parentTask": "Parent task",
+    "parentRun": "Parent run",
+    "contextWindow": "Context window"
+  },
+  "terminal": {
+    "title": "Terminal",
+    "label": "Terminal phiên",
+    "restart": "Khởi động lại",
+    "kill": "Dừng",
+    "workdirChanged": "Đã đổi thư mục · khởi động lại để áp dụng",
+    "status": {
+      "starting": "Đang khởi động shell…",
+      "exited": "Tiến trình đã thoát (mã {code})",
+      "error": "Terminal không khả dụng",
+      "capacity": "Có quá nhiều terminal đang chạy. Hãy đóng bớt một terminal rồi thử lại.",
+      "otherWindow": "Terminal này đang mở trong một cửa sổ khác"
+    },
+    "noWorkdir": {
+      "title": "Chưa có thư mục làm việc",
+      "description": "Chọn một thư mục để mở terminal tại đó"
+    },
+    "workdirMissing": {
+      "title": "Không tìm thấy thư mục làm việc",
+      "description": "Thư mục có thể đã bị di chuyển hoặc xóa. Hãy chọn thư mục khác."
+    }
+  },
+  "acp": {
+    "checkConfig": "Kiểm tra cấu hình ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Tóm tắt các lượt trước để nén ngữ cảnh hội thoại",
+      "new": "Bắt đầu một luồng hội thoại mới",
+      "clear": "Xóa các tin nhắn trong cuộc hội thoại hiện tại",
+      "acpFallback": "Lệnh phiên ACP"
+    },
+    "mentions": {
+      "workspace": "Tham chiếu thư mục không gian làm việc hiện tại",
+      "session": "Tìm kiếm và tham chiếu một cuộc hội thoại trước đó",
+      "skill": "Gọi kỹ năng tác nhân đã gắn kết"
+    },
+    "suggestionKind": {
+      "file": "Tệp",
+      "skill": "Kỹ năng",
+      "session": "Phiên",
+      "command": "Lệnh",
+      "mention": "Nhắc đến"
+    }
+  },
+  "interaction": {
+    "interrupted": "Đã gián đoạn",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Ứng dụng đã đóng trước khi bạn trả lời.",
+      "permission_interrupted": "Ứng dụng đã đóng trước khi quyền được xác nhận.",
+      "turn_interrupted": "Phản hồi đã bị gián đoạn trước khi hoàn tất."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Đã đạt giới hạn độ dài đầu ra.",
+    "maxTurnRequests": "Đã đạt giới hạn yêu cầu trong một lượt.",
+    "generic": "Phản hồi đã bị cắt ngắn trước khi hoàn tất.",
+    "continue": "Tiếp tục"
+  }
+}

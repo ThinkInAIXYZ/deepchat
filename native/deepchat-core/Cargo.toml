@@ -1,0 +1,70 @@
+[package]
+name = "deepchat-core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+aes-gcm = "0.10"
+aimux-core = "=0.8.1"
+aimux-provider = "=0.8.1"
+aimux-provider-utils = { version = "=0.8.1", features = ["ws"] }
+aimux-providers = { version = "=0.8.1", default-features = false }
+# Match Dim's lockfile. Newer async-trait rejects Aimux 0.8.1 middleware lifetimes.
+async-trait = "=0.1.92"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+croner = "4"
+deepchat-infra = { path = "../deepchat-infra" }
+deepchat-storage = { path = "../deepchat-storage" }
+dim-agent-aimux = { path = "../dim/crates/dim-agent-aimux" }
+dim-agent-capabilities = { path = "../dim/crates/dim-agent-capabilities" }
+dim-agent-questions = { path = "../dim/crates/dim-agent-questions" }
+dim-agent-runtime = { path = "../dim/crates/dim-agent-runtime" }
+dim-agent-types = { path = "../dim/crates/dim-agent-types" }
+dim-codemode = { path = "../dim/crates/dim-codemode" }
+dim-image-understanding = { path = "../dim/crates/dim-image-understanding" }
+dim-modality = { path = "../dim/crates/dim-modality" }
+dim-modality-aimux = { path = "../dim/crates/dim-modality-aimux" }
+dim-ocr = { path = "../dim/crates/dim-ocr" }
+dim-session-title = { path = "../dim/crates/dim-session-title" }
+encoding_rs = "0.8"
+futures-util = "0.3"
+hmac = "0.12"
+html-escape = "0.2"
+prost = "0.14"
+pulldown-cmark = "0.13"
+quick-xml = "0.42"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "functions"] }
+rutis = "0.26.0"
+rutis-bridge = "0.26.0"
+rutis-loader = "0.26.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = [
+  "rt-multi-thread",
+  "sync",
+  "time",
+  "net",
+  "process",
+  "fs",
+  "io-util",
+  "macros"
+] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+tokio-util = "0.7"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zip = "9"
+
+[dev-dependencies]
+deepchat-cli = { path = "../deepchat-cli" }
+tempfile = "3"
+
+[lints]

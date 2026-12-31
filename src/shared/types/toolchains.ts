@@ -73,9 +73,7 @@ export interface ResolvedCloudflaredToolchain {
 }
 
 export type ResolvedToolchain =
-  | ResolvedNodeToolchain
-  | ResolvedUvToolchain
-  | ResolvedCloudflaredToolchain
+  ResolvedNodeToolchain | ResolvedUvToolchain | ResolvedCloudflaredToolchain
 
 export const TOOLCHAIN_DOWNLOAD_REASONS = [
   'dns',

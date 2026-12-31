@@ -1,166 +1,148 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
-import { RectangleSchema, YoBrowserStatusSchema } from '../domainSchemas'
+import { defineRouteContract, type } from '../common'
+import type { Rectangle, YoBrowserStatus } from '../domainSchemas'
 
-const browserSessionInputSchema = () => z.object({ sessionId: z.string().min(1) })
-const browserStatusResultSchema = () => z.object({ status: YoBrowserStatusSchema })
+type BrowserSessionInput = { sessionId: string }
+
+type BrowserStatusResult = { status: YoBrowserStatus }
 
 export const browserGetStatusRoute = defineRouteContract({
   name: 'browser.getStatus',
-  input: browserSessionInputSchema(),
-  output: browserStatusResultSchema()
+  input: type<BrowserSessionInput>(),
+  output: type<BrowserStatusResult>()
 })
 
 export const browserLoadUrlRoute = defineRouteContract({
   name: 'browser.loadUrl',
-  input: z.object({
-    sessionId: z.string().min(1),
-    url: z.string().min(1),
-    timeoutMs: z.number().int().positive().optional()
-  }),
-  output: browserStatusResultSchema()
+  input: type<{
+    sessionId: string
+    url: string
+    timeoutMs?: number
+  }>(),
+  output: type<BrowserStatusResult>()
 })
 
 export const browserAttachCurrentWindowRoute = defineRouteContract({
   name: 'browser.attachCurrentWindow',
-  input: browserSessionInputSchema(),
-  output: z.object({
-    attached: z.boolean()
-  })
+  input: type<BrowserSessionInput>(),
+  output: type<{ attached: boolean }>()
 })
 
 export const browserUpdateCurrentWindowBoundsRoute = defineRouteContract({
   name: 'browser.updateCurrentWindowBounds',
-  input: z.object({
-    sessionId: z.string().min(1),
-    bounds: RectangleSchema,
-    visible: z.boolean()
-  }),
-  output: z.object({
-    updated: z.boolean()
-  })
+  input: type<{
+    sessionId: string
+    bounds: Rectangle
+    visible: boolean
+  }>(),
+  output: type<{ updated: boolean }>()
 })
 
 export const browserDetachRoute = defineRouteContract({
   name: 'browser.detach',
-  input: browserSessionInputSchema(),
-  output: z.object({
-    detached: z.boolean()
-  })
+  input: type<BrowserSessionInput>(),
+  output: type<{ detached: boolean }>()
 })
 
 export const browserSetPreviewModeRoute = defineRouteContract({
   name: 'browser.setPreviewMode',
-  input: z.object({
-    sessionId: z.string().min(1),
-    mode: z.enum(['capturing', 'rendering', 'stopped']),
-    runId: z.string().min(1).optional()
-  }),
-  output: z.object({
-    updated: z.boolean(),
-    surface: z.enum(['native-overlay', 'renderer-canvas', 'none'])
-  })
+  input: type<{
+    sessionId: string
+    mode: 'capturing' | 'rendering' | 'stopped'
+    runId?: string
+  }>(),
+  output: type<{ updated: boolean; surface: 'native-overlay' | 'renderer-canvas' | 'none' }>()
 })
 
 export const browserDismissPreviewRoute = defineRouteContract({
   name: 'browser.dismissPreview',
-  input: z.object({
-    sessionId: z.string().min(1),
-    runId: z.string().min(1)
-  }),
-  output: z.object({
-    dismissed: z.boolean()
-  })
+  input: type<{ sessionId: string; runId: string }>(),
+  output: type<{ dismissed: boolean }>()
 })
 
 export const browserDestroyRoute = defineRouteContract({
   name: 'browser.destroy',
-  input: browserSessionInputSchema(),
-  output: z.object({
-    destroyed: z.boolean()
-  })
+  input: type<BrowserSessionInput>(),
+  output: type<{ destroyed: boolean }>()
 })
 
 export const browserGoBackRoute = defineRouteContract({
   name: 'browser.goBack',
-  input: browserSessionInputSchema(),
-  output: browserStatusResultSchema()
+  input: type<BrowserSessionInput>(),
+  output: type<BrowserStatusResult>()
 })
 
 export const browserGoForwardRoute = defineRouteContract({
   name: 'browser.goForward',
-  input: browserSessionInputSchema(),
-  output: browserStatusResultSchema()
+  input: type<BrowserSessionInput>(),
+  output: type<BrowserStatusResult>()
 })
 
 export const browserReloadRoute = defineRouteContract({
   name: 'browser.reload',
-  input: browserSessionInputSchema(),
-  output: browserStatusResultSchema()
+  input: type<BrowserSessionInput>(),
+  output: type<BrowserStatusResult>()
 })
 
 export const browserClearSandboxDataRoute = defineRouteContract({
   name: 'browser.clearSandboxData',
-  input: z.object({}).default({}),
-  output: z.object({
-    cleared: z.boolean()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ cleared: boolean }>()
 })
 
-const BrowserImportCapabilityReasonSchema = z.enum([
-  'platform_unsupported',
-  'browser_not_found',
-  'profile_data_missing'
-])
+type BrowserImportCapabilityReason =
+  'platform_unsupported' | 'browser_not_found' | 'profile_data_missing'
 
-const BrowserImportProfileSchema = z.object({
-  id: z.string().min(1),
-  browser: z.enum(['chrome', 'arc']),
-  browserName: z.string().min(1),
-  profileName: z.string().min(1),
-  supported: z.boolean(),
-  reason: BrowserImportCapabilityReasonSchema.optional()
-})
+type BrowserImportProfile = {
+  id: string
+  browser: 'chrome' | 'arc'
+  browserName: string
+  profileName: string
+  supported: boolean
+  reason?: BrowserImportCapabilityReason
+}
 
 export const browserScanImportSourcesRoute = defineRouteContract({
   name: 'browser.import.scan',
-  input: z.object({}).default({}),
-  output: z.object({
-    platformSupported: z.boolean(),
-    profiles: z.array(BrowserImportProfileSchema),
-    reason: BrowserImportCapabilityReasonSchema.optional()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{
+    platformSupported: boolean
+    profiles: BrowserImportProfile[]
+    reason?: BrowserImportCapabilityReason
+  }>()
 })
 
 export const browserPreviewImportRoute = defineRouteContract({
   name: 'browser.import.preview',
-  input: z.object({
-    profileId: z.string().min(1)
-  }),
-  output: z.object({
-    token: z.string().min(1),
-    profile: BrowserImportProfileSchema,
-    cookieCount: z.number().int().nonnegative(),
-    skippedExpired: z.number().int().nonnegative(),
-    skippedPartitioned: z.number().int().nonnegative()
-  })
+  input: type<{ profileId: string }>(),
+  output: type<{
+    token: string
+    profile: BrowserImportProfile
+    cookieCount: number
+    skippedExpired: number
+    skippedPartitioned: number
+  }>()
 })
 
 export const browserApplyImportRoute = defineRouteContract({
   name: 'browser.import.apply',
-  input: z.object({
-    token: z.string().min(1)
-  }),
-  output: z.object({
-    importedCookies: z.number().int().nonnegative(),
-    skippedExpired: z.number().int().nonnegative(),
-    skippedPartitioned: z.number().int().nonnegative(),
-    syncedAt: z.number().int().nonnegative()
-  })
+  input: type<{ token: string }>(),
+  output: type<{
+    importedCookies: number
+    failedCount?: number
+    unconfirmedCount?: number
+    failureReasons?: string[]
+    skippedCount?: number
+    skippedEmpty?: number
+    skippedExpired: number
+    skippedPartitioned: number
+    syncedAt: number
+  }>()
 })
 
 export const browserFocusContentRoute = defineRouteContract({
   name: 'browser.focusContent',
-  input: browserSessionInputSchema(),
-  output: z.object({ focused: z.boolean() })
+  input: type<BrowserSessionInput>(),
+  output: type<{ focused: boolean }>()
 })
