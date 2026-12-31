@@ -14183,11 +14183,11 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 92);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 93);
         assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 71);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
-        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 26);
+        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 27);
     }
 
     #[test]
