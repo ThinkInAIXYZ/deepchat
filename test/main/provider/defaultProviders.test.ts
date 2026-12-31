@@ -512,6 +512,26 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes AI API (aiapi.network) as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'aiapi-network',
+        name: 'AI API (aiapi.network)',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.aiapi.network/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://aiapi.network',
+          apiKey: 'https://aiapi.network/keys',
+          docs: 'https://docs.aiapi.network',
+          models: 'https://aiapi.network/models',
+          defaultBaseUrl: 'https://api.aiapi.network/v1'
+        })
+      })
+    )
+  })
+
   it('includes SpicyAPI as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({

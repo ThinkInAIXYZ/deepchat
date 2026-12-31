@@ -681,6 +681,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <img src="./src/renderer/src/assets/llm-icons/nodecode.svg" width="50" height="50" alt="Nodecode Icon"><br/>
       <a href="https://nodecode.ai/cyber">Nodecode</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/aiapi-network.svg" width="50" height="50" alt="AI API (aiapi.network) Icon"><br/>
+      <a href="https://aiapi.network">AI API (aiapi.network)</a>
+    </td>
   </tr>
 
 </table>
