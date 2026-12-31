@@ -1423,6 +1423,19 @@ fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
     out
 }
 
+/// Zero-based column of a cell reference such as `C12`.
+fn xlsx_column(reference: &str) -> Option<usize> {
+    const MAX_COLUMNS: usize = 16_384;
+    let mut column = 0usize;
+    for b in reference.bytes().take_while(u8::is_ascii_alphabetic) {
+        column = column * 26 + usize::from(b.to_ascii_uppercase() - b'A') + 1;
+        if column > MAX_COLUMNS {
+            return None;
+        }
+    }
+    column.checked_sub(1)
+}
+
 fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
     let mut reader = XmlReader::from_str(xml);
     let mut buf = Vec::new();
@@ -1432,9 +1445,17 @@ fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
     let mut cell_val = String::new();
     let mut in_v = false;
     let mut in_t = false;
+    // Bounds the empty cells an untrusted file can ask for.
+    let mut padding_left = 1_000_000usize;
 
     loop {
         match reader.read_event_into(&mut buf) {
+            // An empty cell with a reference is covered by the padding of the next cell.
+            Ok(XmlEvent::Empty(e)) if local_name(e.name().as_ref()) == "c" => {
+                if !e.attributes().flatten().any(|a| a.key.as_ref() == "r") {
+                    cur_row.push(String::new());
+                }
+            }
             Ok(XmlEvent::Start(e)) => {
                 let local = local_name(e.name().as_ref());
                 if local == "row" {
@@ -1445,6 +1466,14 @@ fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
                     for attr in e.attributes().flatten() {
                         if attr.key.as_ref() == "t" {
                             cell_type = attr.value.to_string();
+                        } else if attr.key.as_ref() == "r"
+                            && let Some(column) = xlsx_column(attr.value.as_ref())
+                        {
+                            let missing = column.saturating_sub(cur_row.len());
+                            if missing <= padding_left {
+                                padding_left -= missing;
+                                cur_row.resize(cur_row.len() + missing, String::new());
+                            }
                         }
                     }
                 } else if local == "v" {
@@ -4407,6 +4436,27 @@ mod tests {
             odt_text(&odf.replace("2", "999999999999999999999")),
             "Title\nTea\n4"
         );
+    }
+
+    #[test]
+    fn excel_cells_stay_in_their_column() {
+        let sheet = |xml: &str| parse_xlsx_sheet(xml, &[]);
+        assert_eq!(
+            sheet(
+                r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c></row>
+                <row r="2"><c r="A2"><v>4</v></c><c r="C2"><v>5</v></c></row>
+                <row r="3"><c r="A3" s="1"/><c r="B3" s="1"/><c r="C3"><v>6</v></c><c r="D3" s="1"/></row>"#
+            ),
+            [vec!["1", "2", "3"], vec!["4", "", "5"], vec!["", "", "6"]]
+        );
+        // The reference is optional.
+        assert_eq!(sheet("<row><c/><c><v>7</v></c></row>"), [["", "7"]]);
+        assert_eq!(xlsx_column("XFD1"), Some(16_383));
+        assert_eq!(xlsx_column("XFE1"), None);
+
+        let far = r#"<row><c r="XFD1"><v>8</v></c></row>"#.repeat(200);
+        let cells: usize = sheet(&far).iter().map(Vec::len).sum();
+        assert!(cells < 1_001_000);
     }
 
     #[test]
