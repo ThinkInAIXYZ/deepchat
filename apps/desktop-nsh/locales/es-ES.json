@@ -4602,6 +4602,7 @@
       "howToGet": "como llegar",
       "keyPlaceholder": "Por favor ingrese API Key",
       "keyStatus": {
+        "accountBalance": "Saldo de la cuenta",
         "remaining": "Cuota restante",
         "usage": "Usado"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Los metadatos ascendentes y la lista de modelos más recientes se han sincronizado para este provider.",
         "refreshModelsSuccessTitle": "Modelos actualizados"
       },
+      "tokenDanceConnect": "Crear una clave de TokenDance",
       "tokenInvalid": "El token no es válido",
       "tokenValid": "El token es válido",
       "totalServers": "Servidores totales",

@@ -2428,6 +2428,11 @@ fn is_feishu_closing_fence(line: &str, open_len: usize) -> bool {
 }
 
 fn match_feishu_opening_fence(line: &str) -> Option<usize> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let line = trimmed;
     let bytes = line.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() && bytes[i] == b'`' {
@@ -2440,6 +2445,42 @@ fn match_feishu_opening_fence(line: &str) -> Option<usize> {
         return None;
     }
     Some(i)
+}
+
+fn feishu_card_markdown(text: &str) -> String {
+    let text = strip_invalid_feishu_image_keys(text);
+    let mut fence = None;
+    let mut headings = Vec::new();
+    let mut offset = 0;
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\n', '\r']);
+        if let Some(width) = fence {
+            if is_feishu_closing_fence(line, width) {
+                fence = None;
+            }
+        } else if let Some(width) = match_feishu_opening_fence(line) {
+            fence = Some(width);
+        } else if line.starts_with('#') {
+            let content = line.trim_start_matches('#');
+            let level = line.len() - content.len();
+            if level <= 6 && content.starts_with(' ') && content.len() > 1 {
+                headings.push((offset, level));
+            }
+        }
+        offset += raw.len();
+    }
+    if !headings.iter().any(|&(_, level)| level <= 3) {
+        return text;
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut start = 0;
+    for (offset, level) in headings {
+        result.push_str(&text[start..offset]);
+        result.push_str(if level == 1 { "####" } else { "#####" });
+        start = offset + level;
+    }
+    result.push_str(&text[start..]);
+    result
 }
 
 fn split_by_backtick_runs(line: &str) -> Vec<&str> {
@@ -2966,6 +3007,24 @@ mod tests {
         // Empty-only fenced block restores original text so Telegram never rejects empty msg
         let empty_only = "```\n\n```";
         assert_eq!(render_telegram_html(empty_only), empty_only);
+    }
+
+    #[test]
+    fn feishu_heading_sizes_ignore_fenced_comments() {
+        let text = "#### Setup\n\n```bash\n# install deps\nnpm i\n```\n\n#### Run";
+        assert_eq!(feishu_card_markdown(text), text);
+        for block in [
+            "```\n```",
+            "  ```sh\n# comment\n   ````  ",
+            "```a`b",
+            "  ```text\n````js\nx\n  ```",
+        ] {
+            let text = format!("{block}\n\n# Real\n\n```js\n## sample\n```\n\n#### Sub");
+            assert_eq!(
+                feishu_card_markdown(&text),
+                format!("{block}\n\n#### Real\n\n```js\n## sample\n```\n\n##### Sub")
+            );
+        }
     }
 
     #[test]

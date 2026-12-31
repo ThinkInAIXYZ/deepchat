@@ -4602,6 +4602,7 @@
       "howToGet": "طريقة الحصول عليه",
       "keyPlaceholder": "يرجى إدخال مفتاح API",
       "keyStatus": {
+        "accountBalance": "رصيد الحساب",
         "remaining": "الحصة المتبقية",
         "usage": "المستخدَم"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "تمت مزامنة البيانات الوصفية من المصدر وأحدث قائمة نماذج لهذا المزوّد.",
         "refreshModelsSuccessTitle": "تم تحديث النماذج"
       },
+      "tokenDanceConnect": "إنشاء مفتاح TokenDance",
       "tokenInvalid": "الرمز غير صالح",
       "tokenValid": "الرمز صالح",
       "totalServers": "إجمالي الخوادم",

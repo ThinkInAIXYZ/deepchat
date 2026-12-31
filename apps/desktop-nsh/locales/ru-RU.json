@@ -4602,6 +4602,7 @@
       "howToGet": "Как получить",
       "keyPlaceholder": "Введите API Key",
       "keyStatus": {
+        "accountBalance": "Баланс счёта",
         "remaining": "Оставшаяся сумма",
         "usage": "Использовал"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Для этого провайдера синхронизированы upstream-метаданные и актуальный список моделей.",
         "refreshModelsSuccessTitle": "Модели обновлены"
       },
+      "tokenDanceConnect": "Создать ключ TokenDance",
       "tokenInvalid": "Токен недействителен",
       "tokenValid": "Токен действителен",
       "totalServers": "Всего серверов",

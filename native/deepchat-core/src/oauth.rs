@@ -1,3 +1,4 @@
+mod token_dance;
 mod trace_engine;
 
 use crate::runtime_ctx::CoreRuntimeContext;
@@ -99,6 +100,7 @@ pub struct OAuthManager {
     pending_flows: Arc<Mutex<HashMap<String, PendingOAuthFlow>>>,
     cancel_senders: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
     trace_engine: Mutex<Option<trace_engine::Attempt>>,
+    token_dance: Mutex<Option<(i32, tokio_util::sync::CancellationToken)>>,
     in_flight_refresh: Mutex<HashMap<String, Weak<RefreshFlight>>>,
     copilot_exchange: tokio::sync::Mutex<()>,
     copilot_session_cache: Mutex<Option<CachedCopilotSession>>,
@@ -117,6 +119,7 @@ impl OAuthManager {
             pending_flows: Arc::new(Mutex::new(HashMap::new())),
             cancel_senders: Arc::new(Mutex::new(HashMap::new())),
             trace_engine: Mutex::new(None),
+            token_dance: Mutex::new(None),
             in_flight_refresh: Mutex::new(HashMap::new()),
             copilot_session_cache: Mutex::new(None),
             copilot_exchange: tokio::sync::Mutex::new(()),
@@ -570,7 +573,7 @@ impl OAuthManager {
             let callback_result = tokio::select! {
                 _ = &mut cancel_rx => Err("cancelled".to_string()),
                 _ = tokio::time::sleep(std::time::Duration::from_secs(600)) => Err("timed out".to_string()),
-                res = accept_oauth_callback(listener, &state) => res,
+                res = accept_oauth_callback(listener, "/auth/callback", &state) => res,
             };
 
             if let Ok(code) = callback_result {
@@ -987,6 +990,11 @@ impl OAuthManager {
         window_id: i32,
     ) -> Option<Result<Value, String>> {
         match route {
+            "oauth.tokenDance.connect" => Some(self.connect_token_dance(window_id).await),
+            "oauth.tokenDance.cancelConnect" => {
+                self.cancel_token_dance(Some(window_id));
+                Some(Ok(json!({})))
+            }
             "oauth.traceEngine.beginConnect" => Some(self.begin_trace_engine(window_id).await),
             "oauth.traceEngine.finishConnect" => {
                 Some(self.finish_trace_engine(window_id, input).await)
@@ -1083,29 +1091,45 @@ impl OAuthManager {
     }
 }
 
-async fn accept_oauth_callback(
-    listener: TcpListener,
-    expected_state: &str,
-) -> Result<String, String> {
-    let (mut stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; 8192];
-    let n = stream.read(&mut buf).await.map_err(|e| e.to_string())?;
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let first_line = req.lines().next().unwrap_or("");
-    let path_and_query = first_line.split_whitespace().nth(1).unwrap_or("");
-    let query = path_and_query.split_once('?').map(|(_, q)| q).unwrap_or("");
+fn callback_code(request_line: &str, expected_path: &str, expected_state: &str) -> Option<String> {
+    let mut request = request_line.split_ascii_whitespace();
+    if request.next()? != "GET" {
+        return None;
+    }
+    let (path, query) = request.next()?.split_once('?')?;
+    if path != expected_path {
+        return None;
+    }
     let mut code = None;
     let mut state = None;
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if k == "code" {
-                code = Some(percent_decode(v));
-            } else if k == "state" {
-                state = Some(percent_decode(v));
-            }
+    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match name.as_ref() {
+            "code" if code.is_none() && !value.trim().is_empty() => code = Some(value.into_owned()),
+            "state" if state.is_none() => state = Some(value),
+            "error" | "state" | "code" => return None,
+            _ => {}
         }
     }
-    let ok = state.as_deref() == Some(expected_state) && code.is_some();
+    code.filter(|_| state.as_deref() == Some(expected_state))
+}
+
+async fn accept_oauth_callback(
+    listener: TcpListener,
+    expected_path: &str,
+    expected_state: &str,
+) -> Result<String, String> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let (mut stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new((&mut stream).take(8192))
+        .read_line(&mut line)
+        .await
+        .map_err(|e| e.to_string())?;
+    let code = line
+        .ends_with('\n')
+        .then(|| callback_code(&line, expected_path, expected_state))
+        .flatten();
+    let ok = code.is_some();
     let html = if ok {
         "<html><body><h3>DeepChat authentication completed. You may close this window.</h3></body></html>"
     } else {
@@ -1117,11 +1141,7 @@ async fn accept_oauth_callback(
         html
     );
     let _ = stream.write_all(response.as_bytes()).await;
-    if ok {
-        Ok(code.unwrap())
-    } else {
-        Err("OAuth state mismatch or missing authorization code".into())
-    }
+    code.ok_or_else(|| "OAuth state mismatch or missing authorization code".into())
 }
 
 fn decode_jwt_payload(jwt: &str) -> Value {
@@ -1145,30 +1165,6 @@ fn percent_encode(input: &str) -> String {
         }
     }
     out
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
-                && let Ok(v) = u8::from_str_radix(hex_str, 16)
-            {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
 }
 
 pub fn generate_pkce_pair() -> (String, String) {

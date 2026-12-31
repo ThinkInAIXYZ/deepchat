@@ -1482,6 +1482,7 @@
     "disconnected": "Berjaya diputuskan",
     "disconnectFailed": "Gagal memutuskan sambungan",
     "keyStatus": {
+      "accountBalance": "Baki akaun",
       "usage": "Sudah digunakan",
       "remaining": "baki yang tinggal"
     },
@@ -1509,6 +1510,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok disambungkan",
+    "tokenDanceConnect": "Cipta kunci TokenDance",
     "traceEngineConnect": "Sambung Trace",
     "traceEngineApprove": "Pastikan Trace Engine memaparkan kod ini, kemudian luluskan permintaan di sana.",
     "xaiGrokNotConnected": "xAI Grok tidak disambungkan",

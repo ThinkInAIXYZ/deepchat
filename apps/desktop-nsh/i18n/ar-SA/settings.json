@@ -1377,6 +1377,7 @@
     "disconnected": "تم قطع الاتصال بنجاح",
     "disconnectFailed": "تعذّر قطع الاتصال",
     "keyStatus": {
+      "accountBalance": "رصيد الحساب",
       "remaining": "الحصة المتبقية",
       "usage": "المستخدَم"
     },
@@ -1509,6 +1510,7 @@
     },
     "xaiGrokAuth": "مصادقة xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok متصل",
+    "tokenDanceConnect": "إنشاء مفتاح TokenDance",
     "traceEngineConnect": "توصيل Trace",
     "traceEngineApprove": "تأكد من أن Trace Engine يعرض هذا الرمز، ثم وافق على الطلب هناك.",
     "xaiGrokNotConnected": "xAI Grok غير متصل",

@@ -61,6 +61,15 @@ export function createOAuthClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     })
   }
 
+  async function connectTokenDance(): Promise<boolean> {
+    const result = await bridge.invoke(routes.oauthTokenDanceConnectRoute.name, {})
+    return result.success
+  }
+
+  async function cancelTokenDanceConnect(): Promise<void> {
+    await bridge.invoke(routes.oauthTokenDanceCancelConnectRoute.name, {})
+  }
+
   async function beginTraceEngineConnect(): Promise<string> {
     const result = await bridge.invoke(routes.oauthTraceEngineBeginConnectRoute.name, {})
     return result.userCode
@@ -113,6 +122,8 @@ export function createOAuthClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     logoutChatGPT,
     dismissChatGPTNotice,
     onChatGPTStatusChanged,
+    connectTokenDance,
+    cancelTokenDanceConnect,
     beginTraceEngineConnect,
     finishTraceEngineConnect,
     cancelTraceEngineConnect,

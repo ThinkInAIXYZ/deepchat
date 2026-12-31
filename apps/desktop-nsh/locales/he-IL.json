@@ -4602,6 +4602,7 @@
       "howToGet": "כיצד להשיג",
       "keyPlaceholder": "אנא הזן מפתח API",
       "keyStatus": {
+        "accountBalance": "יתרת החשבון",
         "remaining": "מכסה נותרת",
         "usage": "בשימוש"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "המטא־דאטה במעלה הזרם ורשימת המודלים העדכנית סונכרנו עבור הספק הזה.",
         "refreshModelsSuccessTitle": "המודלים רועננו"
       },
+      "tokenDanceConnect": "יצירת מפתח TokenDance",
       "tokenInvalid": "הטוקן אינו תקין",
       "tokenValid": "הטוקן תקין",
       "totalServers": "סה\"כ שרתים",

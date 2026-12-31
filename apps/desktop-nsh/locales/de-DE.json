@@ -4602,6 +4602,7 @@
       "howToGet": "So erhalten Sie ihn",
       "keyPlaceholder": "API Key eingeben",
       "keyStatus": {
+        "accountBalance": "Kontostand",
         "remaining": "Verbleibendes Kontingent",
         "usage": "Verwendet"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Upstream-Metadaten und aktuelle Modellliste dieses Anbieters wurden synchronisiert.",
         "refreshModelsSuccessTitle": "Modelle aktualisiert"
       },
+      "tokenDanceConnect": "TokenDance-Schlüssel erstellen",
       "tokenInvalid": "Token ungültig",
       "tokenValid": "Token gültig",
       "totalServers": "Server gesamt",

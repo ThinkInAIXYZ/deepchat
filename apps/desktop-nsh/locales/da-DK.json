@@ -4602,6 +4602,7 @@
       "howToGet": "Sådan får du den",
       "keyPlaceholder": "Indtast API-nøgle",
       "keyStatus": {
+        "accountBalance": "Kontosaldo",
         "remaining": "Tilbageværende kvote",
         "usage": "Brugt"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Upstream-metadata og den nyeste modelliste er blevet synkroniseret for denne udbyder.",
         "refreshModelsSuccessTitle": "Modeller opdateret"
       },
+      "tokenDanceConnect": "Opret en TokenDance-nøgle",
       "tokenInvalid": "Token er ugyldig",
       "tokenValid": "Token er gyldig",
       "totalServers": "Samlede servere",

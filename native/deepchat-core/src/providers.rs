@@ -38,9 +38,14 @@ const GUTSVERSE_MODEL_ALLOWLIST: &[&str] = &[
     "minimax-m3.1-flash",
 ];
 
+pub(crate) const TOKENDANCE_GATEWAY: &str = "https://tokendance.space/gateway/v1";
+pub(crate) const TOKENDANCE_APP_URL: &str = "https://deepchatai.cn";
+pub(crate) const TOKENDANCE_PORTAL: &str = "https://tokendance.space/portal/api/v1";
+
 const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "aistupidlevel",
     "aiapi-network",
+    "tokendance",
     "anonrouter",
     "cheaper-inference",
     "api-route",
@@ -135,6 +140,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
 ];
 
 const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
+    "tokendance",
     "cheaper-inference",
     "api-route",
     "atlascloud",
@@ -223,6 +229,7 @@ const DEFAULT_BASE_URL_FALLBACKS: &[(&str, &str)] = &[
     ("scrokroad", "https://api.scrokroad.com/v1"),
     ("bullmodel", "https://api.bullmodel.com/v1"),
     ("aiapi-network", "https://api.aiapi.network/v1"),
+    ("tokendance", TOKENDANCE_GATEWAY),
     ("beatapi", "https://api.beatapi.io/v1"),
     ("gutsverse", "https://api.gutsverse.com/v1"),
     ("ainestra", "https://api.ainestracloud.com/v1"),
@@ -1302,6 +1309,17 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
         "https://api.aiapi.network/v1",
     ),
     preset(
+        "tokendance",
+        "TokenDance",
+        "openai-completions",
+        TOKENDANCE_GATEWAY,
+        "https://tokendance.space",
+        "https://tokendance.space/keys",
+        "https://tokendance.space/docs/quickstart",
+        "https://tokendance.space/models",
+        TOKENDANCE_GATEWAY,
+    ),
+    preset(
         "beatapi",
         "BeatAPI",
         "openai-completions",
@@ -2270,6 +2288,8 @@ pub fn resolve_jev_catalog_url(endpoint: &str) -> Option<String> {
 pub fn default_provider_headers(provider_id: &str) -> &'static [(&'static str, &'static str)] {
     if provider_id.trim().eq_ignore_ascii_case("aihubmix") {
         &[("APP-Code", "SMUE7630")]
+    } else if provider_id.trim().eq_ignore_ascii_case("tokendance") {
+        &[("X-App-URL", TOKENDANCE_APP_URL)]
     } else {
         &[]
     }
@@ -5720,6 +5740,49 @@ impl ProviderCatalogService {
         }
     }
 
+    async fn token_dance_account(
+        &self,
+        p: &ProviderRecord,
+        secret: &str,
+        path: &str,
+    ) -> Result<Value, String> {
+        let base = p.base_url.trim();
+        if p.custom
+            || p.api_type != "openai-completions"
+            || (!base.is_empty() && base.trim_end_matches('/') != TOKENDANCE_GATEWAY)
+        {
+            return Err("TokenDance account checks require the official gateway".into());
+        }
+        if secret.trim().is_empty() {
+            return Err("API key is required".into());
+        }
+        let failed = "TokenDance account request failed";
+        let response = self
+            .ctx
+            .http_client_builder(20)?
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| failed)?
+            .get(format!("{TOKENDANCE_PORTAL}/{path}"))
+            .header("X-App-URL", TOKENDANCE_APP_URL)
+            .bearer_auth(secret)
+            .send()
+            .await
+            .map_err(|_| failed)?;
+        if !response.status().is_success() {
+            return Err(format!("{failed} (HTTP {})", response.status().as_u16()));
+        }
+        response.json().await.map_err(|_| failed.into())
+    }
+
+    fn token_dance_balance(data: &Value) -> Result<Value, String> {
+        let amount = data["balance"]["balance"]
+            .as_i64()
+            .filter(|n| n.unsigned_abs() <= 9_007_199_254_740_991)
+            .ok_or("Invalid TokenDance account balance")?;
+        Ok(json!({"limit_remaining":format!("¥{}",amount as f64 / 1_000_000.)}))
+    }
+
     pub async fn get_key_status_for_provider(
         &self,
         p: &ProviderRecord,
@@ -5730,6 +5793,10 @@ impl ProviderCatalogService {
         let base_trimmed = base.trim_end_matches('/');
 
         match pid.as_str() {
+            "tokendance" => {
+                let data = self.token_dance_account(p, &secret, "user/balance").await?;
+                Self::token_dance_balance(&data).map(Some)
+            }
             "aiapi-network" => {
                 if secret.trim().is_empty() {
                     return Err("API key is required".into());
@@ -6248,6 +6315,15 @@ impl ProviderCatalogService {
             Ok(s) => s,
             Err(e) => return Ok(json!({ "isOk": false, "errorMsg": e })),
         };
+
+        if p.id == "tokendance" {
+            // The public model catalog cannot validate a key.
+            return Ok(match self.token_dance_account(p, &secret, "key").await {
+                Ok(key) if key["effective_rpm"].is_number() => json!({"isOk":true,"errorMsg":null}),
+                Ok(_) => json!({"isOk":false,"errorMsg":"Invalid TokenDance key response"}),
+                Err(error) => json!({"isOk":false,"errorMsg":error}),
+            });
+        }
 
         if p.api_type == "workers-ai" || p.id == "cloudflare" {
             if secret.trim().is_empty() {
@@ -7215,6 +7291,20 @@ impl ProviderCatalogService {
                 {
                     continue;
                 }
+            }
+            if pid_lower == "tokendance"
+                && (!item["supported_protocols"]
+                    .as_array()
+                    .is_some_and(|protocols| {
+                        protocols
+                            .iter()
+                            .any(|protocol| protocol == "openai:chat-completions")
+                    })
+                    || model_id
+                        .split('-')
+                        .any(|part| part.eq_ignore_ascii_case("tts")))
+            {
+                continue;
             }
             if pid_lower == "aiapi-network" {
                 let kind = match item["type"].as_str() {
@@ -14080,7 +14170,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 147);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 148);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -14193,11 +14283,11 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 93);
-        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 71);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 94);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 72);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
-        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 27);
+        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 28);
     }
 
     #[test]
@@ -14366,6 +14456,45 @@ mod tests {
         assert_eq!(amux.len(), 2);
         assert_eq!(amux[0]["name"], "Amux Chat");
         assert_eq!(amux[1]["type"], "embedding");
+    }
+
+    #[tokio::test]
+    async fn token_dance_filters_protocols_and_keeps_custom_keys_off_the_portal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+        let mut p = svc.get_provider("tokendance").unwrap().unwrap();
+        assert_eq!(p.base_url, TOKENDANCE_GATEWAY);
+        assert_eq!(p.api_type, "openai-completions");
+        let models = svc.discover_models_from_payload(&p, &json!({"data":[
+            {"id":"deepseek-v4.1-flash","supported_protocols":["openai:chat-completions"]},
+            {"id":"mimo-v2.5-tts-voiceclone","supported_protocols":["openai:chat-completions"]},
+            {"id":"image","supported_protocols":["openai:images"]},
+            {"id":"unknown","supported_protocols":null}
+        ]})).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0]["id"], "deepseek-v4.1-flash");
+        assert_eq!(
+            default_provider_headers("tokendance"),
+            &[("X-App-URL", "https://deepchatai.cn")]
+        );
+        assert_eq!(
+            ProviderCatalogService::token_dance_balance(&json!({"balance":{"balance":162811}}))
+                .unwrap()["limit_remaining"],
+            "¥0.162811"
+        );
+        assert!(ProviderCatalogService::token_dance_balance(&json!({"balance":{}})).is_err());
+        p.api_key = "custom-key".into();
+        p.base_url = "https://proxy.test/v1".into();
+        assert_eq!(
+            svc.test_connection_for_provider(&p).await.unwrap()["isOk"],
+            false
+        );
+        assert!(
+            svc.get_key_status_for_provider(&p)
+                .await
+                .unwrap_err()
+                .contains("official gateway")
+        );
     }
 
     #[tokio::test]

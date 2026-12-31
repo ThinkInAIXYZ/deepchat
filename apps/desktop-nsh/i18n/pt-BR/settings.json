@@ -1035,6 +1035,7 @@
     "disconnected": "Desconectado com sucesso",
     "disconnectFailed": "Falha ao desconectar",
     "keyStatus": {
+      "accountBalance": "Saldo da conta",
       "remaining": "Cota Restante",
       "usage": "Usado"
     },
@@ -1135,6 +1136,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok conectado",
+    "tokenDanceConnect": "Criar chave do TokenDance",
     "traceEngineConnect": "Conectar Trace",
     "traceEngineApprove": "Verifique se o Trace Engine mostra este código e aprove a solicitação nele.",
     "xaiGrokNotConnected": "xAI Grok não conectado",

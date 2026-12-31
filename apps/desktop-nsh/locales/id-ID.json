@@ -4602,6 +4602,7 @@
       "howToGet": "Bagaimana cara mendapatkan",
       "keyPlaceholder": "Silakan masukkan API Key",
       "keyStatus": {
+        "accountBalance": "Saldo akun",
         "remaining": "sisa saldo",
         "usage": "Sudah digunakan"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Metadata hulu penyedia dan daftar model terbaru disinkronkan.",
         "refreshModelsSuccessTitle": "Model telah disegarkan"
       },
+      "tokenDanceConnect": "Buat kunci TokenDance",
       "tokenInvalid": "token tidak valid",
       "tokenValid": "token valid",
       "totalServers": "Jumlah total server",

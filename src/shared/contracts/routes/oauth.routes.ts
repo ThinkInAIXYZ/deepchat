@@ -65,6 +65,20 @@ export const oauthChatGPTDismissNoticeRoute = defineRouteContract({
   output: type<ChatGPTStatusResult>()
 })
 
+export const oauthTokenDanceConnectRoute = defineRouteContract({
+  name: 'oauth.tokenDance.connect',
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<OAuthLoginResult>()
+})
+
+export const oauthTokenDanceCancelConnectRoute = defineRouteContract({
+  name: 'oauth.tokenDance.cancelConnect',
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<Record<string, never>>()
+})
+
 export const oauthTraceEngineBeginConnectRoute = defineRouteContract({
   name: 'oauth.traceEngine.beginConnect',
   acceptsEmptyInput: true,

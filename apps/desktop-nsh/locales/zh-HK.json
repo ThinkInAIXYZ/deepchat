@@ -4602,6 +4602,7 @@
       "howToGet": "如何獲取",
       "keyPlaceholder": "請輸入API Key",
       "keyStatus": {
+        "accountBalance": "帳戶餘額",
         "remaining": "剩餘額度",
         "usage": "已使用"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "該服務商的上游元資料和最新模型列表已同步。",
         "refreshModelsSuccessTitle": "模型已刷新"
       },
+      "tokenDanceConnect": "建立 TokenDance 金鑰",
       "tokenInvalid": "Token 無效",
       "tokenValid": "Token 有效",
       "totalServers": "服務器總數",

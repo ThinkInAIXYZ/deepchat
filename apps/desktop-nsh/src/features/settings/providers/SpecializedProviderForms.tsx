@@ -11,11 +11,17 @@ import { Badge, Button, InlineError, Input, pushToast, Select, StatusPill, tr } 
 export interface SpecializedProviderFormProps {
   providerId: string
   apiType: string
-  traceConnectDisabled: boolean
+  connectDisabled: boolean
+  showTokenDanceConnect: boolean
   onAuthChanged?: () => void
 }
 
-function TraceEngineConnect(props: { disabled: boolean; onConnected?: () => void }) {
+function ProviderConnect(props: {
+  provider: 'trace-engine' | 'tokendance'
+  disabled: boolean
+  onConnected?: () => void
+}) {
+  const tokenDance = props.provider === 'tokendance'
   const busy = signal(false)
   const code = signal('')
   const error = signal('')
@@ -26,9 +32,10 @@ function TraceEngineConnect(props: { disabled: boolean; onConnected?: () => void
     attempt++
     busy.set(false)
     code.set('')
-    void createOAuthClient()
-      .cancelTraceEngineConnect()
-      .catch(() => {})
+    const client = createOAuthClient()
+    void (tokenDance ? client.cancelTokenDanceConnect() : client.cancelTraceEngineConnect()).catch(
+      () => {}
+    )
   }
   cleanup(cancel)
   effect(() => {
@@ -42,10 +49,14 @@ function TraceEngineConnect(props: { disabled: boolean; onConnected?: () => void
     error.set('')
     try {
       const client = createOAuthClient()
-      const userCode = await client.beginTraceEngineConnect()
-      if (id !== attempt) return
-      code.set(userCode)
-      const connected = await client.finishTraceEngineConnect('trace-engine')
+      if (!tokenDance) {
+        const userCode = await client.beginTraceEngineConnect()
+        if (id !== attempt) return
+        code.set(userCode)
+      }
+      const connected = tokenDance
+        ? await client.connectTokenDance()
+        : await client.finishTraceEngineConnect('trace-engine')
       if (id !== attempt || !connected) return
       props.onConnected?.()
       void loadModelCatalog()
@@ -77,15 +88,19 @@ function TraceEngineConnect(props: { disabled: boolean; onConnected?: () => void
       </If>
       <View class="flex-row items-center gap-2">
         <Button
-          testID="trace-engine-connect-button"
+          testID={tokenDance ? 'tokendance-connect' : 'trace-engine-connect-button'}
           size="sm"
-          label={tr('settings.provider.traceEngineConnect')}
+          label={
+            tokenDance
+              ? tr('settings.provider.tokenDanceConnect')
+              : tr('settings.provider.traceEngineConnect')
+          }
           disabled={busy() || props.disabled}
           onPress={() => void connect()}
         />
         <If when={busy()}>
           <Button
-            testID="trace-engine-cancel-button"
+            testID={tokenDance ? 'tokendance-cancel' : 'trace-engine-cancel-button'}
             size="sm"
             variant="outline"
             label={tr('common.cancel')}
@@ -609,8 +624,17 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
       </If>
 
       <If when={props.providerId === 'trace-engine'}>
-        <TraceEngineConnect
-          disabled={props.traceConnectDisabled}
+        <ProviderConnect
+          provider="trace-engine"
+          disabled={props.connectDisabled}
+          onConnected={props.onAuthChanged}
+        />
+      </If>
+
+      <If when={props.providerId === 'tokendance' && props.showTokenDanceConnect}>
+        <ProviderConnect
+          provider="tokendance"
+          disabled={props.connectDisabled}
           onConnected={props.onAuthChanged}
         />
       </If>

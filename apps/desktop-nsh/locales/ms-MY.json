@@ -4602,6 +4602,7 @@
       "howToGet": "Bagaimana untuk mendapatkan",
       "keyPlaceholder": "Sila masukkan API Key",
       "keyStatus": {
+        "accountBalance": "Baki akaun",
         "remaining": "baki yang tinggal",
         "usage": "Sudah digunakan"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Metadata huluan pembekal dan senarai model terkini disegerakkan.",
         "refreshModelsSuccessTitle": "Model telah dimuat semula"
       },
+      "tokenDanceConnect": "Cipta kunci TokenDance",
       "tokenInvalid": "Token tidak sah",
       "tokenValid": "Token adalah sah",
       "totalServers": "Jumlah bilangan pelayan",

@@ -4602,6 +4602,7 @@
       "howToGet": "Nasıl alınır",
       "keyPlaceholder": "Lütfen API Key girin",
       "keyStatus": {
+        "accountBalance": "Hesap bakiyesi",
         "remaining": "Kalan Kota",
         "usage": "Kullanılmış"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Bu sağlayıcı için yukarı akış meta verileri ve en son model listesi senkronize edildi.",
         "refreshModelsSuccessTitle": "Modeller yenilendi"
       },
+      "tokenDanceConnect": "TokenDance anahtarı oluştur",
       "tokenInvalid": "token geçersiz",
       "tokenValid": "token geçerlidir",
       "totalServers": "Toplam Sunucular",

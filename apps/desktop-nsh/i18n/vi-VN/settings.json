@@ -1377,6 +1377,7 @@
     "disconnected": "Đã ngắt kết nối thành công",
     "disconnectFailed": "Ngắt kết nối không thành công",
     "keyStatus": {
+      "accountBalance": "Số dư tài khoản",
       "remaining": "Hạn ngạch còn lại",
       "usage": "đã qua sử dụng"
     },
@@ -1509,6 +1510,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok đã kết nối",
+    "tokenDanceConnect": "Tạo khóa TokenDance",
     "traceEngineConnect": "Kết nối Trace",
     "traceEngineApprove": "Kiểm tra xem Trace Engine có hiển thị mã này không, rồi phê duyệt yêu cầu tại đó.",
     "xaiGrokNotConnected": "xAI Grok chưa kết nối",

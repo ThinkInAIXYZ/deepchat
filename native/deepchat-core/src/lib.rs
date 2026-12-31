@@ -899,6 +899,7 @@ impl DeepChatCore {
 
     pub fn shutdown(&self) {
         self.oauth.cancel_trace_engine(None);
+        self.oauth.cancel_token_dance(None);
         self.chat.stop();
         self.cli.shutdown();
         self.scheduler.shutdown();

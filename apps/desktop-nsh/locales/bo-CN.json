@@ -4602,6 +4602,7 @@
       "howToGet": "ཇི་ལྟར་ཐོབ་དགོས།",
       "keyPlaceholder": "ནང་འཇུག་API Key",
       "keyStatus": {
+        "accountBalance": "རྩིས་ཐོའི་ལྷག་དངུལ།",
         "remaining": "བཅད་གྲངས་ལྷག་མ་",
         "usage": "བེད་སྤྱོད་བྱས་པ།"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "གོང་རྒྱུད་ཀྱི་གཞི་གྲངས་དང་མཁོ་སྤྲོད་པ་འདིའི་དཔེ་དབྱིབས་གསར་ཤོས་ཀྱི་རེའུ་མིག་དུས་མཉམ་དུ་སྦྲེལ་ཡོད།",
         "refreshModelsSuccessTitle": "དཔེ་དབྱིབས་གསར་སྒྱུར་བྱས་ཟིན།"
       },
+      "tokenDanceConnect": "TokenDance ལྡེ་མིག་གསར་བཟོ།",
       "tokenInvalid": "མཚོན་རྟགས་གོ་མི་ཆོད་པ།",
       "tokenValid": "མཚོན་རྟགས་གོ་ཆོད་པ།",
       "totalServers": "ཞབས་ཞུའི་ཡོ་བྱད་བསྡོམས་གྲངས།",

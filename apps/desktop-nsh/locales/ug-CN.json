@@ -4602,6 +4602,7 @@
       "howToGet": "قانداق ئېلىش كېرەك",
       "keyPlaceholder": "API Key نى كىرگۈزۈڭ",
       "keyStatus": {
+        "accountBalance": "ھېسابات قالدۇقى",
         "remaining": "چېكى",
         "usage": "ئىشلىتىلدى."
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "مۇلازىمەت بىلەن تەمىنلىگۈچىنىڭ يۇقىرى ئېقىمدىكى مېتا سانلىق مەلۇماتى ۋە ئەڭ يېڭى مودېل تىزىملىكى ماس قەدەملىك بولدى.",
         "refreshModelsSuccessTitle": "مودېل يېڭىلاندى"
       },
+      "tokenDanceConnect": "TokenDance ئاچقۇچى قۇرۇش",
       "tokenInvalid": "توكنى ئىناۋەتسىز",
       "tokenValid": "توكنى ئىناۋەتلىك",
       "totalServers": "مۇلازىمېتىر سانى",

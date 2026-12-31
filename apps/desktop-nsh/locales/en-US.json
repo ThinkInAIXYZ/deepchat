@@ -4602,6 +4602,7 @@
       "howToGet": "How to get",
       "keyPlaceholder": "Please enter API Key",
       "keyStatus": {
+        "accountBalance": "Account balance",
         "remaining": "Remaining Quota",
         "usage": "Used"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Upstream metadata and the latest model list have been synced for this provider.",
         "refreshModelsSuccessTitle": "Models refreshed"
       },
+      "tokenDanceConnect": "Create a TokenDance key",
       "tokenInvalid": "Token is invalid",
       "tokenValid": "Token is valid",
       "totalServers": "Total Servers",

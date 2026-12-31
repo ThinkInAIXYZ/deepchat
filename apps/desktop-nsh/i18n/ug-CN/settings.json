@@ -1377,6 +1377,7 @@
     "disconnected": "مۇۋەپپەقىيەتلىك ئۈزۈلدى.",
     "disconnectFailed": "ئۈزۈلۈش مەغلۇپ بولدى",
     "keyStatus": {
+      "accountBalance": "ھېسابات قالدۇقى",
       "remaining": "چېكى",
       "usage": "ئىشلىتىلدى."
     },
@@ -1509,6 +1510,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok ئۇلاندى",
+    "tokenDanceConnect": "TokenDance ئاچقۇچى قۇرۇش",
     "traceEngineConnect": "Trace نى ئۇلاش",
     "traceEngineApprove": "Trace Engine دا مۇشۇ كودنىڭ كۆرۈنگەنلىكىنى جەزملەشتۈرۈڭ، ئاندىن ئىلتىماسنى شۇ يەردە تەستىقلاڭ.",
     "xaiGrokNotConnected": "xAI Grok ئۇلانمىدى",

@@ -4602,6 +4602,7 @@
       "howToGet": "얻는 방법",
       "keyPlaceholder": "API 키를 입력하세요",
       "keyStatus": {
+        "accountBalance": "계정 잔액",
         "remaining": "나머지 금액",
         "usage": "사용된"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "이 공급자의 상위 메타데이터와 최신 모델 목록이 동기화되었습니다.",
         "refreshModelsSuccessTitle": "모델을 새로 고쳤습니다"
       },
+      "tokenDanceConnect": "TokenDance 키 만들기",
       "tokenInvalid": "토큰이 유효하지 않습니다",
       "tokenValid": "토큰이 유효합니다",
       "totalServers": "총 서버 수",

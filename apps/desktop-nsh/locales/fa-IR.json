@@ -4602,6 +4602,7 @@
       "howToGet": "چگونه دریافت کنیم",
       "keyPlaceholder": "لطفاً کلید API را وارد کنید",
       "keyStatus": {
+        "accountBalance": "موجودی حساب",
         "remaining": "مقدار باقی مانده",
         "usage": "مورد استفاده"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "فرادادهٔ بالادستی و جدیدترین فهرست مدل برای این ارائه‌دهنده همگام شد.",
         "refreshModelsSuccessTitle": "مدل‌ها نوسازی شدند"
       },
+      "tokenDanceConnect": "ایجاد کلید TokenDance",
       "tokenInvalid": "توکن نامعتبر است",
       "tokenValid": "توکن معتبر است",
       "totalServers": "مجموع کارسازها",

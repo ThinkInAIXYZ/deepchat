@@ -1035,6 +1035,7 @@
     "disconnected": "已成功斷開連接",
     "disconnectFailed": "斷開連接失敗",
     "keyStatus": {
+      "accountBalance": "帳戶餘額",
       "remaining": "剩餘額度",
       "usage": "已使用"
     },
@@ -1135,6 +1136,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok 已連線",
+    "tokenDanceConnect": "建立 TokenDance 金鑰",
     "traceEngineConnect": "連接 Trace",
     "traceEngineApprove": "請確認 Trace Engine 顯示相同的代碼，然後在其中核准請求。",
     "xaiGrokNotConnected": "xAI Grok 未連線",

@@ -683,6 +683,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./apps/desktop-nsh/assets/llm-icons/aiapi-network.svg" width="50" height="50" alt="AI API (aiapi.network) Icon"><br/>
       <a href="https://aiapi.network">AI API (aiapi.network)</a>
     </td>
+    <td>
+      <img src="./apps/desktop-nsh/assets/llm-icons/tokendance.svg" width="50" height="50" alt="TokenDance Icon"><br/>
+      <a href="https://tokendance.space/">TokenDance</a>
+    </td>
   </tr>
 
 </table>

@@ -4602,6 +4602,7 @@
       "howToGet": "Comment obtenir",
       "keyPlaceholder": "Veuillez entrer la clé API",
       "keyStatus": {
+        "accountBalance": "Solde du compte",
         "remaining": "Montant restant",
         "usage": "Utilisé"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Les métadonnées en amont et la dernière liste de modèles ont été synchronisées pour ce fournisseur.",
         "refreshModelsSuccessTitle": "Modèles actualisés"
       },
+      "tokenDanceConnect": "Créer une clé TokenDance",
       "tokenInvalid": "Le jeton n'est pas valide",
       "tokenValid": "Le jeton est valide",
       "totalServers": "Total des serveurs",

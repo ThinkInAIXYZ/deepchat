@@ -4602,6 +4602,7 @@
       "howToGet": "取得方法",
       "keyPlaceholder": "API Keyを入力してください",
       "keyStatus": {
+        "accountBalance": "アカウント残高",
         "remaining": "残りの金額",
         "usage": "使用済み"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "このプロバイダーの上流メタデータと最新のモデル一覧を同期しました。",
         "refreshModelsSuccessTitle": "モデルを更新しました"
       },
+      "tokenDanceConnect": "TokenDance キーを作成",
       "tokenInvalid": "トークンは無効です",
       "tokenValid": "トークンは有効です",
       "totalServers": "サーバー総数",

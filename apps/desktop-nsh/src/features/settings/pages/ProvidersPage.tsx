@@ -139,6 +139,11 @@ function maskKeyForSummary(rawKey: string | undefined): string {
   return trimmed.length > 8 ? `••••••••${trimmed.slice(-4)}` : '••••••••'
 }
 
+function isTokenDanceGateway(baseUrl?: string | null): boolean {
+  const base = baseUrl?.trim() ?? ''
+  return !base || base.replace(/\/+$/, '') === 'https://tokendance.space/gateway/v1'
+}
+
 export function ProvidersPage() {
   const selectedId = signal<string>(llmProviders()[0]?.id ?? '')
   const providerSearch = signal('')
@@ -150,6 +155,7 @@ export function ProvidersPage() {
   const hasStoredApiKey = signal(false)
   const maskedStoredKey = signal('')
   const keyStatus = signal<KeyStatus | null>(null)
+  const officialTokenDance = signal(false)
   const isCustomProvider = signal(false)
   const customHeadersJson = signal('{}')
   const rateLimitEnabled = signal(false)
@@ -233,6 +239,7 @@ export function ProvidersPage() {
   const hydrateProviderDetail = async (provider: ProviderSummaryItem) => {
     const seq = ++detailRequestSeq
     keyStatus.set(null)
+    officialTokenDance.set(false)
     const fallbackModels: ProviderModelRow[] = provider.models.map((m) => ({
       id: m.id,
       name: m.name,
@@ -264,7 +271,13 @@ export function ProvidersPage() {
         baseUrlDraft.set(detail.baseUrl ?? '')
         hasStoredApiKey.set(Boolean(detail.apiKey?.trim()))
         maskedStoredKey.set(maskKeyForSummary(detail.apiKey))
-        if (provider.id === 'aiapi-network' && hasStoredApiKey()) {
+        officialTokenDance.set(
+          provider.id === 'tokendance' &&
+            detail.apiType === 'openai-completions' &&
+            !detail.custom &&
+            isTokenDanceGateway(detail.baseUrl)
+        )
+        if ((provider.id === 'aiapi-network' || officialTokenDance()) && hasStoredApiKey()) {
           void createProviderClient()
             .getKeyStatus(provider.id)
             .then((status) => {
@@ -547,7 +560,10 @@ export function ProvidersPage() {
       }
       apiKeyInput.set('')
       markSettingsDirty(false)
-      if (provider.id === 'aiapi-network' && activeProvider()?.id === provider.id) {
+      if (
+        (provider.id === 'aiapi-network' || provider.id === 'tokendance') &&
+        activeProvider()?.id === provider.id
+      ) {
         void hydrateProviderDetail(provider)
       }
       pushToast({
@@ -1315,6 +1331,20 @@ export function ProvidersPage() {
                         </Text>
                         <Text class="text-xs font-mono text-foreground">{maskedStoredKey()}</Text>
                       </View>
+                      <If
+                        when={
+                          provider().id === 'tokendance' && isTokenDanceGateway(baseUrlDraft())
+                            ? keyStatus()
+                            : null
+                        }
+                      >
+                        {(status) => (
+                          <Text class="text-xs text-muted-foreground">
+                            {tr('settings.provider.keyStatus.accountBalance')}{' '}
+                            {status().limit_remaining}
+                          </Text>
+                        )}
+                      </If>
                       <If when={provider().id === 'aiapi-network' ? keyStatus() : null}>
                         {(status) => (
                           <Text class="text-xs text-muted-foreground">
@@ -1400,7 +1430,10 @@ export function ProvidersPage() {
               <SpecializedProviderForms
                 providerId={provider().id}
                 apiType={provider().apiType}
-                traceConnectDisabled={Boolean(apiKeyInput().trim()) || saving() || removingKey()}
+                showTokenDanceConnect={
+                  officialTokenDance() && isTokenDanceGateway(baseUrlDraft()) && !hasStoredApiKey()
+                }
+                connectDisabled={Boolean(apiKeyInput().trim()) || saving() || removingKey()}
                 onAuthChanged={() => void hydrateProviderDetail(provider())}
               />
 

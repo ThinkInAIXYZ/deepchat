@@ -4602,6 +4602,7 @@
       "howToGet": "Làm thế nào để có được",
       "keyPlaceholder": "Vui lòng nhập API Key",
       "keyStatus": {
+        "accountBalance": "Số dư tài khoản",
         "remaining": "Hạn ngạch còn lại",
         "usage": "đã qua sử dụng"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "Siêu dữ liệu ngược dòng và danh sách mẫu máy mới nhất đã được đồng bộ hóa cho nhà cung cấp này.",
         "refreshModelsSuccessTitle": "Đã làm mới mô hình"
       },
+      "tokenDanceConnect": "Tạo khóa TokenDance",
       "tokenInvalid": "Token không hợp lệ",
       "tokenValid": "Token hợp lệ",
       "totalServers": "Tổng số máy chủ",

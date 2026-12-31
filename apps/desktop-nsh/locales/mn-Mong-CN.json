@@ -4602,6 +4602,7 @@
       "howToGet": "ᠳᠤ ᠶᠠᠭᠠᠬᠢᠵᠤ ᠣᠴᠢᠬᠤ ᠪᠤᠢ",
       "keyPlaceholder": "API Key ᠣᠷᠣᠭᠤᠯᠬᠤ",
       "keyStatus": {
+        "accountBalance": "ᠳᠠᠩᠰᠠᠨ ᠤ ᠦᠯᠡᠳᠡᠭᠳᠡᠯ",
         "remaining": "ᠤ ᠦᠯᠡᠳᠡᠭᠰᠡᠨ ᠣᠷᠣᠨ ᠲᠣᠭ᠎ᠠ",
         "usage": "ᠳᠤ ᠬᠡᠷᠡᠭᠯᠡᠵᠦ ᠥᠩᠭᠡᠷᠡᠭᠰᠡᠨ"
       },
@@ -4727,6 +4728,7 @@
         "refreshModelsSuccessDescriptionWithMetadata": "ᠲᠤᠰ ᠬᠠᠩᠭᠠᠯᠲᠠ ᠶᠢᠨ ᠳᠡᠭᠡᠳᠦ ᠱᠠᠲᠤᠨ ᠤ ᠳ᠋ᠠᠶᠢᠲ᠋ᠠ ᠪᠣᠯᠣᠨ ᠬᠠᠮᠤᠭ ᠰᠢᠨ᠎ᠡ ᠵᠠᠭᠪᠤᠷ ᠤᠨ ᠨᠠᠷᠢᠨ ᠬᠠᠭᠤᠳᠠᠰᠤ ᠶᠢ ᠵᠡᠷᠭᠡᠪᠡᠷ ᠬᠣᠯᠪᠣᠭᠠᠯᠠᠵᠠᠶ ᠃",
         "refreshModelsSuccessTitle": "ᠶᠢᠨ ᠵᠠᠭᠪᠤᠷ ᠢ ᠰᠢᠨ᠎ᠡ ᠪᠡᠷ ᠰᠢᠨ᠎ᠡ ᠪᠡᠷ ᠰᠢᠨ᠎ᠡ ᠪᠡᠷ"
       },
+      "tokenDanceConnect": "TokenDance ᠲᠦᠯᠬᠢᠭᠦᠷ ᠦᠭᠦᠰᠬᠦ",
       "tokenInvalid": "ᠶᠢᠨ ᠲᠡᠮᠳᠡᠭ ᠬᠦᠴᠦᠨ ᠦᠭᠡᠢ",
       "tokenValid": "ᠶᠢᠨ ᠬᠦᠴᠦᠨ ᠲᠠᠢ ᠲᠡᠮᠳᠡᠭ",
       "totalServers": "ᠰᠧᠷᠸᠧᠷ ᠦᠨ ᠨᠡᠶᠢᠲᠡ ᠲᠣᠭ᠎ᠠ",

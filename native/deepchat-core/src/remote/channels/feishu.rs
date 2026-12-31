@@ -127,7 +127,7 @@ fn parse(payload: &Value, bot: &str) -> Option<Inbound> {
     })
 }
 fn card(text: &str) -> String {
-    json!({"config":{"wide_screen_mode":true,"update_multi":true},"elements":[{"tag":"markdown","content":strip_invalid_feishu_image_keys(text)}]}).to_string()
+    json!({"config":{"wide_screen_mode":true,"update_multi":true},"elements":[{"tag":"markdown","content":feishu_card_markdown(text)}]}).to_string()
 }
 impl Transport {
     pub(super) async fn feishu(
