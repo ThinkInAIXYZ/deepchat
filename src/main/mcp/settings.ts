@@ -768,6 +768,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://www.prefecturestea.com/mcp/japan-trip'
+    },
+    vdclip: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'VDClip MCP: turn long videos into captioned vertical clips, export them as MP4, and post or schedule them to TikTok, Instagram, YouTube, Facebook, LinkedIn and Threads. Sign in with your VDClip account in the browser (OAuth); no API key needed. Publishing is a separate permission that is off by default, and each post needs a confirmed preview. Creating clips spends account credits; there is a free plan. Docs: https://docs.vdclip.com/en/api-reference/mcp-servers',
+      icons: '🎬',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.vdclip.com/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false

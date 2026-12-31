@@ -538,6 +538,23 @@ describe('McpSettings', () => {
     expect(servers['battle-training'].customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled VDClip preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.vdclip).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://mcp.vdclip.com/mcp',
+      enabled: false
+    })
+    expect(servers.vdclip.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled Claude-Mem preset with pinned npx stdio arguments', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
