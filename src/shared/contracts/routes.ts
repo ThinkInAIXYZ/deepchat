@@ -1,5 +1,4 @@
-import type { z } from 'zod'
-import type { RouteContract } from './common'
+import type { RouteContract, RouteContractInput, RouteContractOutput } from './common'
 import * as routes from './routeDefinitions'
 
 export * from './routeDefinitions'
@@ -33,7 +32,6 @@ const DEEPCHAT_ROUTE_CATALOG_PART_1 = {
   [routes.windowMinimizeCurrentRoute.name]: routes.windowMinimizeCurrentRoute,
   [routes.windowToggleMaximizeCurrentRoute.name]: routes.windowToggleMaximizeCurrentRoute,
   [routes.windowCloseCurrentRoute.name]: routes.windowCloseCurrentRoute,
-  [routes.windowCloseFloatingCurrentRoute.name]: routes.windowCloseFloatingCurrentRoute,
   [routes.windowPreviewFileRoute.name]: routes.windowPreviewFileRoute,
   [routes.windowCloseSettingsRoute.name]: routes.windowCloseSettingsRoute,
   [routes.windowFocusMainRoute.name]: routes.windowFocusMainRoute,
@@ -82,6 +80,11 @@ const DEEPCHAT_ROUTE_CATALOG_PART_1 = {
   [routes.oauthChatGPTCancelLoginRoute.name]: routes.oauthChatGPTCancelLoginRoute,
   [routes.oauthChatGPTLogoutRoute.name]: routes.oauthChatGPTLogoutRoute,
   [routes.oauthChatGPTDismissNoticeRoute.name]: routes.oauthChatGPTDismissNoticeRoute,
+  [routes.oauthTokenDanceConnectRoute.name]: routes.oauthTokenDanceConnectRoute,
+  [routes.oauthTokenDanceCancelConnectRoute.name]: routes.oauthTokenDanceCancelConnectRoute,
+  [routes.oauthTraceEngineBeginConnectRoute.name]: routes.oauthTraceEngineBeginConnectRoute,
+  [routes.oauthTraceEngineFinishConnectRoute.name]: routes.oauthTraceEngineFinishConnectRoute,
+  [routes.oauthTraceEngineCancelConnectRoute.name]: routes.oauthTraceEngineCancelConnectRoute,
   [routes.oauthXaiGrokGetStatusRoute.name]: routes.oauthXaiGrokGetStatusRoute,
   [routes.oauthXaiGrokStartDeviceLoginRoute.name]: routes.oauthXaiGrokStartDeviceLoginRoute,
   [routes.oauthXaiGrokCancelLoginRoute.name]: routes.oauthXaiGrokCancelLoginRoute,
@@ -152,6 +155,7 @@ const DEEPCHAT_ROUTE_CATALOG_PART_2 = {
   [routes.fileReadFileRoute.name]: routes.fileReadFileRoute,
   [routes.fileIsDirectoryRoute.name]: routes.fileIsDirectoryRoute,
   [routes.fileWriteImageBase64Route.name]: routes.fileWriteImageBase64Route,
+  [routes.fileWriteTempBase64Route.name]: routes.fileWriteTempBase64Route,
   [routes.fileSaveImageRoute.name]: routes.fileSaveImageRoute,
   [routes.fileCopyImageRoute.name]: routes.fileCopyImageRoute,
   [routes.knowledgeIsSupportedRoute.name]: routes.knowledgeIsSupportedRoute,
@@ -179,6 +183,8 @@ const DEEPCHAT_ROUTE_CATALOG_PART_2 = {
   [routes.workspaceListFileOpenAppsRoute.name]: routes.workspaceListFileOpenAppsRoute,
   [routes.workspaceOpenFileWithAppRoute.name]: routes.workspaceOpenFileWithAppRoute,
   [routes.workspaceReadFilePreviewRoute.name]: routes.workspaceReadFilePreviewRoute,
+  [routes.workspaceWriteFileRoute.name]: routes.workspaceWriteFileRoute,
+  [routes.workspaceReadFileBase64Route.name]: routes.workspaceReadFileBase64Route,
   [routes.workspaceResolveMarkdownLinkedFileRoute.name]:
     routes.workspaceResolveMarkdownLinkedFileRoute,
   [routes.workspaceGetGitStatusRoute.name]: routes.workspaceGetGitStatusRoute,
@@ -498,6 +504,7 @@ const DEEPCHAT_ROUTE_CATALOG_PART_5 = {
   [routes.skillsListMetadataRoute.name]: routes.skillsListMetadataRoute,
   [routes.skillsListCatalogRoute.name]: routes.skillsListCatalogRoute,
   [routes.skillsListAllRoute.name]: routes.skillsListAllRoute,
+  [routes.skillsReviewDraftRoute.name]: routes.skillsReviewDraftRoute,
   [routes.skillsSetAssignmentsRoute.name]: routes.skillsSetAssignmentsRoute,
   [routes.skillsDeleteRoute.name]: routes.skillsDeleteRoute,
   [routes.skillsListPublicRoute.name]: routes.skillsListPublicRoute,
@@ -683,11 +690,11 @@ export const DEEPCHAT_ROUTE_CATALOG: DeepchatRouteCatalog = {
 
 export type DeepchatRouteName = keyof DeepchatRouteCatalog
 export type DeepchatRouteContract<T extends DeepchatRouteName> = DeepchatRouteCatalog[T]
-export type DeepchatRouteInput<T extends DeepchatRouteName> = z.input<
-  DeepchatRouteContract<T>['input']
+export type DeepchatRouteInput<T extends DeepchatRouteName> = RouteContractInput<
+  DeepchatRouteContract<T>
 >
-export type DeepchatRouteOutput<T extends DeepchatRouteName> = z.output<
-  DeepchatRouteContract<T>['output']
+export type DeepchatRouteOutput<T extends DeepchatRouteName> = RouteContractOutput<
+  DeepchatRouteContract<T>
 >
 
 export function hasDeepchatRouteContract(name: string): name is DeepchatRouteName {

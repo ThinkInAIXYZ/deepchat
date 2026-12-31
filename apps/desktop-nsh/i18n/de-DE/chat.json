@@ -1,0 +1,816 @@
+{
+  "sessionReference": {
+    "copy": "Sitzungsreferenz kopieren",
+    "groups": {
+      "session": "Sitzungen",
+      "file": "Dateien"
+    },
+    "open": "{title} öffnen",
+    "unavailableTitle": "Sitzungsreferenz nicht verfügbar",
+    "unavailableDescription": "Diese Sitzung wurde gelöscht, zurückgesetzt oder ist nicht mehr verfügbar.",
+    "unsupportedTitle": "Sitzungsreferenzen werden nicht unterstützt",
+    "unsupportedDescription": "Sitzungsreferenzen können in ACP-Sitzungen nicht verwendet werden.",
+    "targetChangedDescription": "Der Entwurf wurde geändert, bevor die Referenz bereit war. Fügen Sie sie erneut hinzu."
+  },
+  "input": {
+    "reviewDraft": "Prüfe vor dem Senden den Entwurf aus dem Link.",
+    "invalidLink": "Ungültiger oder nicht unterstützter Link",
+    "reviewSettings": "Prüfe die Einstellungen aus dem Link vor der Übernahme. Vertrauliche Werte sind ausgeblendet.",
+    "transcribeFile": "Audiodatei transkribieren",
+    "noSpeech": "Keine Sprache erkannt",
+    "selectTranscriptionModel": "Wähle zuerst ein Transkriptionsmodell.",
+    "recording": "Aufnahme läuft…",
+    "invalidCompaction": "Der Schwellenwert muss zwischen 5 und 95 liegen, die Paarzahl muss ganzzahlig und mindestens 0 sein.",
+    "suggestions": "Vorschläge",
+    "placeholder": "Nachricht an DeepChat senden, {'@'} zum Verweisen auf Dateien, / für Befehle",
+    "fileArea": "Dateibereich",
+    "inputArea": "Eingabebereich",
+    "functionSwitch": "Funktionsschalter",
+    "attach": "Anhang hinzufügen",
+    "voiceInput": "Lokale Aufnahme",
+    "voiceInputStop": "Lokale Aufnahme stoppen",
+    "voiceRecognitionUnsupportedTitle": "Lokale Aufnahme wird in dieser Umgebung nicht unterstützt",
+    "voiceRecognitionUnsupportedDescription": "Verwenden Sie diese Funktion in einem Browser oder einer Desktop-Umgebung mit Mikrofonaufnahme.",
+    "voiceRecognitionPermissionDeniedTitle": "Kein Zugriff auf das Mikrofon",
+    "voiceRecognitionPermissionDeniedDescription": "Erlauben Sie DeepChat die Nutzung des Mikrofons und versuchen Sie es erneut.",
+    "voiceRecognitionErrorTitle": "Audiotranskription fehlgeschlagen",
+    "voiceRecognitionErrorDescription": "Die Audiotranskription konnte nicht abgeschlossen werden. Bitte später erneut versuchen.",
+    "send": "Senden",
+    "steer": "Steuern",
+    "queue": "Einreihen",
+    "stop": "Stoppen",
+    "fileSelect": "Datei auswählen",
+    "pasteFiles": "Dateien per Kopieren und Einfügen hinzufügen",
+    "dropFiles": "Dateien hier ablegen",
+    "promptFilesAdded": "Prompt-Dateien hinzugefügt",
+    "promptFilesAddedDesc": "{count} Dateien erfolgreich hinzugefügt",
+    "promptFilesError": "Fehler bei der Dateiverarbeitung",
+    "promptFilesErrorDesc": "{count} Dateien konnten nicht verarbeitet werden",
+    "historyPlaceholder": "(Tab zum Ausfüllen drücken)",
+    "rateLimitQueue": "Warteschlange {count}",
+    "rateLimitWait": "{seconds}s warten",
+    "rateLimitQueueTooltip": "{count} Anfragen in der Warteschlange, Intervall {interval} Sekunden",
+    "rateLimitReadyTooltip": "Bereit zum Senden, Intervall {interval} Sekunden",
+    "rateLimitWaitingTooltip": "Noch {seconds} Sekunden warten, Intervall {interval} Sekunden",
+    "acpWorkdir": "Arbeitsverzeichnis",
+    "acpWorkdirTooltip": "ACP-Arbeitsverzeichnis festlegen",
+    "acpWorkdirSelect": "Arbeitsverzeichnis auswählen",
+    "acpWorkdirCurrent": "Aktuelles Arbeitsverzeichnis: {path}",
+    "acpMode": "Modus",
+    "acpModeTooltip": "Aktueller Modus: {mode}",
+    "agentWorkspaceTooltip": "Agent-Arbeitsverzeichnis festlegen",
+    "agentWorkspaceSelect": "Arbeitsverzeichnis auswählen",
+    "agentWorkspaceCurrent": "Aktuelles Arbeitsverzeichnis: {path}",
+    "workspaceUnavailableTooltip": "Verzeichnis existiert nicht oder ist nicht zugänglich: {path}",
+    "mcp": {
+      "badge": "MCP {count}",
+      "title": "Aktivierte MCP",
+      "empty": "Keine aktivierten Dienste",
+      "openSettings": "MCP-Einstellungen öffnen"
+    },
+    "tools": {
+      "badge": "Tools",
+      "title": "Tools",
+      "mcpSection": "MCP",
+      "pluginSection": "Plugins",
+      "builtinSection": "Integrierte Tools",
+      "loading": "Tools werden geladen...",
+      "builtinEmpty": "Keine integrierten Tools verfügbar",
+      "groups": {
+        "agentFilesystem": "Dateisystem",
+        "agentCore": "Core-Tools",
+        "agentImageGeneration": "Bilderzeugung",
+        "agentSkills": "Skill-Tools",
+        "deepchatSettings": "DeepChat-Einstellungen",
+        "yobrowser": "YoBrowser"
+      }
+    },
+    "toolMode": {
+      "title": "Modus",
+      "modelDefault": "Modellstandard",
+      "options": {
+        "agent": "Agent",
+        "code": "Code",
+        "minimal": "Minimal"
+      },
+      "descriptions": {
+        "agent": "Den Standardwerkzeugsatz des Agenten verwenden.",
+        "code": "Erweitert den Agent-Modus um Werkzeuge für Delegierung, Verzweigung, Zielverfolgung und Mitgliedergenehmigungen, sofern von der Sitzung unterstützt.",
+        "minimal": "Vereinfacht Dateioperationen und behält andere aktivierte Werkzeuge bei."
+      },
+      "useModelDefault": "Modellstandard verwenden",
+      "saving": "Modus wird gespeichert...",
+      "locked": "Der Modus kann nach Abschluss dieser Antwort gewechselt werden.",
+      "updateFailed": "Der Werkzeugmodus konnte nicht aktualisiert werden."
+    },
+    "sendFailed": "Nachricht wurde nicht gesendet",
+    "sendUnconfirmed": "Es ist unklar, ob die Nachricht gesendet wurde",
+    "fileUploadFailed": "Anhang konnte nicht verarbeitet werden",
+    "fileUploadFailedDesc": "{count} Dateien konnten nicht verarbeitet werden: {names}",
+    "fileUploadFailedMore": " und {count} weitere",
+    "unnamedFile": "Unbenannte Datei",
+    "audioInputUnsupportedTitle": "Das aktuelle Modell unterstützt keine Audioanhänge",
+    "audioInputUnsupportedDescription": "Modell {model} unterstützt keine Audioeingabe. {count} Audioanhänge wurden ignoriert.",
+    "pasteUnsupported": "Der eingefügte Dateiinhalt konnte nicht gelesen werden. Ziehen Sie die Datei per Drag-and-Drop hinein, kopieren Sie sie im Finder oder klicken Sie auf +, um sie anzuhängen."
+  },
+  "pendingInput": {
+    "resume": "Warteschlange fortsetzen",
+    "resumeFailed": "Warteschlange konnte nicht fortgesetzt werden",
+    "retry": "Erneut versuchen",
+    "retryRequired": "Erneuter Versuch erforderlich",
+    "retryRequiredDescription": "Diese Nachricht wurde nicht gesendet. Versuche es erneut, um die Warteschlange fortzusetzen.",
+    "retryFailed": "Die Nachricht konnte nicht erneut versucht werden",
+    "steer": "Steuern",
+    "queueCount": "Ausstehend {count}/{max}",
+    "toSteer": "Unterbrechen & senden",
+    "locked": "Gesperrt",
+    "reorder": "Reihenfolge ändern",
+    "files": "{count} Dateien",
+    "attachmentsOnly": "{count} Anhänge",
+    "empty": "Leere Nachricht",
+    "limitReached": "Wartebereich ist voll (maximal {max}).",
+    "remove": "Entfernen",
+    "steerUnavailable": "Derzeit nicht unterbrechbar",
+    "steerFailed": "Diese Runde konnte nicht unterbrochen werden"
+  },
+  "features": {
+    "webSearch": "Websuche",
+    "thoughtForLessThanOneSecond": "Weniger als 1 Sekunde nachgedacht",
+    "thoughtForSeconds": "{seconds} Sekunden nachgedacht",
+    "thoughtForSecondsLoading": "Denkt nach ({seconds}. Sekunde)",
+    "artifactThinking": "artifact-Denken",
+    "modeChanged": "Modus gewechselt zu: {mode}"
+  },
+  "search": {
+    "results": "{0} Webseiten gefunden",
+    "searching": "Suche läuft...",
+    "title": "Suchergebnisse",
+    "description": "{0} relevante Ergebnisse gefunden",
+    "optimizing": "Suchabsicht wird extrahiert...",
+    "reading": "Webseiten werden gesucht und gelesen...",
+    "error": "Suche fehlgeschlagen"
+  },
+  "messages": {
+    "loadEarlier": "Frühere Nachrichten laden",
+    "scrollToLatest": "Zum Neuesten scrollen",
+    "minimap": "Nachrichtenkarte",
+    "thinking": "Denkt nach...",
+    "rateLimitWaiting": "Anfragelimit erreicht, wartet in der Warteschlange...",
+    "rateLimitCompactLoading": "Rate Limit aktiv ({seconds} Sekunden)",
+    "rateLimitTitle": "Anfragelimit aktiv",
+    "rateLimitQueue": "Warteschlangenposition",
+    "rateLimitEstimated": "Geschätzte Wartezeit",
+    "rateLimitQuickSettings": "Limit anpassen",
+    "rateLimitSwitchProvider": "Anbieter wechseln",
+    "rateLimitImmediately": "Sofort",
+    "rateLimitSeconds": "Sekunden",
+    "rateLimitMinutes": "Minuten"
+  },
+  "compaction": {
+    "compacting": "Kontext wird komprimiert...",
+    "compacted": "Kontext wurde komprimiert",
+    "compactedWithoutSummary": "Der Kontext wurde ohne Zusammenfassung komprimiert",
+    "compactedWithoutLargerSummary": "Der Kontext wurde komprimiert, ohne eine größere Zusammenfassung zu verwenden",
+    "commandDescription": "Chat-Kontext komprimieren",
+    "noopTitle": "Kein Kontext zum Komprimieren",
+    "noopDescription": "Es gibt noch keinen neuen Chatverlauf, der komprimiert werden muss.",
+    "failedTitle": "Komprimierung fehlgeschlagen"
+  },
+  "contextOccupancy": {
+    "label": "Kontextnutzung",
+    "details": "{used} von {capacity} Tokens",
+    "provider": "Vom Anbieter gemessen",
+    "estimated": "Aus der Anfrageansicht geschätzt",
+    "stale": "Veraltet nach Modell-, Fenster- oder Komprimierungsänderung"
+  },
+  "rateLimit": {
+    "queueTooltip": "{count} Anfragen in der Warteschlange, Intervall {interval} Sekunden",
+    "readyTooltip": "Bereit zum Senden, Intervall {interval} Sekunden",
+    "waitingTooltip": "Noch {seconds} Sekunden warten, Intervall {interval} Sekunden"
+  },
+  "notify": {
+    "generationComplete": "Generierung abgeschlossen",
+    "generationError": "Generierung fehlgeschlagen"
+  },
+  "toolCall": {
+    "title": "Tool-Aufruf",
+    "calling": "Tool-Aufruf läuft",
+    "response": "Tool-Antwort",
+    "end": "Tool-Aufruf abgeschlossen",
+    "error": "Tool-Aufruf-Fehler",
+    "clickToView": "Zum Anzeigen der Details klicken",
+    "functionName": "Funktionsname",
+    "params": "Parameter",
+    "responseData": "Antwortdaten",
+    "subagents": {
+      "summary": "{mode} · {count} subagents",
+      "unnamedTask": "Unbenannte Aufgabe",
+      "mode": {
+        "parallel": "Parallel",
+        "chain": "Seriell"
+      },
+      "status": {
+        "queued": "In Warteschlange",
+        "running": "Läuft",
+        "completed": "Abgeschlossen",
+        "error": "Fehler",
+        "cancelled": "Abgebrochen",
+        "waiting_permission": "Wartet auf Berechtigung",
+        "waiting_question": "Wartet auf Eingabe"
+      }
+    },
+    "unconfirmed": "Unbestätigt"
+  },
+  "mode": {
+    "current": "Aktueller Modus: {mode}",
+    "agent": "Agent",
+    "acpAgent": "ACP Agent",
+    "saveFailed": "Modusauswahl konnte nicht gespeichert werden"
+  },
+  "topbar": {
+    "backToParent": "Zur übergeordneten Sitzung zurück",
+    "share": "Teilen",
+    "more": "Mehr"
+  },
+  "subagents": {
+    "label": "subagent"
+  },
+  "advancedSettings": {
+    "button": "Erweitert",
+    "title": "Erweiterte Konfiguration",
+    "closeHint": "Esc zum Schließen",
+    "systemPrompt": "System-Prompt",
+    "systemPromptPlaceholder": "Voreinstellung auswählen",
+    "temperature": "Temperatur",
+    "topP": "Top P",
+    "topPDescription": "Nucleus Sampling; leer lassen, um den Anbieterstandard zu verwenden",
+    "contextLength": "Kontextlänge",
+    "maxTokens": "Maximale Ausgabe",
+    "thinkingBudget": "Denkbudget",
+    "verbosity": "Antwortdetail",
+    "verbosityPlaceholder": "Detailstufe auswählen",
+    "currentCustomPrompt": "Aktuell benutzerdefiniert",
+    "useDefault": "Standard verwenden",
+    "decreaseValue": "{label} verringern",
+    "increaseValue": "{label} erhöhen",
+    "toggleValue": "{label} umschalten",
+    "validation": {
+      "finiteNumber": "Muss eine endliche Zahl sein",
+      "nonNegativeInteger": "Muss eine nicht negative ganze Zahl sein",
+      "contextLengthAtLeastMaxTokens": "Muss größer oder gleich der maximalen Ausgabe sein",
+      "maxTokensWithinContextLength": "Muss kleiner oder gleich der Kontextlänge sein",
+      "topPRange": "Muss größer als 0 und kleiner oder gleich 1 sein"
+    }
+  },
+  "modelPicker": {
+    "empty": "Keine Modelle gefunden",
+    "audioInputSupported": "Audioeingabe unterstützt"
+  },
+  "audio": {
+    "play": "Abspielen",
+    "pause": "Pausieren"
+  },
+  "call": {
+    "title": "Voice.ai-Anruf",
+    "description": "Klicken Sie, um den Voice.ai-Sprach-Agent zu verbinden. Sprechen Sie, sobald der Anruf verbunden ist.",
+    "start": "Sprachanruf starten",
+    "stop": "Anruf beenden",
+    "end": "Auflegen"
+  },
+  "skills": {
+    "indicator": {
+      "active": "{count} angeheftete Skills",
+      "none": "Keine angehefteten Skills"
+    },
+    "panel": {
+      "title": "Angeheftete Skills",
+      "manage": "Verwalten",
+      "empty": "Keine Skills installiert"
+    }
+  },
+  "workspace": {
+    "title": "Arbeitsbereich",
+    "collapse": "Einklappen",
+    "expand": "Erweitern",
+    "sections": {
+      "files": "Dateien",
+      "git": "Git",
+      "subagents": "subagent"
+    },
+    "plan": {
+      "section": "Plan",
+      "empty": "Noch keine Aufgaben",
+      "itemAriaLabel": "{status}: {step}",
+      "status": {
+        "pending": "Ausstehend",
+        "in_progress": "In Bearbeitung",
+        "completed": "Abgeschlossen"
+      },
+      "completedCount": "{completed}/{total} abgeschlossen"
+    },
+    "files": {
+      "section": "Dateien",
+      "empty": "Keine Dateien",
+      "loading": "Dateien werden geladen...",
+      "noWorkspace": {
+        "title": "Kein Arbeitsbereich",
+        "description": "Ordner auswählen oder hierher ziehen, um den Arbeitsbereich festzulegen",
+        "button": "Ordner auswählen"
+      },
+      "contextMenu": {
+        "openFile": "Datei öffnen",
+        "openWith": "Öffnen mit",
+        "openInApp": "In {app} öffnen",
+        "openInTerminalApp": "Ordner in {app} öffnen",
+        "openFailed": "Die Datei konnte nicht mit dieser Anwendung geöffnet werden",
+        "preferredAppUnavailable": "Die bevorzugte App ist gerade nicht verfügbar. Es wird mit der Systemstandard-App geöffnet.",
+        "revealInFolder": "Im Dateimanager anzeigen",
+        "insertPath": "In Eingabe einfügen",
+        "openWithSystemDefault": "Mit Systemstandard öffnen"
+      },
+      "watchStatus": {
+        "degraded": "Überwachung läuft im Fallback-Modus. Änderungen werden möglicherweise langsamer aktualisiert.",
+        "failed": "Dateiüberwachung ist nicht verfügbar. Aktualisiere oder wähle den Arbeitsbereich erneut aus."
+      }
+    },
+    "git": {
+      "empty": "Kein diff verfügbar",
+      "clean": "Arbeitsbereich sauber",
+      "staged": "Gestaged",
+      "unstaged": "Nicht gestaged",
+      "layoutSplit": "Geteilt",
+      "layoutUnified": "Vereint",
+      "ignoreWhitespace": "Leerzeichen ignorieren",
+      "loadFailed": "Git-Diff konnte nicht geladen werden"
+    },
+    "subagents": {
+      "empty": "Keine subagent-Sitzungen",
+      "self": "Aktueller Agent",
+      "status": {
+        "working": "Läuft",
+        "error": "Fehler",
+        "idle": "Inaktiv"
+      },
+      "liveTitle": "Aktive Delegationen",
+      "refresh": "Delegationen aktualisieren",
+      "liveEmptyTitle": "Keine aktiven Subagent-Delegationen",
+      "liveEmptyDescription": "Wenn der Agent parallele Aufgaben startet, erscheinen Live-Status und Protokolle hier.",
+      "inspect": "Ansehen",
+      "interrupt": "Unterbrechen"
+    },
+    "browser": {
+      "section": "Browser",
+      "empty": "Keine Tabs"
+    },
+    "terminal": {
+      "section": "Terminal",
+      "empty": "Keine Ausgabe",
+      "contextMenu": {
+        "terminate": "Befehl beenden",
+        "delete": "Eintrag löschen",
+        "expand": "Erweitert anzeigen",
+        "collapse": "Einklappen"
+      },
+      "output": {
+        "truncated": "[gekürzt]"
+      },
+      "noOutput": "Keine Ausgabe",
+      "status": {
+        "running": "Läuft",
+        "completed": "Erfolgreich",
+        "failed": "Fehlgeschlagen",
+        "timed_out": "Zeitüberschreitung",
+        "aborted": "Abgebrochen"
+      },
+      "new": "Neu",
+      "newTerminal": "Neues Terminal",
+      "noActiveTitle": "Kein aktives Terminal",
+      "noActiveDescription": "Öffnet eine native Terminalsitzung für diesen Arbeitsbereich.",
+      "exited": "Beendet",
+      "exitedWithCode": "Beendet ({code})",
+      "restart": "Neu starten"
+    }
+  },
+  "newThread": {
+    "title": "Bauen und erkunden"
+  },
+  "floatingWidget": {
+    "title": "Aufgabenübersicht",
+    "collapse": "Schwebende Sitzungsliste einklappen",
+    "empty": "Noch keine Agent-Sitzungen",
+    "executing": "Aktiv",
+    "sessionCount": "{count} Sitzungen",
+    "untitled": "Neuer Chat",
+    "status": {
+      "inProgress": "In Bearbeitung",
+      "done": "Abgeschlossen",
+      "error": "Fehler"
+    }
+  },
+  "permissionMode": {
+    "default": "Standardberechtigungen",
+    "fullAccess": "Vollzugriff",
+    "autoApprove": "Für mich genehmigen"
+  },
+  "sidebar": {
+    "showMore": "Mehr anzeigen",
+    "loadMoreFailed": "Laden fehlgeschlagen. Erneut versuchen",
+    "allAgents": "Alle Agents",
+    "expandSidebar": "Seitenleiste ausklappen",
+    "collapseSidebar": "Seitenleiste einklappen",
+    "themeToggle": "Thema wechseln",
+    "themeLight": "Hell",
+    "themeDark": "Dunkel",
+    "themeSystem": "System",
+    "remoteControlDisabled": "Nicht aktiviert",
+    "remoteControlStatus": {
+      "disabled": "Fernsteuerung deaktiviert",
+      "stopped": "Fernsteuerung gestoppt",
+      "starting": "Fernsteuerung startet",
+      "running": "Fernsteuerung läuft",
+      "backoff": "Fernsteuerung versucht erneut",
+      "error": "Fehler bei Fernsteuerung"
+    },
+    "groupByDate": "Nach Zeit gruppieren",
+    "groupByProject": "Nach Projekt gruppieren",
+    "pinned": "Angeheftete Chats",
+    "chats": "Chats",
+    "emptyTitle": "Noch keine Chats",
+    "emptyDescription": "Starten Sie einen neuen Chat",
+    "projectGroupActions": "Projektgruppenaktionen",
+    "moveProjectGroupTop": "Ganz nach oben verschieben",
+    "moveProjectGroupUp": "Nach oben verschieben",
+    "moveProjectGroupDown": "Nach unten verschieben",
+    "moveProjectGroupBottom": "Ganz nach unten verschieben",
+    "searchCommand": "Search",
+    "chatSection": "Chat",
+    "workspace": "Workspace",
+    "addWorkspace": "Arbeitsbereich hinzufügen",
+    "manageWorkspaces": "Arbeitsbereiche verwalten",
+    "openWorkspaceFolder": "Ordner öffnen",
+    "emptyWorkspace": "Leer",
+    "addWorkspaceFailed": "Arbeitsbereich konnte nicht hinzugefügt werden"
+  },
+  "spotlight": {
+    "placeholder": "Chats, Agent, Einstellungen und Aktionen suchen…",
+    "searching": "Suche läuft…",
+    "emptyTitle": "Keine Treffer",
+    "emptyDescription": "Versuchen Sie ein anderes Stichwort oder öffnen Sie eine aktuelle Sitzung.",
+    "hints": "↑↓ auswählen · Enter öffnen · Esc schließen · Home/Ende springen",
+    "kind": {
+      "session": "Sitzung",
+      "message": "Nachricht",
+      "agent": "Agent",
+      "setting": "Einstellung",
+      "action": "Aktion"
+    }
+  },
+  "inlineSearch": {
+    "placeholder": "Aktuellen Chat suchen",
+    "ariaLabel": "Aktuellen Chat suchen",
+    "previous": "Vorheriger Treffer",
+    "next": "Nächster Treffer",
+    "close": "Suche schließen"
+  },
+  "onboarding": {
+    "agentSwitch": {
+      "title": "Zu DeepChat Agent wechseln",
+      "description": "Wechseln Sie vor dem Chatten vom ACP Agent zurück zum DeepChat-Dialogfluss."
+    },
+    "switchModel": {
+      "description": "Wählen Sie das Modell für Ihren ersten DeepChat-Chat aus.",
+      "caption": "Verwenden Sie den hervorgehobenen Modellumschalter und wählen Sie ein verfügbares Modell."
+    },
+    "firstChat": {
+      "description": "Alles ist bereit. Senden Sie hier Ihre erste Nachricht, um die Einführung abzuschließen.",
+      "caption": "Der Fokus bleibt auf dem Eingabefeld, bis Sie die erste Nachricht wirklich senden."
+    }
+  },
+  "messageReceipt": {
+    "unread": "Ungelesen",
+    "read": "Gelesen"
+  },
+  "attachments": {
+    "chooseRepresentation": "Auswählen, wie {name} gesendet werden soll",
+    "representation": "Darstellung des Anhangs",
+    "auto": "Automatisch",
+    "sendImage": "Bild senden",
+    "useOcrText": "OCR-Text verwenden",
+    "useEmbeddedText": "Eingebetteten Text verwenden",
+    "preparing": "Anhänge werden verarbeitet…",
+    "actionRequiredTitle": "Anhang erfordert Aufmerksamkeit",
+    "actionRequiredDescription": "Mindestens ein Anhang kann nicht verwendet werden. Wählen Sie aus, wie fortgefahren werden soll.",
+    "attachmentNumber": "Anhang {number}",
+    "moreIssues": "{count} weitere Anhangprobleme",
+    "genericUnavailable": "Es sind keine verwendbaren Anhangsinhalte verfügbar.",
+    "keepDraft": "Entwurf behalten",
+    "switchVisionModel": "Zu einem Vision-Modell wechseln",
+    "retry": "Erneut versuchen",
+    "sendWithoutImageContent": "Anhangsinhalt überspringen",
+    "inspectOcrText": "OCR-Text anzeigen",
+    "ocrBadge": "OCR",
+    "embeddedTextBadge": "Text",
+    "ocrPartialBadge": "OCR · Teilweise",
+    "ocrLimitedBadge": "OCR · Begrenzt",
+    "imageBadge": "Bild",
+    "unavailableBadge": "Nicht verfügbar",
+    "ocrPreviewTitle": "OCR-Text — {name}",
+    "ocrPreviewDescription": "Etwa {tokens} Token wurden als nicht vertrauenswürdiger Anhanginhalt gesendet.",
+    "ocrPageCoverage": "Enthält Text bis Seite {page}.",
+    "ocrPageCoveragePartial": "Enthält einen Teil von Seite {page}.",
+    "ocrTextTruncated": "Dieser OCR-Text wurde vor dem Senden gekürzt.",
+    "reasons": {
+      "automatic_ocr_disabled": "Automatische OCR ist deaktiviert.",
+      "document_limit_exceeded": "Pro Anfrage kann nur eine PDF-Datei per OCR verarbeitet werden.",
+      "document_too_large": "Die PDF-Datei überschreitet die Dateigrößenbegrenzung.",
+      "image_dimensions_exceeded": "Die Abmessungen des dekodierten Bildes überschreiten das Sicherheitslimit.",
+      "image_limit_exceeded": "Dieser Durchlauf enthält mehr Bilder, als OCR verarbeiten kann.",
+      "image_payload_unavailable": "Die ursprünglichen Bilddaten sind nicht mehr verfügbar.",
+      "image_too_large": "Das Bild überschreitet das Größenlimit pro Datei.",
+      "ocr_cancelled": "OCR wurde abgebrochen.",
+      "ocr_empty": "OCR hat keinen verwendbaren Text gefunden.",
+      "ocr_failed": "OCR konnte diesen Anhang nicht verarbeiten.",
+      "ocr_queue_full": "OCR ist ausgelastet. Versuchen Sie es nach Abschluss des aktuellen Anhangs erneut.",
+      "ocr_resource_limited": "OCR wurde an der Verarbeitungsgrenze für PDF-Dateien gestoppt.",
+      "ocr_runtime_unavailable": "OCR ist auf dieser Plattform oder in dieser Installation nicht verfügbar.",
+      "invalid_attachment_snapshot": "Die gespeicherten OCR-Daten sind ungültig.",
+      "turn_ocr_budget_exhausted": "Der OCR-Text überschreitet das Anhangstextlimit dieser Nachricht.",
+      "pdf_text_unavailable": "In dieser PDF-Datei ist kein eingebetteter Text verfügbar.",
+      "requested_image_requires_vision": "„Bild senden“ erfordert ein Modell mit Vision-Unterstützung.",
+      "turn_image_bytes_exceeded": "Die Bilder in diesem Durchlauf überschreiten das Gesamtgrößenlimit.",
+      "user_skipped_attachment_content": "Der Anhangsinhalt wurde auf Ihre Anforderung hin ausgelassen.",
+      "user_skipped_image_content": "Der Bildinhalt wurde auf Ihre Anforderung hin ausgelassen.",
+      "unsupported_image_format": "Dieses Bildformat wird von OCR nicht unterstützt."
+    },
+    "pending": {
+      "blockedCount": "{count} blockiert",
+      "blocked": "Blockiert",
+      "retry": "OCR erneut versuchen",
+      "sendWithoutImageContent": "Anhangsinhalt überspringen",
+      "blockedDescription": "Dieses Element wartet auf eine Entscheidung zum Anhang.",
+      "blockedReasonMore": "{reason} Außerdem gibt es {count} weitere Probleme.",
+      "resolveFailed": "Die blockierte Nachricht konnte nicht verarbeitet werden"
+    }
+  },
+  "skillDraft": {
+    "confirmationTitle": "Skill-Entwurf",
+    "confirmationQuestion": "Ein Skill-Entwurf wurde erstellt: {name}",
+    "previewTitle": "Vorschau des Entwurfsinhalts",
+    "actions": {
+      "view": "Inhalt anzeigen",
+      "viewDescription": "SKILL.md-Inhalt des Entwurfs in der Vorschau anzeigen",
+      "install": "Als Skill installieren",
+      "installDescription": "Zur Verwaltung in den Skills-Ordner importieren",
+      "discard": "Verwerfen",
+      "discardDescription": "Diesen temporären Entwurf löschen"
+    },
+    "result": {
+      "viewed": "Die Vorschau des Entwurfsinhalts ist geöffnet. Wählen Sie Installieren oder Verwerfen.",
+      "installed": "Skill-Entwurf installiert: {name}",
+      "discarded": "Skill-Entwurf verworfen.",
+      "changed": "Der Entwurf hat sich geändert. Prüfe die aktuellen Dateien erneut.",
+      "conflict": "Dieser Skill-Name ist bereits vergeben. Wähle einen anderen Namen für den Entwurf.",
+      "unavailable": "Dieser Entwurf ist nicht mehr verfügbar.",
+      "failed": "Skill-Entwurf konnte nicht verarbeitet werden: {error}"
+    }
+  },
+  "activityCollapse": {
+    "workedFor": "Gearbeitet für {duration}",
+    "reasoningCount": "{count} Gedanke(n)",
+    "toolCallCount": "{count} Werkzeugaufruf(e)",
+    "expandLabel": "Erweitern {title}",
+    "collapseLabel": "Einklappen {title}",
+    "duration": {
+      "day": "T ",
+      "hour": "Std. ",
+      "minute": "Min. ",
+      "second": "Sek."
+    }
+  },
+  "memory": {
+    "toolbar": "Verwendete Erinnerungen",
+    "status": {
+      "archived": "Vergessen"
+    },
+    "actions": {
+      "undo": "Rückgängig",
+      "forget": "Vergessen",
+      "edit": "Bearbeiten"
+    },
+    "chip": {
+      "title": "Erinnerung aktualisiert {count}",
+      "heading": "Erinnerung aktualisiert",
+      "description": "Diese Runde hat die folgenden Erinnerungen hinzugefügt."
+    },
+    "selection": {
+      "remember": "Dies merken"
+    },
+    "turn": {
+      "title": "In dieser Runde verwendete Erinnerungen",
+      "empty": "Für diese Runde wurden keine Erinnerungen eingefügt",
+      "selected": "Ausgewählt",
+      "dropped": "Verworfen",
+      "tokens": "Token",
+      "budget": "Budget",
+      "allocation": "Verteilung des Beitragsbudgets",
+      "directive": "Anweisung",
+      "persona": "Persona",
+      "working": "Arbeitsgedächtnis",
+      "queryRecall": "Abfrageabruf",
+      "overhead": "Zusatzaufwand",
+      "unused": "Ungenutzt",
+      "overheadSummary": "Zusatzaufwand {overhead} · Ungenutzt {unused}",
+      "countOnly": "Dieser Eintrag enthält nur eine Zählübersicht.",
+      "unavailable": "Diese Erinnerung ist nicht mehr verfügbar.",
+      "noSelectedDetails": "Für diese Runde gibt es keine Erinnerungsdetails.",
+      "refreshFailed": "Aktualisierung fehlgeschlagen. Die zuletzt geladenen Erinnerungen werden angezeigt.",
+      "error": "Die für diese Runde verwendeten Erinnerungen konnten nicht geladen werden."
+    },
+    "toast": {
+      "undoSuccess": "Erinnerung wurde rückgängig gemacht",
+      "undoFailed": "Erinnerung konnte nicht rückgängig gemacht werden",
+      "forgetSuccess": "Erinnerung wurde vergessen",
+      "forgetFailed": "Erinnerung konnte nicht vergessen werden",
+      "amendFailed": "Erinnerung konnte nicht aktualisiert werden",
+      "rememberFailed": "Erinnerung konnte nicht gespeichert werden",
+      "add": {
+        "created": "Als neue Erinnerung gespeichert",
+        "updated": "Vorhandene Erinnerung aktualisiert",
+        "superseded": "In eine aktualisierte Erinnerung zusammengeführt",
+        "challenged": "Als zu prüfende Erinnerung erfasst",
+        "noop": "Keine neue Erinnerung hinzugefügt"
+      }
+    },
+    "errors": {
+      "actionFailed": "Aktion fehlgeschlagen. Bitte erneut versuchen.",
+      "amendRetryable": "Die Änderung ist fehlgeschlagen. Die ursprüngliche Erinnerung wurde wiederhergestellt. Bitte versuche es erneut.",
+      "amendRestoreFailed": "Die Änderung ist fehlgeschlagen, und die ursprüngliche Erinnerung konnte nicht wiederhergestellt werden."
+    }
+  },
+  "orchestration": {
+    "actions": {
+      "openChild": "Untergeordneten Agent öffnen"
+    },
+    "activityTitle": "Agent-Aktivität",
+    "proactive": {
+      "title": "Proaktive Zusammenarbeit",
+      "description": "Erlaubt dem übergeordneten Agent, Aufgaben zu delegieren, wenn unabhängige oder parallele Arbeit klar hilft. Kann mehr Zeit, Tokens und Ressourcen benötigen.",
+      "reasons": {
+        "session_unavailable": "Diese Sitzung ist nicht mehr verfügbar.",
+        "agent_unavailable": "Der ausgewählte Agent ist nicht verfügbar.",
+        "deepchat_agent_required": "Proaktive Zusammenarbeit erfordert einen DeepChat Agent.",
+        "regular_parent_required": "Proaktive Zusammenarbeit ist in einer untergeordneten Sitzung nicht verfügbar.",
+        "agent_policy_unavailable": "Die Richtlinie für Zusammenarbeit konnte nicht geladen werden.",
+        "subagents_disabled": "Aktivieren Sie Subagents für diesen Agent, um proaktive Zusammenarbeit zu verwenden."
+      }
+    }
+  },
+  "guardStop": {
+    "maxToolCalls": "Das Limit für Werkzeugaufrufe wurde erreicht, bevor die Aufgabe fertig war.",
+    "noProgress": "Wiederholt identische Werkzeugergebnisse brachten keinen Fortschritt, daher wurde der Agent gestoppt.",
+    "maxTurns": "Das Limit für Anbieter-Runden wurde erreicht, bevor die Aufgabe fertig war.",
+    "continueMessage": "Bitte dort fortfahren, wo zuletzt aufgehört wurde."
+  },
+  "acpExtensions": {
+    "inputTitle": "Input requested by {agent}",
+    "expires": "Expires at {time}",
+    "answerFailed": "The answer could not be submitted. Check the form and try again.",
+    "waitingExternal": "Waiting for the agent to confirm completion in the browser.",
+    "externalComplete": "The agent confirmed completion.",
+    "sessionStatus": "Agent status",
+    "staleSnapshot": "Showing the last snapshot. Task actions require a fresh update.",
+    "operationFailed": "The operation could not be completed. Please try again.",
+    "context_compaction": "Context compaction",
+    "retry": "Retrying",
+    "usage": "Cumulative usage",
+    "incompleteUsage": "Usage is incomplete; continuity could not be verified.",
+    "model": "Model",
+    "input": "Input",
+    "output": "Output",
+    "cache": "Cache read",
+    "cost": "Cost",
+    "total": "Total",
+    "unknownCost": "Unknown",
+    "rateLimits": "Rate limits",
+    "refresh": "Refresh",
+    "noData": "No data reported",
+    "resetsAt": "Resets",
+    "balance": "Balance",
+    "monthlyUsed": "Monthly usage",
+    "goal": "Goal",
+    "goalObjective": "Describe the goal",
+    "setGoal": "Start goal",
+    "pause": "Pause",
+    "resume": "Resume",
+    "clear": "Clear",
+    "tokens": "Tokens",
+    "iterations": "Iterations",
+    "tasks": "Tasks",
+    "toolCalls": "Tool calls",
+    "readOutput": "Read output",
+    "cancelTask": "Cancel task",
+    "subagentOutput": "Subagent output",
+    "incompleteOutput": "Output is incomplete.",
+    "reasoning": "Reasoning",
+    "pending": "Pending",
+    "in_progress": "In progress",
+    "running": "Running",
+    "completed": "Completed",
+    "complete": "Complete",
+    "active": "Active",
+    "paused": "Paused",
+    "blocked": "Blocked",
+    "limited": "Limit reached",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "unknown": "Unknown",
+    "timed_out": "Timed out",
+    "killed": "Cancelled",
+    "lost": "Lost",
+    "subagent": "Subagent",
+    "background": "Background",
+    "scheduled": "Scheduled",
+    "steer_accepted": "Accepted; waiting to apply",
+    "steer_applied": "Applied to the current turn",
+    "steer_failed": "Not applied",
+    "steer_unknown": "Delivery unknown; not sent again",
+    "history": "Remote history",
+    "readHistory": "Read history",
+    "historyPreviewOnly": "Preview only: this adapter has no verified replay boundary.",
+    "importHistory": "Import into an empty conversation",
+    "historyPreview": "View history",
+    "user": "You",
+    "assistant": "Assistant",
+    "forkBaseline": "Usage inherited at fork",
+    "forkUsage": "Usage since fork",
+    "unknownBaseline": "The inherited usage baseline is unknown.",
+    "final_answer": "Final answer",
+    "commentary": "Progress",
+    "usageDetails": "Usage details",
+    "cacheWrite": "Cache write",
+    "webSearch": "Web searches",
+    "latestUsage": "Latest operation",
+    "parentTask": "Parent task",
+    "parentRun": "Parent run",
+    "contextWindow": "Context window"
+  },
+  "terminal": {
+    "title": "Terminal",
+    "label": "Sitzungsterminal",
+    "restart": "Neu starten",
+    "kill": "Beenden",
+    "workdirChanged": "Verzeichnis geändert · zum Übernehmen neu starten",
+    "status": {
+      "starting": "Shell wird gestartet…",
+      "exited": "Prozess beendet (Code {code})",
+      "error": "Terminal nicht verfügbar",
+      "capacity": "Zu viele Terminals aktiv. Schließen Sie eines und versuchen Sie es erneut.",
+      "otherWindow": "Dieses Terminal ist in einem anderen Fenster geöffnet"
+    },
+    "noWorkdir": {
+      "title": "Kein Arbeitsverzeichnis",
+      "description": "Wählen Sie einen Ordner, um dort ein Terminal zu öffnen"
+    },
+    "workdirMissing": {
+      "title": "Arbeitsverzeichnis nicht gefunden",
+      "description": "Der Ordner wurde möglicherweise verschoben oder gelöscht. Wählen Sie einen anderen."
+    }
+  },
+  "acp": {
+    "checkConfig": "ACP-Konfiguration prüfen"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Frühere Schritte zusammenfassen, um den Gesprächskontext zu komprimieren",
+      "new": "Einen neuen Gesprächsverlauf starten",
+      "clear": "Nachrichten im aktuellen Gespräch löschen",
+      "acpFallback": "ACP-Sitzungsbefehl"
+    },
+    "mentions": {
+      "workspace": "Aktives Arbeitsbereichsverzeichnis referenzieren",
+      "session": "Ein früheres Gespräch suchen und referenzieren",
+      "skill": "Einen gebundenen Agent-Skill aufrufen"
+    },
+    "suggestionKind": {
+      "file": "Datei",
+      "skill": "Skill",
+      "session": "Sitzung",
+      "command": "Befehl",
+      "mention": "Erwähnung"
+    }
+  },
+  "interaction": {
+    "interrupted": "Unterbrochen",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Die App wurde vor Ihrer Antwort geschlossen.",
+      "permission_interrupted": "Die App wurde vor der Berechtigungsentscheidung geschlossen.",
+      "turn_interrupted": "Die Antwort wurde vor dem Abschluss unterbrochen."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Ausgabelimit erreicht.",
+    "maxTurnRequests": "Anfragelimit für diese Runde erreicht.",
+    "generic": "Die Antwort wurde vor dem Abschluss abgeschnitten.",
+    "continue": "Fortfahren"
+  }
+}

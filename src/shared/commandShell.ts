@@ -1,6 +1,4 @@
-import { z } from 'zod'
-
-export const AgentCommandShellPreferenceSchema = z.enum([
+export const AGENT_COMMAND_SHELL_PREFERENCES = [
   'auto',
   'bash',
   'zsh',
@@ -10,192 +8,201 @@ export const AgentCommandShellPreferenceSchema = z.enum([
   'cmd',
   'git-bash',
   'wsl'
-])
+] as const
 
-export const AgentCommandShellConfigSchema = z
-  .object({
-    preference: AgentCommandShellPreferenceSchema,
-    gitBashExecutableOverride: z.string().trim().min(1).max(4_096).optional()
-  })
-  .strict()
+export type AgentCommandShellPreference = (typeof AGENT_COMMAND_SHELL_PREFERENCES)[number]
 
-export const CommandShellProfileSchema = z.enum([
-  'posix',
-  'bash',
-  'zsh',
-  'fish',
-  'cmd',
-  'windows-powershell',
-  'powershell-core',
-  'git-bash',
-  'wsl'
-])
+export interface AgentCommandShellConfig {
+  preference: AgentCommandShellPreference
+  gitBashExecutableOverride?: string
+}
 
-export const CommandShellDialectSchema = z.enum(['posix', 'cmd', 'powershell'])
-export const CommandShellPathStyleSchema = z.enum(['native', 'win32', 'msys', 'wsl'])
+export type CommandShellProfile =
+  | 'posix'
+  | 'bash'
+  | 'zsh'
+  | 'fish'
+  | 'cmd'
+  | 'windows-powershell'
+  | 'powershell-core'
+  | 'git-bash'
+  | 'wsl'
 
-const ResolvedPosixCommandShellSchema = z.object({
-  profile: z.literal('posix'),
-  dialect: z.literal('posix'),
-  pathStyle: z.literal('native'),
-  executable: z.string().min(1),
-  args: z.tuple([z.literal('-c')]),
-  displayName: z.string().min(1)
-})
+export type CommandShellDialect = 'posix' | 'cmd' | 'powershell'
+export type CommandShellPathStyle = 'native' | 'win32' | 'msys' | 'wsl'
 
-const ResolvedBashCommandShellSchema = z.object({
-  profile: z.literal('bash'),
-  dialect: z.literal('posix'),
-  pathStyle: z.literal('native'),
-  executable: z.string().min(1),
-  args: z.tuple([z.literal('-c')]),
-  displayName: z.literal('Bash')
-})
+type ResolvedPosixCommandShell = {
+  profile: 'posix'
+  dialect: 'posix'
+  pathStyle: 'native'
+  executable: string
+  args: ['-c']
+  displayName: string
+}
 
-const ResolvedZshCommandShellSchema = z.object({
-  profile: z.literal('zsh'),
-  dialect: z.literal('posix'),
-  pathStyle: z.literal('native'),
-  executable: z.string().min(1),
-  args: z.tuple([z.literal('-c')]),
-  displayName: z.literal('Zsh')
-})
+type ResolvedBashCommandShell = {
+  profile: 'bash'
+  dialect: 'posix'
+  pathStyle: 'native'
+  executable: string
+  args: ['-c']
+  displayName: 'Bash'
+}
 
-const ResolvedFishCommandShellSchema = z.object({
-  profile: z.literal('fish'),
-  dialect: z.literal('posix'),
-  pathStyle: z.literal('native'),
-  executable: z.string().min(1),
-  args: z.tuple([z.literal('-c')]),
-  displayName: z.literal('Fish')
-})
+type ResolvedZshCommandShell = {
+  profile: 'zsh'
+  dialect: 'posix'
+  pathStyle: 'native'
+  executable: string
+  args: ['-c']
+  displayName: 'Zsh'
+}
 
-const ResolvedCmdCommandShellSchema = z.object({
-  profile: z.literal('cmd'),
-  dialect: z.literal('cmd'),
-  pathStyle: z.literal('win32'),
-  executable: z.literal('cmd.exe'),
-  args: z.tuple([z.literal('/c')]),
-  displayName: z.literal('Command Prompt')
-})
+type ResolvedFishCommandShell = {
+  profile: 'fish'
+  dialect: 'posix'
+  pathStyle: 'native'
+  executable: string
+  args: ['-c']
+  displayName: 'Fish'
+}
 
-const ResolvedWindowsPowerShellSchema = z.object({
-  profile: z.literal('windows-powershell'),
-  dialect: z.literal('powershell'),
-  pathStyle: z.literal('win32'),
-  executable: z.literal('powershell.exe'),
-  args: z.tuple([z.literal('-NoProfile'), z.literal('-Command')]),
-  displayName: z.literal('Windows PowerShell')
-})
+type ResolvedCmdCommandShell = {
+  profile: 'cmd'
+  dialect: 'cmd'
+  pathStyle: 'win32'
+  executable: 'cmd.exe'
+  args: ['/c']
+  displayName: 'Command Prompt'
+}
 
-const ResolvedPowerShellCoreSchema = z.object({
-  profile: z.literal('powershell-core'),
-  dialect: z.literal('powershell'),
-  pathStyle: z.literal('win32'),
-  executable: z.literal('pwsh.exe'),
-  args: z.tuple([z.literal('-NoProfile'), z.literal('-Command')]),
-  displayName: z.literal('PowerShell 7')
-})
+type ResolvedWindowsPowerShell = {
+  profile: 'windows-powershell'
+  dialect: 'powershell'
+  pathStyle: 'win32'
+  executable: 'powershell.exe'
+  args: ['-NoProfile', '-Command']
+  displayName: 'Windows PowerShell'
+}
 
-const ResolvedGitBashCommandShellSchema = z.object({
-  profile: z.literal('git-bash'),
-  dialect: z.literal('posix'),
-  pathStyle: z.literal('msys'),
-  executable: z.string().min(1),
-  args: z.tuple([z.literal('-c')]),
-  displayName: z.literal('Git Bash')
-})
+type ResolvedPowerShellCore = {
+  profile: 'powershell-core'
+  dialect: 'powershell'
+  pathStyle: 'win32'
+  executable: 'pwsh.exe'
+  args: ['-NoProfile', '-Command']
+  displayName: 'PowerShell 7'
+}
 
-const ResolvedWslCommandShellSchema = z.object({
-  profile: z.literal('wsl'),
-  dialect: z.literal('posix'),
-  pathStyle: z.literal('wsl'),
-  executable: z.string().regex(/^[a-z]:\\.+\\System32\\wsl\.exe$/i),
-  args: z.tuple([z.literal('--exec'), z.literal('bash'), z.literal('-lc')]),
-  displayName: z.literal('WSL')
-})
+type ResolvedGitBashCommandShell = {
+  profile: 'git-bash'
+  dialect: 'posix'
+  pathStyle: 'msys'
+  executable: string
+  args: ['-c']
+  displayName: 'Git Bash'
+}
 
-export const ResolvedCommandShellSchema = z.discriminatedUnion('profile', [
-  ResolvedPosixCommandShellSchema,
-  ResolvedBashCommandShellSchema,
-  ResolvedZshCommandShellSchema,
-  ResolvedFishCommandShellSchema,
-  ResolvedCmdCommandShellSchema,
-  ResolvedWindowsPowerShellSchema,
-  ResolvedPowerShellCoreSchema,
-  ResolvedGitBashCommandShellSchema,
-  ResolvedWslCommandShellSchema
-])
+type ResolvedWslCommandShell = {
+  profile: 'wsl'
+  dialect: 'posix'
+  pathStyle: 'wsl'
+  executable: string
+  args: ['--exec', 'bash', '-lc']
+  displayName: 'WSL'
+}
 
-export const GitBashResolutionSourceSchema = z.enum(['override', 'common-path', 'git-path'])
-export const GitBashResolutionErrorSchema = z.enum([
-  'unsupported-platform',
-  'override-invalid',
-  'not-found',
-  'validation-failed'
-])
+type ResolvedCommandShellUnion =
+  | ResolvedPosixCommandShell
+  | ResolvedBashCommandShell
+  | ResolvedZshCommandShell
+  | ResolvedFishCommandShell
+  | ResolvedCmdCommandShell
+  | ResolvedWindowsPowerShell
+  | ResolvedPowerShellCore
+  | ResolvedGitBashCommandShell
+  | ResolvedWslCommandShell
 
-export const GitBashAvailabilitySchema = z.union([
-  z.object({
-    supported: z.literal(true),
-    available: z.literal(true),
-    executable: z.string().min(1),
-    source: GitBashResolutionSourceSchema
-  }),
-  z.object({
-    supported: z.literal(true),
-    available: z.literal(false),
-    error: z.enum(['override-invalid', 'not-found', 'validation-failed'])
-  }),
-  z.object({
-    supported: z.literal(false),
-    available: z.literal(false),
-    error: z.literal('unsupported-platform')
-  })
-])
-
-export const WslAvailabilitySchema = z.union([
-  z.object({
-    supported: z.literal(true),
-    available: z.literal(true),
-    distribution: z.string().min(1)
-  }),
-  z.object({
-    supported: z.literal(true),
-    available: z.literal(false),
-    error: z.enum(['not-installed', 'unavailable'])
-  }),
-  z.object({
-    supported: z.literal(false),
-    available: z.literal(false),
-    error: z.literal('unsupported-platform')
-  })
-])
-
-export type WslAvailability = z.infer<typeof WslAvailabilitySchema>
-export type AgentCommandShellPreference = z.infer<typeof AgentCommandShellPreferenceSchema>
-export type AgentCommandShellConfig = z.infer<typeof AgentCommandShellConfigSchema>
-export type CommandShellProfile = z.infer<typeof CommandShellProfileSchema>
-export type CommandShellDialect = z.infer<typeof CommandShellDialectSchema>
-export type CommandShellPathStyle = z.infer<typeof CommandShellPathStyleSchema>
 type DeepReadonlyCommandShell<Shell extends { args: readonly string[] }> = Shell extends unknown
   ? Readonly<Omit<Shell, 'args'> & { args: Readonly<Shell['args']> }>
   : never
 
-export type ResolvedCommandShell = DeepReadonlyCommandShell<
-  z.infer<typeof ResolvedCommandShellSchema>
->
-export type GitBashResolutionSource = z.infer<typeof GitBashResolutionSourceSchema>
-export type GitBashResolutionError = z.infer<typeof GitBashResolutionErrorSchema>
-export type GitBashAvailability = z.infer<typeof GitBashAvailabilitySchema>
+export type ResolvedCommandShell = DeepReadonlyCommandShell<ResolvedCommandShellUnion>
+
+export type GitBashResolutionSource = 'override' | 'common-path' | 'git-path'
+export type GitBashResolutionError =
+  'unsupported-platform' | 'override-invalid' | 'not-found' | 'validation-failed'
+
+export type GitBashAvailability =
+  | {
+      supported: true
+      available: true
+      executable: string
+      source: GitBashResolutionSource
+    }
+  | {
+      supported: true
+      available: false
+      error: 'override-invalid' | 'not-found' | 'validation-failed'
+    }
+  | {
+      supported: false
+      available: false
+      error: 'unsupported-platform'
+    }
+
+export type WslAvailability =
+  | {
+      supported: true
+      available: true
+      distribution: string
+    }
+  | {
+      supported: true
+      available: false
+      error: 'not-installed' | 'unavailable'
+    }
+  | {
+      supported: false
+      available: false
+      error: 'unsupported-platform'
+    }
 
 export const DEFAULT_AGENT_COMMAND_SHELL_CONFIG: AgentCommandShellConfig = Object.freeze({
   preference: 'auto'
 })
 
+const VALID_PREFERENCES = new Set<string>(AGENT_COMMAND_SHELL_PREFERENCES)
+
 export function normalizeAgentCommandShellConfig(value: unknown): AgentCommandShellConfig {
-  const parsed = AgentCommandShellConfigSchema.safeParse(value)
-  return parsed.success ? parsed.data : DEFAULT_AGENT_COMMAND_SHELL_CONFIG
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return DEFAULT_AGENT_COMMAND_SHELL_CONFIG
+  }
+  const record = value as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (key !== 'preference' && key !== 'gitBashExecutableOverride') {
+      return DEFAULT_AGENT_COMMAND_SHELL_CONFIG
+    }
+  }
+  const preference = record.preference
+  if (typeof preference !== 'string' || !VALID_PREFERENCES.has(preference)) {
+    return DEFAULT_AGENT_COMMAND_SHELL_CONFIG
+  }
+  const rawOverride = record.gitBashExecutableOverride
+  if (rawOverride === undefined) {
+    return { preference: preference as AgentCommandShellPreference }
+  }
+  if (typeof rawOverride !== 'string') {
+    return DEFAULT_AGENT_COMMAND_SHELL_CONFIG
+  }
+  const trimmed = rawOverride.trim()
+  if (trimmed.length < 1 || trimmed.length > 4_096) {
+    return DEFAULT_AGENT_COMMAND_SHELL_CONFIG
+  }
+  return {
+    preference: preference as AgentCommandShellPreference,
+    gitBashExecutableOverride: trimmed
+  }
 }
 
 const MAX_SHELL_DISPLAY_NAME_CHARS = 128

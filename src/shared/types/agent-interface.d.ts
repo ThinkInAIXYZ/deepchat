@@ -89,6 +89,7 @@ export interface SessionGenerationSettings {
   verbosity?: Verbosity
   imageGeneration?: ImageGenerationOptions
   videoGeneration?: VideoGenerationOptions
+  persistedMaxTokens?: number | null
 }
 
 export interface AgentTapeInfo {
@@ -298,17 +299,14 @@ export interface SendMessageInput {
   files?: MessageFile[]
   search?: boolean
   activeSkills?: string[]
+  skillProjectDir?: string | null
   inlineItems?: UserMessageInlineItem[]
   attachmentFallbackPolicy?: AttachmentFallbackPolicy
 }
 
 export type PendingSessionInputMode = 'queue' | 'steer'
 export type PendingSessionInputState =
-  | 'pending'
-  | 'claimed'
-  | 'blocked'
-  | 'retry_required'
-  | 'consumed'
+  'pending' | 'claimed' | 'blocked' | 'retry_required' | 'consumed'
 
 export interface PendingSessionInputRecord {
   id: string
@@ -327,14 +325,7 @@ export interface PendingSessionInputRecord {
 }
 
 export type AssistantBlockType =
-  | 'content'
-  | 'search'
-  | 'reasoning_content'
-  | 'plan'
-  | 'error'
-  | 'tool_call'
-  | 'action'
-  | 'image'
+  'content' | 'search' | 'reasoning_content' | 'plan' | 'error' | 'tool_call' | 'action' | 'image'
 
 export interface ToolCallBlockData {
   id?: string
@@ -434,6 +425,8 @@ export interface MessageMetadata {
     revision?: number
     turnId?: string
     imported?: boolean
+    /** Persisted native scheduler provenance; never set for normal user input. */
+    nonOperator?: boolean
     source?: DimTimelinePosition
   }
   acp?: { remoteSessionId: string; turnId?: string; historyDigest?: string }
@@ -824,6 +817,8 @@ export type ToolInteractionResponse =
       kind: 'permission'
       granted: boolean
       remember?: true
+      optionId?: string
+      cancelled?: true
       permissionRequestId?: string
     }
   | {

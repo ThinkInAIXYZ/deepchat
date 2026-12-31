@@ -1,0 +1,73 @@
+name: NSH Beta Channel Sync
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published prerelease tag to promote to the nsh-beta channel (e.g. v1.3.0-beta.1).
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nsh-beta-channel-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-beta-manifest:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.release.prerelease == true && github.event.release.tag_name != 'nsh-beta')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download signed NSH manifest from published prerelease
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+        run: |
+          mkdir -p beta-manifest
+          if ! gh release download "${SOURCE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern "latest.json" \
+            --pattern "latest.json.sig" \
+            --pattern "notes.*.md" \
+            --dir beta-manifest; then
+            echo "Release ${SOURCE_TAG} does not contain NSH updater manifests; skipping beta channel sync."
+            echo "has_manifest=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if [[ ! -f beta-manifest/latest.json || ! -f beta-manifest/latest.json.sig ]]; then
+            echo "Release ${SOURCE_TAG} is missing latest.json or latest.json.sig; skipping beta channel sync."
+            echo "has_manifest=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          echo "source_tag=${SOURCE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "has_manifest=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish rolling nsh-beta channel manifest
+        if: steps.download.outputs.has_manifest == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_TAG: ${{ steps.download.outputs.source_tag }}
+        run: |
+          if gh release view nsh-beta --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload nsh-beta beta-manifest/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber
+            gh release edit nsh-beta \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "DeepChat NSH Beta Channel" \
+              --notes "Rolling signed NSH beta updater index pointing to ${SOURCE_TAG}."
+          else
+            gh release create nsh-beta beta-manifest/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --prerelease \
+              --title "DeepChat NSH Beta Channel" \
+              --notes "Rolling signed NSH beta updater index pointing to ${SOURCE_TAG}."
+          fi

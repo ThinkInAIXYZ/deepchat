@@ -1,5 +1,3 @@
-import { z } from 'zod'
-
 export const SYNC_HOST_PROTOCOL_VERSION = 1 as const
 export const SYNC_HOST_PROTOCOL_NAME = 'sync/v1' as const
 
@@ -34,74 +32,66 @@ export const SYNC_HOST_SNAPSHOT_ID_HEADER = 'x-deepchat-snapshot-id'
 export const SYNC_HOST_SNAPSHOT_HASH_HEADER = 'x-deepchat-snapshot-sha256'
 export const SYNC_HOST_DEVICE_HEADER = 'x-deepchat-device-id'
 
-export const SyncHostCapabilitySchema = z.enum(['snapshot', 'range', 'prepare', 'push', 'events'])
-export type SyncHostCapability = z.infer<typeof SyncHostCapabilitySchema>
+export type SyncHostCapability = 'snapshot' | 'range' | 'prepare' | 'push' | 'events'
 
-export const SyncHostHandshakeSchema = z.object({
-  protocol: z.literal(SYNC_HOST_PROTOCOL_NAME),
-  protocolVersion: z.number().int().positive(),
-  hostId: z.string(),
-  appVersion: z.string(),
-  capabilities: z.array(SyncHostCapabilitySchema),
-  encryption: z.object({
-    payload: z.literal('none'),
-    transport: z.literal('tls')
-  })
-})
-export type SyncHostHandshake = z.infer<typeof SyncHostHandshakeSchema>
+export interface SyncHostHandshake {
+  protocol: typeof SYNC_HOST_PROTOCOL_NAME
+  protocolVersion: number
+  hostId: string
+  appVersion: string
+  capabilities: SyncHostCapability[]
+  encryption: {
+    payload: 'none'
+    transport: 'tls'
+  }
+}
 
-export const SyncHostSnapshotInfoSchema = z.object({
-  fileName: z.string(),
-  size: z.number().int().nonnegative(),
-  sha256: z.string(),
-  backupFormatVersion: z.number().int().nonnegative().nullable(),
-  databaseEncrypted: z.boolean()
-})
-export type SyncHostSnapshotInfo = z.infer<typeof SyncHostSnapshotInfoSchema>
+export interface SyncHostSnapshotInfo {
+  fileName: string
+  size: number
+  sha256: string
+  backupFormatVersion: number | null
+  databaseEncrypted: boolean
+}
 
-export const SyncHostStatusSchema = z.object({
-  snapshot: SyncHostSnapshotInfoSchema.nullable(),
-  serverTime: z.number().int().nonnegative(),
-  preparing: z.boolean().default(false),
-  preparationError: z.string().nullable().default(null)
-})
-export type SyncHostStatus = z.infer<typeof SyncHostStatusSchema>
+export interface SyncHostStatus {
+  snapshot: SyncHostSnapshotInfo | null
+  serverTime: number
+  preparing: boolean
+  preparationError: string | null
+}
 
-export const SyncHostPairRequestSchema = z.object({
-  code: z.string().min(1).max(256),
-  deviceName: z.string().trim().min(1).max(SYNC_HOST_DEVICE_NAME_MAX_LENGTH),
-  bidirectional: z.boolean().optional(),
-  replicaId: z.uuid().optional()
-})
-export type SyncHostPairRequest = z.infer<typeof SyncHostPairRequestSchema>
+export interface SyncHostPairRequest {
+  code: string
+  deviceName: string
+  bidirectional?: boolean
+  replicaId?: string
+}
 
-export const SyncHostPairResponseSchema = z.object({
-  deviceId: z.string(),
-  deviceName: z.string(),
-  token: z.string()
-})
-export type SyncHostPairResponse = z.infer<typeof SyncHostPairResponseSchema>
+export interface SyncHostPairResponse {
+  deviceId: string
+  deviceName: string
+  token: string
+}
 
-export const SyncHostDeviceViewSchema = z.object({
-  deviceId: z.string(),
-  name: z.string(),
-  createdAt: z.number().int().nonnegative(),
-  expiresAt: z.number().int().nonnegative().nullable(),
-  lastSeenAt: z.number().int().nonnegative().nullable(),
-  revoked: z.boolean(),
-  writable: z.boolean(),
-  requestedWrite: z.boolean()
-})
-export type SyncHostDeviceView = z.infer<typeof SyncHostDeviceViewSchema>
+export interface SyncHostDeviceView {
+  deviceId: string
+  name: string
+  createdAt: number
+  expiresAt: number | null
+  lastSeenAt: number | null
+  revoked: boolean
+  writable: boolean
+  requestedWrite: boolean
+}
 
-export const SyncHostAuditEntrySchema = z.object({
-  at: z.number().int().nonnegative(),
-  method: z.string(),
-  path: z.string(),
-  status: z.number().int(),
-  bytes: z.number().int().nonnegative(),
-  deviceId: z.string().nullable(),
-  clientIp: z.string().nullable(),
-  suppressed: z.number().int().nonnegative()
-})
-export type SyncHostAuditEntry = z.infer<typeof SyncHostAuditEntrySchema>
+export interface SyncHostAuditEntry {
+  at: number
+  method: string
+  path: string
+  status: number
+  bytes: number
+  deviceId: string | null
+  clientIp: string | null
+  suppressed: number
+}

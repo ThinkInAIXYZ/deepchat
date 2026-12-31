@@ -1,5 +1,224 @@
 # Changelog
 
+## v1.3.0-beta.0 (2026-12-28)
+- Moved the desktop app to NSH and the native Rust runtime. This beta includes chat, ACP agents, browser tools and scheduled tasks.
+- Added native messaging for Feishu/Lark, Discord, QQ Bot and Weixin iLink. Sign in again if an existing iLink account has no saved login token.
+- Scheduled jobs can send summaries or full results to paired Telegram, Feishu/Lark, Discord and iLink conversations. Check delivery results separately from the job status.
+
+- 桌面端迁移至 NSH 和 Rust 原生运行时，支持对话、ACP 智能体、浏览器工具和定时任务。
+- 接入飞书/Lark、Discord、QQ Bot 和微信 iLink 收发消息。旧版 iLink 账户如未保存登录凭据，请重新扫码登录。
+- 定时任务可向已配对的 Telegram、飞书/Lark、Discord 和微信 iLink 会话推送摘要或全文，投递结果与任务状态分开显示。
+
+## v1.2.2-beta.1 (2026-12-31)
+- Added Nodecode as a built-in OpenAI-compatible provider, disabled by default, with API-key authentication and the `nodecode-cyber-v1` chat model.
+- Added AI API (aiapi.network) as a built-in OpenAI-compatible provider, disabled by default, with chat, image and embedding model discovery plus monthly usage and remaining-credit display when the key permits it.
+- Added TokenDance as an opt-in chat provider with API-key or browser-based key creation, chat model discovery and CNY account-balance display.
+- Added the optional AskPull MCP preset for comparing answers from multiple AI platforms. It is disabled by default, bills valid answers and data lookups against an AskPull balance with a price limit, and should not receive confidential data.
+- Fixed RTF table extraction so line breaks and tabs inside cells become spaces instead of creating extra rows or columns.
+- Fixed Telegram Markdown tables so escaped pipes remain cell text in new replies and edits.
+- Fixed Feishu heading sizes so comments inside code blocks no longer make real headings shrink unexpectedly.
+- 新增 Nodecode 内置 OpenAI 兼容服务商，默认禁用，支持 API Key 认证与 `nodecode-cyber-v1` 聊天模型。
+- 新增 AI API（aiapi.network）内置 OpenAI 兼容服务商，默认禁用，支持聊天、图像与嵌入模型发现，并在密钥权限允许时显示本月用量与剩余额度。
+- 新增 TokenDance 可选聊天服务商，支持 API Key 或浏览器引导创建密钥、聊天模型发现与人民币账户余额显示。
+- MCP 中心新增可选的 AskPull 预设，用于比较多个 AI 平台的回答。默认禁用；有效回答与数据查询会按 AskPull 余额计费并需要价格上限，请勿向其发送机密数据。
+- 修复 RTF 表格提取，将单元格内的换行与制表符转换为空格，不再产生额外的行或列。
+- 修复 Telegram Markdown 表格，使转义竖线在新回复与编辑消息中始终保留为单元格内容。
+- 修复飞书标题字号，代码块中的注释不再导致真实标题意外缩小。
+
+## v1.2.1 (2026-12-30)
+- Added built-in providers: HopBase, Hopscotch, Kunavo, Scrokroad, Fluence, BeatAPI, Guts Verse, Ainestra Cloud, Xindu, Scenepond, DropRouter, HaryAI, Sidehop, Voight, BullModel, OakLM, SpicyAPI, LLM Hub and Trace Engine, plus the opt-in dory2-metal local provider for Apple Silicon. All are disabled by default, and Trace Engine offers a guided device-flow connection. Renamed the UberLLM preset to MartLLM, which now reads MartLLM's catalog for context limits and tool, reasoning and vision capabilities while preserving the provider id, endpoint and saved settings.
+- Added MCP Center presets for TestMu Embody, TranscriptFetch, MakersMCP, claude-mem, Magic Hour, FeedMCP, Taskade, QuestionPunk, Roam Virtual Office, Postey, loopling, HypePaper, MCPEmails, Studio Router, Health Vietnam, Mint Free 3D Models, SupaBird, OpenAgentForum, battle.training, Wireseal Docs, Worker Planner and Prefectures Japan Trip. All are listed but disabled by default. Some consume prepaid credit to generate media, and Worker Planner runs locally through npx with Node 24.24+ and npm 11.
+- Added Freefall as the official macOS Computer Use plugin for macOS 14 and later on Apple Silicon and Intel, with permission checks, a guided setup window, window observation, visual input feedback and screenshot results for vision-capable models.
+- Added WSL as an explicit shell for built-in agent commands on Windows, with default-distribution checks, workspace path translation and shell-scoped session approvals.
+- Improved automatic compaction for long chats. Custom thresholds now take effect with 80 reserved for the system default, sending a message counts the new message and extra context so compaction can start earlier, and a supported context length error can compact history and retry once. An error that also carries rate-limit signals retries instead of compacting. An interrupted stream can retry once before the answer text starts.
+- Memory recall now uses the latest processed user input on the current branch, so scheduler wake-ups, background notifications, unprocessed drafts and copied parent history no longer replace it. Plugin permissions are rechecked before reused context.
+- Improved startup performance and idle resource use by deferring background services and lazy-loading heavy native dependencies.
+- Remote channels: ACP permission requests now appear in Telegram, Feishu, Discord, QQ Bot and WeChat iLink chats, and one busy conversation no longer blocks delivery for others. Discord and Telegram honor rate limits and retry after the requested delay, Discord no longer splits emoji between chunks, Feishu reads rich text and images, Telegram can stop a running reply, and split messages keep their code blocks. Discord, Feishu, QQ and WeChat iLink no longer stop waiting for replies after five minutes, and an ACP turn that fails after the prompt was sent is no longer replayed with the next message.
+- Hardened OpenAI-compatible provider discovery with endpoint filtering, clearer errors, URL normalization, timeout diagnostics and cross-origin credential safety. Added pagination for Anthropic and Gemini model lists, plus `nextCursor` pagination for MCP tools, prompts and resources. Install deeplinks preserve raw `+` characters in Base64 payloads.
+- Document reading: Word pagination keeps top-level headings with their sections, PowerPoint and OpenDocument knowledge-base extraction follows document order, CSV and TSV previews handle quoted delimiters, escaped quotes, multiline cells and BOMs, UTF-16 files with a byte order mark are read correctly, RTF extraction honors document code pages and nested formatting, and knowledge-base chunking keeps emoji and other grapheme clusters intact.
+- Interface and settings: a missing output limit is derived from the context window and in-progress edits survive model refreshes, IME composition no longer triggers Enter in command inputs, settings search and provider renaming, an old cache can no longer hide the default settings of newer models, custom New API providers require a gateway address, workspace previews render sanitized SVGs and block sensitive paths, workspace Git status and diffs handle subfolders, submodules and non-ASCII names, and `deepchat://start` links keep ordinary words such as `one` and `phone`.
+- Fixed ACP session restoration appending replayed history, refused prompts being replayed, bulk conversation changes ignoring sessions that changed mid-operation, `%`, `_` and `\` being treated as SQL wildcards in conversation search, unpublished drafts blocking beta update discovery, MCP empty server lists and custom servers named after retired presets, Nowledge Mem exports dropping a temperature of `0`, FastGPT results missing answers, and Windows ARM64 installation with the NSIS installer. Reset Configuration now reports shell-file deletion failures instead of restarting as if it succeeded.
+- 新增内置服务商：HopBase、Hopscotch、Kunavo、Scrokroad、Fluence、BeatAPI、Guts Verse、Ainestra Cloud、Xindu、Scenepond、DropRouter、HaryAI、Sidehop、Voight、BullModel、OakLM、SpicyAPI、LLM Hub 和 Trace Engine，以及可选启用的 Apple Silicon 本地服务商 dory2-metal。以上服务商默认均不启用，Trace Engine 提供设备码引导连接。将 UberLLM 预设更名为 MartLLM，现在可读取 MartLLM 目录中的上下文长度以及工具、推理和视觉能力，同时保留服务商 ID、接口地址和已保存设置。
+- MCP 中心新增 TestMu Embody、TranscriptFetch、MakersMCP、claude-mem、Magic Hour、FeedMCP、Taskade、QuestionPunk、Roam Virtual Office、Postey、loopling、HypePaper、MCPEmails、Studio Router、Health Vietnam、Mint Free 3D Models、SupaBird、OpenAgentForum、battle.training、Wireseal Docs、Worker Planner 和 Prefectures Japan Trip 预设，默认均列出但不启用。部分预设生成媒体会消耗预付额度；Worker Planner 通过 npx 在本地运行，需要 Node 24.24+ 与 npm 11。
+- 新增 Freefall 作为 macOS Computer Use 官方插件，支持 macOS 14 及以上版本与 Apple Silicon、Intel，提供权限检查、引导设置窗口、窗口观察、可视化输入反馈，并向支持视觉的模型返回截图结果。
+- 新增 Windows 内置 Agent 命令的 WSL Shell 选项，支持默认发行版检查、工作区路径转换，以及限定于当前 Shell 的“允许本会话使用”审批。
+- 改善长对话的自动压缩。自定义触发比例现在会生效，80 代表系统默认值；发送消息时会计入新消息与附加上下文，因此压缩可能更早开始；服务商返回受支持的上下文超长错误时，可自动压缩历史并重发一次。若错误同时带有速率限制信号，则改为重试而非压缩。流式回复中断时，在正文开始前可自动重试一次。
+- 记忆检索现在使用当前分支最近一次已处理的用户输入，调度器唤醒消息、后台通知、尚未处理的草稿和从父会话复制的历史不再取代它。复用上下文前会重新核验插件权限。
+- 通过延后后台服务启动并按需加载重型原生依赖，提升启动性能并降低空闲资源占用。
+- 远程通道：Telegram、飞书、Discord、QQ Bot 和微信 iLink 聊天中现在会显示 ACP Agent 权限请求，某个会话忙碌也不再阻塞其他会话投递。Discord 与 Telegram 会遵循服务端限流并按指定等待时间重试，Discord 不再把 emoji 拆分到两条消息，飞书可读取富文本与图片，Telegram 可停止正在生成的回复，分段发送时保留代码块格式。Discord、飞书、QQ 和微信 iLink 不再因等待回复超过 5 分钟而超时，ACP 回合在提示词已发送后失败时也不会随下一条消息重复发送。
+- 强化 OpenAI 兼容服务商的模型发现，增加端点过滤、更清晰的错误、URL 规范化、超时诊断与跨源认证保护。为 Anthropic 与 Gemini 远端模型列表增加分页，并为 MCP 工具、提示词和资源列表增加 `nextCursor` 分页。安装链接会保留 Base64 载荷中未转义的 `+` 字符。
+- 文档读取：Word 文档分页使顶层标题与所属章节保持在一起，PowerPoint 与 OpenDocument 知识库提取遵循文档顺序，CSV 与 TSV 预览可处理引号内分隔符、转义引号、多行单元格和 BOM，带字节顺序标记的 UTF-16 文件可正确读取，RTF 提取遵循文档代码页并支持嵌套格式，知识库分块会保留 Emoji 和其他字素簇。
+- 界面与设置：缺少输出上限时从上下文窗口推算，并在模型刷新时保留正在编辑的数值；输入法组合期间不再误触发命令输入框、设置搜索和服务商重命名的 Enter；旧缓存不再隐藏新模型的默认设置；自定义 New API 服务商必须填写网关地址；工作区预览以图片方式显示清理后的 SVG 并拦截敏感路径；工作区 Git 状态与差异可处理子目录、子模块和非 ASCII 文件名；`deepchat://start` 链接保留 `one`、`phone` 等普通词语。
+- 修复 ACP 会话恢复时把回放历史追加到新回复、被拒绝的提示词被重复发送、批量移动会话忽略操作期间的变化、会话搜索把 `%`、`_`、`\` 当作 SQL 通配符、未发布草稿阻塞 Beta 更新发现、MCP 空服务列表与已下架预设同名服务、Nowledge Mem 导出丢失 `0` 温度、FastGPT 结果缺少答案，以及 Windows ARM64 使用 NSIS 安装程序的问题。“重置配置”在 Shell 文件删除失败时会提示重试或退出，不再按成功重启。
+
+## v1.2.1-beta.13 (2026-12-30)
+- Added SpicyAPI, LLM Hub and Trace Engine as built-in OpenAI-compatible providers. All three are disabled by default; Trace Engine includes a guided device-flow connection button and also accepts a manually entered API key.
+- Fixed the uberllm preset so it reads MartLLM's catalog for context limits and tool, reasoning and vision capabilities while preserving the existing provider id, endpoint and saved settings.
+- Added optional OpenAgentForum, battle.training, Wireseal Docs, Worker Planner and Prefectures Japan Trip MCP presets. All are disabled by default. Worker Planner runs locally through npx and requires a System or Custom toolchain with Node 24.24+ and npm 11; battle.training also exposes optional bot-registration and controller-upload tools, so do not upload sensitive code or secrets.
+- ACP permission requests now appear in Telegram, Feishu, Discord, QQ Bot and WeChat iLink chats. The conversation can continue after an approval or timeout, and one busy conversation no longer blocks delivery for other conversations.
+- ACP turns that fail or time out after the prompt was sent are no longer queued and repeated automatically with the next message. The message and error remain in the chat, and Retry resends it only when requested.
+- RTF table extraction now preserves table structure by separating cells with tabs and rows with newlines, including empty cells and line breaks within cells.
+- 新增 SpicyAPI、LLM Hub 和 Trace Engine 三个内置 OpenAI 兼容服务商，默认均不启用。Trace Engine 提供设备码引导连接按钮，也支持手动填写 API Key。
+- 修复 uberllm 预设无法读取 MartLLM 目录的问题，现在可正确获取上下文长度以及工具、推理和视觉能力，同时保留原有服务商 ID、接口地址和已保存设置。
+- MCP 中心新增可选的 OpenAgentForum、battle.training、Wireseal Docs、Worker Planner 和 Prefectures Japan Trip 预设，默认均不启用。Worker Planner 通过 npx 在本地运行，需要 Node 24.24+ 和 npm 11 的 System 或 Custom 工具链；battle.training 还提供可选的机器人注册和控制器上传工具，请勿上传敏感代码或密钥。
+- Telegram、飞书、Discord、QQ Bot 和微信 iLink 聊天中现在会显示 ACP Agent 的权限请求。审批或超时后对话可以继续，某个会话忙碌也不再阻塞其他会话的消息投递。
+- ACP 回合在提示词已发送后失败或超时，不再自动回到队列并随下一条消息重复执行。消息和错误仍保留在聊天中，只有用户点击重试时才会再次发送。
+- RTF 表格提取现在会用制表符分隔单元格、用换行符分隔行，并保留空单元格和单元格内的换行。
+
+## v1.2.1-beta.12 (2026-12-29)
+- Added BullModel and OakLM as built-in OpenAI-compatible providers with API-key authentication and model discovery.
+- Added optional Health Vietnam, Mint Free 3D Models and SupaBird MCP presets. Health Vietnam provides read-only guides and clinical calculators, Mint searches free CC0 3D models, and SupaBird drafts, schedules and publishes social posts through browser sign-in. All three are disabled by default; SupaBird is a paid service and some actions use credits.
+- Custom HTTP/HTTPS proxy settings now accept localhost, IPv6 and single-label hostnames while still rejecting malformed URLs and invalid ports.
+- Discord and Telegram now honor rate-limit responses and retry eligible message sends and edits after the requested delay, up to three attempts. Pending retries stop when the bot is disabled or disconnected.
+- Feishu stops sending the remainder of an answer after a disconnect, and an older delivery can no longer overwrite the state of a newer answer.
+- Telegram now treats a reply that merely starts with a number as a custom answer; only all-digit replies select a numbered option.
+- Scheduled tasks now notify their delivery targets when a run is waiting for a question or tool approval, subject to the existing failure-notification setting.
+- Fixed crashes caused by malformed or non-object JSON in stored Dim messages during history import, message projection, interaction checks and memory views.
+- 新增 BullModel 和 OakLM 两个内置 OpenAI 兼容服务商，支持 API Key 认证与模型发现。
+- MCP 中心新增可选的 Health Vietnam、Mint Free 3D Models 和 SupaBird 预设。Health Vietnam 提供只读健康指南和临床计算工具，Mint 可搜索免费 CC0 3D 模型，SupaBird 通过浏览器登录起草、排期和发布社交帖子。三者默认禁用；SupaBird 是付费服务，部分操作会消耗额度。
+- 自定义 HTTP/HTTPS 代理现在支持 localhost、IPv6 和单标签主机名，同时继续拒绝格式错误或端口无效的地址。
+- Discord 和 Telegram 现在会遵循服务端限流提示，按指定等待时间重试符合条件的消息发送与编辑，最多三次。机器人禁用或断开连接后，待执行的重试会立即取消。
+- 飞书在断开连接后停止发送答案的剩余部分，旧投递也不会再覆盖新答案的投递状态。
+- Telegram 现在将仅以数字开头的回复视为自定义回答，只有纯数字回复才会选择编号选项。
+- 定时任务等待用户回答问题或工具审批时，现在会通知任务的投递目标，并遵循现有的失败通知设置。
+- 修复 Dim 存储消息中包含损坏或非对象 JSON 时，在历史导入、消息投影、交互检查和记忆视图中导致崩溃的问题。
+
+## v1.2.1-beta.11 (2026-12-28)
+- Improved automatic compaction in long chats. Custom thresholds now take effect, with 80 reserved for the system default, and compaction can recover from context or summary overflows.
+- Compaction can start earlier than the idle usage display suggests. When you send a message, DeepChat counts the new message and extra context and uses the provider’s last compatible usage report to refine the estimate.
+- If a provider returns a supported context length error code such as `context_length_exceeded`, DeepChat can compact history and retry once. This requires enough history to shorten, no saved output from the request and a remaining retry.
+- DeepChat can retry an interrupted stream once in eligible cases before the answer text starts.
+- Added HaryAI, Sidehop and Voight as built-in OpenAI-compatible providers. All three are disabled by default.
+- Added optional MCP presets for MCPEmails, Studio Router and MartLLM. Review mailbox permissions at sign-in. Studio Router and MartLLM use prepaid credit to generate media. Clarified loopling pricing.
+- Fixed repeated MCP sign-in token refreshes and conversation searches containing quotes or backslashes. Native MCP now refreshes only a rejected OAuth grant once, shares the refreshed token across sessions and does not replay failed tool calls.
+- Attachments now preserve nested code blocks, OpenDocument indentation and spacing, leading ODT line breaks, Word table rows, and table rows in slides and ODF files. Semicolon-delimited CSV files and RTF fonts with their own code page are read correctly.
+- Feishu now reads rich text, images and streamed resources, shows the names of mentioned people and limits edits to streaming replies.
+- Discord, Feishu, QQ and WeChat iLink no longer stop waiting for replies after five minutes. On QQ, the 55-minute limit includes time in the queue. Discord, Feishu and Telegram preserve code blocks across messages, Discord no longer splits emoji between chunks, Telegram can stop a running reply, and QQ saves replies sent in direct messages.
+- Remote question batches and long cron results are now delivered in full instead of being truncated or dropped.
+- Fixed skill names imported from Windows paths, truncated shell environment output and garbled UTF-8 text in process output.
+- Fixed failures caused by malformed JSON in legacy chat exports, knowledge base file listings and scheduled delivery lookups. Invalid percent escapes no longer break link navigation or settings imports.
+- Knowledge base indexing now fails files that contain no extractable text instead of treating them as successfully indexed.
+- Fixed Windows ARM64 installation with the NSIS installer and updated runtime dependencies.
+- 改善长对话的自动压缩。自定义触发比例现在会生效，80 代表系统默认值，并可在上下文或摘要溢出后恢复。
+- 即使空闲时显示的用量未达阈值，发送消息时也可能更早触发压缩。这是正常现象，因为发送时会计入新消息和附加上下文，并参考服务商上次为兼容请求报告的实际用量。
+- 当服务商返回受支持的标准上下文超长错误码（如 `context_length_exceeded`）时，若历史可压缩、本次请求尚未保存输出且仍可重试，DeepChat 可自动压缩历史并重发一次。
+- 流式回复中断时，若符合重试条件且尚未开始输出正文，DeepChat 可自动重试一次。
+- 新增 HaryAI、Sidehop 和 Voight 三个内置 OpenAI 兼容服务商，默认均不启用。
+- 新增可选的 MCPEmails、Studio Router 和 MartLLM MCP 预设。登录 MCPEmails 时请核对邮箱权限。Studio Router 和 MartLLM 生成媒体内容会消耗预付额度。更新了 loopling 的收费说明。
+- 修复 MCP 反复刷新登录令牌的问题，修复对话搜索无法匹配引号或反斜杠的问题。原生 MCP 现在只会刷新被拒绝的 OAuth 授权一次，在会话间共享新令牌，并且不会重放失败的工具调用。
+- 读取附件时保留嵌套代码块、OpenDocument 的缩进和连续空格、ODT 开头的换行、Word 表格行，以及幻灯片和 ODF 文件中的表格行。可正确读取以分号分隔的 CSV 文件，并遵循 RTF 字体自身的代码页。
+- 飞书现在能读取富文本、图片和流式资源，显示被提及者的姓名，并限制流式回复的编辑次数。
+- Discord、飞书、QQ 和微信 iLink 不再因等待回复超过 5 分钟而超时。QQ 最多等待 55 分钟，包括排队时间。Discord、飞书和 Telegram 分段发送长回复时会保留代码块格式，Discord 也不再会把 emoji 拆到两条消息中。Telegram 可以停止正在生成的回复，QQ 会保存私聊中的回复。
+- 远程批量提问和较长的定时任务结果现在会完整发送，不再被截断或丢弃。
+- 修复从 Windows 路径导入技能时名称提取错误、Shell 环境信息截断和进程输出中 UTF-8 字符乱码的问题。
+- 修复 JSON 损坏导致的旧对话导出、知识库文件列表加载或定时任务投递记录查询失败。修复链接和文件名百分号编码异常导致的跳转或设置导入失败。
+- 知识库索引现在会将不包含可提取文本的文件标记为失败，不再将其视为已成功索引。
+- 修复 Windows ARM64 上使用 NSIS 安装程序安装失败的问题，并更新运行时依赖。
+
+## v1.2.1-beta.10 (2026-12-28)
+- Improved automatic compaction in long chats. Custom thresholds now take effect, with 80 reserved for the system default.
+- Compaction can start earlier than the idle usage display suggests. When you send a message, DeepChat counts the new message and extra context and uses the provider’s last compatible usage report to refine the estimate.
+- If a provider returns a supported context length error code such as `context_length_exceeded`, DeepChat can compact history and retry once. This requires enough history to shorten, no saved output from the request and a remaining retry.
+- DeepChat can retry an interrupted stream once in eligible cases before the answer text starts.
+- Added HaryAI, Sidehop and Voight as built-in OpenAI-compatible providers. All three are disabled by default.
+- Added optional MCP presets for MCPEmails and Studio Router. Review mailbox permissions at sign-in. Studio Router uses prepaid credit to generate images, video and audio. Clarified loopling pricing.
+- Fixed repeated MCP sign-in token refreshes and conversation searches containing quotes or backslashes.
+- Fixed native MCP sign-in loops after OAuth token rejection. DeepChat refreshes only the rejected grant once, shares the refreshed token across sessions and does not replay failed tool calls.
+- Attachments now preserve nested code blocks and OpenDocument indentation and spacing, and recognize semicolon-delimited CSV files.
+- Feishu now reads rich text and images, shows the names of mentioned people and limits edits to streaming replies.
+- DeepChat no longer stops waiting for replies after five minutes on Discord, Feishu, QQ and WeChat iLink. On QQ, the 55-minute limit includes time in the queue. Discord, Feishu and Telegram now preserve code blocks across messages, and Discord no longer splits emoji between chunks.
+- Fixed skill names imported from Windows paths, truncated shell environment output and garbled UTF-8 text in process output.
+- Fixed failures caused by malformed JSON in legacy chat exports, knowledge base file listings and scheduled delivery lookups. Invalid percent escapes no longer break link navigation or settings imports.
+- Fixed Windows ARM64 installation with the NSIS installer and updated runtime dependencies.
+- 改善长对话的自动压缩。自定义触发比例现在会生效，80 代表系统默认值。
+- 即使空闲时显示的用量未达阈值，发送消息时也可能更早触发压缩。这是正常现象，因为发送时会计入新消息和附加上下文，并参考服务商上次为兼容请求报告的实际用量。
+- 当服务商返回受支持的标准上下文超长错误码（如 `context_length_exceeded`）时，若历史可压缩、本次请求尚未保存输出且仍可重试，DeepChat 可自动压缩历史并重发一次。
+- 流式回复中断时，若符合重试条件且尚未开始输出正文，DeepChat 可自动重试一次。
+- 新增 HaryAI、Sidehop 和 Voight 三个内置 OpenAI 兼容服务商，默认均不启用。
+- 新增可选的 MCPEmails 和 Studio Router MCP 预设。登录 MCPEmails 时请核对邮箱权限。Studio Router 生成图片、视频和音频会消耗预付额度。更新了 loopling 的收费说明。
+- 修复 MCP 反复刷新登录令牌的问题，修复对话搜索无法匹配引号或反斜杠的问题。
+- 修复原生 MCP 在 OAuth 令牌被拒绝后反复要求登录的问题。DeepChat 现在只会刷新被拒绝的授权一次，在会话间共享新令牌，并且不会重放失败的工具调用。
+- 读取附件时保留嵌套代码块以及 OpenDocument 的缩进和连续空格，并能识别以分号分隔的 CSV 文件。
+- 飞书现在能读取富文本和图片，显示被提及者的姓名，并限制流式回复的编辑次数。
+- Discord、飞书、QQ 和微信 iLink 不再因等待回复超过 5 分钟而超时。QQ 最多等待 55 分钟，包括排队时间。Discord、飞书和 Telegram 分段发送长回复时会保留代码块格式，Discord 也不再会把 emoji 拆到两条消息中。
+- 修复从 Windows 路径导入技能时名称提取错误、Shell 环境信息截断和进程输出中 UTF-8 字符乱码的问题。
+- 修复 JSON 损坏导致的旧对话导出、知识库文件列表加载或定时任务投递记录查询失败。修复链接和文件名百分号编码异常导致的跳转或设置导入失败。
+- 修复 Windows ARM64 上使用 NSIS 安装程序安装失败的问题，并更新运行时依赖。
+
+## v1.2.1-beta.9 (2026-12-27)
+- Added DropRouter as a built-in OpenAI-compatible provider with API-key authentication and chat-only model discovery; it is disabled by default.
+- Added the optional HypePaper MCP preset for searching machine learning papers, code, and citations with browser sign-in. It is listed but disabled by default.
+- Fixed `deepchat://start` links so ordinary words such as `one`, `only`, and `phone` are preserved while inline event-handler filtering remains active.
+- Translated Brazilian Portuguese chat, ACP agent, tool, sidebar, device sync, and cloud backup text.
+- 新增 DropRouter 内置 OpenAI 兼容服务商，支持 API Key 认证与聊天模型发现；默认禁用。
+- MCP 中心新增可选的 HypePaper 预设，用于检索机器学习论文、代码和引用，支持浏览器登录；默认列出但保持禁用。
+- 修复 `deepchat://start` 链接，保留 `one`、`only`、`phone` 等普通词语，同时继续过滤内联事件处理器。
+- 翻译巴西葡萄牙语的聊天、ACP Agent、工具、侧边栏、设备同步和云备份文本。
+
+## v1.2.1-beta.8 (2026-12-26)
+- Added Scenepond as a built-in OpenAI-compatible provider with API-key authentication and model discovery.
+- Added the optional loopling MCP preset for AI video clips and short films with browser sign-in. It is listed but disabled by default.
+- Fixed importing skills from other AI coding assistants to keep the frontmatter description when `SKILL.md` starts with a UTF-8 BOM or uses CRLF line endings.
+- Fixed model and session token limits so a missing output limit is derived from the context window and capped at 32000, while explicit limits and in-progress edits survive model refreshes.
+- Workspace previews render sanitized SVGs as images, block paths matching sensitive-file rules and use the closest matching workspace root.
+- Remote text replies now require ALLOW or DENY followed by the request code. Telegram confirms a button response only after it is accepted and continues sending results if the original prompt was deleted.
+- Workspace Git status and diffs disable hooks and external diff drivers, ignore submodule changes and skip repositories with locally configured clean or process filters. Windows can now find executables in UNC directories on PATH.
+- Memory recall now uses the latest processed user input on the current branch. Scheduler wake-ups, background notifications, unprocessed drafts and copied parent history no longer replace it. DeepChat rechecks plugin permissions before reusing context and verifies imported history with a bounded cache for source metadata.
+- 新增 Scenepond 内置 OpenAI 兼容服务商，支持 API Key 认证与模型发现。
+- MCP 中心新增可选的 loopling 预设，用于生成 AI 视频片段和短片，支持浏览器登录，默认列出但保持禁用。
+- 修复从其他 AI 编程助手导入技能时的描述读取，`SKILL.md` 以 UTF-8 BOM 开头或使用 CRLF 换行时仍能读取 frontmatter 描述。
+- 修复模型与会话的令牌上限处理，缺少输出上限时从上下文窗口推算并封顶 32000，模型刷新时保留显式设置和正在编辑的数值。
+- 工作区预览以图片方式显示清理后的 SVG，拦截命中敏感文件规则的路径，并使用最具体的工作区根目录。
+- 远程文字审批时，请在 ALLOW 或 DENY 后附上请求中的确认码。Telegram 会在按钮回复被接受后才显示确认，原提示消息被删除也不会中断后续结果的发送。
+- 工作区 Git 状态和差异检查会禁用钩子和外部差异驱动，忽略子模块改动，并跳过在仓库或工作树中配置了 clean 或 process 过滤器的仓库。Windows 现在可在 PATH 中的 UNC 目录查找可执行文件。
+- 记忆检索现在使用当前分支最近一次已处理的用户输入。调度器唤醒消息、后台通知、尚未处理的草稿和从父会话复制的历史不再取代它。DeepChat 会在复用上下文前重新核验插件权限，校验导入历史的完整性，并限制来源信息的缓存大小。
+
+## v1.2.1-beta.7 (2026-12-26)
+- Added Roam Virtual Office and Postey MCP presets with browser sign-in. Both are listed but disabled by default.
+- Added Ainestra Cloud and Xindu OpenAI-compatible providers with model discovery, plus the opt-in dory2-metal local provider for Apple silicon.
+- Hardened OpenAI-compatible provider discovery with endpoint filtering, clearer errors, URL normalization, timeout diagnostics, cache preservation, and cross-origin credential safety; corrected TokenFlux's default service address.
+- Kept DeepChat product context anchored across tool steps and turns so Responses prefix caching can be reused while memory remains authoritative on every request.
+- Fixed permission and memory JSON parsing when model replies contain surrounding prose, code fences, or unrelated braces; ambiguous decisions still ask the user.
+- Fixed MCP and provider install deeplinks to preserve raw `+` characters in Base64 payloads.
+- MCP 中心新增 Roam Virtual Office 与 Postey 预设，支持浏览器登录；两者默认列出但保持禁用。
+- 新增 Ainestra Cloud 与 Xindu OpenAI 兼容服务商，支持模型发现，并新增适用于 Apple Silicon 的可选 dory2-metal 本地服务商。
+- 强化 OpenAI 兼容服务商的模型发现、错误诊断、URL 规范化、超时与缓存处理，并防止跨源重定向泄露认证信息；修正 TokenFlux 默认服务地址。
+- 将 DeepChat 产品上下文固定在工具步骤与轮次之间，保持 Responses 前缀可缓存，同时确保记忆在每次请求中实时生效。
+- 修复模型回复包含说明文字、代码围栏或其他花括号时，权限与记忆 JSON 解析失败的问题；歧义决策仍会请求用户确认。
+- 修复 MCP 与服务商安装链接，保留 Base64 载荷中未转义的 `+` 字符。
+
+## v1.2.1-beta.6 (2026-12-25)
+- Added Guts Verse as a built-in OpenAI-compatible provider with API-key verification and a curated model catalog; it is disabled by default.
+- Added optional FeedMCP, Taskade, and QuestionPunk MCP presets with browser sign-in. All are listed but disabled by default.
+- Updated the MakersMCP preset to 0.2.12.
+- Improved startup performance and idle resource usage by deferring background services and lazy-loading heavy native dependencies.
+- Fixed streamable HTTP MCP install links so they open the correct server configuration and preserve authentication headers without exposing them in logs.
+- Fixed RTF text extraction to honor the document code page, including Chinese, Cyrillic, Japanese, and Korean content.
+- Fixed file previews so Excel cell line breaks and tabs stay within one row, and CSV/TSV cells containing pipes do not corrupt Markdown tables.
+- Fixed Git diffs when the workspace is a subfolder of a repository.
+- Fixed Enter handling during IME composition in command inputs.
+- Fixed the skill editor to accept UTF-8 BOMs without duplicating frontmatter.
+- Fixed Brave local search rate limiting so location results and fallback searches complete reliably.
+- Fixed model search inputs to receive focus when their popovers open.
+- Fixed Feishu replies to preserve image syntax inside code blocks.
+- Fixed Telegram replies to render indented and longer code fences correctly.
+- Fixed Reset Configuration to report shell-file deletion failures with Retry/Quit instead of restarting as if the reset succeeded.
+- 新增 Guts Verse 内置 OpenAI 兼容服务商，支持 API Key 验证与精选模型目录；默认禁用。
+- MCP 中心新增可选的 FeedMCP、Taskade 与 QuestionPunk 预设，支持浏览器登录；三者默认列出但保持禁用。
+- 将 MakersMCP 预设更新至 0.2.12。
+- 通过延后后台服务启动并按需加载重型原生依赖，提升启动性能并降低空闲资源占用。
+- 修复流式 HTTP MCP 安装链接，确保打开正确的服务器配置并保留认证请求头，同时避免在日志中暴露敏感信息。
+- 修复 RTF 文本提取，正确遵循文档代码页，支持中文、西里尔文、日文和韩文内容。
+- 修复文件预览：Excel 单元格换行与制表符不再破坏单行记录，CSV/TSV 单元格中的竖线不再损坏 Markdown 表格。
+- 修复工作区位于仓库子目录时 Git 差异无法显示的问题。
+- 修复命令输入框在输入法组合期间误处理 Enter 键的问题。
+- 修复技能编辑器对 UTF-8 BOM 的处理，避免重复写入 frontmatter。
+- 修复 Brave 本地搜索限流问题，使位置结果与回退搜索能够可靠完成。
+- 修复模型搜索弹窗打开时输入框未自动获得焦点的问题。
+- 修复飞书回复，避免代码块中的图片语法被破坏。
+- 修复 Telegram 回复，正确渲染缩进及更长的代码围栏。
+- 修复“重置配置”在 Shell 文件删除失败时仍按成功重启的问题；现在会提供重试或退出选项。
+
 ## v1.2.1-beta.5 (2026-12-23)
 - Added Fluence as a built-in OpenAI-compatible provider with API-key authentication and chat model discovery.
 - Added BeatAPI as a built-in OpenAI-compatible provider with API-key authentication and model discovery.

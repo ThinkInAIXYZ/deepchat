@@ -1,0 +1,97 @@
+{
+  "steps": {
+    "welcome": {
+      "title": "Добро пожаловать",
+      "description": "Начнем настройку DeepChat"
+    },
+    "provider": {
+      "title": "Провайдер моделей",
+      "description": "Выберите предпочитаемого провайдера моделей"
+    },
+    "configuration": {
+      "title": "Конфигурация модели",
+      "description": "Настройте модели, которые хотите использовать"
+    },
+    "complete": {
+      "title": "Завершено",
+      "description": "Всё готово к работе!"
+    }
+  },
+  "title": "Добро пожаловать в DeepChat",
+  "description": "Давайте завершим процесс настройки",
+  "provider": {
+    "select": "Выбрать провайдера",
+    "apiUrl": "API URL",
+    "apiKey": "API ключ",
+    "verifyLink": "Проверить ссылку"
+  },
+  "complete": {
+    "title": "Всё готово!",
+    "description": "Вы завершили процесс настройки, давайте начнем!"
+  },
+  "buttons": {
+    "getStarted": "Начать",
+    "next": "Далее",
+    "back": "Назад"
+  },
+  "page": {
+    "title": "Добро пожаловать в DeepChat Agent",
+    "description": "Подключите провайдера моделей, чтобы начать",
+    "guide": {
+      "title": "Гид по настройке",
+      "description": "Текущий шаг: {step}",
+      "or": "или",
+      "coreProgress": "Прогресс основной настройки",
+      "optional": "Необязательные следующие шаги",
+      "actions": {
+        "continueSetup": "Продолжить настройку",
+        "goToChat": "Перейти в чат"
+      },
+      "steps": {
+        "provider": "Провайдер",
+        "first-chat": "Первый чат",
+        "switch-model": "Сменить модель",
+        "mcp": "MCP",
+        "skills": "Навыки",
+        "plugins": "Плагины"
+      }
+    },
+    "browseProviders": "Посмотреть всех провайдеров...",
+    "connectAgent": "или подключить агента",
+    "acpTitle": "Настроить ACP-агента",
+    "acpDescription": "Claude Code, Codex, Kimi или вашего собственного",
+    "providers": {
+      "claude": "Claude",
+      "openai": "OpenAI",
+      "deepseek": "DeepSeek",
+      "gemini": "Gemini",
+      "ollama": "Ollama",
+      "openrouter": "OpenRouter"
+    },
+    "importProviders": "Импорт из других агентов"
+  },
+  "nsh": {
+    "subtitle": "Войдите через ChatGPT, подключите провайдера LLM или используйте локальную Ollama, чтобы начать общение.",
+    "providerCardTitle": "Настройте первого провайдера моделей",
+    "providerCardDescription": "Войдите напрямую через ChatGPT OAuth или настройте OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama или OpenAI-совместимые API.",
+    "configureProviders": "Настроить провайдеров",
+    "signInWithChatGpt": "Войти через ChatGPT",
+    "skipToChat": "Перейти в чат",
+    "tryPrompt": "Попробовать промпт",
+    "coreUnavailable": "Среда выполнения Core недоступна. Сначала переподключите Core.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Проверить diff или кодовую базу",
+        "prompt": "Проанализируй архитектуру этого рабочего пространства и выдели ключевые приоритеты рефакторинга."
+      },
+      "debug": {
+        "title": "Отладить упавшую команду",
+        "prompt": "Помоги пошагово выяснить, почему падает локальная сборка или набор тестов."
+      },
+      "design": {
+        "title": "Набросать технический дизайн",
+        "prompt": "Составь краткий RFC с целями, архитектурными инвариантами и планом внедрения."
+      }
+    }
+  }
+}

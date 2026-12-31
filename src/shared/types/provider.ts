@@ -1,4 +1,3 @@
-import type { ShowResponse } from 'ollama'
 import type { ChatMessage } from './core/chat-message'
 import type { LLMCoreStreamEvent } from './core/llm-events'
 import type { MCPToolDefinition } from './core/mcp'
@@ -305,7 +304,7 @@ export interface ProviderRuntimePort {
     modelId: string
   ): Promise<string>
   listOllamaModels(providerId: string): Promise<OllamaModel[]>
-  showOllamaModelInfo(providerId: string, modelName: string): Promise<ShowResponse>
+  showOllamaModelInfo(providerId: string, modelName: string): Promise<Record<string, unknown>>
   listOllamaRunningModels(providerId: string): Promise<OllamaModel[]>
   pullOllamaModels(providerId: string, modelName: string): Promise<boolean>
   getEmbeddings(
@@ -422,6 +421,7 @@ export interface ModelConfig {
   reasoning: boolean
   type: ModelType
   isUserDefined?: boolean
+  derivedMaxTokens?: boolean
   thinkingBudget?: number
   reasoningEffort?: ReasoningEffort
   reasoningVisibility?: ReasoningVisibility

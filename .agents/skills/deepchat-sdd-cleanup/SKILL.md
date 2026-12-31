@@ -33,14 +33,12 @@ feature, bug, architecture, or release work.
 - Stale draft superseded by code, tests, or a newer decision: delete it instead of keeping history.
 - Historical plans and acceptance logs are not documentation; Git preserves them.
 - Do not touch unrelated worktree changes.
-- Do not edit runtime baselines under `scripts/baselines/` unless the developer explicitly includes
-  them in the cleanup request.
 
 ## Validation
 
 - Run `rg -n "docs/(architecture|features|issues|guides)|NEEDS CLARIFICATION" .sdd docs AGENTS.md .agents/skills`
   and inspect any stale policy references.
-- Run `rg -n "docs/(architecture|features|issues|guides)" src test scripts .github`.
+- Run `rg -n "docs/(architecture|features|issues|guides)" apps native src xtask .github`.
 - Run `git status --short`.
 - For Markdown-only cleanup, formatting commands are optional unless repository instructions or
   generated files require them.

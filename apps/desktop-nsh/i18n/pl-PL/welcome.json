@@ -1,0 +1,97 @@
+{
+  "steps": {
+    "welcome": {
+      "title": "Witamy",
+      "description": "Zacznijmy konfigurować DeepChat"
+    },
+    "provider": {
+      "title": "Dostawca",
+      "description": "Wybierz preferowanego dostawcę modelu"
+    },
+    "configuration": {
+      "title": "Konfiguracja",
+      "description": "Skonfiguruj modele, których chcesz używać"
+    },
+    "complete": {
+      "title": "Kompletny",
+      "description": "Wszystko gotowe i gotowe do pracy!"
+    }
+  },
+  "title": "Witamy w DeepChat",
+  "description": "Przeprowadzimy Cię przez konfigurację.",
+  "provider": {
+    "select": "Wybierz dostawcę",
+    "apiUrl": "API URL",
+    "apiKey": "API Key",
+    "verifyLink": "Zweryfikuj łącze"
+  },
+  "complete": {
+    "title": "Wszystko gotowe!",
+    "description": "Wszystko gotowe. Zacznijmy!"
+  },
+  "buttons": {
+    "getStarted": "Rozpocznij",
+    "next": "Następny",
+    "back": "Powrót"
+  },
+  "page": {
+    "title": "Witamy w DeepChat Agent",
+    "description": "Aby rozpocząć, połącz się z dostawcą modelu",
+    "guide": {
+      "title": "Przewodnik konfiguracji",
+      "description": "Bieżący krok: {step}",
+      "or": "lub",
+      "coreProgress": "Postęp konfiguracji rdzenia",
+      "optional": "Opcjonalne kolejne kroki",
+      "actions": {
+        "continueSetup": "Kontynuuj konfigurację",
+        "goToChat": "Przejdź do czatu"
+      },
+      "steps": {
+        "provider": "Dostawca",
+        "first-chat": "Pierwsza rozmowa",
+        "switch-model": "Zmień model",
+        "mcp": "MCP",
+        "skills": "Skills",
+        "plugins": "Wtyczki"
+      }
+    },
+    "browseProviders": "Przeglądaj wszystkich dostawców...",
+    "connectAgent": "lub połącz agenta",
+    "acpTitle": "Skonfiguruj agenta ACP",
+    "acpDescription": "Claude Code, Codex, Kimi lub własne",
+    "providers": {
+      "claude": "Claude",
+      "openai": "OpenAI",
+      "deepseek": "DeepSeek",
+      "gemini": "Gemini",
+      "ollama": "Ollama",
+      "openrouter": "OtwórzRouter"
+    },
+    "importProviders": "Importuj od innych agentów"
+  },
+  "nsh": {
+    "subtitle": "Zaloguj się przez ChatGPT, podłącz dostawcę LLM lub użyj lokalnej Ollamy, aby rozpocząć czat.",
+    "providerCardTitle": "Skonfiguruj pierwszego dostawcę modeli",
+    "providerCardDescription": "Zaloguj się bezpośrednio przez ChatGPT OAuth albo skonfiguruj OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama lub API zgodne z OpenAI.",
+    "configureProviders": "Konfiguruj dostawców",
+    "signInWithChatGpt": "Zaloguj się przez ChatGPT",
+    "skipToChat": "Przejdź do czatu",
+    "tryPrompt": "Wypróbuj prompt",
+    "coreUnavailable": "Środowisko Core jest niedostępne. Najpierw połącz się ponownie z Core.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Przejrzyj diff lub bazę kodu",
+        "prompt": "Przeanalizuj architekturę tego obszaru roboczego i wskaż najważniejsze priorytety refaktoryzacji."
+      },
+      "debug": {
+        "title": "Zdebuguj nieudane polecenie",
+        "prompt": "Pomóż mi krok po kroku zdiagnozować, dlaczego lokalny build lub zestaw testów kończy się błędem."
+      },
+      "design": {
+        "title": "Przygotuj projekt techniczny",
+        "prompt": "Napisz zwięzłe RFC obejmujące cele, niezmienniki architektury i plan wdrożenia."
+      }
+    }
+  }
+}

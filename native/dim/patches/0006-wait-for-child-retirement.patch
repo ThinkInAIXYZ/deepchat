@@ -1,0 +1,14 @@
+--- a/crates/dim-agent-capabilities/tests/branch_flow.rs
++++ b/crates/dim-agent-capabilities/tests/branch_flow.rs
+@@ -9058,4 +9058,11 @@
+         if matches!(data.source, BranchSource::Tool { .. }) && data.ancestor.is_none()))
+     );
++    // The parent can publish BranchEnded before the child leaves the live tree.
++    soon(async {
++        while session.ended_head(&child).is_none() {
++            tokio::task::yield_now().await;
++        }
++    })
++    .await;
+     assert!(branch_events(&session, &child, ..).await.is_err());
+     assert_eq!(

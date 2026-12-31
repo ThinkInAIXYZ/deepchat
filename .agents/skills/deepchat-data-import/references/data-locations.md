@@ -4,28 +4,30 @@ Use this reference when an importer must locate DeepChat data on disk or inside 
 
 ## Primary Files
 
-DeepChat stores product settings, metadata and SQLite projections at:
+DeepChat (both NSH and historical Electron builds) stores product settings, metadata, and SQLite
+tables under the shared `DeepChat` userData directory:
 
 ```text
-<electron userData>/app_db/agent.db
-<electron userData>/app_db/agent.db-wal
-<electron userData>/app_db/agent.db-shm
+<userData>/app_db/agent.db
+<userData>/app_db/agent.db-wal
+<userData>/app_db/agent.db-shm
 ```
 
-The built-in agent uses `<electron userData>/dim/rust` for native session history, events and
-attachments. The legacy database, when present, is:
+Legacy Electron builds that ran the Dim sidecar may also contain `<userData>/dim/rust` for
+historical native session history, events, and attachments. The older legacy database, when present,
+is:
 
 ```text
-<electron userData>/app_db/chat.db
+<userData>/app_db/chat.db
 ```
 
-Legacy database encryption metadata is outside SQLite:
+Database encryption metadata is outside SQLite:
 
 ```text
-<electron userData>/database-security.json
+<userData>/database-security.json
 ```
 
-The file is an ElectronStore JSON file. The relevant shape is:
+The relevant shape is:
 
 ```json
 {
@@ -34,21 +36,24 @@ The file is an ElectronStore JSON file. The relevant shape is:
     "enabled": true,
     "cipher": "sqlcipher",
     "passwordStorage": "safeStorage",
-    "wrappedPassword": "base64-electron-safeStorage-blob",
-    "safeStorageBackend": "basic_text",
+    "wrappedPassword": "base64-dcn1-or-legacy-electron-safeStorage-blob",
+    "safeStorageBackend": "dcn1_keychain",
     "lastMigrationAt": 1770000000000,
     "lastMigrationDirection": "enable"
   }
 }
 ```
 
-`passwordStorage` can be `safeStorage`, `manual`, or `none`. If `enabled` is false, open
-`agent.db` as normal SQLite.
+On first launch after upgrading from Electron to NSH, DeepChat atomically re-wraps legacy Electron
+`safeStorage` blobs in `database-security.json` and OAuth credential files
+(`mcp-oauth-credentials.json`, `chatgpt-oauth-account.json`, `xai-grok-oauth.json`) into the native
+`dcn1` format backed by macOS Keychain, Windows DPAPI, or Linux libsecret. `passwordStorage` can be
+`safeStorage`, `manual`, or `none`. If `enabled` is false, open `agent.db` as normal SQLite.
 
 ## Default UserData Paths
 
-Electron derives the profile path from the packaged product name `DeepChat` unless the runtime
-overrides `app.getPath('userData')`.
+DeepChat NSH preserves the exact userData path used by historical Electron builds (`DeepChat`) for
+seamless in-place upgrades unless overridden by environment/runtime options:
 
 ```text
 macOS:   ~/Library/Application Support/DeepChat

@@ -1,3 +1,8 @@
-native/dim-host/Cargo.lock text eol=lf
-resources/dim-sdk/*.rs text eol=lf
-resources/dim-sdk/*.patch text eol=lf
+*.sh text eol=lf
+scripts/x text eol=lf
+.githooks/commit-msg text eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+# Preserve the exact bytes verified by sync-dim on every platform.
+native/dim/** linguist-vendored -text
+native/dim/patches/*.patch text eol=lf

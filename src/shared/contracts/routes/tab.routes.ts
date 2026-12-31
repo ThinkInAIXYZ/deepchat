@@ -1,42 +1,28 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
-import { RectangleSchema } from '../domainSchemas'
+import { defineRouteContract, type } from '../common'
+import type { Rectangle } from '../domainSchemas'
 
-const TabWatermarkTextsSchema = z
-  .object({
-    brand: z.string().optional(),
-    time: z.string().optional(),
-    tip: z.string().optional(),
-    model: z.string().optional(),
-    provider: z.string().optional()
-  })
-  .optional()
+type TabWatermarkTexts = {
+  brand?: string
+  time?: string
+  tip?: string
+  model?: string
+  provider?: string
+}
 
-const TabWatermarkConfigSchema = z
-  .object({
-    isDark: z.boolean().optional(),
-    version: z.string().optional(),
-    texts: TabWatermarkTextsSchema
-  })
-  .optional()
+type TabWatermarkConfig = {
+  isDark?: boolean
+  version?: string
+  texts?: TabWatermarkTexts
+}
 
 export const tabCaptureCurrentAreaRoute = defineRouteContract({
   name: 'tab.captureCurrentArea',
-  input: z.object({
-    rect: RectangleSchema
-  }),
-  output: z.object({
-    imageData: z.string().nullable()
-  })
+  input: type<{ rect: Rectangle }>(),
+  output: type<{ imageData: string | null }>()
 })
 
 export const tabStitchImagesWithWatermarkRoute = defineRouteContract({
   name: 'tab.stitchImagesWithWatermark',
-  input: z.object({
-    images: z.array(z.string()),
-    watermark: TabWatermarkConfigSchema
-  }),
-  output: z.object({
-    imageData: z.string().nullable()
-  })
+  input: type<{ images: string[]; watermark?: TabWatermarkConfig }>(),
+  output: type<{ imageData: string | null }>()
 })

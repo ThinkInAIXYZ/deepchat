@@ -24,7 +24,7 @@ If a local or remote tag already exists on the wrong commit, stop and ask before
 Pick the mode that matches the user's request and current git state:
 
 1. `prepare metadata`
-   Update `package.json`, `CHANGELOG.md`, and the release notes commit on `dev`.
+   Update `apps/desktop-nsh/nsh.json`, `CHANGELOG.md`, and the release notes commit on `dev`.
 2. `cut release branch`
    Create `release/<version>` from the release-ready commit on `dev` and push it.
 3. `update existing release branch`
@@ -38,7 +38,7 @@ Use [references/release-checklist.md](references/release-checklist.md) for exact
 
 When preparing a release on `dev`:
 
-- Update `package.json` to the target version.
+- Update `apps/desktop-nsh/nsh.json` (`version`, plus `build` if incrementing build numbers) as the single application version source of truth. CI fails closed if `apps/desktop-nsh/nsh.json`, `CHANGELOG.md`, and the release tag do not match.
 - Add a new `CHANGELOG.md` section at the top.
 - Summarize only user-visible or release-relevant changes since the previous tag.
 - Prefer deriving the notes from recent commits or the diff since the previous release tag.
@@ -58,13 +58,23 @@ Use the current local date in `YYYY-MM-DD` form. Preserve older changelog sectio
 
 ## Run Release Checks
 
-After editing release metadata, run these repo-required commands:
+After editing release metadata, run these repo-required commands (via `cargo xtask <cmd>`, or `./scripts/x <cmd>` / `scripts\x.cmd <cmd>`):
 
-- `pnpm run format`
-- `pnpm run i18n`
-- `pnpm run lint`
+- `cargo xtask fmt --check` (or `cargo xtask fmt` to apply Rust + Biome formatting)
+- `cargo xtask locales --check`
+- `cargo xtask icons --check`
+- `cargo xtask lint`
+- `cargo xtask check-boundaries --check-changelog`
+- `nsh check apps/desktop-nsh`
 
-Prefer running `pnpm run typecheck` before cutting the release branch. Run tests when the user asks, when the release touches behavior beyond metadata, or when risk is unclear. Report pre-existing failures separately from the release metadata work.
+Prefer running `cargo test --workspace` and `nsh test apps/desktop-nsh` (or `cargo xtask ci`) before cutting the release branch when code changed beyond release metadata. Report pre-existing failures separately from the release metadata work.
+
+## NSH Dual-Manifest Release Pipeline & Beta Channel
+
+- The NSH release workflow (`.github/workflows/nsh-release.yml`) triggers automatically on `push: tags: v*.*.*` (and `workflow_dispatch`), runs `cargo xtask release-preflight`, `cargo xtask plugin bundle`, `cargo xtask package`, and `cargo xtask release-assemble` across all 6 platform targets (`macos/windows/linux × x64/arm64`), and assembles dual update manifests:
+  - Legacy Electron `latest*.yml` (and `beta*.yml` for prereleases) so existing Electron v1.2.x installs upgrade cleanly.
+  - Ed25519-signed NSH `latest.json` + `latest.json.sig` (signed with GitHub Secret `NSH_UPDATER_SIGNING_KEY` matching `apps/desktop-nsh/nsh.json`'s `updater.publicKey`).
+- When publishing a prerelease Draft Release on GitHub, `.github/workflows/nsh-beta-channel.yml` automatically syncs `latest.json` and `latest.json.sig` to the rolling `nsh-beta` release feed consumed by users on the Beta update channel.
 
 ## Follow Release Branch Policy
 
@@ -72,7 +82,7 @@ Prefer running `pnpm run typecheck` before cutting the release branch. Run tests
 - Treat `release/<version>` as disposable and identical to a commit already on `dev`.
 - Never use the GitHub merge button for releases to `main`.
 - Never click "Update branch" on the release PR.
-- Use `pnpm run release:ff -- release/<version> --tag v<version>` to publish after approval.
+- Use `cargo xtask release-ff release/<version> --tag v<version>` to publish after approval (cross-platform: works on Linux, macOS, and Windows).
 
 Read [the release channel rules](../../../docs/rules/release-channels.md) when you need the full repository policy or if the checklist and repo docs ever diverge.
 

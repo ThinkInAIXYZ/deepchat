@@ -1,5 +1,4 @@
-import { z } from 'zod'
-import { JsonValueSchema, TimestampMsSchema, type JsonValue } from './json'
+import type { JsonValue, TimestampMs } from './json'
 
 export const LOCAL_CONTROL_PROTOCOL_VERSION = 1 as const
 export const LOCAL_CONTROL_SURFACE_VERSION = 2 as const
@@ -34,8 +33,6 @@ export const LOCAL_CONTROL_EFFECTS = [
   'destructive'
 ] as const
 
-export const LocalControlEffectSchema = z.enum(LOCAL_CONTROL_EFFECTS)
-
 export const LOCAL_CONTROL_SCOPES = [
   'system:read',
   'models:read',
@@ -61,106 +58,6 @@ export const LOCAL_CONTROL_SCOPES = [
   'mcp:write'
 ] as const
 
-export const LocalControlScopeSchema = z.enum(LOCAL_CONTROL_SCOPES)
-export const LocalControlScopesSchema = z
-  .array(LocalControlScopeSchema)
-  .max(LOCAL_CONTROL_SCOPES.length)
-  .superRefine((scopes, context) => {
-    const seen = new Set<string>()
-    scopes.forEach((scope, index) => {
-      if (seen.has(scope)) {
-        context.addIssue({
-          code: 'custom',
-          message: `Duplicate local-control scope: ${scope}`,
-          path: [index]
-        })
-      }
-      seen.add(scope)
-    })
-  })
-
-export const LocalControlPrincipalSchema = z.enum(['human', 'agent'])
-
-export const LocalControlTokenSchema = z
-  .string()
-  .min(43)
-  .max(256)
-  .regex(/^[A-Za-z0-9_-]+$/)
-
-export const LocalControlEndpointSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('unix'),
-    path: z
-      .string()
-      .min(1)
-      .max(4096)
-      .refine((value) => !value.includes('\0'), {
-        message: 'Unix socket path must not contain NUL'
-      })
-  }),
-  z.object({
-    kind: z.literal('pipe'),
-    name: z
-      .string()
-      .min(1)
-      .max(1024)
-      .refine((value) => !value.includes('\0'), {
-        message: 'Named pipe must not contain NUL'
-      })
-  })
-])
-
-export const LocalControlDescriptorSchema = z
-  .object({
-    protocolVersion: z.literal(LOCAL_CONTROL_PROTOCOL_VERSION),
-    surfaceVersion: z.literal(LOCAL_CONTROL_SURFACE_VERSION),
-    appVersion: z.string().min(1).max(128),
-    endpoint: LocalControlEndpointSchema,
-    pid: z.number().int().positive().max(2_147_483_647),
-    token: LocalControlTokenSchema,
-    startedAt: TimestampMsSchema
-  })
-  .strict()
-
-const LocalControlRequestIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z0-9._:-]+$/)
-
-export const LocalControlEventCursorSchema = z
-  .string()
-  .min(3)
-  .max(128)
-  .regex(/^[A-Za-z0-9_-]+:(?:0|[1-9][0-9]*)$/)
-
-export const LocalControlMethodSchema = z
-  .string()
-  .min(3)
-  .max(128)
-  .regex(/^[a-z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*)+$/)
-
-export const LocalControlRpcRequestSchema = z
-  .object({
-    protocolVersion: z.literal(LOCAL_CONTROL_PROTOCOL_VERSION),
-    surfaceVersion: z.literal(LOCAL_CONTROL_SURFACE_VERSION),
-    id: LocalControlRequestIdSchema,
-    method: LocalControlMethodSchema,
-    params: JsonValueSchema.default({})
-  })
-  .strict()
-
-export const LocalControlUploadBindingSchema = z
-  .object({
-    size: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    sha256: z.string().regex(/^[a-f0-9]{64}$/)
-  })
-  .strict()
-
-export const LocalControlUploadRequestSchema = LocalControlRpcRequestSchema.extend({
-  upload: LocalControlUploadBindingSchema
-}).strict()
-
 export const LOCAL_CONTROL_ERROR_CODES = [
   'invalid_request',
   'unsupported_version',
@@ -179,91 +76,98 @@ export const LOCAL_CONTROL_ERROR_CODES = [
   'internal_error'
 ] as const
 
-export const LocalControlErrorCodeSchema = z.enum(LOCAL_CONTROL_ERROR_CODES)
-
-export const LocalControlErrorSchema = z
-  .object({
-    code: LocalControlErrorCodeSchema,
-    message: z.string().min(1).max(4096),
-    retriable: z.boolean(),
-    details: z.record(z.string().max(128), JsonValueSchema).optional()
-  })
-  .strict()
-
-export const LocalControlRpcResponseSchema = z.discriminatedUnion('ok', [
-  z
-    .object({
-      protocolVersion: z.literal(LOCAL_CONTROL_PROTOCOL_VERSION),
-      surfaceVersion: z.literal(LOCAL_CONTROL_SURFACE_VERSION),
-      id: LocalControlRequestIdSchema,
-      ok: z.literal(true),
-      result: JsonValueSchema
-    })
-    .strict(),
-  z
-    .object({
-      protocolVersion: z.literal(LOCAL_CONTROL_PROTOCOL_VERSION),
-      surfaceVersion: z.literal(LOCAL_CONTROL_SURFACE_VERSION),
-      id: LocalControlRequestIdSchema,
-      ok: z.literal(false),
-      error: LocalControlErrorSchema
-    })
-    .strict()
-])
-
-export const LocalControlEventEnvelopeSchema = z
-  .object({
-    protocolVersion: z.literal(LOCAL_CONTROL_PROTOCOL_VERSION),
-    surfaceVersion: z.literal(LOCAL_CONTROL_SURFACE_VERSION),
-    sequence: z.number().int().nonnegative(),
-    timestamp: TimestampMsSchema,
-    requestId: LocalControlRequestIdSchema.optional(),
-    runId: z.string().min(1).max(128).optional(),
-    cursor: LocalControlEventCursorSchema.optional(),
-    event: z.string().min(1).max(128),
-    data: JsonValueSchema
-  })
-  .strict()
-
-export const LocalControlStreamRecordSchema = z.union([
-  LocalControlEventEnvelopeSchema,
-  LocalControlRpcResponseSchema
-])
-
-export type LocalControlEffect = z.infer<typeof LocalControlEffectSchema>
-export type LocalControlScope = z.infer<typeof LocalControlScopeSchema>
-export type LocalControlPrincipal = z.infer<typeof LocalControlPrincipalSchema>
+export type LocalControlEffect = (typeof LOCAL_CONTROL_EFFECTS)[number]
+export type LocalControlScope = (typeof LOCAL_CONTROL_SCOPES)[number]
+export type LocalControlPrincipal = 'human' | 'agent'
 export type LocalControlRouteSurfaceVersion = (typeof LOCAL_CONTROL_ROUTE_SURFACE_VERSIONS)[number]
-export type LocalControlEndpoint = z.infer<typeof LocalControlEndpointSchema>
-export type LocalControlDescriptor = z.infer<typeof LocalControlDescriptorSchema>
-export type LocalControlRpcRequest = z.infer<typeof LocalControlRpcRequestSchema>
-export type LocalControlUploadBinding = z.infer<typeof LocalControlUploadBindingSchema>
-export type LocalControlUploadRequest = z.infer<typeof LocalControlUploadRequestSchema>
-export type LocalControlErrorCode = z.infer<typeof LocalControlErrorCodeSchema>
-export type LocalControlError = z.infer<typeof LocalControlErrorSchema>
-export type LocalControlRpcResponse = z.infer<typeof LocalControlRpcResponseSchema>
-export type LocalControlEventEnvelope = z.infer<typeof LocalControlEventEnvelopeSchema>
-export type LocalControlStreamRecord = z.infer<typeof LocalControlStreamRecordSchema>
+
+export type LocalControlEndpoint = { kind: 'unix'; path: string } | { kind: 'pipe'; name: string }
+
+export interface LocalControlDescriptor {
+  protocolVersion: typeof LOCAL_CONTROL_PROTOCOL_VERSION
+  surfaceVersion: typeof LOCAL_CONTROL_SURFACE_VERSION
+  appVersion: string
+  endpoint: LocalControlEndpoint
+  pid: number
+  token: string
+  startedAt: TimestampMs
+}
+
+export interface LocalControlRpcRequest {
+  protocolVersion: typeof LOCAL_CONTROL_PROTOCOL_VERSION
+  surfaceVersion: typeof LOCAL_CONTROL_SURFACE_VERSION
+  id: string
+  method: string
+  params: JsonValue
+}
+
+export interface LocalControlUploadBinding {
+  size: number
+  sha256: string
+}
+
+export interface LocalControlUploadRequest extends LocalControlRpcRequest {
+  upload: LocalControlUploadBinding
+}
+
+export type LocalControlErrorCode = (typeof LOCAL_CONTROL_ERROR_CODES)[number]
+
+export interface LocalControlError {
+  code: LocalControlErrorCode
+  message: string
+  retriable: boolean
+  details?: Record<string, JsonValue>
+}
+
+export type LocalControlRpcResponse =
+  | {
+      protocolVersion: typeof LOCAL_CONTROL_PROTOCOL_VERSION
+      surfaceVersion: typeof LOCAL_CONTROL_SURFACE_VERSION
+      id: string
+      ok: true
+      result: JsonValue
+    }
+  | {
+      protocolVersion: typeof LOCAL_CONTROL_PROTOCOL_VERSION
+      surfaceVersion: typeof LOCAL_CONTROL_SURFACE_VERSION
+      id: string
+      ok: false
+      error: LocalControlError
+    }
+
+export interface LocalControlEventEnvelope {
+  protocolVersion: typeof LOCAL_CONTROL_PROTOCOL_VERSION
+  surfaceVersion: typeof LOCAL_CONTROL_SURFACE_VERSION
+  sequence: number
+  timestamp: TimestampMs
+  requestId?: string
+  runId?: string
+  cursor?: string
+  event: string
+  data: JsonValue
+}
+
+export type LocalControlStreamRecord = LocalControlEventEnvelope | LocalControlRpcResponse
 
 export function createLocalControlSuccess(id: string, result: JsonValue): LocalControlRpcResponse {
-  return LocalControlRpcResponseSchema.parse({
+  return {
     protocolVersion: LOCAL_CONTROL_PROTOCOL_VERSION,
     surfaceVersion: LOCAL_CONTROL_SURFACE_VERSION,
     id,
     ok: true,
     result
-  })
+  }
 }
 
 export function createLocalControlFailure(
   id: string,
   error: LocalControlError
 ): LocalControlRpcResponse {
-  return LocalControlRpcResponseSchema.parse({
+  return {
     protocolVersion: LOCAL_CONTROL_PROTOCOL_VERSION,
     surfaceVersion: LOCAL_CONTROL_SURFACE_VERSION,
     id,
     ok: false,
     error
-  })
+  }
 }

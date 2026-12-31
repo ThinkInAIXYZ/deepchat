@@ -1,31 +1,30 @@
-import { z } from 'zod'
-import { TimestampMsSchema, defineEventContract } from '../common'
-import {
-  WorkspaceWatchHealthSchema,
-  WorkspaceInvalidationKindSchema,
-  WorkspaceInvalidationSourceSchema,
-  WorkspaceWatchModeSchema,
-  WorkspaceWatchStatusReasonSchema
+import { type TimestampMs, defineEventContract, type } from '../common'
+import type {
+  WorkspaceWatchHealth,
+  WorkspaceInvalidationKind,
+  WorkspaceInvalidationSource,
+  WorkspaceWatchMode,
+  WorkspaceWatchStatusReason
 } from '../domainSchemas'
 
 export const workspaceInvalidatedEvent = defineEventContract({
   name: 'workspace.invalidated',
-  payload: z.object({
-    workspacePath: z.string(),
-    kind: WorkspaceInvalidationKindSchema,
-    source: WorkspaceInvalidationSourceSchema,
-    version: TimestampMsSchema
-  })
+  payload: type<{
+    workspacePath: string
+    kind: WorkspaceInvalidationKind
+    source: WorkspaceInvalidationSource
+    version: TimestampMs
+  }>()
 })
 
 export const workspaceWatchStatusChangedEvent = defineEventContract({
   name: 'workspace.watch.status.changed',
-  payload: z.object({
-    workspacePath: z.string(),
-    health: WorkspaceWatchHealthSchema,
-    mode: WorkspaceWatchModeSchema,
-    reason: WorkspaceWatchStatusReasonSchema,
-    message: z.string().optional(),
-    version: TimestampMsSchema
-  })
+  payload: type<{
+    workspacePath: string
+    health: WorkspaceWatchHealth
+    mode: WorkspaceWatchMode
+    reason: WorkspaceWatchStatusReason
+    message?: string
+    version: TimestampMs
+  }>()
 })

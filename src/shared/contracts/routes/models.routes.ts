@@ -1,371 +1,308 @@
-import { z } from 'zod'
-import { EntityIdSchema, ProviderModelSummarySchema, defineRouteContract } from '../common'
 import {
-  ModelCapabilitiesSchema,
-  ModelConfigExportEntrySchema,
-  ModelConfigSchema,
-  ProviderModelCatalogSchema,
-  ProviderModelConfigEntrySchema
+  type EntityId,
+  type ImageGenerationOptions,
+  type ProviderModelSummary,
+  type TtsSettings,
+  type VideoGenerationOptions,
+  defineRouteContract,
+  type,
+  type RouteContractInput,
+  type RouteContractOutput
+} from '../common'
+import type {
+  ModelCapabilities,
+  ModelConfigExportEntry,
+  ModelConfig,
+  ProviderModelCatalog,
+  ProviderModelConfigEntry
 } from '../domainSchemas'
-import { CapabilitySnapshotQuerySchema } from '../../types/model-capabilities'
+import { ApiEndpointType, ModelType, NEW_API_ENDPOINT_TYPES } from '../../model'
+import type { ReasoningEffort, ReasoningVisibility, Verbosity } from '../../types/model-db'
+import type {
+  CapabilityRouteOverride,
+  CapabilitySnapshotQuery
+} from '../../types/model-capabilities'
 
 export const MODEL_INVOKE_MAX_TOTAL_INPUT_CHARACTERS = 4 * 1024 * 1024
+
 export const MODEL_INVOKE_MAX_OUTPUT_CHARACTERS = 3 * 1024 * 1024
 
-export const ModelInvokeUsageSchema = z
-  .object({
-    promptTokens: z.number().int().nonnegative(),
-    completionTokens: z.number().int().nonnegative(),
-    totalTokens: z.number().int().nonnegative(),
-    cachedTokens: z.number().int().nonnegative().optional(),
-    cacheWriteTokens: z.number().int().nonnegative().optional()
-  })
-  .strict()
+export type ModelInvokeUsage = {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  cachedTokens?: number
+  cacheWriteTokens?: number
+}
 
-export const ModelInvokeLatencySchema = z
-  .object({
-    queueMs: z.number().int().nonnegative(),
-    firstEventMs: z.number().int().nonnegative().nullable(),
-    firstTextMs: z.number().int().nonnegative().nullable(),
-    totalMs: z.number().int().nonnegative()
-  })
-  .strict()
+export type ModelInvokeLatency = {
+  queueMs: number
+  firstEventMs: number | null
+  firstTextMs: number | null
+  totalMs: number
+}
 
-export const ModelInvokeProviderFailureSchema = z
-  .object({
-    statusCode: z.number().int().min(100).max(599).optional(),
-    retryable: z.boolean()
-  })
-  .strict()
+export type ModelInvokeProviderFailure = { statusCode?: number; retryable: boolean }
 
-export const ModelInvokeEventSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('text_delta'), text: z.string().max(1024 * 1024) }).strict(),
-  z.object({ type: z.literal('reasoning_delta'), text: z.string().max(1024 * 1024) }).strict(),
-  z.object({ type: z.literal('usage'), usage: ModelInvokeUsageSchema }).strict(),
-  z
-    .object({
-      type: z.literal('rate_limit'),
-      providerId: EntityIdSchema.max(128),
-      qpsLimit: z.number().nonnegative(),
-      currentQps: z.number().nonnegative(),
-      queueLength: z.number().int().nonnegative(),
-      estimatedWaitTimeMs: z.number().nonnegative().optional()
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('stop'),
-      reason: z.enum(['tool_use', 'max_tokens', 'max_turn_requests', 'error', 'complete'])
-    })
-    .strict()
-])
+export type ModelInvokeEvent =
+  | { type: 'text_delta'; text: string }
+  | { type: 'reasoning_delta'; text: string }
+  | { type: 'usage'; usage: ModelInvokeUsage }
+  | {
+      type: 'rate_limit'
+      providerId: EntityId
+      qpsLimit: number
+      currentQps: number
+      queueLength: number
+      estimatedWaitTimeMs?: number
+    }
+  | {
+      type: 'stop'
+      reason: 'tool_use' | 'max_tokens' | 'max_turn_requests' | 'error' | 'complete'
+    }
 
-const ModelInvokeMessageSchema = z
-  .object({
-    role: z.enum(['system', 'user', 'assistant']),
-    content: z
-      .string()
-      .min(1)
-      .max(1024 * 1024)
-  })
-  .strict()
+type ModelInvokeMessage = { role: 'system' | 'user' | 'assistant'; content: string }
 
 export const modelsInvokeRoute = defineRouteContract({
   name: 'models.invoke',
-  input: z
-    .object({
-      providerId: EntityIdSchema.max(128),
-      modelId: z.string().min(1).max(256),
-      messages: z.array(ModelInvokeMessageSchema).min(1).max(128),
-      temperature: z.number().min(0).max(2).optional(),
-      maxTokens: z.number().int().min(1).max(1_000_000).optional()
-    })
-    .strict()
-    .superRefine((input, context) => {
-      const totalCharacters = input.messages.reduce(
-        (total, message) => total + message.content.length,
-        0
-      )
-      if (totalCharacters > MODEL_INVOKE_MAX_TOTAL_INPUT_CHARACTERS) {
-        context.addIssue({
-          code: 'custom',
-          message: 'Model invocation input exceeds the total character limit',
-          path: ['messages']
-        })
-      }
-    }),
-  output: z
-    .object({
-      providerId: EntityIdSchema.max(128),
-      modelId: z.string().min(1).max(256),
-      text: z.string().max(MODEL_INVOKE_MAX_OUTPUT_CHARACTERS),
-      reasoning: z.string().max(MODEL_INVOKE_MAX_OUTPUT_CHARACTERS).optional(),
-      usage: ModelInvokeUsageSchema.optional(),
-      finishReason: z.enum(['tool_use', 'max_tokens', 'max_turn_requests', 'error', 'complete']),
-      latency: ModelInvokeLatencySchema
-    })
-    .strict()
-    .superRefine((output, context) => {
-      if (
-        output.text.length + (output.reasoning?.length ?? 0) >
-        MODEL_INVOKE_MAX_OUTPUT_CHARACTERS
-      ) {
-        context.addIssue({
-          code: 'custom',
-          message: 'Model invocation output exceeds the total character limit',
-          path: ['text']
-        })
-      }
-    })
+  input: type<{
+    providerId: EntityId
+    modelId: string
+    messages: ModelInvokeMessage[]
+    temperature?: number
+    maxTokens?: number
+  }>(),
+  output: type<{
+    providerId: EntityId
+    modelId: string
+    text: string
+    reasoning?: string
+    usage?: ModelInvokeUsage
+    finishReason: 'tool_use' | 'max_tokens' | 'max_turn_requests' | 'error' | 'complete'
+    latency: ModelInvokeLatency
+  }>()
 })
 
-export type ModelInvokeInput = z.infer<typeof modelsInvokeRoute.input>
-export type ModelInvokeOutput = z.infer<typeof modelsInvokeRoute.output>
-export type ModelInvokeEvent = z.infer<typeof ModelInvokeEventSchema>
+export type ModelInvokeInput = RouteContractInput<typeof modelsInvokeRoute>
+
+export type ModelInvokeOutput = RouteContractOutput<typeof modelsInvokeRoute>
 
 export const modelsGetProviderCatalogRoute = defineRouteContract({
   name: 'models.getProviderCatalog',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
-  output: z.object({
-    catalog: ProviderModelCatalogSchema
-  })
+  input: type<{ providerId: EntityId }>(),
+  output: type<{ catalog: ProviderModelCatalog }>()
 })
 
 export const modelsListRuntimeRoute = defineRouteContract({
   name: 'models.listRuntime',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
-  output: z.object({
-    models: z.array(ProviderModelSummarySchema)
-  })
+  input: type<{ providerId: EntityId }>(),
+  output: type<{ models: ProviderModelSummary[] }>()
 })
 
 export const modelsSetStatusRoute = defineRouteContract({
   name: 'models.setStatus',
-  input: z.object({
-    providerId: EntityIdSchema,
-    modelId: z.string().min(1),
-    enabled: z.boolean()
-  }),
-  output: z.object({
-    providerId: EntityIdSchema,
-    modelId: z.string().min(1),
-    enabled: z.boolean()
-  })
+  input: type<{
+    providerId: EntityId
+    modelId: string
+    enabled: boolean
+  }>(),
+  output: type<{
+    providerId: EntityId
+    modelId: string
+    enabled: boolean
+  }>()
 })
 
 export const modelsAddCustomRoute = defineRouteContract({
   name: 'models.addCustom',
-  input: z.object({
-    providerId: EntityIdSchema,
-    model: z.looseObject(
-      ProviderModelSummarySchema.omit({
-        providerId: true,
-        group: true,
-        isCustom: true
-      }).shape
-    )
-  }),
-  output: z.object({
-    model: ProviderModelSummarySchema
-  })
+  input: type<{
+    providerId: EntityId
+    model: {
+      id: string
+      name: string
+      enabled?: boolean
+      vision?: boolean
+      functionCall?: boolean
+      reasoning?: boolean
+      reasoningEffortOptions?: ReasoningEffort[]
+      enableSearch?: boolean
+      type?: ModelType
+      contextLength?: number
+      maxTokens?: number
+      description?: string
+      supportedEndpointTypes?: Array<(typeof NEW_API_ENDPOINT_TYPES)[number]>
+      selectableEndpointTypes?: Array<(typeof NEW_API_ENDPOINT_TYPES)[number]>
+      endpointType?: (typeof NEW_API_ENDPOINT_TYPES)[number]
+      ownedBy?: string
+      [key: string]: unknown
+    }
+  }>(),
+  output: type<{ model: ProviderModelSummary }>()
 })
 
 export const modelsSaveCustomRoute = defineRouteContract({
   name: 'models.saveCustom',
-  input: z.object({
-    providerId: EntityIdSchema,
-    originalModelId: z.string().min(1).optional(),
-    model: z.looseObject(
-      ProviderModelSummarySchema.omit({
-        providerId: true,
-        group: true,
-        isCustom: true
-      }).shape
-    ),
-    config: ModelConfigSchema
-  }),
-  output: z.object({
-    model: ProviderModelSummarySchema
-  })
+  input: type<{
+    providerId: EntityId
+    originalModelId?: string
+    model: {
+      id: string
+      name: string
+      enabled?: boolean
+      vision?: boolean
+      functionCall?: boolean
+      reasoning?: boolean
+      reasoningEffortOptions?: ReasoningEffort[]
+      enableSearch?: boolean
+      type?: ModelType
+      contextLength?: number
+      maxTokens?: number
+      description?: string
+      supportedEndpointTypes?: Array<(typeof NEW_API_ENDPOINT_TYPES)[number]>
+      selectableEndpointTypes?: Array<(typeof NEW_API_ENDPOINT_TYPES)[number]>
+      endpointType?: (typeof NEW_API_ENDPOINT_TYPES)[number]
+      ownedBy?: string
+      [key: string]: unknown
+    }
+    config: ModelConfig
+  }>(),
+  output: type<{ model: ProviderModelSummary }>()
 })
 
 export const modelsRemoveCustomRoute = defineRouteContract({
   name: 'models.removeCustom',
-  input: z.object({
-    providerId: EntityIdSchema,
-    modelId: z.string().min(1)
-  }),
-  output: z.object({
-    removed: z.boolean()
-  })
+  input: type<{ providerId: EntityId; modelId: string }>(),
+  output: type<{ removed: boolean }>()
 })
 
 export const modelsUpdateCustomRoute = defineRouteContract({
   name: 'models.updateCustom',
-  input: z.object({
-    providerId: EntityIdSchema,
-    modelId: z.string().min(1),
-    updates: ProviderModelSummarySchema.partial()
-  }),
-  output: z.object({
-    updated: z.boolean()
-  })
+  input: type<{
+    providerId: EntityId
+    modelId: string
+    updates: Partial<ProviderModelSummary>
+  }>(),
+  output: type<{ updated: boolean }>()
 })
 
 export const modelsGetConfigRoute = defineRouteContract({
   name: 'models.getConfig',
-  input: z.object({
-    modelId: z.string().min(1),
-    providerId: z.string().min(1).optional()
-  }),
-  output: z.object({
-    config: ModelConfigSchema
-  })
+  input: type<{
+    modelId: string
+    providerId?: string
+    routeOverride?: CapabilityRouteOverride
+  }>(),
+  output: type<{ config: ModelConfig }>()
 })
 
-export const PublicModelConfigSchema = ModelConfigSchema.omit({
-  conversationId: true,
-  ownedBy: true
-})
-  .extend({
-    maxTokens: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    contextLength: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    maxCompletionTokens: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()
-  })
-  .strip()
+export type PublicModelConfig = {
+  temperature?: number
+  topP?: number
+  vision: boolean
+  speechRecognition?: boolean
+  functionCall: boolean
+  reasoning: boolean
+  type: ModelType
+  isUserDefined?: boolean
+  thinkingBudget?: number
+  reasoningEffort?: ReasoningEffort
+  reasoningVisibility?: ReasoningVisibility
+  verbosity?: Verbosity
+  apiEndpoint?: ApiEndpointType
+  endpointType?: (typeof NEW_API_ENDPOINT_TYPES)[number]
+  enableSearch?: boolean
+  forcedSearch?: boolean
+  searchStrategy?: 'turbo' | 'balanced' | 'precise'
+  imageGeneration?: ImageGenerationOptions
+  videoGeneration?: VideoGenerationOptions
+  tts?: TtsSettings
+  maxTokens: number
+  contextLength: number
+  maxCompletionTokens?: number
+  [key: string]: unknown
+}
 
-const PublicModelConfigInputSchema = PublicModelConfigSchema.omit({ isUserDefined: true }).strict()
+type PublicModelConfigInput = {
+  [P in keyof PublicModelConfig as Exclude<P, 'isUserDefined'>]: PublicModelConfig[P]
+}
 
 export const modelsGetPublicConfigRoute = defineRouteContract({
   name: 'models.getPublicConfig',
-  input: z
-    .object({
-      modelId: z.string().min(1),
-      providerId: EntityIdSchema
-    })
-    .strict(),
-  output: z.object({ config: PublicModelConfigSchema }).strict()
+  input: type<{ modelId: string; providerId: EntityId }>(),
+  output: type<{ config: PublicModelConfig }>()
 })
 
 export const modelsSetPublicConfigRoute = defineRouteContract({
   name: 'models.setPublicConfig',
-  input: z
-    .object({
-      modelId: z.string().min(1),
-      providerId: EntityIdSchema,
-      config: PublicModelConfigInputSchema
-    })
-    .strict(),
-  output: modelsGetPublicConfigRoute.output
+  input: type<{
+    modelId: string
+    providerId: EntityId
+    config: PublicModelConfigInput
+  }>(),
+  output: type<RouteContractOutput<typeof modelsGetPublicConfigRoute>>()
 })
 
 export const modelsSetConfigRoute = defineRouteContract({
   name: 'models.setConfig',
-  input: z.object({
-    modelId: z.string().min(1),
-    providerId: EntityIdSchema,
-    config: ModelConfigSchema
-  }),
-  output: z.object({
-    config: ModelConfigSchema
-  })
+  input: type<{
+    modelId: string
+    providerId: EntityId
+    config: ModelConfig
+  }>(),
+  output: type<{ config: ModelConfig }>()
 })
 
 export const modelsResetConfigRoute = defineRouteContract({
   name: 'models.resetConfig',
-  input: z.object({
-    modelId: z.string().min(1),
-    providerId: EntityIdSchema
-  }),
-  output: z.object({
-    reset: z.boolean()
-  })
+  input: type<{ modelId: string; providerId: EntityId }>(),
+  output: type<{ reset: boolean }>()
 })
 
 export const modelsGetProviderConfigsRoute = defineRouteContract({
   name: 'models.getProviderConfigs',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
-  output: z.object({
-    configs: z.array(ProviderModelConfigEntrySchema)
-  })
+  input: type<{ providerId: EntityId }>(),
+  output: type<{ configs: ProviderModelConfigEntry[] }>()
 })
 
 export const modelsHasUserConfigRoute = defineRouteContract({
   name: 'models.hasUserConfig',
-  input: z.object({
-    modelId: z.string().min(1),
-    providerId: EntityIdSchema
-  }),
-  output: z.object({
-    hasConfig: z.boolean()
-  })
+  input: type<{ modelId: string; providerId: EntityId }>(),
+  output: type<{ hasConfig: boolean }>()
 })
 
 export const modelsExportConfigsRoute = defineRouteContract({
   name: 'models.exportConfigs',
-  input: z.object({}).default({}),
-  output: z.object({
-    configs: z.record(z.string(), ModelConfigExportEntrySchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ configs: Record<string, ModelConfigExportEntry> }>()
 })
 
 export const modelsImportConfigsRoute = defineRouteContract({
   name: 'models.importConfigs',
-  input: z.object({
-    configs: z.record(z.string(), ModelConfigExportEntrySchema),
-    overwrite: z.boolean().default(false)
-  }),
-  output: z.object({
-    imported: z.boolean(),
-    overwrite: z.boolean()
-  })
+  input: type<{ configs: Record<string, ModelConfigExportEntry>; overwrite?: boolean }>(),
+  output: type<{ imported: boolean; overwrite: boolean }>()
 })
 
 export const modelsSetBatchStatusRoute = defineRouteContract({
   name: 'models.setBatchStatus',
-  input: z.object({
-    providerId: EntityIdSchema,
-    updates: z.array(
-      z.object({
-        modelId: z.string().min(1),
-        enabled: z.boolean()
-      })
-    )
-  }),
-  output: z.object({
-    results: z.array(
-      z.object({
-        modelId: z.string().min(1),
-        enabled: z.boolean()
-      })
-    )
-  })
+  input: type<{ providerId: EntityId; updates: Array<{ modelId: string; enabled: boolean }> }>(),
+  output: type<{ results: Array<{ modelId: string; enabled: boolean }> }>()
 })
 
 export const modelsGetCapabilitiesRoute = defineRouteContract({
   name: 'models.getCapabilities',
-  input: CapabilitySnapshotQuerySchema,
-  output: z.object({
-    capabilities: ModelCapabilitiesSchema
-  })
+  input: type<CapabilitySnapshotQuery>(),
+  output: type<{ capabilities: ModelCapabilities }>()
 })
 
 export const modelsTranscribeAudioRoute = defineRouteContract({
   name: 'models.transcribeAudio',
-  input: z.object({
-    providerId: EntityIdSchema,
-    modelId: z.string().min(1),
-    audioBase64: z.string().min(1).max(15_000_000),
-    mimeType: z.string().min(1).max(255),
-    filename: z.string().min(1).max(255).optional()
-  }),
-  output: z.object({
-    text: z.string()
-  })
+  input: type<{
+    providerId: EntityId
+    modelId: string
+    audioBase64: string
+    mimeType: string
+    filename?: string
+  }>(),
+  output: type<{ text: string }>()
 })
