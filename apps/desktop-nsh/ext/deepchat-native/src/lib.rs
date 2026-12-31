@@ -225,9 +225,7 @@ impl CoreBridge {
     pub fn on_event(#[args(eventJson)] listener: Callback<String>, _cx: &mut ModuleCx) -> Stop {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let sup = Arc::clone(shared_supervisor());
-        let id = sup.add_event_listener(Arc::new(move |json| {
-            let _ = tx.send(json);
-        }));
+        let id = sup.add_event_listener(tx);
         let task = spawn(async move {
             while let Some(json) = rx.recv().await {
                 listener.post(json);

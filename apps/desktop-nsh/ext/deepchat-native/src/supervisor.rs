@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
+use tokio::sync::mpsc::UnboundedSender;
 
 fn resolve_nsh_app_version() -> String {
     let raw = include_str!("../../../nsh.json");
@@ -149,7 +150,7 @@ type PendingHostRequests =
 pub struct CoreSupervisor {
     active: Mutex<Option<Arc<ActiveNativeCore>>>,
     status: Mutex<CoreStatusSnapshot>,
-    event_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
+    event_listeners: Arc<Mutex<HashMap<u64, UnboundedSender<String>>>>,
     host_req_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
     pending_host_requests: PendingHostRequests,
     sandbox: Mutex<Option<SandboxHttpServer>>,
@@ -353,7 +354,7 @@ impl CoreSupervisor {
             })
     }
 
-    pub fn add_event_listener(&self, listener: EventSink) -> u64 {
+    pub fn add_event_listener(&self, listener: UnboundedSender<String>) -> u64 {
         let id = self.next_listener_id.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut guard) = self.event_listeners.lock() {
             guard.insert(id, listener);
@@ -465,11 +466,7 @@ impl CoreSupervisor {
             let c = Arc::clone(&coalescer);
             let l = Arc::clone(&self.event_listeners);
             Arc::new(move |frame: Value| {
-                let batch = match c.lock() {
-                    Ok(mut guard) => guard.push(frame),
-                    Err(_) => vec![frame],
-                };
-                dispatch_events(&l, batch);
+                dispatch_events(&c, &l, |queue| queue.push(frame));
             })
         };
 
@@ -717,11 +714,11 @@ impl CoreSupervisor {
             .spawn(move || {
                 while flusher_running.load(Ordering::SeqCst) {
                     thread::sleep(COALESCE_WINDOW);
-                    let batch = match flusher_coalescer.lock() {
-                        Ok(mut c) => c.flush_if_due(),
-                        Err(_) => Vec::new(),
-                    };
-                    dispatch_events(&flusher_listeners, batch);
+                    dispatch_events(
+                        &flusher_coalescer,
+                        &flusher_listeners,
+                        StreamCoalescer::flush_if_due,
+                    );
                 }
             })
             .ok();
@@ -838,21 +835,26 @@ impl CoreSupervisor {
     }
 }
 
-fn dispatch_events(listeners: &Arc<Mutex<HashMap<u64, EventSink>>>, batch: Vec<Value>) {
+fn dispatch_events(
+    coalescer: &Mutex<StreamCoalescer>,
+    listeners: &Mutex<HashMap<u64, UnboundedSender<String>>>,
+    collect: impl FnOnce(&mut StreamCoalescer) -> Vec<Value>,
+) {
+    // Keep timer and producer flushes ordered through the nonblocking channel sends.
+    // NSH callbacks run on the receiving task, outside these locks.
+    let mut queue = coalescer.lock().unwrap_or_else(|err| err.into_inner());
+    let batch = collect(&mut queue);
     if batch.is_empty() {
         return;
     }
-    let callbacks: Vec<EventSink> = listeners
-        .lock()
-        .map(|m| m.values().cloned().collect())
-        .unwrap_or_default();
-    if callbacks.is_empty() {
+    let listeners = listeners.lock().unwrap_or_else(|err| err.into_inner());
+    if listeners.is_empty() {
         return;
     }
     for event in batch {
         let serialized = event.to_string();
-        for cb in &callbacks {
-            cb(serialized.clone());
+        for tx in listeners.values() {
+            let _ = tx.send(serialized.clone());
         }
     }
 }
@@ -860,6 +862,39 @@ fn dispatch_events(listeners: &Arc<Mutex<HashMap<u64, EventSink>>>, batch: Vec<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_watermark_cannot_overtake_a_timer_flush() {
+        let queue = Mutex::new(StreamCoalescer::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let listeners = Mutex::new(HashMap::from([(1, tx)]));
+        let output = |offset: u64, data: &str| {
+            json!({
+                "name": "terminal.output",
+                "payload": { "terminalId": "tty", "offset": offset, "data": data }
+            })
+        };
+        let tail = "x".repeat(crate::stream_coalescer::TERMINAL_FLUSH_BYTES);
+        dispatch_events(&queue, &listeners, |q| q.push(output(48, "head")));
+        tokio::time::advance(COALESCE_WINDOW).await;
+        let ready = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                ready.wait();
+                dispatch_events(&queue, &listeners, |q| q.push(output(52, &tail)));
+            });
+            dispatch_events(&queue, &listeners, |q| {
+                let batch = q.flush_if_due();
+                ready.wait();
+                batch
+            });
+        });
+        for (offset, data) in [(48, "head"), (52, tail.as_str())] {
+            let frame: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+            assert_eq!(frame["payload"], output(offset, data)["payload"]);
+        }
+        assert!(rx.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn zero_resident_node_full_native_rust_lifecycle_and_legacy_electron_upgrade() {
