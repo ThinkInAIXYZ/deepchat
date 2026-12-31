@@ -532,6 +532,26 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes QuickSilver Pro as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'quicksilverpro',
+        name: 'QuickSilver Pro',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.quicksilverpro.io/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://quicksilverpro.io',
+          apiKey: 'https://quicksilverpro.io/dashboard/',
+          docs: 'https://quicksilverpro.io/docs/',
+          models: 'https://quicksilverpro.io/models/',
+          defaultBaseUrl: 'https://api.quicksilverpro.io/v1'
+        })
+      })
+    )
+  })
+
   it('includes SpicyAPI as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({

@@ -3,6 +3,7 @@ import { DEFAULT_AMUX_BASE_URL, LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './provi
 import type { ProviderTransportKind } from './providerEndpoints'
 import {
   AIAPI_NETWORK_BASE_URL,
+  QUICKSILVERPRO_BASE_URL,
   AINESTRA_BASE_URL,
   AIRUB_BASE_URL,
   ASSETFEED_BASE_URL,
@@ -1145,6 +1146,18 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       defaultBaseUrl: AIAPI_NETWORK_BASE_URL,
       credentialStrategy: 'api-key',
       keyStatusStrategy: 'aiapi-network'
+    })
+  ],
+  [
+    'quicksilverpro',
+    // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
+    // Its text models carry OpenRouter's context_length field.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'openrouter',
+      defaultBaseUrl: QUICKSILVERPRO_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
     })
   ],
   [

@@ -1418,6 +1418,15 @@ export class AiSdkProvider extends BaseLLMProvider {
         }
       }
 
+      // QuickSilver Pro also lists image and speech models, which have no context_length, and
+      // System One models, which do not accept chat requests.
+      if (
+        this.provider.id === 'quicksilverpro' &&
+        (!toPositiveFiniteNumber(model.context_length) || /^(?:jev|trio-spark)-/.test(modelId))
+      ) {
+        continue
+      }
+
       const rawFeatures = model.features
       const hasFeatureFacts = Array.isArray(rawFeatures)
       const features = Array.isArray(rawFeatures)

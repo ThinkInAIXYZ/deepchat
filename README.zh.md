@@ -689,6 +689,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <img src="./src/renderer/src/assets/llm-icons/tokendance.svg" width="50" height="50" alt="TokenDance Icon"><br/>
       <a href="https://tokendance.space/">TokenDance</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/quicksilverpro.svg" width="50" height="50" alt="QuickSilver Pro Icon"><br/>
+      <a href="https://quicksilverpro.io">QuickSilver Pro</a>
+    </td>
   </tr>
 
 </table>

@@ -41,6 +41,14 @@ describe('ModelIcon', () => {
     expect(wrapper.get('img').classes()).not.toContain('invert')
   })
 
+  it('uses the QuickSilver Pro color mark for its provider ID', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const icon = (await import('@/assets/llm-icons/quicksilverpro.svg?url')).default
+    const wrapper = mount(ModelIcon, { props: { modelId: 'quicksilverpro', isDark: true } })
+    expect(wrapper.get('img').attributes('src')).toBe(icon)
+    expect(wrapper.get('img').classes()).not.toContain('invert')
+  })
+
   it('uses the TopxAI icon for its provider ID', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const icon = (await import('@/assets/llm-icons/topxai.svg?url')).default

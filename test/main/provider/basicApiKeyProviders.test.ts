@@ -176,6 +176,53 @@ describe('basic API-key provider registrations', () => {
     })
   })
 
+  it('lists only QuickSilver Pro chat models and checks the key against the list', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'quicksilverpro')!
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          object: 'list',
+          data: [
+            {
+              id: 'deepseek-v4.1-flash-1214',
+              object: 'model',
+              owned_by: 'quicksilverpro',
+              context_length: 1048576,
+              pricing: { prompt: '0.0000000750', completion: '0.0000003000' }
+            },
+            { id: 'jev-1.13', object: 'model', context_length: 32000 },
+            { id: 'trio-spark-v1.3', object: 'model', context_length: 1024 },
+            { id: 'flux.2-pro', object: 'model', owned_by: 'quicksilverpro' },
+            { id: 'qwen3-tts', object: 'model', supported_apis: ['audio.speech'] }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(
+      { ...defaults, apiKey: 'test-key' },
+      createProviderSettings()
+    )
+
+    const models = await provider.fetchModels({ suppressErrors: false })
+    expect(models).toHaveLength(1)
+    expect(models[0]).toMatchObject({
+      id: 'deepseek-v4.1-flash-1214',
+      providerId: 'quicksilverpro',
+      contextLength: 1048576
+    })
+    // The list has no capability fields, so tools and vision stay with the model catalog.
+    expect(models[0]).not.toHaveProperty('functionCall')
+    expect(models[0]).not.toHaveProperty('vision')
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [target, init] of fetchMock.mock.calls) {
+      expect(target).toBe('https://api.quicksilverpro.io/v1/models')
+      expect(init.headers.Authorization).toBe('Bearer test-key')
+    }
+  })
+
   it('checks the Nodecode key and discovers only Cyber v1 with its advertised limits', async () => {
     const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'nodecode')!
     expect(defaults).toMatchObject({

@@ -693,6 +693,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/tokendance.svg" width="50" height="50" alt="TokenDance Icon"><br/>
       <a href="https://tokendance.space/">TokenDance</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/quicksilverpro.svg" width="50" height="50" alt="QuickSilver Pro Icon"><br/>
+      <a href="https://quicksilverpro.io">QuickSilver Pro</a>
+    </td>
   </tr>
 
 </table>
