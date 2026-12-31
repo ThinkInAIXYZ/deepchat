@@ -471,8 +471,7 @@ enum InspectedPathMode {
 }
 
 struct InspectedPathInput {
-    canonical_path: PathBuf,
-    byte_len: usize,
+    bytes: Vec<u8>,
     sha256: String,
     mode: InspectedPathMode,
 }
@@ -745,7 +744,8 @@ impl OcrPipeline {
         let active_arc = Arc::clone(&self.active_cancellations);
 
         tokio::task::spawn_blocking(move || {
-            let outcome = if next_job.cancelled.load(Ordering::SeqCst) {
+            let outcome = if next_job.reply.is_closed() || next_job.cancelled.load(Ordering::SeqCst)
+            {
                 Err("cancelled: OCR extraction was cancelled".into())
             } else {
                 (next_job.work)()
@@ -1022,7 +1022,7 @@ impl OcrPipeline {
             return Ok(parsed);
         }
 
-        let input_len = inspected.byte_len;
+        let input_len = inspected.bytes.len();
         let cache_arc = Arc::clone(&self.cache);
         let cancelled_work = Arc::clone(&cancelled);
         let backend_clone = backend.clone();
@@ -1040,7 +1040,7 @@ impl OcrPipeline {
                 let out = match inspected.mode {
                     InspectedPathMode::Document => {
                         let rec_start = Instant::now();
-                        let doc = run_dim_ocr_on_path(&inspected.canonical_path)?;
+                        let doc = run_dim_ocr_on_bytes(&inspected.bytes, "document.pdf")?;
                         let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
                         build_document_ocr_payload(
                             &doc,
@@ -1057,7 +1057,7 @@ impl OcrPipeline {
                         strategy,
                     } => {
                         let rec_start = Instant::now();
-                        let doc = run_dim_ocr_on_path(&inspected.canonical_path)?;
+                        let doc = run_dim_ocr_on_bytes(&inspected.bytes, "image")?;
                         let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
                         build_image_ocr_payload(
                             doc.text.trim(),
@@ -1073,7 +1073,7 @@ impl OcrPipeline {
                     }
                     InspectedPathMode::DirectHeif { mime_type } => {
                         let rec_start = Instant::now();
-                        let doc = run_dim_ocr_on_path(&inspected.canonical_path)?;
+                        let doc = run_dim_ocr_on_bytes(&inspected.bytes, "image")?;
                         let rec_ms = rec_start.elapsed().as_secs_f64() * 1000.0;
                         let (width, height) = doc
                             .pages
@@ -1100,13 +1100,7 @@ impl OcrPipeline {
                     }
                     InspectedPathMode::PreprocessImage => {
                         let pre_start = Instant::now();
-                        let bytes = std::fs::read(&inspected.canonical_path).map_err(|e| {
-                            format!(
-                                "failed to read OCR file {}: {e}",
-                                inspected.canonical_path.display()
-                            )
-                        })?;
-                        let (png_bytes, pre) = imaging::preprocess_ocr_image_raw(&bytes)?;
+                        let (png_bytes, pre) = imaging::preprocess_ocr_image_raw(&inspected.bytes)?;
                         let pre_ms = pre_start.elapsed().as_secs_f64() * 1000.0;
                         if cancelled_work.load(Ordering::SeqCst) {
                             return Err("cancelled: OCR extraction was cancelled".into());
@@ -1319,33 +1313,6 @@ fn sniff_heif_mime(prefix: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn stream_hash_and_prefix(path: &Path) -> Result<(String, Vec<u8>), String> {
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| format!("failed to read OCR file {}: {e}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut prefix = Vec::with_capacity(1024);
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("failed to read OCR file {}: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        if prefix.len() < 1024 {
-            let take = (1024 - prefix.len()).min(n);
-            prefix.extend_from_slice(&buf[..take]);
-        }
-    }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    Ok((hex, prefix))
-}
-
 fn inspect_path_for_ocr(path: &Path, kind: PathExtractKind) -> Result<InspectedPathInput, String> {
     let meta = std::fs::metadata(path)
         .map_err(|e| format!("failed to stat OCR file {}: {e}", path.display()))?;
@@ -1355,39 +1322,44 @@ fn inspect_path_for_ocr(path: &Path, kind: PathExtractKind) -> Result<InspectedP
             path.display()
         ));
     }
-    let len = meta.len() as usize;
-    if len == 0 {
+    let too_large = match kind {
+        PathExtractKind::DocumentOnly => "input_too_large: OCR PDF input exceeds 50 MB limit",
+        _ => "input_too_large: OCR input exceeds 50 MB limit",
+    };
+    if meta.len() > OCR_MAX_INPUT_BYTES as u64 {
+        return Err(too_large.into());
+    }
+    // Hash, probe and recognize the same bytes, even if the path changes in the queue.
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(OCR_MAX_INPUT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|e| format!("failed to read OCR file {}: {e}", path.display()))?;
+    if bytes.len() > OCR_MAX_INPUT_BYTES {
+        return Err(too_large.into());
+    }
+    if bytes.is_empty() {
         return Err(match kind {
             PathExtractKind::DocumentOnly => "empty_input: OCR PDF input is empty".into(),
             _ => "empty_input: OCR input is empty".into(),
         });
     }
-    if len > OCR_MAX_INPUT_BYTES {
-        return Err(match kind {
-            PathExtractKind::DocumentOnly => {
-                "input_too_large: OCR PDF input exceeds 50 MB limit".into()
-            }
-            _ => "input_too_large: OCR input exceeds 50 MB limit".into(),
-        });
-    }
-
-    let canonical_path = std::fs::canonicalize(path)
-        .map_err(|e| format!("failed to resolve OCR file {}: {e}", path.display()))?;
-    let (sha256, prefix) = stream_hash_and_prefix(&canonical_path)?;
+    let prefix = &bytes[..bytes.len().min(1024)];
     let is_pdf = prefix.windows(5).any(|w| w == b"%PDF-");
 
     let mode = match kind {
         PathExtractKind::DocumentOnly => InspectedPathMode::Document,
         PathExtractKind::Auto if is_pdf => InspectedPathMode::Document,
         PathExtractKind::Auto | PathExtractKind::ImageOnly => {
-            if let Some(heif_mime) = sniff_heif_mime(&prefix) {
+            if let Some(heif_mime) = sniff_heif_mime(prefix) {
                 InspectedPathMode::DirectHeif {
                     mime_type: heif_mime.to_string(),
                 }
             } else {
-                let mime = imaging::sniff_ocr_mime(&prefix)?;
-                let reader = image::ImageReader::open(&canonical_path)
-                    .map_err(|e| format!("failed to open OCR image: {e}"))?
+                let mime = imaging::sniff_ocr_mime(prefix)?;
+                let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
                     .with_guessed_format()
                     .map_err(|e| format!("failed to probe image format: {e}"))?;
                 let (width, height) = reader
@@ -1434,9 +1406,8 @@ fn inspect_path_for_ocr(path: &Path, kind: PathExtractKind) -> Result<InspectedP
     };
 
     Ok(InspectedPathInput {
-        canonical_path,
-        byte_len: len,
-        sha256,
+        sha256: sha256_hex(&bytes),
+        bytes,
         mode,
     })
 }
@@ -1500,25 +1471,6 @@ fn run_dim_ocr_helper(
         .map_err(|e| format!("failed reading OCR result.json: {e}"))?;
     serde_json::from_str::<dim_ocr::Document>(&raw)
         .map_err(|e| format!("invalid OCR result.json: {e}"))
-}
-
-fn run_dim_ocr_on_path(input_path: &Path) -> Result<dim_ocr::Document, String> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = input_path;
-        return Err("unavailable: Apple Vision text recognition requires macOS".into());
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let canonical = std::fs::canonicalize(input_path).map_err(|e| {
-            format!(
-                "invalid_input: failed to resolve OCR input path {}: {e}",
-                input_path.display()
-            )
-        })?;
-        run_dim_ocr_helper(&canonical, &TempDirGuard::create()?)
-    }
 }
 
 fn run_dim_ocr_on_bytes(bytes: &[u8], file_name: &str) -> Result<dim_ocr::Document, String> {
@@ -1601,6 +1553,37 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.starts_with("cancelled:"));
+
+        // Dropping the chat waiter must skip the queued work even without a request ID.
+        pipeline.scheduler.lock().unwrap().active = true;
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let mut pending = Box::pin(pipeline.schedule_job(
+            OcrPriority::Interactive,
+            Arc::new(AtomicBool::new(false)),
+            16,
+            Box::new(move || {
+                flag.store(true, Ordering::SeqCst);
+                Ok(Value::Null)
+            }),
+        ));
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("job must wait for the busy worker"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(pending);
+        pipeline.scheduler.lock().unwrap().active = false;
+        pipeline
+            .schedule_job(
+                OcrPriority::Interactive,
+                Arc::new(AtomicBool::new(false)),
+                1,
+                Box::new(|| Ok(Value::Null)),
+            )
+            .await
+            .unwrap();
+        assert!(!ran.load(Ordering::SeqCst));
 
         // Anti-starvation check: after 4 consecutive interactive pops, 1 background pops
         let mut state = SchedulerState {
@@ -1775,11 +1758,23 @@ mod tests {
         assert_eq!(rpc_hit["cacheHit"], json!(true));
         assert_eq!(rpc_hit["text"], json!("Cached OCR text"));
 
-        // 4. On macOS, run real in-process dim_ocr PDF extraction directly from disk path inside a
-        //    current_thread Tokio runtime (proves zero nested Tokio runtime creation, direct path
-        //    pass-through without copying the PDF, and shared cache hit on extract_document_bytes_async).
+        // Hold the worker until the inspected PDF has been replaced on disk.
         if OcrPipeline::is_native_ocr_available() {
-            let extracted_text = pipeline.extract_path_async(&pdf_path).await.unwrap();
+            pipeline.scheduler.lock().unwrap().active = true;
+            let replace = async {
+                while pipeline.scheduler.lock().unwrap().total_pending() == 1 {
+                    tokio::task::yield_now().await;
+                }
+                std::fs::write(&pdf_path, minimal_text_pdf("Another document")).unwrap();
+                pipeline.scheduler.lock().unwrap().active = false;
+                pipeline.pump();
+            };
+            let (text, ()) = tokio::join!(pipeline.extract_path_async(&pdf_path), async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), replace)
+                    .await
+                    .unwrap()
+            });
+            let extracted_text = text.unwrap();
             assert!(
                 extracted_text.contains("Hello DeepChat OCR"),
                 "expected PDF text, got: {extracted_text:?}"
