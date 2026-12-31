@@ -70,7 +70,8 @@ jobs:
     env:
       # Match the workspace's nsh-core and QuickJS ABI.
       NSH_VERSION: v0.10.1
-    timeout-minutes: 25
+    # A cold check and test build of the native extension and headless runner takes about an hour.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -86,13 +87,14 @@ jobs:
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
 
-      - name: Cache Cargo registry and workspace build targets
+      - name: Cache Cargo registry and NSH build targets
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
+            apps/desktop-nsh/target
           key: ${{ runner.os }}-deepchat-nsh-${{ hashFiles('Cargo.lock', 'apps/desktop-nsh/nsh.json') }}
           restore-keys: |
             ${{ runner.os }}-deepchat-nsh-

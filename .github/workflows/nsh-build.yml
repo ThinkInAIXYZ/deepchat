@@ -87,7 +87,8 @@ jobs:
         shell: bash
         env:
           RUST_TEST_THREADS: '2'
-          RUST_BACKTRACE: '1'
+          # Windows symbol resolution can outlast the 3s deadline in Dim's intentional panic test.
+          RUST_BACKTRACE: ${{ runner.os == 'Windows' && '0' || '1' }}
         run: |
           # Use the system Perl inside Dim's macOS sandbox read roots.
           if [[ "$RUNNER_OS" == macOS ]]; then export PATH="/usr/bin:$PATH"; fi
