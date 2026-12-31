@@ -1,11 +1,14 @@
 import { computed, signal } from 'nsh'
 import type { TerminalRef } from 'nsh/base'
+import type { DeepchatEventPayload } from '@shared/contracts/events'
+import type { TerminalSnapshot } from '@shared/contracts/routes/terminal.routes'
 import { coreStatus, createSessionClient, createTerminalClient } from '../../../api'
 import { defaultChatWorkspacePath, selectedAgentId } from '../../../stores/projectStore'
 import { activeSessionId } from '../../../stores/sessionStore'
 import { resolveWorkspaceRootForSession, sessionKeyFor } from '../workspace/useWorkspaceSync'
 
 const MAX_TERMINAL_HISTORY_CHARS = 256 * 1024
+const MAX_EARLY_OUTPUT_EVENTS = 1024
 
 export interface TerminalTabItem {
   id: string
@@ -58,6 +61,37 @@ export function updateTerminalTabTitle(tabId: string, title: string): void {
 
 const terminalRefs = new Map<string, TerminalRef>()
 const outputHistoryByTab = new Map<string, string>()
+const outputEndByTab = new Map<string, number>()
+const bindingTabs = new Set<string>()
+type TerminalOutput = DeepchatEventPayload<'terminal.output'>
+const earlyOutput: TerminalOutput[] = []
+let earlyOutputChars = 0
+
+function finishBinding(tabId: string): void {
+  bindingTabs.delete(tabId)
+  if (!bindingTabs.size) {
+    earlyOutput.length = 0
+    earlyOutputChars = 0
+  }
+}
+
+function writeOutput(tabId: string, event: TerminalOutput): void {
+  // PTY offsets count UTF-16 units, including output no longer in the replay buffer.
+  const end = outputEndByTab.get(tabId) ?? 0
+  const next = event.offset + event.data.length
+  if (next <= end) return
+  outputEndByTab.set(tabId, next)
+  writeToTerminalTab(tabId, event.data.slice(Math.max(0, end - event.offset)))
+}
+
+function replayOutput(tabId: string, snapshot: TerminalSnapshot): void {
+  outputEndByTab.set(tabId, snapshot.outputEnd)
+  writeToTerminalTab(tabId, snapshot.replay)
+  const buffered = earlyOutput.filter((event) => event.terminalId === snapshot.terminalId)
+  for (const event of buffered.sort((a, b) => a.offset - b.offset)) {
+    writeOutput(tabId, event)
+  }
+}
 
 function appendHistory(tabId: string, data: string): void {
   const prev = outputHistoryByTab.get(tabId) ?? ''
@@ -165,6 +199,7 @@ export async function createTerminalTab(cols = 80, rows = 24): Promise<TerminalT
         return tab
       }
 
+      bindingTabs.add(tabId)
       const res = await terminalClient.attach({
         sessionId: targetSessionId,
         cols,
@@ -196,9 +231,7 @@ export async function createTerminalTab(cols = 80, rows = 24): Promise<TerminalT
             : t
         )
       )
-      if (res.replay) {
-        writeToTerminalTab(tabId, res.replay)
-      }
+      replayOutput(tabId, res)
       return {
         ...tab,
         sessionId: targetSessionId,
@@ -208,10 +241,13 @@ export async function createTerminalTab(cols = 80, rows = 24): Promise<TerminalT
         shell: res.shell ?? null
       }
     } catch (error) {
+      if (!allTerminalTabs().some((t) => t.id === tabId)) return tab
       writeToTerminalTab(
         tabId,
         `\r\n[DeepChat Terminal] Failed to attach PTY: ${error instanceof Error ? error.message : String(error)}\r\n`
       )
+    } finally {
+      finishBinding(tabId)
     }
   } else {
     setTimeout(() => {
@@ -225,7 +261,8 @@ export async function createTerminalTab(cols = 80, rows = 24): Promise<TerminalT
 
 export async function restartTerminalTab(tabId: string, cols = 80, rows = 24): Promise<void> {
   const tab = allTerminalTabs().find((t) => t.id === tabId)
-  if (!tab || !tab.sessionId || coreStatus().state !== 'ready') return
+  if (!tab?.sessionId || bindingTabs.has(tabId) || coreStatus().state !== 'ready') return
+  bindingTabs.add(tabId)
   try {
     const workdir =
       tab.cwd ??
@@ -236,6 +273,12 @@ export async function restartTerminalTab(tabId: string, cols = 80, rows = 24): P
       rows,
       draftWorkdir: tab.ownedDraftSession ? workdir : undefined
     })
+    if (!bindingTabs.has(tabId)) {
+      await createTerminalClient()
+        .kill(res.terminalId)
+        .catch(() => {})
+      return
+    }
     outputHistoryByTab.set(tabId, '')
     terminalRefs.get(tabId)?.reset()
     allTerminalTabs.update((list) =>
@@ -252,14 +295,15 @@ export async function restartTerminalTab(tabId: string, cols = 80, rows = 24): P
           : t
       )
     )
-    if (res.replay) {
-      writeToTerminalTab(tabId, res.replay)
-    }
+    replayOutput(tabId, res)
   } catch (error) {
+    if (!bindingTabs.has(tabId)) return
     writeToTerminalTab(
       tabId,
       `\r\n[DeepChat Terminal] Failed to restart PTY: ${error instanceof Error ? error.message : String(error)}\r\n`
     )
+  } finally {
+    finishBinding(tabId)
   }
 }
 
@@ -296,6 +340,8 @@ export async function closeTerminalTab(tabId: string): Promise<void> {
   const tab = allTerminalTabs().find((t) => t.id === tabId)
   terminalRefs.delete(tabId)
   outputHistoryByTab.delete(tabId)
+  outputEndByTab.delete(tabId)
+  finishBinding(tabId)
   allTerminalTabs.update((list) => list.filter((t) => t.id !== tabId))
   if (tab) {
     const remaining = allTerminalTabs().filter((t) => t.ownerSessionKey === tab.ownerSessionKey)
@@ -326,7 +372,17 @@ export function subscribeTerminalEvents(): () => void {
       // Strict terminalId isolation: route bytes ONLY to the owning tab instance.
       const owner = allTerminalTabs().find((t) => t.terminalId === ev.terminalId)
       if (owner) {
-        writeToTerminalTab(owner.id, ev.data)
+        writeOutput(owner.id, ev)
+      } else if (bindingTabs.size && ev.data) {
+        // ConPTY may request the cursor position before attach/restart returns its ID.
+        earlyOutput.push(ev)
+        earlyOutputChars += ev.data.length
+        while (
+          earlyOutputChars > MAX_TERMINAL_HISTORY_CHARS ||
+          earlyOutput.length > MAX_EARLY_OUTPUT_EVENTS
+        ) {
+          earlyOutputChars -= earlyOutput.shift()?.data.length ?? 0
+        }
       }
     })
     const offExit = client.onExit((ev) => {

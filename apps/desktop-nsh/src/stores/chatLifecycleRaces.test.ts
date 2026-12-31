@@ -1,5 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from 'nsh/test'
+import type { TerminalRef } from 'nsh/base'
 import type { DeepchatBridge } from '@shared/contracts/bridge'
+import type { DeepchatEventPayload } from '@shared/contracts/events'
 import type { UserMessageInlineItem } from '@shared/types/agent-interface'
 import { coreStatus, offlinePreviewMode } from '../api/bridge'
 import { setDeepchatBridge } from '../api/clients/core'
@@ -12,6 +14,14 @@ import {
   getAgentToolGroupLabel
 } from '../features/composer/ComposerToolsConfigSection'
 import { createVoiceInput } from '../features/composer/voiceInput'
+import {
+  closeTerminalTab,
+  createTerminalTab,
+  registerTerminalRef,
+  restartTerminalTab,
+  sendTerminalData,
+  subscribeTerminalEvents
+} from '../features/sidepanel/terminal/useTerminalSession'
 import { clearToasts, getActiveToasts, tr } from '../ui'
 import {
   activeMessages,
@@ -268,6 +278,50 @@ afterAll(() => {
     userDataPath: null,
     error: null
   })
+})
+
+test('terminal startup queries survive attach and restart without replay overlap', async () => {
+  let emit!: (event: DeepchatEventPayload<'terminal.output'>) => void
+  setDeepchatBridge({
+    ...mockBridge,
+    on(name, listener) {
+      if (name === 'terminal.output') emit = listener as typeof emit
+      return () => {}
+    }
+  })
+  const unsubscribe = subscribeTerminalEvents()
+  const query = '\x1b[6n'
+  setHandler('terminal.attach', () => {
+    emit({ terminalId: 'other', offset: 0, data: 'unrelated' })
+    emit({ terminalId: 'first', offset: 0, data: query })
+    return { terminalId: 'first', replay: '', outputEnd: 0, status: 'running' }
+  })
+  setHandler('terminal.restart', () => {
+    emit({ terminalId: 'second', offset: 40, data: `😀${query}` })
+    return { terminalId: 'second', replay: '😀', outputEnd: 42, status: 'running' }
+  })
+  const tab = await createTerminalTab()
+  try {
+    let output = ''
+    registerTerminalRef(tab.id, {
+      reset() {
+        output = ''
+      },
+      write(data: string) {
+        output += data
+        if (data.includes(query)) void sendTerminalData(tab.id, '\x1b[1;1R')
+      }
+    } as TerminalRef)
+    expect(output).toBe(query)
+    await restartTerminalTab(tab.id)
+    emit({ terminalId: 'second', offset: 42, data: `${query}$ ` })
+    emit({ terminalId: 'first', offset: 4, data: 'stale' })
+    expect(output).toBe(`😀${query}$ `)
+    expect(getCalls('terminal.input').map((input) => input.terminalId)).toEqual(['first', 'second'])
+  } finally {
+    unsubscribe()
+    await closeTerminalTab(tab.id)
+  }
 })
 
 describe('Voice input ownership', () => {
