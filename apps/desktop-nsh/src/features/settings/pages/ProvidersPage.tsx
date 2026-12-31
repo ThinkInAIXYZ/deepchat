@@ -15,7 +15,7 @@ import {
   type ProviderImportSelection,
   type ProviderImportSourceId
 } from '@shared/providerImport'
-import type { ModelConfig } from '@shared/types/provider'
+import type { KeyStatus, ModelConfig } from '@shared/types/provider'
 import {
   coreStatus,
   createModelClient,
@@ -149,6 +149,7 @@ export function ProvidersPage() {
   const apiKeyInput = signal('') // One-way masked write input; NEVER reads back raw API key!
   const hasStoredApiKey = signal(false)
   const maskedStoredKey = signal('')
+  const keyStatus = signal<KeyStatus | null>(null)
   const isCustomProvider = signal(false)
   const customHeadersJson = signal('{}')
   const rateLimitEnabled = signal(false)
@@ -231,6 +232,7 @@ export function ProvidersPage() {
 
   const hydrateProviderDetail = async (provider: ProviderSummaryItem) => {
     const seq = ++detailRequestSeq
+    keyStatus.set(null)
     const fallbackModels: ProviderModelRow[] = provider.models.map((m) => ({
       id: m.id,
       name: m.name,
@@ -262,6 +264,16 @@ export function ProvidersPage() {
         baseUrlDraft.set(detail.baseUrl ?? '')
         hasStoredApiKey.set(Boolean(detail.apiKey?.trim()))
         maskedStoredKey.set(maskKeyForSummary(detail.apiKey))
+        if (provider.id === 'aiapi-network' && hasStoredApiKey()) {
+          void createProviderClient()
+            .getKeyStatus(provider.id)
+            .then((status) => {
+              if (seq === detailRequestSeq && activeProvider()?.id === provider.id) {
+                keyStatus.set(status)
+              }
+            })
+            .catch(() => {})
+        }
         isCustomProvider.set(Boolean(detail.custom))
         rateLimitEnabled.set(Boolean(detail.rateLimit?.enabled))
         rateLimitQps.set(String(detail.rateLimit?.qpsLimit ?? 5))
@@ -535,6 +547,9 @@ export function ProvidersPage() {
       }
       apiKeyInput.set('')
       markSettingsDirty(false)
+      if (provider.id === 'aiapi-network' && activeProvider()?.id === provider.id) {
+        void hydrateProviderDetail(provider)
+      }
       pushToast({
         title: `${tr('common.saved')}: ${provider.name}`,
         tone: 'success',
@@ -1293,11 +1308,22 @@ export function ProvidersPage() {
                     testID="provider-api-key-summary"
                     class="flex-row items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2"
                   >
-                    <View class="flex-row items-center gap-2">
-                      <Text class="text-xs text-muted-foreground">
-                        {tr('settings.provider.connectionEditor.currentKey')}:
-                      </Text>
-                      <Text class="text-xs font-mono text-foreground">{maskedStoredKey()}</Text>
+                    <View class="gap-1">
+                      <View class="flex-row items-center gap-2">
+                        <Text class="text-xs text-muted-foreground">
+                          {tr('settings.provider.connectionEditor.currentKey')}:
+                        </Text>
+                        <Text class="text-xs font-mono text-foreground">{maskedStoredKey()}</Text>
+                      </View>
+                      <If when={provider().id === 'aiapi-network' && keyStatus()}>
+                        {(status) => (
+                          <Text class="text-xs text-muted-foreground">
+                            {tr('settings.provider.keyStatus.remaining')} {status().limit_remaining}
+                            {' · '}
+                            {tr('settings.provider.keyStatus.usage')} {status().usage}
+                          </Text>
+                        )}
+                      </If>
                     </View>
                     <Button
                       testID="provider-remove-key-btn"

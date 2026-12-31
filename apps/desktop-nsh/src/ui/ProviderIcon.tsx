@@ -26,6 +26,7 @@ import atmorouterIcon from '../../assets/llm-icons/atmorouter.svg'
 import awsBedrockIcon from '../../assets/llm-icons/aws-bedrock.svg'
 import azureOpenaiColorIcon from '../../assets/llm-icons/azure-color.svg'
 import bullmodelIcon from '../../assets/llm-icons/bullmodel.svg'
+import aiApiNetworkIcon from '../../assets/llm-icons/aiapi-network.svg'
 import beatapiIcon from '../../assets/llm-icons/beatapi.svg'
 import bf16Icon from '../../assets/llm-icons/bf16.svg'
 import brocodingIcon from '../../assets/llm-icons/brocoding.svg'
@@ -316,6 +317,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   hopbase: { src: hopbaseIcon },
   scrokroad: { src: scrokroadIcon },
   bullmodel: { src: bullmodelIcon },
+  'aiapi-network': { src: aiApiNetworkIcon },
   beatapi: { src: beatapiIcon, mono: true },
   gutsverse: { src: gutsverseIcon, mono: true },
   ainestra: { src: ainestraIcon, mono: true },
@@ -384,6 +386,7 @@ const STRICT_PREFIX_ICON_KEYS = new Set([
   'droprouter',
   'voight',
   'spicyapi',
+  'aiapi-network',
   'llmhub',
   'nodecode',
   'nodecode-cyber-v1',

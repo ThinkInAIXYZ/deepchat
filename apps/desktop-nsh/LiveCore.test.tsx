@@ -110,7 +110,7 @@ test('boots live Rust DeepChatCore with full contract parity, core workflows, an
     // 2. Providers, capabilities, and credential hygiene (S01)
     const provs = await bridge.invoke('providers.list', {})
     expect(provs.providers.length).toBeGreaterThanOrEqual(20)
-    for (const id of ['llmhub', 'nodecode', 'trace-engine']) {
+    for (const id of ['llmhub', 'nodecode', 'trace-engine', 'aiapi-network']) {
       const provider = provs.providers.find((item) => item.id === id)
       expect(provider?.enable).toBe(false)
       expect(provider?.apiKey).toBe('')

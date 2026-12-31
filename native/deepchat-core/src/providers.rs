@@ -40,6 +40,7 @@ const GUTSVERSE_MODEL_ALLOWLIST: &[&str] = &[
 
 const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "aistupidlevel",
+    "aiapi-network",
     "anonrouter",
     "cheaper-inference",
     "api-route",
@@ -221,6 +222,7 @@ const DEFAULT_BASE_URL_FALLBACKS: &[(&str, &str)] = &[
     ("hopbase", "https://api.hop-base.com/v1"),
     ("scrokroad", "https://api.scrokroad.com/v1"),
     ("bullmodel", "https://api.bullmodel.com/v1"),
+    ("aiapi-network", "https://api.aiapi.network/v1"),
     ("beatapi", "https://api.beatapi.io/v1"),
     ("gutsverse", "https://api.gutsverse.com/v1"),
     ("ainestra", "https://api.ainestracloud.com/v1"),
@@ -1287,6 +1289,17 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
         "https://www.bullmodel.com/docs",
         "https://www.bullmodel.com/models",
         "https://api.bullmodel.com/v1",
+    ),
+    preset(
+        "aiapi-network",
+        "AI API (aiapi.network)",
+        "openai-completions",
+        "https://api.aiapi.network/v1",
+        "https://aiapi.network",
+        "https://aiapi.network/keys",
+        "https://docs.aiapi.network",
+        "https://aiapi.network/models",
+        "https://api.aiapi.network/v1",
     ),
     preset(
         "beatapi",
@@ -5707,6 +5720,38 @@ impl ProviderCatalogService {
         let base_trimmed = base.trim_end_matches('/');
 
         match pid.as_str() {
+            "aiapi-network" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".into());
+                }
+                let credits = match self
+                    .send_provider_json_checked_with_status(
+                        p,
+                        &secret,
+                        reqwest::Method::GET,
+                        &format!("{base_trimmed}/credits"),
+                        None,
+                        &[],
+                        20,
+                    )
+                    .await
+                {
+                    Ok(value) => value,
+                    Err((Some(403 | 404), _)) => return Ok(None),
+                    Err((_, error)) => return Err(error),
+                };
+                let (Some(balance), Some(spent)) = (
+                    credits["balance_usd"].as_f64(),
+                    credits["spent_this_month_usd"].as_f64(),
+                ) else {
+                    return Err("Invalid AI API balance response".into());
+                };
+                Ok(Some(json!({
+                    "usage":format!("${spent:.2}"),
+                    "limit_remaining":format!("${balance:.2}"),
+                    "remainNum":balance
+                })))
+            }
             "openrouter" => {
                 if secret.trim().is_empty() {
                     return Err("API key is required".to_string());
@@ -7161,6 +7206,49 @@ impl ProviderCatalogService {
                     continue;
                 }
             }
+            if pid_lower == "aiapi-network" {
+                let kind = match item["type"].as_str() {
+                    Some("text") => "chat",
+                    Some("image") if !model_id.ends_with("-edit") => "imageGeneration",
+                    Some("embeddings") => "embedding",
+                    _ => continue,
+                };
+                seen.insert(model_id.to_owned());
+                let name = item["name"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model_id);
+                let mut entry = json!({
+                    "id":model_id, "name":name, "providerId":provider_id,
+                    "type":kind, "group":"default", "isCustom":false
+                });
+                if let Some(owner) = item["owned_by"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry["ownedBy"] = json!(owner);
+                }
+                if let Some(ctx) = positive_u64(item.get("context_length")) {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(max) = positive_u64(item.get("max_output_tokens")) {
+                    entry["maxTokens"] = json!(max);
+                }
+                let features = item["features"].as_array();
+                if kind != "chat" || features.is_some() {
+                    let has = |name: &str| {
+                        kind == "chat"
+                            && features.is_some_and(|items| items.iter().any(|f| f == name))
+                    };
+                    entry["vision"] = json!(has("vision"));
+                    entry["functionCall"] = json!(has("tools"));
+                    entry["reasoning"] = json!(has("reasoning"));
+                }
+                out.push(entry);
+                continue;
+            }
             if pid_lower == "haryai" {
                 if item["model_type"] != "text" {
                     continue;
@@ -7869,8 +7957,10 @@ impl ProviderCatalogService {
         };
         let pid_lower = p.id.trim().to_ascii_lowercase();
 
-        if matches!(pid_lower.as_str(), "nodecode" | "llmhub" | "trace-engine")
-            && self.resolve_provider_secret(&p).trim().is_empty()
+        if matches!(
+            pid_lower.as_str(),
+            "nodecode" | "llmhub" | "trace-engine" | "aiapi-network"
+        ) && self.resolve_provider_secret(&p).trim().is_empty()
         {
             return Err("API key is required".into());
         }
@@ -13980,7 +14070,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 146);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 147);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -14269,6 +14359,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aiapi_network_preserves_model_features_and_optional_balance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+        let mut provider = svc.get_provider("aiapi-network").unwrap().unwrap();
+        let models = svc.discover_models_from_payload(&provider, &json!({"data":[
+            {"id":"chat-model","type":"text","name":"Chat Model","owned_by":"Lab",
+             "context_length":128000,"max_output_tokens":16000,"features":["tools","vision"]},
+            {"id":"plain","type":"text"},
+            {"id":"image","type":"image"},
+            {"id":"image-edit","type":"image"},
+            {"id":"embed","type":"embeddings"},
+            {"id":"video","type":"video"},
+            {"id":"speech","type":"audio"}
+        ]})).unwrap();
+        assert_eq!(models.len(), 4);
+        assert_eq!(models[0]["type"], "chat");
+        assert_eq!(models[0]["name"], "Chat Model");
+        assert_eq!(models[0]["ownedBy"], "Lab");
+        assert_eq!(models[0]["contextLength"], 128000);
+        assert_eq!(models[0]["maxTokens"], 16000);
+        assert_eq!(models[0]["functionCall"], true);
+        assert_eq!(models[0]["vision"], true);
+        assert_eq!(models[0]["reasoning"], false);
+        assert!(models[1].get("functionCall").is_none());
+        assert_eq!(models[2]["type"], "imageGeneration");
+        assert_eq!(models[2]["functionCall"], false);
+        assert_eq!(models[3]["type"], "embedding");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        provider.base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/credits",
+            get(|headers: HeaderMap| async move {
+                match headers["authorization"].to_str().unwrap() {
+                    "Bearer primary" => (
+                        StatusCode::OK,
+                        r#"{"balance_usd":12.5,"spent_this_month_usd":3.25}"#,
+                    ),
+                    "Bearer sub" => (StatusCode::FORBIDDEN, "{}"),
+                    "Bearer unsupported" => (StatusCode::NOT_FOUND, "{}"),
+                    _ => (StatusCode::UNAUTHORIZED, "{}"),
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        provider.api_key = "primary".into();
+        assert_eq!(
+            svc.get_key_status_for_provider(&provider).await.unwrap(),
+            Some(json!({"usage":"$3.25","limit_remaining":"$12.50","remainNum":12.5}))
+        );
+        for key in ["sub", "unsupported"] {
+            provider.api_key = key.into();
+            assert!(
+                svc.get_key_status_for_provider(&provider)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        provider.api_key = "invalid".into();
+        assert!(svc.get_key_status_for_provider(&provider).await.is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn authenticated_catalog_presets_preserve_provider_specific_fields() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -14297,6 +14452,7 @@ mod tests {
         let preset = |id: &str| providers.iter().find(|p| p.id == id).unwrap();
         for (id, domain) in [
             ("llmhub", "llmhub.com.cn"),
+            ("aiapi-network", "aiapi.network"),
             ("nodecode", "nodecode.ai"),
             ("haryai", "haryai.com"),
             ("oaklm", "oaklm.com"),
