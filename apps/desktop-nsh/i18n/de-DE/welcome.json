@@ -1,0 +1,97 @@
+{
+  "steps": {
+    "welcome": {
+      "title": "Willkommen",
+      "description": "Richten wir DeepChat ein"
+    },
+    "provider": {
+      "title": "Modellanbieter",
+      "description": "Wählen Sie Ihren bevorzugten Modellanbieter"
+    },
+    "configuration": {
+      "title": "Modellkonfiguration",
+      "description": "Konfigurieren Sie das Modell, das Sie verwenden möchten"
+    },
+    "complete": {
+      "title": "Fertig",
+      "description": "Alles bereit. Sie können loslegen!"
+    }
+  },
+  "title": "Willkommen bei DeepChat",
+  "description": "Lassen Sie uns die Einrichtung gemeinsam abschließen",
+  "provider": {
+    "select": "Anbieter auswählen",
+    "apiUrl": "API-Adresse",
+    "apiKey": "API Key",
+    "verifyLink": "Link prüfen"
+  },
+  "complete": {
+    "title": "Alles erledigt!",
+    "description": "Die Einrichtung ist abgeschlossen. Los geht's!"
+  },
+  "buttons": {
+    "getStarted": "Loslegen",
+    "next": "Weiter",
+    "back": "Zurück"
+  },
+  "page": {
+    "title": "Willkommen bei DeepChat Agent",
+    "description": "Verbinden Sie einen Modellanbieter, um zu starten",
+    "guide": {
+      "title": "Einrichtungsfortschritt",
+      "description": "Aktueller Schritt: {step}",
+      "or": "oder",
+      "coreProgress": "Fortschritt der Grundeinrichtung",
+      "optional": "Optionaler nächster Schritt",
+      "actions": {
+        "continueSetup": "Einrichtung fortsetzen",
+        "goToChat": "Zum Chat"
+      },
+      "steps": {
+        "provider": "Anbieter",
+        "first-chat": "Erster Chat",
+        "switch-model": "Modell wechseln",
+        "mcp": "MCP",
+        "skills": "Skills",
+        "plugins": "Plugins"
+      }
+    },
+    "browseProviders": "Alle Anbieter durchsuchen...",
+    "connectAgent": "Oder einen Agent verbinden",
+    "acpTitle": "ACP Agent einrichten",
+    "acpDescription": "Claude Code, Codex, Kimi oder Ihr eigener Agent",
+    "providers": {
+      "claude": "Claude",
+      "openai": "OpenAI",
+      "deepseek": "DeepSeek",
+      "gemini": "Gemini",
+      "ollama": "Ollama",
+      "openrouter": "OpenRouter"
+    },
+    "importProviders": "Aus anderen Agents importieren"
+  },
+  "nsh": {
+    "subtitle": "Melde dich mit ChatGPT an, verbinde einen LLM-Anbieter oder nutze lokales Ollama, um zu starten.",
+    "providerCardTitle": "Ersten Modellanbieter konfigurieren",
+    "providerCardDescription": "Melde dich direkt per ChatGPT OAuth an oder konfiguriere OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama oder OpenAI-kompatible APIs.",
+    "configureProviders": "Anbieter konfigurieren",
+    "signInWithChatGpt": "Mit ChatGPT anmelden",
+    "skipToChat": "Zum Chat springen",
+    "tryPrompt": "Prompt ausprobieren",
+    "coreUnavailable": "Die Core-Laufzeit ist nicht verfügbar. Bitte verbinde Core zuerst erneut.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Diff oder Codebase prüfen",
+        "prompt": "Analysiere die Architektur dieses Arbeitsbereichs und nenne die wichtigsten Refactoring-Prioritäten."
+      },
+      "debug": {
+        "title": "Fehlgeschlagenen Befehl debuggen",
+        "prompt": "Hilf mir Schritt für Schritt zu diagnostizieren, warum ein lokaler Build oder eine Test-Suite fehlschlägt."
+      },
+      "design": {
+        "title": "Technisches Design entwerfen",
+        "prompt": "Entwirf ein prägnantes RFC mit Zielen, Architektur-Invarianten und Rollout-Plan."
+      }
+    }
+  }
+}

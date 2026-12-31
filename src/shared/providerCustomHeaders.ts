@@ -1,5 +1,3 @@
-import { z } from 'zod'
-
 export type ProviderCustomHeaders = Record<string, string>
 
 export type ProviderCustomHeadersErrorCode =
@@ -132,15 +130,3 @@ export function supportsProviderCustomHeaders(provider: {
     return false
   }
 }
-
-export const ProviderCustomHeadersSchema = z
-  .custom<ProviderCustomHeaders>()
-  .superRefine((value, context) => {
-    const result = validateProviderCustomHeaders(value)
-    if (!result.ok) {
-      context.addIssue({
-        code: 'custom',
-        message: `Invalid custom request headers: ${result.code}`
-      })
-    }
-  })

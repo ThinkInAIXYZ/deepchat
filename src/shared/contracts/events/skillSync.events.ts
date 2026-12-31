@@ -1,26 +1,22 @@
-import { TimestampMsSchema, defineEventContract } from '../common'
-import { SkillSyncNewDiscoverySchema, SkillSyncScanResultSchema } from '../domainSchemas'
-import { z } from 'zod'
+import { type TimestampMs, defineEventContract, type } from '../common'
+import type {
+  SkillSyncNewDiscovery,
+  SkillSyncNewDiscoveryInput,
+  SkillSyncScanResult,
+  SkillSyncScanResultInput
+} from '../domainSchemas'
 
 export const skillSyncDiscoveriesChangedEvent = defineEventContract({
   name: 'skillSync.discoveries.changed',
-  payload: z.object({
-    discoveries: z.array(SkillSyncNewDiscoverySchema),
-    version: TimestampMsSchema
-  })
+  payload: type<{ discoveries: SkillSyncNewDiscovery[]; version: TimestampMs }>()
 })
 
 export const skillSyncScanStartedEvent = defineEventContract({
   name: 'skillSync.scan.started',
-  payload: z.object({
-    version: TimestampMsSchema
-  })
+  payload: type<{ version: TimestampMs }>()
 })
 
 export const skillSyncScanCompletedEvent = defineEventContract({
   name: 'skillSync.scan.completed',
-  payload: z.object({
-    results: z.array(SkillSyncScanResultSchema),
-    version: TimestampMsSchema
-  })
+  payload: type<{ results: SkillSyncScanResult[]; version: TimestampMs }>()
 })

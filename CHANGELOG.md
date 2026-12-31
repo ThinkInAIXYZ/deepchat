@@ -1,5 +1,30 @@
 # Changelog
 
+## v1.3.0-beta.0 (2026-12-28)
+- Moved the desktop app to NSH and the native Rust runtime. This beta includes chat, ACP agents, browser tools and scheduled tasks.
+- Added native messaging for Feishu/Lark, Discord, QQ Bot and Weixin iLink. Sign in again if an existing iLink account has no saved login token.
+- Scheduled jobs can send summaries or full results to paired Telegram, Feishu/Lark, Discord and iLink conversations. Check delivery results separately from the job status.
+
+- 桌面端迁移至 NSH 和 Rust 原生运行时，支持对话、ACP 智能体、浏览器工具和定时任务。
+- 接入飞书/Lark、Discord、QQ Bot 和微信 iLink 收发消息。旧版 iLink 账户如未保存登录凭据，请重新扫码登录。
+- 定时任务可向已配对的 Telegram、飞书/Lark、Discord 和微信 iLink 会话推送摘要或全文，投递结果与任务状态分开显示。
+
+## v1.2.2-beta.1 (2026-12-31)
+- Added Nodecode as a built-in OpenAI-compatible provider, disabled by default, with API-key authentication and the `nodecode-cyber-v1` chat model.
+- Added AI API (aiapi.network) as a built-in OpenAI-compatible provider, disabled by default, with chat, image and embedding model discovery plus monthly usage and remaining-credit display when the key permits it.
+- Added TokenDance as an opt-in chat provider with API-key or browser-based key creation, chat model discovery and CNY account-balance display.
+- Added the optional AskPull MCP preset for comparing answers from multiple AI platforms. It is disabled by default, bills valid answers and data lookups against an AskPull balance with a price limit, and should not receive confidential data.
+- Fixed RTF table extraction so line breaks and tabs inside cells become spaces instead of creating extra rows or columns.
+- Fixed Telegram Markdown tables so escaped pipes remain cell text in new replies and edits.
+- Fixed Feishu heading sizes so comments inside code blocks no longer make real headings shrink unexpectedly.
+- 新增 Nodecode 内置 OpenAI 兼容服务商，默认禁用，支持 API Key 认证与 `nodecode-cyber-v1` 聊天模型。
+- 新增 AI API（aiapi.network）内置 OpenAI 兼容服务商，默认禁用，支持聊天、图像与嵌入模型发现，并在密钥权限允许时显示本月用量与剩余额度。
+- 新增 TokenDance 可选聊天服务商，支持 API Key 或浏览器引导创建密钥、聊天模型发现与人民币账户余额显示。
+- MCP 中心新增可选的 AskPull 预设，用于比较多个 AI 平台的回答。默认禁用；有效回答与数据查询会按 AskPull 余额计费并需要价格上限，请勿向其发送机密数据。
+- 修复 RTF 表格提取，将单元格内的换行与制表符转换为空格，不再产生额外的行或列。
+- 修复 Telegram Markdown 表格，使转义竖线在新回复与编辑消息中始终保留为单元格内容。
+- 修复飞书标题字号，代码块中的注释不再导致真实标题意外缩小。
+
 ## v1.2.1 (2026-12-30)
 - Added built-in providers: HopBase, Hopscotch, Kunavo, Scrokroad, Fluence, BeatAPI, Guts Verse, Ainestra Cloud, Xindu, Scenepond, DropRouter, HaryAI, Sidehop, Voight, BullModel, OakLM, SpicyAPI, LLM Hub and Trace Engine, plus the opt-in dory2-metal local provider for Apple Silicon. All are disabled by default, and Trace Engine offers a guided device-flow connection. Renamed the UberLLM preset to MartLLM, which now reads MartLLM's catalog for context limits and tool, reasoning and vision capabilities while preserving the provider id, endpoint and saved settings.
 - Added MCP Center presets for TestMu Embody, TranscriptFetch, MakersMCP, claude-mem, Magic Hour, FeedMCP, Taskade, QuestionPunk, Roam Virtual Office, Postey, loopling, HypePaper, MCPEmails, Studio Router, Health Vietnam, Mint Free 3D Models, SupaBird, OpenAgentForum, battle.training, Wireseal Docs, Worker Planner and Prefectures Japan Trip. All are listed but disabled by default. Some consume prepaid credit to generate media, and Worker Planner runs locally through npx with Node 24.24+ and npm 11.

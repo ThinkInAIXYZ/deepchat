@@ -1,0 +1,33 @@
+{
+  "read": ["read_file"],
+  "write": ["write_file"],
+  "edit": ["edit_text"],
+  "glob": ["find_files", "list_dir"],
+  "grep": ["grep_search"],
+  "apply_patch": ["write_file", "edit_text"],
+  "str_replace_editor": ["read_file", "write_file", "edit_text"],
+  "load_url": ["yo_browser_navigate"],
+  "get_browser_status": ["yo_browser_get_content"],
+  "cdp_send": [
+    "yo_browser_get_content",
+    "yo_browser_screenshot",
+    "yo_browser_evaluate",
+    "yo_browser_click",
+    "yo_browser_type",
+    "yo_browser_scroll"
+  ],
+  "exec_stop": ["process"],
+  "processes": ["process"],
+  "exec_command": ["exec"],
+  "run_command": ["exec"],
+  "shell": ["exec"],
+  "bash": ["exec"],
+  "question": ["ask_user"],
+  "deepchat_question": ["ask_user"],
+  "cronjob": ["schedule"],
+  "deepchat_subagents": ["agent"],
+  "subagent_orchestrator": ["agent"],
+  "skill_list": ["skill"],
+  "skill_view": ["skill"],
+  "skill_run": ["skill"]
+}

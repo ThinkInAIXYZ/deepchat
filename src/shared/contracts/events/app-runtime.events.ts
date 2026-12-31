@@ -1,74 +1,64 @@
-import { z } from 'zod'
-import { defineEventContract } from '../common'
+import { defineEventContract, type } from '../common'
 
-const EmptyPayloadSchema = z.object({}).default({})
+type EmptyPayload = Record<string, never>
 
 export const appRuntimeStartDeeplinkRequestedEvent = defineEventContract({
   name: 'appRuntime.startDeeplinkRequested',
-  payload: z.object({
-    msg: z.string().min(1),
-    modelId: z.string().nullable().optional(),
-    systemPrompt: z.string().optional(),
-    mentions: z.array(z.string()).optional(),
-    autoSend: z.boolean().optional()
-  })
+  payload: type<{
+    msg: string
+    modelId?: string | null
+    systemPrompt?: string
+    mentions?: string[]
+    autoSend?: boolean
+  }>()
 })
 
 export const appRuntimeMcpInstallRequestedEvent = defineEventContract({
   name: 'appRuntime.mcpInstallRequested',
-  payload: z.object({
-    mcpConfig: z.string().min(1)
-  })
+  payload: type<{ mcpConfig: string }>()
 })
 
 export const appRuntimeGuidedOnboardingStartRequestedEvent = defineEventContract({
   name: 'appRuntime.guidedOnboardingStartRequested',
-  payload: EmptyPayloadSchema
+  payload: type<EmptyPayload>()
 })
 
 export const appRuntimeGuidedOnboardingResumeRequestedEvent = defineEventContract({
   name: 'appRuntime.guidedOnboardingResumeRequested',
-  payload: EmptyPayloadSchema
+  payload: type<EmptyPayload>()
 })
 
 export const appRuntimeWindowFocusedEvent = defineEventContract({
   name: 'appRuntime.windowFocused',
-  payload: z.object({
-    windowId: z.number().optional()
-  })
+  payload: type<{ windowId?: number }>()
 })
 
 export const appRuntimeWindowBlurredEvent = defineEventContract({
   name: 'appRuntime.windowBlurred',
-  payload: z.object({
-    windowId: z.number().optional()
-  })
+  payload: type<{ windowId?: number }>()
 })
 
 export const appRuntimeShortcutRequestedEvent = defineEventContract({
   name: 'appRuntime.shortcutRequested',
-  payload: z.object({
-    action: z.enum([
-      'zoomIn',
-      'zoomOut',
-      'zoomResume',
-      'createNewConversation',
-      'toggleSidebar',
-      'toggleWorkspace',
-      'toggleTerminal',
-      'toggleSpotlight'
-    ])
-  })
+  payload: type<{
+    action:
+      | 'zoomIn'
+      | 'zoomOut'
+      | 'zoomResume'
+      | 'createNewConversation'
+      | 'toggleSidebar'
+      | 'toggleWorkspace'
+      | 'toggleTerminal'
+      | 'toggleSpotlight'
+  }>()
 })
 
 export const appRuntimeSystemNotificationClickedEvent = defineEventContract({
   name: 'appRuntime.systemNotificationClicked',
-  payload: z.object({
-    payload: z.unknown()
-  })
+  payload: type<{ payload: unknown }>()
 })
 
 export const appRuntimeAccessibilityChangedEvent = defineEventContract({
   name: 'appRuntime.accessibilityChanged',
-  payload: z.object({ enabled: z.boolean() })
+  payload: type<{ enabled: boolean }>()
 })

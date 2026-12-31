@@ -1,12 +1,7 @@
 import type { JsonValue } from '../contracts/json'
 
 export type TapeInspectorEntryKind =
-  | 'event'
-  | 'anchor'
-  | 'message'
-  | 'tool_call'
-  | 'tool_result'
-  | 'context'
+  'event' | 'anchor' | 'message' | 'tool_call' | 'tool_result' | 'context'
 
 export type TapeInspectorSourceType =
   | 'session'

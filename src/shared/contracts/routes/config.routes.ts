@@ -1,109 +1,114 @@
-import { z } from 'zod'
-import { AgentBootstrapItemSchema, TimestampMsSchema, defineRouteContract } from '../common'
-import {
-  AcpAgentConfigSchema,
-  BuiltinKnowledgeConfigSchema,
-  ConfigValueSchema,
-  DeepChatAgentConfigSchema,
-  LanguageDirectionSchema,
-  McpServerConfigSchema,
-  ModelSelectionSchema,
-  PromptSchema,
-  ShortcutKeySettingSchema,
-  SystemPromptSchema,
-  ThemeModeSchema
+import { type AgentBootstrapItem, type TimestampMs, defineRouteContract, type } from '../common'
+import type {
+  AcpAgentConfig,
+  BuiltinKnowledgeConfig,
+  ConfigValue,
+  DeepChatAgentConfig,
+  LanguageDirection,
+  McpServerConfig,
+  ModelSelection,
+  Prompt,
+  ShortcutKeySetting,
+  SystemPrompt,
+  ThemeMode
 } from '../domainSchemas'
 
-const AgentInstallStateSchema = z.looseObject({
-  status: z.enum(['not_installed', 'installing', 'installed', 'error']),
-  distributionType: z.enum(['binary', 'npx', 'uvx', 'manual']).nullable().optional(),
-  version: z.string().nullable().optional(),
-  installedAt: TimestampMsSchema.nullable().optional(),
-  lastCheckedAt: TimestampMsSchema.nullable().optional(),
-  installDir: z.string().nullable().optional(),
-  error: z.string().nullable().optional()
-})
+type AgentInstallState = {
+  status: 'not_installed' | 'installing' | 'installed' | 'error'
+  distributionType?: 'binary' | 'npx' | 'uvx' | 'manual' | null
+  version?: string | null
+  installedAt?: TimestampMs | null
+  lastCheckedAt?: TimestampMs | null
+  installDir?: string | null
+  error?: string | null
+  [key: string]: unknown
+}
 
-const AgentSchema = AgentBootstrapItemSchema.extend({
-  config: DeepChatAgentConfigSchema.nullable().optional(),
-  installState: AgentInstallStateSchema.nullable().optional()
-})
+type Agent = AgentBootstrapItem & {
+  config?: DeepChatAgentConfig | null
+  installState?: AgentInstallState | null
+}
 
-const AgentAvatarSchema = z
-  .discriminatedUnion('kind', [
-    z.looseObject({
-      kind: z.literal('lucide'),
-      icon: z.string().min(1),
-      lightColor: z.string().nullable().optional(),
-      darkColor: z.string().nullable().optional()
-    }),
-    z.looseObject({
-      kind: z.literal('monogram'),
-      text: z.string(),
-      backgroundColor: z.string().nullable().optional()
-    })
-  ])
-  .nullable()
+type AgentAvatar =
+  | {
+      kind: 'lucide'
+      icon: string
+      lightColor?: string | null
+      darkColor?: string | null
+      [key: string]: unknown
+    }
+  | {
+      kind: 'monogram'
+      text: string
+      backgroundColor?: string | null
+      [key: string]: unknown
+    }
+  | null
 
-const DeepChatAgentCreateInputSchema = z.looseObject({
-  name: z.string().min(1),
-  enabled: z.boolean().optional(),
-  description: z.string().optional(),
-  icon: z.string().optional(),
-  avatar: AgentAvatarSchema.optional(),
-  config: DeepChatAgentConfigSchema.nullable().optional()
-})
+type DeepChatAgentCreateInput = {
+  name: string
+  enabled?: boolean
+  description?: string
+  icon?: string
+  avatar?: AgentAvatar
+  config?: DeepChatAgentConfig | null
+  [key: string]: unknown
+}
 
-const DeepChatAgentUpdateInputSchema = z.looseObject({
-  name: z.string().min(1).optional(),
-  enabled: z.boolean().optional(),
-  description: z.string().optional(),
-  icon: z.string().optional(),
-  avatar: AgentAvatarSchema.optional(),
-  config: DeepChatAgentConfigSchema.nullable().optional()
-})
+type DeepChatAgentUpdateInput = {
+  name?: string
+  enabled?: boolean
+  description?: string
+  icon?: string
+  avatar?: AgentAvatar
+  config?: DeepChatAgentConfig | null
+  [key: string]: unknown
+}
 
-const AcpRegistryAgentSchema = z.looseObject({
-  id: z.string().min(1),
-  name: z.string(),
-  version: z.string(),
-  description: z.string().optional(),
-  repository: z.string().optional(),
-  website: z.string().optional(),
-  authors: z.array(z.string()).optional(),
-  license: z.string().optional(),
-  icon: z.string().optional(),
-  distribution: z.looseObject({}),
-  source: z.literal('registry'),
-  enabled: z.boolean(),
-  envOverride: z.record(z.string(), z.string()).optional(),
-  installState: AgentInstallStateSchema.nullable().optional()
-})
+type AcpRegistryAgent = {
+  id: string
+  name: string
+  version: string
+  description?: string
+  repository?: string
+  website?: string
+  authors?: string[]
+  license?: string
+  icon?: string
+  distribution: { [key: string]: unknown }
+  source: 'registry'
+  enabled: boolean
+  envOverride?: Record<string, string>
+  installState?: AgentInstallState | null
+  [key: string]: unknown
+}
 
-const AcpManualAgentSchema = z.looseObject({
-  id: z.string().min(1),
-  name: z.string(),
-  command: z.string(),
-  args: z.array(z.string()).optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  enabled: z.boolean(),
-  description: z.string().optional(),
-  icon: z.string().optional(),
-  source: z.literal('manual')
-})
+type AcpManualAgent = {
+  id: string
+  name: string
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+  enabled: boolean
+  description?: string
+  icon?: string
+  source: 'manual'
+  [key: string]: unknown
+}
 
-const AcpManualAgentInputSchema = z.looseObject({
-  id: z.string().min(1).optional(),
-  name: z.string().min(1),
-  command: z.string().min(1),
-  args: z.array(z.string()).optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  enabled: z.boolean(),
-  description: z.string().optional(),
-  icon: z.string().optional()
-})
+type AcpManualAgentInput = {
+  id?: string
+  name: string
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+  enabled: boolean
+  description?: string
+  icon?: string
+  [key: string]: unknown
+}
 
-const AcpManualAgentUpdateSchema = AcpManualAgentInputSchema.partial()
+type AcpManualAgentUpdate = Partial<AcpManualAgentInput>
 
 export const CONFIG_ENTRY_KEYS = [
   'init_complete',
@@ -123,841 +128,623 @@ export const CONFIG_ENTRY_KEYS = [
   'input_enabledMcpTools'
 ] as const
 
-export const ProviderHealthEntrySchema = z.object({
-  status: z.enum(['verified', 'needs_attention']),
-  fingerprint: z.string(),
-  checkedAt: z.number().int(),
-  modelId: z.string().optional(),
-  errorMsg: z.string().optional()
-})
+export type ProviderHealthEntry = {
+  status: 'verified' | 'needs_attention'
+  fingerprint: string
+  checkedAt: number
+  modelId?: string
+  errorMsg?: string
+}
 
-export const ConfigEntryKeySchema = z.enum(CONFIG_ENTRY_KEYS)
+export type ConfigEntryKey = (typeof CONFIG_ENTRY_KEYS)[number]
 
-export const ConfigEntryValuesSchema = z.object({
-  init_complete: z.boolean(),
-  assistantModel: ModelSelectionSchema.nullable(),
-  preferredModel: ModelSelectionSchema,
-  defaultModel: ModelSelectionSchema,
-  default_system_prompt: z.string(),
-  maxFileSize: z.number().int().positive(),
-  input_deepThinking: z.boolean(),
-  input_chatMode: z.string(),
-  think_collapse: z.boolean(),
-  providerOrder: z.array(z.string()),
-  providerTimestamps: z.record(z.string(), z.number().int()),
-  configuredProviders: z.array(z.string()),
-  providerHealth: z.record(z.string(), ProviderHealthEntrySchema),
-  sidebar_group_mode: z.string(),
-  input_enabledMcpTools: z.array(z.string())
-})
+export type ConfigEntryValues = {
+  init_complete: boolean
+  assistantModel: ModelSelection | null
+  preferredModel: ModelSelection
+  defaultModel: ModelSelection
+  default_system_prompt: string
+  maxFileSize: number
+  input_deepThinking: boolean
+  input_chatMode: string
+  think_collapse: boolean
+  providerOrder: string[]
+  providerTimestamps: Record<string, number>
+  configuredProviders: string[]
+  providerHealth: Record<string, ProviderHealthEntry>
+  sidebar_group_mode: string
+  input_enabledMcpTools: string[]
+}
 
-export const ConfigEntryChangeSchema = z.discriminatedUnion('key', [
-  z.object({
-    key: z.literal('init_complete'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('assistantModel'),
-    value: ModelSelectionSchema.nullable()
-  }),
-  z.object({
-    key: z.literal('preferredModel'),
-    value: ModelSelectionSchema
-  }),
-  z.object({
-    key: z.literal('defaultModel'),
-    value: ModelSelectionSchema
-  }),
-  z.object({
-    key: z.literal('default_system_prompt'),
-    value: z.string()
-  }),
-  z.object({
-    key: z.literal('maxFileSize'),
-    value: z.number().int().positive()
-  }),
-  z.object({
-    key: z.literal('input_deepThinking'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('input_chatMode'),
-    value: z.string()
-  }),
-  z.object({
-    key: z.literal('think_collapse'),
-    value: z.boolean()
-  }),
-  z.object({
-    key: z.literal('providerOrder'),
-    value: z.array(z.string())
-  }),
-  z.object({
-    key: z.literal('providerTimestamps'),
-    value: z.record(z.string(), z.number().int())
-  }),
-  z.object({
-    key: z.literal('configuredProviders'),
-    value: z.array(z.string())
-  }),
-  z.object({
-    key: z.literal('providerHealth'),
-    value: z.record(z.string(), ProviderHealthEntrySchema)
-  }),
-  z.object({
-    key: z.literal('sidebar_group_mode'),
-    value: z.string()
-  }),
-  z.object({
-    key: z.literal('input_enabledMcpTools'),
-    value: z.array(z.string())
-  })
-])
+export type ConfigEntryChange =
+  | { key: 'init_complete'; value: boolean }
+  | { key: 'assistantModel'; value: ModelSelection | null }
+  | { key: 'preferredModel'; value: ModelSelection }
+  | { key: 'defaultModel'; value: ModelSelection }
+  | { key: 'default_system_prompt'; value: string }
+  | { key: 'maxFileSize'; value: number }
+  | { key: 'input_deepThinking'; value: boolean }
+  | { key: 'input_chatMode'; value: string }
+  | { key: 'think_collapse'; value: boolean }
+  | { key: 'providerOrder'; value: string[] }
+  | { key: 'providerTimestamps'; value: Record<string, number> }
+  | { key: 'configuredProviders'; value: string[] }
+  | { key: 'providerHealth'; value: Record<string, ProviderHealthEntry> }
+  | { key: 'sidebar_group_mode'; value: string }
+  | { key: 'input_enabledMcpTools'; value: string[] }
 
-export const ProxyModeSchema = z.enum(['system', 'none', 'custom'])
-export const UpdateChannelSchema = z.enum(['stable', 'beta'])
+export type ProxyMode = 'system' | 'none' | 'custom'
+
+export type UpdateChannel = 'stable' | 'beta'
 
 export const configGetEntriesRoute = defineRouteContract({
   name: 'config.getEntries',
-  input: z
-    .object({
-      keys: z.array(ConfigEntryKeySchema).optional()
-    })
-    .default({}),
-  output: z.object({
-    version: TimestampMsSchema,
-    values: ConfigEntryValuesSchema.partial()
-  })
+  acceptsEmptyInput: true,
+  input: type<{ keys?: ConfigEntryKey[] }>(),
+  output: type<{ version: TimestampMs; values: Partial<ConfigEntryValues> }>()
 })
 
 export const configUpdateEntriesRoute = defineRouteContract({
   name: 'config.updateEntries',
-  input: z.object({
-    changes: z.array(ConfigEntryChangeSchema).min(1)
-  }),
-  output: z.object({
-    version: TimestampMsSchema,
-    changedKeys: z.array(ConfigEntryKeySchema).min(1),
-    values: ConfigEntryValuesSchema.partial()
-  })
+  input: type<{ changes: ConfigEntryChange[] }>(),
+  output: type<{
+    version: TimestampMs
+    changedKeys: ConfigEntryKey[]
+    values: Partial<ConfigEntryValues>
+  }>()
 })
 
 export const configGetLanguageRoute = defineRouteContract({
   name: 'config.getLanguage',
-  input: z.object({}).default({}),
-  output: z.object({
-    requestedLanguage: z.string(),
-    locale: z.string(),
-    direction: LanguageDirectionSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{
+    requestedLanguage: string
+    locale: string
+    direction: LanguageDirection
+  }>()
 })
 
 export const configSetLanguageRoute = defineRouteContract({
   name: 'config.setLanguage',
-  input: z.object({
-    language: z.string().min(1)
-  }),
-  output: z.object({
-    requestedLanguage: z.string(),
-    locale: z.string(),
-    direction: LanguageDirectionSchema
-  })
+  input: type<{ language: string }>(),
+  output: type<{
+    requestedLanguage: string
+    locale: string
+    direction: LanguageDirection
+  }>()
 })
 
 export const configGetThemeRoute = defineRouteContract({
   name: 'config.getTheme',
-  input: z.object({}).default({}),
-  output: z.object({
-    theme: ThemeModeSchema,
-    isDark: z.boolean()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ theme: ThemeMode; isDark: boolean }>()
 })
 
 export const configSetThemeRoute = defineRouteContract({
   name: 'config.setTheme',
-  input: z.object({
-    theme: ThemeModeSchema
-  }),
-  output: z.object({
-    theme: ThemeModeSchema,
-    isDark: z.boolean()
-  })
+  input: type<{ theme: ThemeMode }>(),
+  output: type<{ theme: ThemeMode; isDark: boolean }>()
 })
 
-const enabledPayloadSchema = () => z.object({ enabled: z.boolean() })
+type EnabledPayload = { enabled: boolean }
 
 export const configGetFloatingButtonRoute = defineRouteContract({
   name: 'config.getFloatingButton',
-  input: z.object({}).default({}),
-  output: enabledPayloadSchema()
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<EnabledPayload>()
 })
 
 export const configSetFloatingButtonRoute = defineRouteContract({
   name: 'config.setFloatingButton',
-  input: enabledPayloadSchema(),
-  output: enabledPayloadSchema()
+  input: type<EnabledPayload>(),
+  output: type<EnabledPayload>()
 })
 
 export const configGetSyncSettingsRoute = defineRouteContract({
   name: 'config.getSyncSettings',
-  input: z.object({}).default({}),
-  output: z.object({
-    enabled: z.boolean(),
-    folderPath: z.string()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ enabled: boolean; folderPath: string }>()
 })
 
 export const configUpdateSyncSettingsRoute = defineRouteContract({
   name: 'config.updateSyncSettings',
-  input: z
-    .object({
-      enabled: z.boolean().optional(),
-      folderPath: z.string().optional()
-    })
-    .refine((input) => input.enabled !== undefined || input.folderPath !== undefined, {
-      message: 'At least one sync setting must be provided'
-    }),
-  output: z.object({
-    enabled: z.boolean(),
-    folderPath: z.string()
-  })
+  acceptsEmptyInput: true,
+  input: type<{ enabled?: boolean; folderPath?: string }>(),
+  output: type<{ enabled: boolean; folderPath: string }>()
 })
 
 export const configGetProxySettingsRoute = defineRouteContract({
   name: 'config.getProxySettings',
-  input: z.object({}).default({}),
-  output: z.object({
-    mode: ProxyModeSchema,
-    customProxyUrl: z.string()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ mode: ProxyMode; customProxyUrl: string }>()
 })
 
 export const configSetProxyModeRoute = defineRouteContract({
   name: 'config.setProxyMode',
-  input: z.object({
-    mode: ProxyModeSchema
-  }),
-  output: z.object({
-    mode: ProxyModeSchema,
-    customProxyUrl: z.string()
-  })
+  input: type<{ mode: ProxyMode }>(),
+  output: type<{ mode: ProxyMode; customProxyUrl: string }>()
 })
 
 export const configSetCustomProxyUrlRoute = defineRouteContract({
   name: 'config.setCustomProxyUrl',
-  input: z.object({
-    url: z.string()
-  }),
-  output: z.object({
-    mode: ProxyModeSchema,
-    customProxyUrl: z.string()
-  })
+  input: type<{ url: string }>(),
+  output: type<{ mode: ProxyMode; customProxyUrl: string }>()
 })
 
 export const configOpenLoggingFolderRoute = defineRouteContract({
   name: 'config.openLoggingFolder',
-  input: z.object({}).default({}),
-  output: z.object({
-    opened: z.boolean()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ opened: boolean }>()
 })
 
 export const configGetUpdateChannelRoute = defineRouteContract({
   name: 'config.getUpdateChannel',
-  input: z.object({}).default({}),
-  output: z.object({
-    channel: UpdateChannelSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ channel: UpdateChannel }>()
 })
 
 export const configSetUpdateChannelRoute = defineRouteContract({
   name: 'config.setUpdateChannel',
-  input: z.object({
-    channel: UpdateChannelSchema
-  }),
-  output: z.object({
-    channel: UpdateChannelSchema
-  })
+  input: type<{ channel: UpdateChannel }>(),
+  output: type<{ channel: UpdateChannel }>()
 })
 
 export const configGetSkillDraftSuggestionsRoute = defineRouteContract({
   name: 'config.getSkillDraftSuggestions',
-  input: z.object({}).default({}),
-  output: enabledPayloadSchema()
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<EnabledPayload>()
 })
 
 export const configSetSkillDraftSuggestionsRoute = defineRouteContract({
   name: 'config.setSkillDraftSuggestions',
-  input: enabledPayloadSchema(),
-  output: enabledPayloadSchema()
+  input: type<EnabledPayload>(),
+  output: type<EnabledPayload>()
 })
 
-const ProviderDbRefreshResultSchema = z.object({
-  status: z.enum(['updated', 'not-modified', 'skipped', 'error']),
-  lastUpdated: z.number().nullable(),
-  providersCount: z.number().int().nonnegative(),
-  message: z.string().optional()
-})
+type ProviderDbRefreshResult = {
+  status: 'updated' | 'not-modified' | 'skipped' | 'error'
+  lastUpdated: number | null
+  providersCount: number
+  message?: string
+}
 
-const HookEventNameSchema = z.enum([
-  'SessionStart',
-  'UserPromptSubmit',
-  'PreToolUse',
-  'PostToolUse',
-  'PostToolUseFailure',
-  'PermissionRequest',
-  'Stop',
-  'SessionEnd'
-])
+type HookEventName =
+  | 'SessionStart'
+  | 'UserPromptSubmit'
+  | 'PreToolUse'
+  | 'PostToolUse'
+  | 'PostToolUseFailure'
+  | 'PermissionRequest'
+  | 'Stop'
+  | 'SessionEnd'
 
-const HookCommandItemSchema = z.object({
-  id: z.string().min(1),
-  name: z.string(),
-  enabled: z.boolean(),
-  command: z.string(),
-  events: z.array(HookEventNameSchema)
-})
+type HookCommandItem = {
+  id: string
+  name: string
+  enabled: boolean
+  command: string
+  events: HookEventName[]
+}
 
-const HooksNotificationsSettingsSchema = z.object({
-  hooks: z.array(HookCommandItemSchema)
-})
+type HooksNotificationsSettings = { hooks: HookCommandItem[] }
 
-const HookTestResultSchema = z.object({
-  success: z.boolean(),
-  durationMs: z.number().nonnegative(),
-  exitCode: z.number().int().nullable().optional(),
-  stdout: z.string().optional(),
-  stderr: z.string().optional(),
-  error: z.string().optional(),
-  statusCode: z.number().int().optional(),
-  retryAfterMs: z.number().optional()
-})
+type HookTestResult = {
+  success: boolean
+  durationMs: number
+  exitCode?: number | null
+  stdout?: string
+  stderr?: string
+  error?: string
+  statusCode?: number
+  retryAfterMs?: number
+}
 
 export const configRefreshProviderDbRoute = defineRouteContract({
   name: 'config.refreshProviderDb',
-  input: z
-    .object({
-      force: z.boolean().optional()
-    })
-    .default({}),
-  output: z.object({
-    result: ProviderDbRefreshResultSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<{ force?: boolean }>(),
+  output: type<{ result: ProviderDbRefreshResult }>()
 })
 
 export const configGetHooksNotificationsRoute = defineRouteContract({
   name: 'config.getHooksNotifications',
-  input: z.object({}).default({}),
-  output: z.object({
-    config: HooksNotificationsSettingsSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ config: HooksNotificationsSettings }>()
 })
 
 export const configSetHooksNotificationsRoute = defineRouteContract({
   name: 'config.setHooksNotifications',
-  input: z.object({
-    config: HooksNotificationsSettingsSchema
-  }),
-  output: z.object({
-    config: HooksNotificationsSettingsSchema
-  })
+  input: type<{ config: HooksNotificationsSettings }>(),
+  output: type<{ config: HooksNotificationsSettings }>()
 })
 
 export const configTestHookCommandRoute = defineRouteContract({
   name: 'config.testHookCommand',
-  input: z.object({
-    hookId: z.string().min(1)
-  }),
-  output: z.object({
-    result: HookTestResultSchema
-  })
+  input: type<{ hookId: string }>(),
+  output: type<{ result: HookTestResult }>()
 })
 
 export const configGetDefaultProjectPathRoute = defineRouteContract({
   name: 'config.getDefaultProjectPath',
-  input: z.object({}).default({}),
-  output: z.object({
-    path: z.string().nullable()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ path: string | null }>()
 })
 
 export const configSetDefaultProjectPathRoute = defineRouteContract({
   name: 'config.setDefaultProjectPath',
-  input: z.object({
-    path: z.string().nullable()
-  }),
-  output: z.object({
-    path: z.string().nullable()
-  })
+  input: type<{ path: string | null }>(),
+  output: type<{ path: string | null }>()
 })
 
-const shortcutsPayloadSchema = () => z.object({ shortcuts: ShortcutKeySettingSchema })
+type ShortcutsPayload = { shortcuts: ShortcutKeySetting }
 
 export const configGetShortcutKeysRoute = defineRouteContract({
   name: 'config.getShortcutKeys',
-  input: z.object({}).default({}),
-  output: shortcutsPayloadSchema()
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<ShortcutsPayload>()
 })
 
 export const configSetShortcutKeysRoute = defineRouteContract({
   name: 'config.setShortcutKeys',
-  input: shortcutsPayloadSchema(),
-  output: shortcutsPayloadSchema()
+  input: type<ShortcutsPayload>(),
+  output: type<ShortcutsPayload>()
 })
 
 export const configResetShortcutKeysRoute = defineRouteContract({
   name: 'config.resetShortcutKeys',
-  input: z.object({}).default({}),
-  output: shortcutsPayloadSchema()
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<ShortcutsPayload>()
 })
 
-const customPromptsPayloadSchema = () => z.object({ prompts: z.array(PromptSchema) })
+type CustomPromptsPayload = { prompts: Prompt[] }
 
 export const configListCustomPromptsRoute = defineRouteContract({
   name: 'config.listCustomPrompts',
-  input: z.object({}).default({}),
-  output: customPromptsPayloadSchema()
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<CustomPromptsPayload>()
 })
 
 export const configSetCustomPromptsRoute = defineRouteContract({
   name: 'config.setCustomPrompts',
-  input: customPromptsPayloadSchema(),
-  output: customPromptsPayloadSchema()
+  input: type<CustomPromptsPayload>(),
+  output: type<CustomPromptsPayload>()
 })
 
 export const configAddCustomPromptRoute = defineRouteContract({
   name: 'config.addCustomPrompt',
-  input: z.object({
-    prompt: PromptSchema
-  }),
-  output: customPromptsPayloadSchema()
+  input: type<{ prompt: Prompt }>(),
+  output: type<CustomPromptsPayload>()
 })
 
 export const configUpdateCustomPromptRoute = defineRouteContract({
   name: 'config.updateCustomPrompt',
-  input: z.object({
-    promptId: z.string().min(1),
-    updates: PromptSchema.partial()
-  }),
-  output: customPromptsPayloadSchema()
+  input: type<{ promptId: string; updates: Partial<Prompt> }>(),
+  output: type<CustomPromptsPayload>()
 })
 
 export const configDeleteCustomPromptRoute = defineRouteContract({
   name: 'config.deleteCustomPrompt',
-  input: z.object({
-    promptId: z.string().min(1)
-  }),
-  output: customPromptsPayloadSchema()
+  input: type<{ promptId: string }>(),
+  output: type<CustomPromptsPayload>()
 })
 
-const systemPromptsResultSchema = () =>
-  z.object({ prompts: z.array(SystemPromptSchema), defaultPromptId: z.string() })
+type SystemPromptsResult = { prompts: SystemPrompt[]; defaultPromptId: string }
 
 export const configGetSystemPromptsRoute = defineRouteContract({
   name: 'config.getSystemPrompts',
-  input: z.object({}).default({}),
-  output: systemPromptsResultSchema()
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<SystemPromptsResult>()
 })
 
 export const configSetSystemPromptsRoute = defineRouteContract({
   name: 'config.setSystemPrompts',
-  input: z.object({
-    prompts: z.array(SystemPromptSchema)
-  }),
-  output: systemPromptsResultSchema()
+  input: type<{ prompts: SystemPrompt[] }>(),
+  output: type<SystemPromptsResult>()
 })
 
 export const configAddSystemPromptRoute = defineRouteContract({
   name: 'config.addSystemPrompt',
-  input: z.object({
-    prompt: SystemPromptSchema
-  }),
-  output: systemPromptsResultSchema()
+  input: type<{ prompt: SystemPrompt }>(),
+  output: type<SystemPromptsResult>()
 })
 
 export const configUpdateSystemPromptRoute = defineRouteContract({
   name: 'config.updateSystemPrompt',
-  input: z.object({
-    promptId: z.string().min(1),
-    updates: SystemPromptSchema.partial()
-  }),
-  output: systemPromptsResultSchema()
+  input: type<{ promptId: string; updates: Partial<SystemPrompt> }>(),
+  output: type<SystemPromptsResult>()
 })
 
 export const configDeleteSystemPromptRoute = defineRouteContract({
   name: 'config.deleteSystemPrompt',
-  input: z.object({
-    promptId: z.string().min(1)
-  }),
-  output: systemPromptsResultSchema()
+  input: type<{ promptId: string }>(),
+  output: type<SystemPromptsResult>()
 })
 
 export const configGetDefaultSystemPromptRoute = defineRouteContract({
   name: 'config.getDefaultSystemPrompt',
-  input: z.object({}).default({}),
-  output: z.object({
-    prompt: z.string(),
-    defaultPromptId: z.string()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ prompt: string; defaultPromptId: string }>()
 })
 
 export const configSetDefaultSystemPromptRoute = defineRouteContract({
   name: 'config.setDefaultSystemPrompt',
-  input: z.object({
-    prompt: z.string()
-  }),
-  output: z.object({
-    prompt: z.string(),
-    defaultPromptId: z.string()
-  })
+  input: type<{ prompt: string }>(),
+  output: type<{ prompt: string; defaultPromptId: string }>()
 })
 
 export const configResetDefaultSystemPromptRoute = defineRouteContract({
   name: 'config.resetDefaultSystemPrompt',
-  input: z.object({}).default({}),
-  output: z.object({
-    prompts: z.array(SystemPromptSchema),
-    prompt: z.string(),
-    defaultPromptId: z.string()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{
+    prompts: SystemPrompt[]
+    prompt: string
+    defaultPromptId: string
+  }>()
 })
 
 export const configClearDefaultSystemPromptRoute = defineRouteContract({
   name: 'config.clearDefaultSystemPrompt',
-  input: z.object({}).default({}),
-  output: z.object({
-    prompt: z.string(),
-    defaultPromptId: z.string()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ prompt: string; defaultPromptId: string }>()
 })
 
 export const configSetDefaultSystemPromptIdRoute = defineRouteContract({
   name: 'config.setDefaultSystemPromptId',
-  input: z.object({
-    promptId: z.string().min(1)
-  }),
-  output: z.object({
-    prompts: z.array(SystemPromptSchema),
-    defaultPromptId: z.string(),
-    prompt: z.string()
-  })
+  input: type<{ promptId: string }>(),
+  output: type<{
+    prompts: SystemPrompt[]
+    defaultPromptId: string
+    prompt: string
+  }>()
 })
 
 export const configGetAcpStateRoute = defineRouteContract({
   name: 'config.getAcpState',
-  input: z.object({}).default({}),
-  output: z.object({
-    enabled: z.boolean(),
-    agents: z.array(AcpAgentConfigSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ enabled: boolean; agents: AcpAgentConfig[] }>()
 })
 
 export const configSetAcpEnabledRoute = defineRouteContract({
   name: 'config.setAcpEnabled',
-  input: enabledPayloadSchema(),
-  output: enabledPayloadSchema()
+  input: type<EnabledPayload>(),
+  output: type<EnabledPayload>()
 })
 
 export const configListAcpRegistryAgentsRoute = defineRouteContract({
   name: 'config.listAcpRegistryAgents',
-  input: z.object({}).default({}),
-  output: z.object({
-    agents: z.array(AcpRegistryAgentSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ agents: AcpRegistryAgent[] }>()
 })
 
 export const configRefreshAcpRegistryRoute = defineRouteContract({
   name: 'config.refreshAcpRegistry',
-  input: z
-    .object({
-      force: z.boolean().optional()
-    })
-    .default({}),
-  output: z.object({
-    agents: z.array(AcpRegistryAgentSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<{ force?: boolean }>(),
+  output: type<{ agents: AcpRegistryAgent[] }>()
 })
 
 export const configSetAcpAgentEnabledRoute = defineRouteContract({
   name: 'config.setAcpAgentEnabled',
-  input: z.object({
-    agentId: z.string().min(1),
-    enabled: z.boolean()
-  }),
-  output: z.object({
-    ok: z.boolean()
-  })
+  input: type<{ agentId: string; enabled: boolean }>(),
+  output: type<{ ok: boolean }>()
 })
 
 export const configSetAcpAgentEnvOverrideRoute = defineRouteContract({
   name: 'config.setAcpAgentEnvOverride',
-  input: z.object({
-    agentId: z.string().min(1),
-    env: z.record(z.string(), z.string())
-  }),
-  output: z.object({
-    ok: z.boolean()
-  })
+  input: type<{ agentId: string; env: Record<string, string> }>(),
+  output: type<{ ok: boolean }>()
 })
 
-const agentIdPayloadSchema = () => z.object({ agentId: z.string().min(1) })
+type AgentIdPayload = { agentId: string }
 
 export const configEnsureAcpAgentInstalledRoute = defineRouteContract({
   name: 'config.ensureAcpAgentInstalled',
-  input: agentIdPayloadSchema(),
-  output: z.object({
-    installState: AgentInstallStateSchema
-  })
+  input: type<AgentIdPayload>(),
+  output: type<{ installState: AgentInstallState }>()
 })
 
 export const configRepairAcpAgentRoute = defineRouteContract({
   name: 'config.repairAcpAgent',
-  input: agentIdPayloadSchema(),
-  output: z.object({
-    installState: AgentInstallStateSchema
-  })
+  input: type<AgentIdPayload>(),
+  output: type<{ installState: AgentInstallState }>()
 })
 
 export const configUninstallAcpRegistryAgentRoute = defineRouteContract({
   name: 'config.uninstallAcpRegistryAgent',
-  input: agentIdPayloadSchema(),
-  output: z.object({
-    ok: z.boolean()
-  })
+  input: type<AgentIdPayload>(),
+  output: type<{ ok: boolean }>()
 })
 
 export const configListManualAcpAgentsRoute = defineRouteContract({
   name: 'config.listManualAcpAgents',
-  input: z.object({}).default({}),
-  output: z.object({
-    agents: z.array(AcpManualAgentSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ agents: AcpManualAgent[] }>()
 })
 
 export const configAddManualAcpAgentRoute = defineRouteContract({
   name: 'config.addManualAcpAgent',
-  input: AcpManualAgentInputSchema,
-  output: z.object({
-    agent: AcpManualAgentSchema
-  })
+  input: type<AcpManualAgentInput>(),
+  output: type<{ agent: AcpManualAgent }>()
 })
 
 export const configUpdateManualAcpAgentRoute = defineRouteContract({
   name: 'config.updateManualAcpAgent',
-  input: z.object({
-    agentId: z.string().min(1),
-    updates: AcpManualAgentUpdateSchema
-  }),
-  output: z.object({
-    agent: AcpManualAgentSchema.nullable()
-  })
+  input: type<{ agentId: string; updates: AcpManualAgentUpdate }>(),
+  output: type<{ agent: AcpManualAgent | null }>()
 })
 
 export const configRemoveManualAcpAgentRoute = defineRouteContract({
   name: 'config.removeManualAcpAgent',
-  input: agentIdPayloadSchema(),
-  output: z.object({
-    removed: z.boolean()
-  })
+  input: type<AgentIdPayload>(),
+  output: type<{ removed: boolean }>()
 })
 
 export const configListAgentsRoute = defineRouteContract({
   name: 'config.listAgents',
-  input: z
-    .object({
-      agentType: z.enum(['deepchat', 'acp']).optional(),
-      ids: z.array(z.string().min(1)).optional()
-    })
-    .default({}),
-  output: z.object({
-    agents: z.array(AgentSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<{ agentType?: 'deepchat' | 'acp'; ids?: string[] }>(),
+  output: type<{ agents: Agent[] }>()
 })
 
 export const configCreateDeepChatAgentRoute = defineRouteContract({
   name: 'config.createDeepChatAgent',
-  input: DeepChatAgentCreateInputSchema,
-  output: z.object({
-    agent: AgentSchema
-  })
+  input: type<DeepChatAgentCreateInput>(),
+  output: type<{ agent: Agent }>()
 })
 
 export const configUpdateDeepChatAgentRoute = defineRouteContract({
   name: 'config.updateDeepChatAgent',
-  input: z.object({
-    agentId: z.string().min(1),
-    updates: DeepChatAgentUpdateInputSchema
-  }),
-  output: z.object({
-    agent: AgentSchema.nullable()
-  })
+  input: type<{ agentId: string; updates: DeepChatAgentUpdateInput }>(),
+  output: type<{ agent: Agent | null }>()
 })
 
 export const configDeleteDeepChatAgentRoute = defineRouteContract({
   name: 'config.deleteDeepChatAgent',
-  input: agentIdPayloadSchema(),
-  output: z.object({
-    removed: z.boolean(),
-    cleanupPendingRestart: z.boolean()
-  })
+  input: type<AgentIdPayload>(),
+  output: type<{ removed: boolean; cleanupPendingRestart: boolean }>()
 })
 
 export const configResolveDeepChatAgentConfigRoute = defineRouteContract({
   name: 'config.resolveDeepChatAgentConfig',
-  input: agentIdPayloadSchema(),
-  output: z.object({
-    config: DeepChatAgentConfigSchema
-  })
+  input: type<AgentIdPayload>(),
+  output: type<{ config: DeepChatAgentConfig }>()
 })
 
-const mcpSelectionsPayloadSchema = () => z.object({ selections: z.array(z.string()) })
+type McpSelectionsPayload = { selections: string[] }
 
 export const configGetAgentMcpSelectionsRoute = defineRouteContract({
   name: 'config.getAgentMcpSelections',
-  input: agentIdPayloadSchema(),
-  output: mcpSelectionsPayloadSchema()
+  input: type<AgentIdPayload>(),
+  output: type<McpSelectionsPayload>()
 })
 
 export const configGetAcpSharedMcpSelectionsRoute = defineRouteContract({
   name: 'config.getAcpSharedMcpSelections',
-  input: z.object({}).default({}),
-  output: mcpSelectionsPayloadSchema()
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<McpSelectionsPayload>()
 })
 
 export const configSetAcpSharedMcpSelectionsRoute = defineRouteContract({
   name: 'config.setAcpSharedMcpSelections',
-  input: mcpSelectionsPayloadSchema(),
-  output: mcpSelectionsPayloadSchema()
+  input: type<McpSelectionsPayload>(),
+  output: type<McpSelectionsPayload>()
 })
 
 export const configGetMcpServersRoute = defineRouteContract({
   name: 'config.getMcpServers',
-  input: z.object({}).default({}),
-  output: z.object({
-    servers: z.record(z.string(), McpServerConfigSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ servers: Record<string, McpServerConfig> }>()
 })
 
 export const configGetKnowledgeConfigsRoute = defineRouteContract({
   name: 'config.getKnowledgeConfigs',
-  input: z.object({}).default({}),
-  output: z.object({
-    configs: z.array(BuiltinKnowledgeConfigSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ configs: BuiltinKnowledgeConfig[] }>()
 })
 
 export const configSetKnowledgeConfigsRoute = defineRouteContract({
   name: 'config.setKnowledgeConfigs',
-  input: z.object({
-    configs: z.array(BuiltinKnowledgeConfigSchema)
-  }),
-  output: z.object({
-    configs: z.array(BuiltinKnowledgeConfigSchema)
-  })
+  input: type<{
+    expectedConfigs?: BuiltinKnowledgeConfig[]
+    removeId?: string
+    configs: BuiltinKnowledgeConfig[]
+  }>(),
+  output: type<{ configs: BuiltinKnowledgeConfig[] }>()
 })
 
 export const configGetAcpRegistryIconMarkupRoute = defineRouteContract({
   name: 'config.getAcpRegistryIconMarkup',
-  input: z.object({
-    agentId: z.string().min(1),
-    iconUrl: z.string().min(1)
-  }),
-  output: z.object({
-    markup: z.string()
-  })
+  input: type<{ agentId: string; iconUrl: string }>(),
+  output: type<{ markup: string }>()
 })
 
-const VoiceAiConfigSchema = z.object({
-  audioFormat: z.string(),
-  model: z.string(),
-  language: z.string(),
-  temperature: z.number(),
-  topP: z.number(),
-  agentId: z.string()
-})
+type VoiceAiConfig = {
+  audioFormat: string
+  model: string
+  language: string
+  temperature: number
+  topP: number
+  agentId: string
+}
 
 export const configGetVoiceAiConfigRoute = defineRouteContract({
   name: 'config.getVoiceAiConfig',
-  input: z.object({}).default({}),
-  output: z.object({
-    config: VoiceAiConfigSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ config: VoiceAiConfig }>()
 })
 
 export const configUpdateVoiceAiConfigRoute = defineRouteContract({
   name: 'config.updateVoiceAiConfig',
-  input: z.object({
-    updates: VoiceAiConfigSchema.partial()
-  }),
-  output: z.object({
-    config: VoiceAiConfigSchema
-  })
+  input: type<{ updates: Partial<VoiceAiConfig> }>(),
+  output: type<{ config: VoiceAiConfig }>()
 })
 
 export const configGetGeminiSafetyRoute = defineRouteContract({
   name: 'config.getGeminiSafety',
-  input: z.object({
-    key: z.string().min(1)
-  }),
-  output: z.object({
-    value: z.string()
-  })
+  input: type<{ key: string }>(),
+  output: type<{ value: string }>()
 })
 
 export const configSetGeminiSafetyRoute = defineRouteContract({
   name: 'config.setGeminiSafety',
-  input: z.object({
-    key: z.string().min(1),
-    value: z.enum([
-      'BLOCK_NONE',
-      'BLOCK_ONLY_HIGH',
-      'BLOCK_MEDIUM_AND_ABOVE',
-      'BLOCK_LOW_AND_ABOVE',
-      'HARM_BLOCK_THRESHOLD_UNSPECIFIED'
-    ])
-  }),
-  output: z.object({
-    value: z.string()
-  })
+  input: type<{
+    key: string
+    value:
+      | 'BLOCK_NONE'
+      | 'BLOCK_ONLY_HIGH'
+      | 'BLOCK_MEDIUM_AND_ABOVE'
+      | 'BLOCK_LOW_AND_ABOVE'
+      | 'HARM_BLOCK_THRESHOLD_UNSPECIFIED'
+  }>(),
+  output: type<{ value: string }>()
 })
 
 export const configGetAzureApiVersionRoute = defineRouteContract({
   name: 'config.getAzureApiVersion',
-  input: z.object({}).default({}),
-  output: z.object({
-    version: z.string()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ version: string }>()
 })
 
 export const configSetAzureApiVersionRoute = defineRouteContract({
   name: 'config.setAzureApiVersion',
-  input: z.object({
-    version: z.string().min(1)
-  }),
-  output: z.object({
-    version: z.string()
-  })
+  input: type<{ version: string }>(),
+  output: type<{ version: string }>()
 })
 
 export const configGetAwsBedrockCredentialRoute = defineRouteContract({
   name: 'config.getAwsBedrockCredential',
-  input: z.object({}).default({}),
-  output: z.object({
-    value: ConfigValueSchema.optional()
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ value?: ConfigValue }>()
 })
 
 export const configSetAwsBedrockCredentialRoute = defineRouteContract({
   name: 'config.setAwsBedrockCredential',
-  input: z.object({
-    credential: ConfigValueSchema
-  }),
-  output: z.object({
-    value: ConfigValueSchema.optional()
-  })
+  input: type<{ credential: ConfigValue }>(),
+  output: type<{ value?: ConfigValue }>()
 })
-
-export type ConfigEntryKey = z.infer<typeof ConfigEntryKeySchema>
-export type ConfigEntryValues = z.infer<typeof ConfigEntryValuesSchema>
-export type ConfigEntryChange = z.infer<typeof ConfigEntryChangeSchema>
-export type ProviderHealthEntry = z.infer<typeof ProviderHealthEntrySchema>

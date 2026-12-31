@@ -1,67 +1,62 @@
-import { z } from 'zod'
-import { AgentCommandShellConfigSchema } from '../../commandShell'
-import { TimestampMsSchema, defineEventContract } from '../common'
-import { SettingsKeySchema, SettingsSnapshotValuesSchema } from '../routes/settings.routes'
+import type { AgentCommandShellConfig } from '../../commandShell'
+import { type TimestampMs, defineEventContract, type } from '../common'
+import type { SettingsKey, SettingsSnapshotValues } from '../routes/settings.routes'
 
-const SettingsRouteNameSchema = z.enum([
-  'settings-overview',
-  'settings-common',
-  'settings-display',
-  'settings-environments',
-  'settings-provider',
-  'settings-dashboard',
-  'settings-mcp',
-  'settings-ocr',
-  'settings-toolchains',
-  'settings-deepchat-agents',
-  'settings-acp',
-  'settings-remote',
-  'settings-notifications-hooks',
-  'settings-scheduled-tasks',
-  'settings-plugins',
-  'settings-prompt',
-  'settings-memory',
-  'settings-knowledge-base',
-  'settings-database',
-  'settings-shortcut',
-  'settings-about',
-  'settings-debug'
-])
+type SettingsRouteName =
+  | 'settings-overview'
+  | 'settings-common'
+  | 'settings-display'
+  | 'settings-environments'
+  | 'settings-provider'
+  | 'settings-dashboard'
+  | 'settings-mcp'
+  | 'settings-ocr'
+  | 'settings-toolchains'
+  | 'settings-deepchat-agents'
+  | 'settings-acp'
+  | 'settings-remote'
+  | 'settings-notifications-hooks'
+  | 'settings-scheduled-tasks'
+  | 'settings-plugins'
+  | 'settings-prompt'
+  | 'settings-memory'
+  | 'settings-knowledge-base'
+  | 'settings-database'
+  | 'settings-shortcut'
+  | 'settings-about'
+  | 'settings-debug'
 
-export const SettingsNavigationPayloadSchema = z.object({
-  routeName: SettingsRouteNameSchema,
-  params: z.record(z.string(), z.string()).optional(),
-  section: z.string().optional()
-})
+export type SettingsNavigationPayload = {
+  routeName: SettingsRouteName
+  params?: Record<string, string>
+  section?: string
+}
 
 export const settingsChangedEvent = defineEventContract({
   name: 'settings.changed',
-  payload: z.object({
-    changedKeys: z.array(SettingsKeySchema).min(1),
-    version: TimestampMsSchema,
-    values: SettingsSnapshotValuesSchema.partial()
-  })
+  payload: type<{
+    changedKeys: SettingsKey[]
+    version: TimestampMs
+    values: Partial<SettingsSnapshotValues>
+  }>()
 })
 
 export const settingsCommandShellChangedEvent = defineEventContract({
   name: 'settings.commandShell.changed',
-  payload: z.object({
-    config: AgentCommandShellConfigSchema,
-    version: TimestampMsSchema
-  })
+  payload: type<{ config: AgentCommandShellConfig; version: TimestampMs }>()
 })
 
 export const settingsNavigateRequestedEvent = defineEventContract({
   name: 'settings.navigateRequested',
-  payload: SettingsNavigationPayloadSchema
+  payload: type<SettingsNavigationPayload>()
 })
 
 export const settingsProviderInstallRequestedEvent = defineEventContract({
   name: 'settings.providerInstallRequested',
-  payload: z.object({})
+  payload: type<Record<string, never>>()
 })
 
 export const settingsCheckForUpdatesRequestedEvent = defineEventContract({
   name: 'settings.checkForUpdatesRequested',
-  payload: z.object({})
+  payload: type<Record<string, never>>()
 })

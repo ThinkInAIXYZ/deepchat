@@ -1,0 +1,98 @@
+[workspace]
+resolver = "2"
+members = [
+  "native/dim/crates/dim-agent-types",
+  "native/dim/crates/dim-agent-runtime",
+  "native/dim/crates/dim-agent-capabilities",
+  "native/dim/crates/dim-agent-aimux",
+  "native/dim/crates/dim-agent-questions",
+  "native/dim/crates/dim-session-title",
+  "native/dim/crates/dim-agent-attachments",
+  "native/dim/crates/dim-codemode",
+  "native/dim/crates/dim-ocr",
+  "native/dim/crates/dim-modality",
+  "native/dim/crates/dim-modality-aimux",
+  "native/dim/crates/dim-image-understanding",
+  "native/dim/crates/dim-goal",
+  "native/dim/crates/dim-agent-scheduler",
+  "native/deepchat-infra",
+  "native/deepchat-storage",
+  "native/deepchat-core",
+  "native/deepchat-cli",
+  "apps/desktop-nsh/ext/deepchat-native",
+  "xtask",
+]
+exclude = [
+  "apps/desktop-nsh/.nsh/rust",
+  "apps/desktop-nsh/.nsh/rust-describe",
+  "native/nsh-quickjs-sys",
+]
+
+[workspace.package]
+# Inherited by vendored native/dim/crates/* (MIT).
+# DeepChat crates declare explicit version, edition, license = "Apache-2.0", and publish = false.
+version = "0.1.0-alpha.44"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+repository = "https://github.com/arcships/dim"
+
+[workspace.lints.clippy]
+allow_attributes_without_reason = "warn"
+
+[workspace.dependencies]
+# Vendored Dim harness & reusable leaf crates referenced via .workspace = true
+dim-agent-types = { path = "native/dim/crates/dim-agent-types" }
+dim-agent-runtime = { path = "native/dim/crates/dim-agent-runtime" }
+dim-agent-capabilities = { path = "native/dim/crates/dim-agent-capabilities" }
+dim-agent-aimux = { path = "native/dim/crates/dim-agent-aimux" }
+dim-agent-questions = { path = "native/dim/crates/dim-agent-questions" }
+dim-ocr = { path = "native/dim/crates/dim-ocr" }
+dim-modality = { path = "native/dim/crates/dim-modality" }
+dim-goal = { path = "native/dim/crates/dim-goal" }
+
+# Rutis runtime (only `runtimes` bridge metadata; stripped unused `node`/`go` features)
+rutis = "0.26.0"
+rutis-loader = { version = "0.26.0", features = ["runtimes"] }
+rutis-bridge = "0.26.0"
+
+# Aimux provider transport (pinned to match Dim & async-trait =0.1.92)
+aimux-core = { version = "=0.8.1" }
+aimux-provider = { version = "=0.8.1" }
+aimux-provider-utils = { version = "=0.8.1", features = ["ws"] }
+aimux-providers = { version = "=0.8.1", default-features = false }
+
+# Shared dependencies inherited by vendored Dim crates
+schemars = "1"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync", "macros", "time", "net", "process", "io-util", "signal", "fs"] }
+tokio-util = { version = "0.7.19", features = ["rt"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["raw_value", "float_roundtrip"] }
+thiserror = "2.0.20"
+futures-util = { version = "0.3", features = ["sink"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+rquickjs = { version = "0.15", features = ["futures", "parallel"] }
+axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }
+tokio-tungstenite = "0.29"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+jiff = { version = "0.2.46", features = ["serde", "tzdb-bundle-always"] }
+
+[profile.dev.package]
+adler2 = { opt-level = 2 }
+aho-corasick = { opt-level = 2 }
+crc32fast = { opt-level = 2 }
+fdeflate = { opt-level = 2 }
+flate2 = { opt-level = 2 }
+image = { opt-level = 2 }
+image-webp = { opt-level = 2 }
+memchr = { opt-level = 2 }
+miniz_oxide = { opt-level = 2 }
+png = { opt-level = 2 }
+regex = { opt-level = 2 }
+regex-automata = { opt-level = 2 }
+regex-syntax = { opt-level = 2 }
+serde_json = { opt-level = 2 }
+sha2 = { opt-level = 2 }
+simd-adler32 = { opt-level = 2 }
+zune-jpeg = { opt-level = 2 }

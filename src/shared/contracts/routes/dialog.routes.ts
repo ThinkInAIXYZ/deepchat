@@ -1,37 +1,24 @@
-import { z } from 'zod'
 import type { DialogButton, DialogIcon } from '@shared/types/dialog'
-import { EntityIdSchema, defineRouteContract } from '../common'
-
-const DialogIconSchema = z.custom<DialogIcon>()
-const DialogButtonSchema = z.custom<DialogButton>()
+import { type EntityId, defineRouteContract, type } from '../common'
 
 export const dialogRespondRoute = defineRouteContract({
   name: 'dialog.respond',
-  input: z.object({
-    id: EntityIdSchema,
-    button: z.string()
-  }),
-  output: z.object({
-    handled: z.literal(true)
-  })
+  input: type<{ id: EntityId; button: string }>(),
+  output: type<{ handled: true }>()
 })
 
 export const dialogErrorRoute = defineRouteContract({
   name: 'dialog.error',
-  input: z.object({
-    id: EntityIdSchema
-  }),
-  output: z.object({
-    handled: z.literal(true)
-  })
+  input: type<{ id: EntityId }>(),
+  output: type<{ handled: true }>()
 })
 
-export const dialogRequestSchema = z.object({
-  id: EntityIdSchema,
-  title: z.string(),
-  description: z.string().optional(),
-  i18n: z.boolean(),
-  icon: DialogIconSchema.optional(),
-  buttons: z.array(DialogButtonSchema),
-  timeout: z.number()
-})
+export type DialogRequest = {
+  id: EntityId
+  title: string
+  description?: string
+  i18n: boolean
+  icon?: DialogIcon
+  buttons: DialogButton[]
+  timeout: number
+}

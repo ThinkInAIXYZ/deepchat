@@ -1,159 +1,120 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
-import {
-  WorkspaceFileNodeSchema,
-  WorkspaceFileOpenAppSchema,
-  WorkspaceFilePreviewSchema,
-  WorkspaceGitDiffSchema,
-  WorkspaceGitStateSchema,
-  WorkspaceLinkedFileResolutionSchema
+import { defineRouteContract, type } from '../common'
+import type {
+  WorkspaceFileNode,
+  WorkspaceFileOpenApp,
+  WorkspaceFilePreview,
+  WorkspaceFilePreviewInput,
+  WorkspaceGitDiff,
+  WorkspaceGitState,
+  WorkspaceLinkedFileResolution
 } from '../domainSchemas'
 
-const WorkspaceRegistrationModeSchema = z.enum(['workspace', 'workdir'])
+type WorkspaceRegistrationMode = 'workspace' | 'workdir'
 
 export const workspaceRegisterRoute = defineRouteContract({
   name: 'workspace.register',
-  input: z.object({
-    workspacePath: z.string().min(1),
-    mode: WorkspaceRegistrationModeSchema.default('workspace')
-  }),
-  output: z.object({
-    registered: z.boolean()
-  })
+  input: type<{ workspacePath: string; mode?: WorkspaceRegistrationMode }>(),
+  output: type<{ registered: boolean }>()
 })
 
 export const workspaceUnregisterRoute = defineRouteContract({
   name: 'workspace.unregister',
-  input: z.object({
-    workspacePath: z.string().min(1),
-    mode: WorkspaceRegistrationModeSchema.default('workspace')
-  }),
-  output: z.object({
-    unregistered: z.boolean()
-  })
+  input: type<{ workspacePath: string; mode?: WorkspaceRegistrationMode }>(),
+  output: type<{ unregistered: boolean }>()
 })
 
 export const workspaceWatchRoute = defineRouteContract({
   name: 'workspace.watch',
-  input: z.object({
-    workspacePath: z.string().min(1)
-  }),
-  output: z.object({
-    watching: z.boolean()
-  })
+  input: type<{ workspacePath: string }>(),
+  output: type<{ watching: boolean }>()
 })
 
 export const workspaceUnwatchRoute = defineRouteContract({
   name: 'workspace.unwatch',
-  input: z.object({
-    workspacePath: z.string().min(1)
-  }),
-  output: z.object({
-    watching: z.boolean()
-  })
+  input: type<{ workspacePath: string }>(),
+  output: type<{ watching: boolean }>()
 })
 
-const workspacePathInputSchema = () => z.object({ path: z.string().min(1) })
+type WorkspacePathInput = { path: string }
 
 export const workspaceReadDirectoryRoute = defineRouteContract({
   name: 'workspace.readDirectory',
-  input: workspacePathInputSchema(),
-  output: z.object({
-    nodes: z.array(WorkspaceFileNodeSchema)
-  })
+  input: type<WorkspacePathInput>(),
+  output: type<{ nodes: WorkspaceFileNode[] }>()
 })
 
 export const workspaceExpandDirectoryRoute = defineRouteContract({
   name: 'workspace.expandDirectory',
-  input: workspacePathInputSchema(),
-  output: z.object({
-    nodes: z.array(WorkspaceFileNodeSchema)
-  })
+  input: type<WorkspacePathInput>(),
+  output: type<{ nodes: WorkspaceFileNode[] }>()
 })
 
 export const workspaceRevealFileInFolderRoute = defineRouteContract({
   name: 'workspace.revealFileInFolder',
-  input: workspacePathInputSchema(),
-  output: z.object({
-    revealed: z.boolean()
-  })
+  input: type<WorkspacePathInput>(),
+  output: type<{ revealed: boolean }>()
 })
 
 export const workspaceOpenFileRoute = defineRouteContract({
   name: 'workspace.openFile',
-  input: workspacePathInputSchema(),
-  output: z.object({
-    opened: z.boolean()
-  })
+  input: type<WorkspacePathInput>(),
+  output: type<{ opened: boolean }>()
 })
 
 export const workspaceListFileOpenAppsRoute = defineRouteContract({
   name: 'workspace.listFileOpenApps',
-  input: workspacePathInputSchema(),
-  output: z.object({
-    apps: z.array(WorkspaceFileOpenAppSchema)
-  })
+  input: type<WorkspacePathInput>(),
+  output: type<{ apps: WorkspaceFileOpenApp[] }>()
 })
 
 export const workspaceOpenFileWithAppRoute = defineRouteContract({
   name: 'workspace.openFileWithApp',
-  input: z.object({
-    path: z.string().min(1),
-    appId: z.string().min(1)
-  }),
-  output: z.object({
-    opened: z.boolean()
-  })
+  input: type<{ path: string; appId: string }>(),
+  output: type<{ opened: boolean }>()
 })
 
 export const workspaceReadFilePreviewRoute = defineRouteContract({
   name: 'workspace.readFilePreview',
-  input: workspacePathInputSchema(),
-  output: z.object({
-    preview: WorkspaceFilePreviewSchema.nullable()
-  })
+  input: type<WorkspacePathInput>(),
+  output: type<{ preview: WorkspaceFilePreview | null }>()
+})
+
+export const workspaceWriteFileRoute = defineRouteContract({
+  name: 'workspace.writeFile',
+  input: type<{ path: string; content: string }>(),
+  output: type<{ written: boolean }>()
+})
+
+export const workspaceReadFileBase64Route = defineRouteContract({
+  name: 'workspace.readFileBase64',
+  input: type<{ path: string; maxBytes?: number }>(),
+  output: type<{ base64: string; size: number }>()
 })
 
 export const workspaceResolveMarkdownLinkedFileRoute = defineRouteContract({
   name: 'workspace.resolveMarkdownLinkedFile',
-  input: z.object({
-    workspacePath: z.string().nullable(),
-    href: z.string().min(1),
-    sourceFilePath: z.string().nullable().optional()
-  }),
-  output: z.object({
-    resolution: WorkspaceLinkedFileResolutionSchema.nullable()
-  })
+  input: type<{
+    workspacePath: string | null
+    href: string
+    sourceFilePath?: string | null
+  }>(),
+  output: type<{ resolution: WorkspaceLinkedFileResolution | null }>()
 })
 
 export const workspaceGetGitStatusRoute = defineRouteContract({
   name: 'workspace.getGitStatus',
-  input: z.object({
-    workspacePath: z.string().min(1)
-  }),
-  output: z.object({
-    state: WorkspaceGitStateSchema.nullable()
-  })
+  input: type<{ workspacePath: string }>(),
+  output: type<{ state: WorkspaceGitState | null }>()
 })
 
 export const workspaceGetGitDiffRoute = defineRouteContract({
   name: 'workspace.getGitDiff',
-  input: z.object({
-    workspacePath: z.string().min(1),
-    filePath: z.string().optional()
-  }),
-  output: z.object({
-    diff: WorkspaceGitDiffSchema.nullable()
-  })
+  input: type<{ workspacePath: string; filePath?: string }>(),
+  output: type<{ diff: WorkspaceGitDiff | null }>()
 })
 
 export const workspaceSearchFilesRoute = defineRouteContract({
   name: 'workspace.searchFiles',
-  input: z.object({
-    workspacePath: z.string().min(1),
-    query: z.string()
-  }),
-  output: z.object({
-    nodes: z.array(WorkspaceFileNodeSchema)
-  })
+  input: type<{ workspacePath: string; query: string }>(),
+  output: type<{ nodes: WorkspaceFileNode[] }>()
 })

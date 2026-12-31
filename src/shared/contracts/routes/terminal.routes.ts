@@ -1,60 +1,51 @@
-import { z } from 'zod'
-import { defineRouteContract } from '../common'
+import { defineRouteContract, type } from '../common'
 
 export const TERMINAL_INPUT_CHUNK_MAX = 16_384
+
 export const TERMINAL_OUTPUT_CHUNK_MAX = 65_536
 
-const TerminalDimensionSchema = z.object({
-  cols: z.number().int().min(2).max(1_000),
-  rows: z.number().int().min(1).max(500)
-})
+type TerminalDimension = { cols: number; rows: number }
 
-export const TerminalStatusSchema = z.enum(['running', 'exited'])
+export type TerminalStatus = 'running' | 'exited'
 
-export const TerminalSnapshotSchema = z.object({
-  terminalId: z.string().min(1),
-  cwd: z.string().min(1),
-  shell: z.string().min(1),
-  replay: z.string(),
-  outputEnd: z.number().int().nonnegative(),
-  status: TerminalStatusSchema,
-  exitCode: z.number().int().optional()
-})
+export type TerminalSnapshot = {
+  terminalId: string
+  cwd: string
+  shell: string
+  replay: string
+  outputEnd: number
+  status: TerminalStatus
+  exitCode?: number
+}
 
-const TerminalOpenInputSchema = TerminalDimensionSchema.extend({
-  sessionId: z.string().min(1),
-  draftWorkdir: z.string().min(1).max(4_096).optional()
-})
+type TerminalOpenInput = TerminalDimension & { sessionId: string; draftWorkdir?: string }
 
 export const terminalAttachRoute = defineRouteContract({
   name: 'terminal.attach',
-  input: TerminalOpenInputSchema,
-  output: TerminalSnapshotSchema
+  input: type<TerminalOpenInput>(),
+  output: type<TerminalSnapshot>()
 })
 
 export const terminalRestartRoute = defineRouteContract({
   name: 'terminal.restart',
-  input: TerminalOpenInputSchema,
-  output: TerminalSnapshotSchema
+  input: type<TerminalOpenInput>(),
+  output: type<TerminalSnapshot>()
 })
 
 export const terminalInputRoute = defineRouteContract({
   name: 'terminal.input',
-  input: z.object({
-    terminalId: z.string().min(1),
-    data: z.string().min(1).max(TERMINAL_INPUT_CHUNK_MAX)
-  }),
-  output: z.object({ sent: z.literal(true) })
+  input: type<{ terminalId: string; data: string }>(),
+  output: type<{ sent: true }>()
 })
 
 export const terminalResizeRoute = defineRouteContract({
   name: 'terminal.resize',
-  input: TerminalDimensionSchema.extend({ terminalId: z.string().min(1) }),
-  output: z.object({ resized: z.boolean() })
+  input: type<TerminalDimension & { terminalId: string }>(),
+  output: type<{ resized: boolean }>()
 })
 
 export const terminalKillRoute = defineRouteContract({
   name: 'terminal.kill',
-  input: z.object({ terminalId: z.string().min(1) }),
-  output: z.object({ killed: z.boolean() })
+  input: type<{ terminalId: string }>(),
+  output: type<{ killed: boolean }>()
 })

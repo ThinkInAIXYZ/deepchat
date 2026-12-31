@@ -1,75 +1,37 @@
-import { z } from 'zod'
 import { NOTIFICATION_POLICY_DEFAULTS, NOTIFICATION_PRIORITIES } from './notificationPolicy'
 
-export const providerDeeplinkFailureReasonSchema = z.enum([
+export const PROVIDER_DEEPLINK_FAILURE_REASONS = [
   'unsupported-version',
   'invalid-payload',
   'provider-not-found',
   'unsupported-provider',
   'settings-unavailable'
-])
+] as const
 
-export type ProviderDeeplinkFailureReason = z.output<typeof providerDeeplinkFailureReasonSchema>
+export type ProviderDeeplinkFailureReason = (typeof PROVIDER_DEEPLINK_FAILURE_REASONS)[number]
 
-export const databaseRepairReasonSchema = z.enum([
+export const DATABASE_REPAIR_REASONS = [
   'missing-table',
   'missing-column',
   'column-count-mismatch',
   'type-mismatch'
-])
+] as const
 
-export type DatabaseRepairReason = z.output<typeof databaseRepairReasonSchema>
+export type DatabaseRepairReason = (typeof DATABASE_REPAIR_REASONS)[number]
 
-const semanticEntitySchema = z.string().trim().min(1).max(256)
-const semanticKeySchema = z.string().trim().min(1).max(256)
+export type SemanticNotificationIntent =
+  | { code: 'mcp.connectionFailed'; serverName: string }
+  | { code: 'mcp.toolListFailed'; serverName: string }
+  | { code: 'providerDeeplink.failed'; reason: ProviderDeeplinkFailureReason }
+  | {
+      code: 'databaseSecurity.repairSuggested'
+      reason: DatabaseRepairReason
+      dedupeKey: string
+    }
 
-export const semanticNotificationIntentSchema = z.discriminatedUnion('code', [
-  z
-    .object({
-      code: z.literal('mcp.connectionFailed'),
-      serverName: semanticEntitySchema
-    })
-    .strict(),
-  z
-    .object({
-      code: z.literal('mcp.toolListFailed'),
-      serverName: semanticEntitySchema
-    })
-    .strict(),
-  z
-    .object({
-      code: z.literal('providerDeeplink.failed'),
-      reason: providerDeeplinkFailureReasonSchema
-    })
-    .strict(),
-  z
-    .object({
-      code: z.literal('databaseSecurity.repairSuggested'),
-      reason: databaseRepairReasonSchema,
-      dedupeKey: semanticKeySchema
-    })
-    .strict()
-])
-
-export type SemanticNotificationIntent = z.output<typeof semanticNotificationIntentSchema>
-
-export const semanticNotificationDeliverySchema = z.discriminatedUnion('kind', [
-  z
-    .object({
-      kind: z.literal('occur'),
-      episodeId: z.string().trim().min(1).max(96),
-      intent: semanticNotificationIntentSchema
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal('recover'),
-      episodeId: z.string().trim().min(1).max(96)
-    })
-    .strict()
-])
-
-export type SemanticNotificationDelivery = z.output<typeof semanticNotificationDeliverySchema>
+export type SemanticNotificationDelivery =
+  | { kind: 'occur'; episodeId: string; intent: SemanticNotificationIntent }
+  | { kind: 'recover'; episodeId: string }
 
 export type SemanticNotificationTargetKind = 'main' | 'settings'
 export type SemanticNotificationTargetCompatibility = 'any' | SemanticNotificationTargetKind
@@ -112,13 +74,73 @@ export type ResolvedSemanticNotification = Readonly<{
   presentation: SemanticNotificationPresentation
 }>
 
+const VALID_DEEPLINK_REASONS = new Set<string>(PROVIDER_DEEPLINK_FAILURE_REASONS)
+const VALID_REPAIR_REASONS = new Set<string>(DATABASE_REPAIR_REASONS)
+
+function parseSemanticText(value: unknown, field: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid semantic notification ${field}`)
+  }
+  const trimmed = value.trim()
+  if (trimmed.length < 1 || trimmed.length > 256) {
+    throw new Error(`Invalid semantic notification ${field}`)
+  }
+  return trimmed
+}
+
+function parseSemanticIntent(input: unknown): SemanticNotificationIntent {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('Invalid semantic notification intent')
+  }
+  const record = input as Record<string, unknown>
+  const keys = Object.keys(record)
+  switch (record.code) {
+    case 'mcp.connectionFailed':
+    case 'mcp.toolListFailed':
+      if (keys.length !== 2 || !('serverName' in record)) {
+        throw new Error('Invalid semantic notification intent keys')
+      }
+      return {
+        code: record.code,
+        serverName: parseSemanticText(record.serverName, 'serverName')
+      }
+    case 'providerDeeplink.failed':
+      if (
+        keys.length !== 2 ||
+        typeof record.reason !== 'string' ||
+        !VALID_DEEPLINK_REASONS.has(record.reason)
+      ) {
+        throw new Error('Invalid providerDeeplink.failed notification intent')
+      }
+      return {
+        code: 'providerDeeplink.failed',
+        reason: record.reason as ProviderDeeplinkFailureReason
+      }
+    case 'databaseSecurity.repairSuggested':
+      if (
+        keys.length !== 3 ||
+        typeof record.reason !== 'string' ||
+        !VALID_REPAIR_REASONS.has(record.reason)
+      ) {
+        throw new Error('Invalid databaseSecurity.repairSuggested notification intent')
+      }
+      return {
+        code: 'databaseSecurity.repairSuggested',
+        reason: record.reason as DatabaseRepairReason,
+        dedupeKey: parseSemanticText(record.dedupeKey, 'dedupeKey')
+      }
+    default:
+      throw new Error('Unknown semantic notification intent code')
+  }
+}
+
 const createEpisodeIdentity = (code: SemanticNotificationIntent['code'], key: string): string =>
   JSON.stringify([code, key])
 
 export const resolveSemanticNotification = (
   input: SemanticNotificationIntent
 ): ResolvedSemanticNotification => {
-  const intent = semanticNotificationIntentSchema.parse(input)
+  const intent = parseSemanticIntent(input)
 
   switch (intent.code) {
     case 'mcp.connectionFailed':

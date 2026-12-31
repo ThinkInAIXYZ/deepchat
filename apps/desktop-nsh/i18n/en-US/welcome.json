@@ -1,0 +1,97 @@
+{
+  "steps": {
+    "welcome": {
+      "title": "Welcome",
+      "description": "Let's start setting up DeepChat"
+    },
+    "provider": {
+      "title": "Provider",
+      "description": "Choose your preferred model provider"
+    },
+    "configuration": {
+      "title": "Configuration",
+      "description": "Configure the models you want to use"
+    },
+    "complete": {
+      "title": "Complete",
+      "description": "All set and ready to go!"
+    }
+  },
+  "title": "Welcome to DeepChat",
+  "description": "Let's walk you through the setup.",
+  "provider": {
+    "select": "Select a Provider",
+    "apiUrl": "API URL",
+    "apiKey": "API Key",
+    "verifyLink": "Verify Link"
+  },
+  "complete": {
+    "title": "All Done!",
+    "description": "You're all set. Let's get started!"
+  },
+  "buttons": {
+    "getStarted": "Get Started",
+    "next": "Next",
+    "back": "Back"
+  },
+  "page": {
+    "title": "Welcome to DeepChat Agent",
+    "description": "Connect a model provider to get started",
+    "guide": {
+      "title": "Setup guide",
+      "description": "Current step: {step}",
+      "or": "or",
+      "coreProgress": "Core setup progress",
+      "optional": "Optional next steps",
+      "actions": {
+        "continueSetup": "Continue setup",
+        "goToChat": "Go to chat"
+      },
+      "steps": {
+        "provider": "Provider",
+        "first-chat": "First chat",
+        "switch-model": "Switch model",
+        "mcp": "MCP",
+        "skills": "Skills",
+        "plugins": "Plugins"
+      }
+    },
+    "browseProviders": "Browse all providers...",
+    "connectAgent": "or connect an agent",
+    "acpTitle": "Set up an ACP agent",
+    "acpDescription": "Claude Code, Codex, Kimi, or your own",
+    "providers": {
+      "claude": "Claude",
+      "openai": "OpenAI",
+      "deepseek": "DeepSeek",
+      "gemini": "Gemini",
+      "ollama": "Ollama",
+      "openrouter": "OpenRouter"
+    },
+    "importProviders": "Import from other agents"
+  },
+  "nsh": {
+    "subtitle": "Sign in with ChatGPT, connect an LLM provider, or use local Ollama to start chatting.",
+    "providerCardTitle": "Configure Your First Model Provider",
+    "providerCardDescription": "Sign in directly with ChatGPT OAuth or configure OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama, or OpenAI-compatible APIs.",
+    "configureProviders": "Configure Providers",
+    "signInWithChatGpt": "Sign in with ChatGPT",
+    "skipToChat": "Skip to Chat",
+    "tryPrompt": "Try prompt",
+    "coreUnavailable": "Core runtime is unavailable. Please reconnect Core first.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Review a diff or codebase",
+        "prompt": "Analyze the architecture of this workspace and highlight key refactoring priorities."
+      },
+      "debug": {
+        "title": "Debug a failing command",
+        "prompt": "Help me diagnose why a local build or test suite is failing step by step."
+      },
+      "design": {
+        "title": "Draft a technical design",
+        "prompt": "Draft a concise RFC covering goals, architecture invariants, and rollout plan."
+      }
+    }
+  }
+}

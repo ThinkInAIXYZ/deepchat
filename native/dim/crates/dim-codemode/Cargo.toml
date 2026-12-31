@@ -1,0 +1,34 @@
+[package]
+name = "dim-codemode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Code Mode: a bounded QuickJS program that calls the branch's pinned tools"
+
+[dependencies]
+dim-agent-capabilities.workspace = true
+dim-agent-runtime.workspace = true
+dim-agent-types.workspace = true
+jsonschema = { version = "0.50.1", default-features = false }
+rutis.workspace = true
+rutis-bridge.workspace = true
+rquickjs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10.9"
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+dim-agent-capabilities = { workspace = true, features = ["testing"] }
+dim-agent-questions.workspace = true
+dim-agent-runtime = { workspace = true, features = ["testing"] }
+futures-util.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true
