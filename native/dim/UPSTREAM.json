@@ -36,7 +36,8 @@
     "patches/0003-snapshot-child-delay-before-notifying.patch",
     "patches/0004-use-platform-native-test-fixtures.patch",
     "patches/0005-isolate-batch-pagination-fixture.patch",
-    "patches/0006-wait-for-child-retirement.patch"
+    "patches/0006-wait-for-child-retirement.patch",
+    "patches/0007-gate-probe-timing-on-testing.patch"
   ],
   "sha256": {
     "LICENSE": "39100788d88143503514bc617369f1d1c7c0265c3f8742171e6af9701b0511b0",
@@ -143,7 +144,7 @@
     "crates/dim-agent-capabilities/src/host_platform/env.rs": "f23decfcbec9d6e0f44ea41c048a228ebeec0549803d50aaee9ac1f2de888c19",
     "crates/dim-agent-capabilities/src/host_platform/exec_shell_settings.rs": "2ce7956d22ecea7a0e8738d12277a6ea654ea852712d0f9559f29fd1d2ea37f7",
     "crates/dim-agent-capabilities/src/host_platform/execution_settings.rs": "358be65287a338e4b651a9c75a66f26252f089f97209bcee165208ad39349f39",
-    "crates/dim-agent-capabilities/src/host_platform/isolation.rs": "bdb517738b9372c960f006ef9ca79fb37f85b40d7cc853c72578adc405fb28e4",
+    "crates/dim-agent-capabilities/src/host_platform/isolation.rs": "f641850313a00a8633439d2a9be3c45304b3a76ebfea24ccd759287fe77d11f0",
     "crates/dim-agent-capabilities/src/host_platform/mod.rs": "8e799725868bee4c3c375e3c1c489b8320b87760eaa6da75732ad32f0be9fc43",
     "crates/dim-agent-capabilities/src/host_platform/os_string.rs": "095ce5645601b14b139fffe1ef80a6b7b3f2b7a72a3d4d55949b266d016ff6c6",
     "crates/dim-agent-capabilities/src/host_platform/output.rs": "41444139cb3e9779db419f3febe84976e36748521fe138b5ba7c7b28e3185f42",
@@ -436,6 +437,7 @@
     "patches/0004-use-platform-native-test-fixtures.patch": "128676a93138f22644815d3aedd4c19ff1aa04bbb25ac966cd9422f80f3ac460",
     "patches/0005-isolate-batch-pagination-fixture.patch": "952b08a0435e392a64cb2b3d3de62f928321f845d756b7e08c6a201f01f3e5a4",
     "patches/0006-wait-for-child-retirement.patch": "0dd58d5835a7ef6d56997dfce7bf4a649bb3123fc764c02499753067260393f5",
+    "patches/0007-gate-probe-timing-on-testing.patch": "d61264f6c924198b9849533430b5b5a4d46f173ba329bd1683f8efd52b6981ef",
     "patches/README.md": "9cbefb86086003fadbfd1cca2a9452f21d72da3203f402705886c05c4894e2eb",
     "tests/fixtures/permission-policy-cap.json": "beef11e1fb7bf94a2fb6e069403bd6c577a9d36a294f7f23b6d329b6b8ece028"
   }

@@ -114,6 +114,7 @@ impl BwrapProbeCache {
         self.watch_interval
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(super) fn set_probe_timing(
         &mut self,
         success_ttl: Duration,
