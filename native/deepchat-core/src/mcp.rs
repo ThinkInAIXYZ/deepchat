@@ -366,6 +366,21 @@ struct StdioProcessHandle {
     next_id: u64,
 }
 
+#[cfg(unix)]
+impl Drop for StdioProcessHandle {
+    fn drop(&mut self) {
+        // A cancelled handshake can drop this future before normal shutdown.
+        // The child is kill-on-drop, but its process group may include helpers.
+        if let Some(pid) = self.child.id() {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 impl StdioProcessHandle {
     async fn send_rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.next_id += 1;
@@ -724,6 +739,7 @@ pub struct ScopedMcpTool {
 
 #[derive(Debug, Clone)]
 struct CachedRunningServerTools {
+    is_plugin: bool,
     is_model_callable: bool,
     raw_tools: Vec<Value>,
 }
@@ -731,6 +747,7 @@ struct CachedRunningServerTools {
 impl CachedRunningServerTools {
     fn from_running(state: &RunningServerState) -> Self {
         Self {
+            is_plugin: state.identity.server_id.starts_with("plugin:"),
             is_model_callable: state.is_model_callable(),
             raw_tools: state.tools.clone(),
         }
@@ -771,7 +788,7 @@ pub struct McpService {
     tool_catalog: RwLock<Arc<McpToolCatalogSnapshot>>,
     catalog_version: AtomicU64,
     catalog_tx: broadcast::Sender<u64>,
-    managed_plugin_servers: Mutex<HashMap<String, ManagedPluginMcpServer>>,
+    managed_plugin_servers: Mutex<HashMap<String, Arc<ManagedPluginMcpServer>>>,
     discovered_plugin_tools: Mutex<HashMap<String, Vec<Value>>>,
     plugin_discovery_attempted: Mutex<HashMap<String, String>>,
     app_bindings: Mutex<HashMap<String, McpAppBinding>>,
@@ -2193,6 +2210,7 @@ impl McpService {
 
         let mut cmd = Command::new(&resolved_program);
         cmd.args(&args)
+            .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -3270,7 +3288,7 @@ impl McpService {
         }
 
         if let Ok(mut g) = self.managed_plugin_servers.lock() {
-            g.insert(server_id, spec);
+            g.insert(server_id, Arc::new(spec));
         }
         self.publish_tool_catalog_snapshot();
     }
@@ -4214,18 +4232,15 @@ impl McpService {
 
     /// Lazily spawns a plugin-managed `onDemand` MCP server if not already running.
     pub async fn ensure_managed_server_started(&self, server_id: &str) -> Result<usize, String> {
-        {
-            let guard = self.running.lock().await;
-            if let Some(existing) = guard.get(server_id) {
-                return Ok(existing.tools.len());
-            }
-        }
         let spec = self
             .managed_plugin_servers
             .lock()
             .ok()
             .and_then(|g| g.get(server_id).cloned())
             .ok_or_else(|| format!("Managed plugin MCP server `{server_id}` is not registered"))?;
+        if let Some(existing) = self.running.lock().await.get(server_id) {
+            return Ok(existing.tools.len());
+        }
 
         let binding_hash = Self::compute_binding_hash(&spec.config);
         let identity = McpServerIdentity {
@@ -4255,34 +4270,44 @@ impl McpService {
             _ => "modern",
         };
         let cached_running = CachedRunningServerTools::from_running(&state);
+        let fp = self.managed_discovery_fingerprint(&spec);
         {
             let mut guard = self.running.lock().await;
+            // Check the exact registration (including disable/re-enable) while publishing.
+            // Dropping an unregistered or duplicate state also drops its stdio process.
+            let managed = self
+                .managed_plugin_servers
+                .lock()
+                .map_err(|e| e.to_string())?;
+            if !managed
+                .get(server_id)
+                .is_some_and(|current| Arc::ptr_eq(current, &spec))
+            {
+                return Err(format!(
+                    "Managed plugin MCP server `{server_id}` changed during startup"
+                ));
+            }
             if let Some(existing) = guard.get(&spec.server_id) {
-                let existing_count = existing.tools.len();
-                drop(guard);
-                if let Some(stdio_arc) = state.stdio {
-                    let mut handle = stdio_arc.lock().await;
-                    handle.terminate().await;
-                }
-                return Ok(existing_count);
+                return Ok(existing.tools.len());
             }
             guard.insert(spec.server_id.clone(), state);
-        }
-        self.set_running_tools_cache_entry(&spec.server_id, cached_running);
-        if !discovered.is_empty() {
-            if let Ok(mut g) = self.discovered_plugin_tools.lock() {
+            self.set_running_tools_cache_entry(&spec.server_id, cached_running);
+            if !discovered.is_empty()
+                && let Ok(mut g) = self.discovered_plugin_tools.lock()
+            {
                 g.insert(spec.server_id.clone(), discovered.clone());
             }
+            if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+                g.insert(spec.server_id.clone(), fp);
+            }
+        }
+        if !discovered.is_empty() {
             self.save_cached_plugin_tools(
                 &spec.plugin_id,
                 &spec.server_id,
                 &binding_hash,
                 &discovered,
             );
-        }
-        let fp = self.managed_discovery_fingerprint(&spec);
-        if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
-            g.insert(spec.server_id.clone(), fp);
         }
         self.record_diag(&spec.server_id, |d| {
             d.connection_state = "running".into();
@@ -4377,8 +4402,9 @@ impl McpService {
 
         // 1. Regular (non-plugin) running MCP servers
         let mut regular_names: Vec<&String> = running_snapshot
-            .keys()
-            .filter(|name| !managed_snapshot.contains_key(*name))
+            .iter()
+            .filter(|(name, entry)| !entry.is_plugin && !managed_snapshot.contains_key(*name))
+            .map(|(name, _)| name)
             .collect();
         regular_names.sort();
         for sname in regular_names {
@@ -4636,7 +4662,7 @@ impl McpService {
         &self,
         scope: &McpToolScope,
         global_mcp_enabled: bool,
-    ) -> Vec<ManagedPluginMcpServer> {
+    ) -> Vec<Arc<ManagedPluginMcpServer>> {
         let managed_snapshot = self
             .managed_plugin_servers
             .lock()
@@ -4718,6 +4744,16 @@ impl McpService {
                 "Timed out discovering tools for plugin MCP server `{server_id}`"
             )),
         };
+        let managed = self
+            .managed_plugin_servers
+            .lock()
+            .map_err(|e| e.to_string())?;
+        if !managed
+            .get(server_id)
+            .is_some_and(|current| Arc::ptr_eq(current, &spec))
+        {
+            return res;
+        }
         if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
             g.insert(server_id.to_string(), fp);
         }
@@ -11283,6 +11319,77 @@ done"#;
         }
 
         server_task.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_or_unregistered_plugin_start_reaps_the_pending_process() {
+        for cancel in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+            let script = r#"
+                read -r init
+                echo $$ > pid
+                while [ ! -f release ]; do sleep 0.02; done
+                echo '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}}}}'
+                read -r initialized
+                read -r list
+                echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"late","inputSchema":{"type":"object"}}]}}'
+                exec sleep 30
+            "#;
+            mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
+                plugin_id: "fixture".into(),
+                server_id: "delayed".into(),
+                tool_prefix: Some("fixture_".into()),
+                config: json!({"command":"/bin/sh","args":["-c",script],"cwd":tmp.path()}),
+                catalog_tools: Vec::new(),
+                tool_policies: None,
+                start_mode: "onDemand".into(),
+            });
+            let mut start = Box::pin(mcp.ensure_managed_server_started("delayed"));
+            let ready = async {
+                loop {
+                    if let Ok(text) = std::fs::read_to_string(tmp.path().join("pid"))
+                        && let Ok(pid) = text.trim().parse::<u32>()
+                    {
+                        return pid.to_string();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let pid = tokio::select! {
+                result = &mut start => panic!("unexpected startup: {result:?}"),
+                pid = tokio::time::timeout(Duration::from_secs(5), ready) => pid.unwrap(),
+            };
+            if cancel {
+                drop(start);
+            } else {
+                let removed = mcp.unregister_plugin_mcp_servers_sync("fixture");
+                mcp.stop_managed_plugin_servers(removed).await;
+                std::fs::write(tmp.path().join("release"), "").unwrap();
+                assert!(start.await.unwrap_err().contains("changed during startup"));
+            }
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while Command::new("kill")
+                    .args(["-0", &pid])
+                    .stderr(Stdio::null())
+                    .status()
+                    .await
+                    .unwrap()
+                    .success()
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("pending child was not reaped");
+            assert_eq!(mcp.active_stdio_process_count().await, 0);
+            assert!(
+                mcp.cached_tool_definitions_for_scope(&McpToolScope::global())
+                    .iter()
+                    .all(|t| !t.name.ends_with("late"))
+            );
+        }
     }
 
     #[cfg(unix)]
