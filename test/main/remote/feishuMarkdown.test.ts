@@ -34,6 +34,11 @@ describe('optimizeMarkdownForFeishu headings', () => {
     }
   )
 
+  it('still sees a heading after an indented block with a longer fence inside', () => {
+    const text = '  ```text\n````js\nexample\n  ```\n\n# Real\n\n````js\ny\n````\n\n#### Sub'
+    expect(optimizeMarkdownForFeishu(text)).toContain('\n##### Sub')
+  })
+
   it('does not open a block on a fence line with a backtick in its info string', () => {
     const text = '```a`b\n\n# Real\n\n```js\nx\n```\n\n#### Sub'
     expect(optimizeMarkdownForFeishu(text)).toContain('\n##### Sub')
