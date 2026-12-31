@@ -196,6 +196,11 @@
       <p v-if="isGrokOAuthAvailable" class="border-t pt-3 text-xs text-muted-foreground">
         {{ t('settings.provider.xaiGrokApiKeyAlternative') }}
       </p>
+      <TokenDanceConnect
+        v-if="isOfficialTokenDance && !hasStoredKey && !editorOpen"
+        @auth-success="emit('oauth-success')"
+        @auth-error="emit('oauth-error', $event)"
+      />
       <TraceEngineConnect
         v-if="provider.id === 'trace-engine'"
         :provider="provider"
@@ -260,7 +265,11 @@
             {{ t('settings.provider.keyStatus.usage') }}: {{ keyStatus.usage }}
           </span>
           <span v-if="keyStatus.limit_remaining !== undefined">
-            {{ t('settings.provider.keyStatus.remaining') }}: {{ keyStatus.limit_remaining }}
+            {{
+              provider.id === 'tokendance'
+                ? t('settings.provider.keyStatus.accountBalance')
+                : t('settings.provider.keyStatus.remaining')
+            }}: {{ keyStatus.limit_remaining }}
           </span>
         </div>
       </div>
@@ -309,6 +318,7 @@ import { Icon } from '@iconify/vue'
 import GitHubCopilotOAuth from './GitHubCopilotOAuth.vue'
 import ChatGPTAuth from './ChatGPTAuth.vue'
 import GrokOAuth from './GrokOAuth.vue'
+import TokenDanceConnect from './TokenDanceConnect.vue'
 import TraceEngineConnect from './TraceEngineConnect.vue'
 import { createProviderClient } from '@api/ProviderClient'
 import { useModelCheckStore } from '@/stores/modelCheck'
@@ -361,6 +371,14 @@ const maskedApiKey = computed(() => {
   return key.length > 8 ? `••••••••${key.slice(-4)}` : '••••••••'
 })
 const defaultBaseUrl = computed(() => props.providerWebsites?.defaultBaseUrl?.trim() || '')
+const isOfficialTokenDance = computed(
+  () =>
+    props.provider.id === 'tokendance' &&
+    props.provider.apiType === 'openai-completions' &&
+    !!defaultBaseUrl.value &&
+    (props.provider.baseUrl.trim() || defaultBaseUrl.value).replace(/\/+$/, '') ===
+      defaultBaseUrl.value
+)
 const isGrokOAuthAvailable = computed(() => {
   if (props.provider.id !== 'grok') return false
   try {
@@ -446,7 +464,12 @@ const openModelCheckDialog = () => {
 }
 
 watch(
-  [() => props.provider.id, () => props.provider.apiKey, () => props.provider.baseUrl],
+  [
+    () => props.provider.id,
+    () => props.provider.apiKey,
+    () => props.provider.baseUrl,
+    isOfficialTokenDance
+  ],
   async ([providerId, storedApiKey], _previous, onCleanup) => {
     let cancelled = false
     onCleanup(() => {
@@ -454,8 +477,9 @@ watch(
     })
     keyStatus.value = null
     keyStatusError.value = ''
+    if (!storedApiKey) return
     if (
-      !storedApiKey ||
+      !isOfficialTokenDance.value &&
       !['ppio', 'openrouter', 'deepseek', '302ai', 'cherryin', 'litellm', 'aiapi-network'].includes(
         providerId
       )

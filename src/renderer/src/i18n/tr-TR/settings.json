@@ -1472,6 +1472,7 @@
     "disconnected": "Bağlantı başarıyla kesildi",
     "disconnectFailed": "Bağlantı kesilemedi",
     "keyStatus": {
+      "accountBalance": "Hesap bakiyesi",
       "usage": "Kullanılmış",
       "remaining": "Kalan Kota"
     },
@@ -1499,6 +1500,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok bağlı",
+    "tokenDanceConnect": "TokenDance anahtarı oluştur",
     "traceEngineConnect": "Trace'e bağlan",
     "traceEngineApprove": "Trace Engine'in bu kodu gösterdiğini kontrol edin, ardından isteği orada onaylayın.",
     "xaiGrokNotConnected": "xAI Grok bağlı değil",

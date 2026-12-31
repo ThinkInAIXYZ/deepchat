@@ -947,6 +947,7 @@
     "disconnected": "Forbindelsen blev afbrudt",
     "disconnectFailed": "Afbrydelse mislykkedes",
     "keyStatus": {
+      "accountBalance": "Kontosaldo",
       "remaining": "Tilbageværende kvote",
       "usage": "Brugt"
     },
@@ -1059,6 +1060,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok er tilsluttet",
+    "tokenDanceConnect": "Opret en TokenDance-nøgle",
     "traceEngineConnect": "Forbind Trace",
     "traceEngineApprove": "Kontrollér, at Trace Engine viser denne kode, og godkend derefter anmodningen der.",
     "xaiGrokNotConnected": "xAI Grok er ikke tilsluttet",

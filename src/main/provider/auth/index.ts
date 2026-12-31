@@ -10,6 +10,8 @@ import {
   initializeGlobalChatGPTAuth,
   type ChatGPTAuthOptions
 } from './chatgpt'
+import { TOKENDANCE_BASE_URL } from '../defaults'
+import { createTokenDanceKey } from './tokenDance'
 import { TraceEngineAuth } from './traceEngine'
 import { getGlobalXaiGrokAuth, initializeGlobalXaiGrokAuth } from './xaiGrok'
 import type { ChatGPTAuthStatus, ChatGPTLogoutResult, ChatGPTNotice } from '@shared/types/chatgpt'
@@ -23,6 +25,7 @@ export class OAuthService implements OAuthServicePort {
   private authWindow: BrowserWindow | null = null
   private callbackServer: http.Server | null = null
   private callbackPort = 3000
+  private tokenDanceAttempt?: { webContentsId: number; controller: AbortController }
   private readonly traceEngineAuth = new TraceEngineAuth()
   private releaseTraceEngineOwner: () => void = () => {}
 
@@ -92,6 +95,53 @@ export class OAuthService implements OAuthServicePort {
 
   async dismissChatGPTNotice(notice: ChatGPTNotice): Promise<ChatGPTAuthStatus> {
     return getGlobalChatGPTAuth().dismissNotice(notice)
+  }
+
+  async connectTokenDance(webContentsId: number): Promise<boolean> {
+    const owner = webContents.fromId(webContentsId)
+    if (!owner || owner.isDestroyed() || this.tokenDanceAttempt) return false
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+      if (details.isMainFrame && !details.isSameDocument) cancel()
+    }
+    const getTarget = () => {
+      const provider = this.providerSettings.getProviderById('tokendance')
+      if (
+        provider?.id !== 'tokendance' ||
+        provider.apiKey?.trim() ||
+        provider.apiType !== 'openai-completions' ||
+        (provider.baseUrl?.trim() || TOKENDANCE_BASE_URL).replace(/\/+$/, '') !==
+          TOKENDANCE_BASE_URL
+      ) {
+        throw new Error('TokenDance provider configuration changed')
+      }
+      return provider
+    }
+    this.tokenDanceAttempt = { webContentsId, controller }
+    owner.once('destroyed', cancel)
+    owner.on('did-start-navigation', onNavigation)
+    try {
+      getTarget()
+      const apiKey = await createTokenDanceKey(controller.signal, getTarget)
+      controller.signal.throwIfAborted()
+      this.providerSettings.setProviderById('tokendance', { ...getTarget(), apiKey })
+      return true
+    } catch {
+      // Callback parameters, exchange errors and credentials must stay out of IPC and logs.
+      if (controller.signal.aborted) return false
+      throw new Error('TokenDance authorization failed')
+    } finally {
+      owner.removeListener('destroyed', cancel)
+      owner.removeListener('did-start-navigation', onNavigation)
+      this.tokenDanceAttempt = undefined
+    }
+  }
+
+  cancelTokenDanceConnect(webContentsId: number): void {
+    if (this.tokenDanceAttempt?.webContentsId === webContentsId) {
+      this.tokenDanceAttempt.controller.abort()
+    }
   }
 
   async beginTraceEngineConnect(webContentsId: number): Promise<string> {

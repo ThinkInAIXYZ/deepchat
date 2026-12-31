@@ -1026,6 +1026,7 @@
     "disconnected": "Отключено успешно",
     "disconnectFailed": "Не удалось отключить",
     "keyStatus": {
+      "accountBalance": "Баланс счёта",
       "remaining": "Оставшаяся сумма",
       "usage": "Использовал"
     },
@@ -1126,6 +1127,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok подключён",
+    "tokenDanceConnect": "Создать ключ TokenDance",
     "traceEngineConnect": "Подключить Trace",
     "traceEngineApprove": "Убедитесь, что Trace Engine показывает этот код, и подтвердите запрос там.",
     "xaiGrokNotConnected": "xAI Grok не подключён",

@@ -1222,6 +1222,8 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
   const oauthService = {
     startGitHubCopilotLogin: vi.fn().mockResolvedValue(true),
     startGitHubCopilotDeviceFlowLogin: vi.fn().mockResolvedValue(false),
+    connectTokenDance: vi.fn().mockResolvedValue(true),
+    cancelTokenDanceConnect: vi.fn(),
     getChatGPTStatus: vi.fn().mockResolvedValue({
       state: 'signed-out',
       planUsageEnabled: false,
@@ -2793,6 +2795,14 @@ describe('dispatchDeepchatRoute', () => {
     expect(toolsResult).toEqual({
       tools: [expect.objectContaining({ id: 'codex' })]
     })
+  })
+
+  it('scopes TokenDance authorization to the calling renderer and returns only the result', async () => {
+    const { dispatch, oauthService } = createRuntime()
+    await expect(dispatch('oauth.tokenDance.connect')).resolves.toEqual({ success: true })
+    await expect(dispatch('oauth.tokenDance.cancelConnect')).resolves.toEqual({})
+    expect(oauthService.connectTokenDance).toHaveBeenCalledWith(42)
+    expect(oauthService.cancelTokenDanceConnect).toHaveBeenCalledWith(42)
   })
 
   it('dispatches ChatGPT OAuth routes through OAuthService', async () => {

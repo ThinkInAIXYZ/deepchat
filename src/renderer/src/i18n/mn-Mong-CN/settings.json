@@ -1472,6 +1472,7 @@
     "disconnected": "ᠪᠠᠨ ᠠᠮᠵᠢᠯᠲᠠ ᠲᠠᠢ ᠪᠠᠷ ᠲᠠᠰᠤᠯᠤᠭᠰᠠᠨ",
     "disconnectFailed": "ᠪᠠᠨ ᠰᠠᠯᠭᠠᠬᠤ ᠳᠤ ᠰᠠᠭᠠᠳ ᠦᠭᠡᠢ",
     "keyStatus": {
+      "accountBalance": "ᠳᠠᠩᠰᠠᠨ ᠤ ᠦᠯᠡᠳᠡᠭᠳᠡᠯ",
       "usage": "ᠳᠤ ᠬᠡᠷᠡᠭᠯᠡᠵᠦ ᠥᠩᠭᠡᠷᠡᠭᠰᠡᠨ",
       "remaining": "ᠤ ᠦᠯᠡᠳᠡᠭᠰᠡᠨ ᠣᠷᠣᠨ ᠲᠣᠭ᠎ᠠ"
     },
@@ -1499,6 +1500,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok ᠳᠤ ᠬᠠᠷᠢᠯᠴᠠᠬᠤ",
+    "tokenDanceConnect": "TokenDance ᠲᠦᠯᠬᠢᠭᠦᠷ ᠦᠭᠦᠰᠬᠦ",
     "traceEngineConnect": "Trace ᠬᠣᠯᠪᠣᠬᠤ",
     "traceEngineApprove": "Trace Engine ᠳᠡᠭᠡᠷ᠎ᠡ ᠡᠨᠡ ᠺᠣᠳ᠋ ᠢᠯᠡᠷᠡᠬᠦ ᠶᠢ ᠰᠢᠯᠭᠠᠵᠤ᠂ ᠲᠡᠨᠳᠡ ᠬᠦᠰᠡᠯᠲᠡ ᠶᠢ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠭᠡᠷᠡᠢ᠃",
     "xaiGrokNotConnected": "xAI Grok ᠬᠣᠯᠪᠣᠭ᠎ᠠ ᠦᠭᠡᠢ",

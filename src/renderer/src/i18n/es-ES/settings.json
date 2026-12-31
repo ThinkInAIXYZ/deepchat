@@ -1472,6 +1472,7 @@
     "disconnected": "Desconectado exitosamente",
     "disconnectFailed": "Falló la desconexión",
     "keyStatus": {
+      "accountBalance": "Saldo de la cuenta",
       "usage": "Usado",
       "remaining": "Cuota restante"
     },
@@ -1499,6 +1500,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok conectado",
+    "tokenDanceConnect": "Crear una clave de TokenDance",
     "traceEngineConnect": "Conectar Trace",
     "traceEngineApprove": "Comprueba que Trace Engine muestra este código y aprueba allí la solicitud.",
     "xaiGrokNotConnected": "xAI Grok no conectado",

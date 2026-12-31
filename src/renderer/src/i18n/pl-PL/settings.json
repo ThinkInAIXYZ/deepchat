@@ -1367,6 +1367,7 @@
     "disconnected": "Rozłączono pomyślnie",
     "disconnectFailed": "Rozłączenie nie powiodło się",
     "keyStatus": {
+      "accountBalance": "Saldo konta",
       "remaining": "Pozostały limit",
       "usage": "Używany"
     },
@@ -1499,6 +1500,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok połączony",
+    "tokenDanceConnect": "Utwórz klucz TokenDance",
     "traceEngineConnect": "Połącz z Trace",
     "traceEngineApprove": "Sprawdź, czy Trace Engine pokazuje ten kod, a następnie zatwierdź tam prośbę.",
     "xaiGrokNotConnected": "xAI Grok niepołączony",

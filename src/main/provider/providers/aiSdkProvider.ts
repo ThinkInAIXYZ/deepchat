@@ -798,6 +798,16 @@ export class AiSdkProvider extends BaseLLMProvider {
         }
       }
 
+      // MiMo speech synthesis also advertises the Chat Completions transport.
+      if (
+        this.provider.id === 'tokendance' &&
+        (!Array.isArray(model.supported_protocols) ||
+          !model.supported_protocols.includes('openai:chat-completions') ||
+          /(?:^|-)tts(?:-|$)/i.test(modelId))
+      ) {
+        continue
+      }
+
       // The Guts Verse catalog is wider than this preset; keep the open-weight chat models.
       if (this.provider.id === 'gutsverse' && !GUTSVERSE_MODEL_IDS.has(modelId)) {
         continue
@@ -2459,6 +2469,31 @@ export class AiSdkProvider extends BaseLLMProvider {
     return this.definition.keyStatusStrategy ?? 'none'
   }
 
+  private async requestTokenDanceAccount<T>(path: 'key' | 'user/balance'): Promise<T> {
+    const credentialError = this.validateCredentials('api-key')
+    if (credentialError) throw new Error(credentialError)
+
+    // A custom gateway may use credentials that must never reach the public portal.
+    const { baseUrl } = this.getRuntimeProvider({ providerKind: this.definition.runtimeKind })
+    if (baseUrl.replace(/\/+$/, '') !== this.definition.defaultBaseUrl) {
+      throw new Error('TokenDance account checks require the official gateway')
+    }
+    try {
+      return await this.requestProviderJson<T>(
+        `https://tokendance.space/portal/api/v1/${path}`,
+        { method: 'GET', redirect: 'error' },
+        this.getModelFetchTimeout()
+      )
+    } catch (error) {
+      const status = error instanceof ProviderHttpError ? error.status : undefined
+      throw new Error(
+        status
+          ? `TokenDance account request failed (HTTP ${status})`
+          : 'TokenDance account request failed'
+      )
+    }
+  }
+
   public async getKeyStatus(): Promise<KeyStatus | null> {
     switch (this.resolveKeyStatusStrategy()) {
       case 'openrouter': {
@@ -2645,6 +2680,17 @@ export class AiSdkProvider extends BaseLLMProvider {
           usage: `$${usageUsd.toFixed(2)}`
         }
       }
+      case 'tokendance': {
+        const result = await this.requestTokenDanceAccount<{ balance?: { balance?: number } }>(
+          'user/balance'
+        )
+        const amount = result?.balance?.balance
+        if (typeof amount !== 'number' || !Number.isSafeInteger(amount)) {
+          throw new Error('Invalid TokenDance account balance')
+        }
+        // This is the account balance in micro-yuan, independent of per-key limits.
+        return { limit_remaining: `¥${amount / 1_000_000}` }
+      }
       case 'gutsverse': {
         const credentialError = this.validateCredentials('api-key')
         if (credentialError) throw new Error(credentialError)
@@ -2814,6 +2860,18 @@ export class AiSdkProvider extends BaseLLMProvider {
 
   public async check(): Promise<{ isOk: boolean; errorMsg: string | null }> {
     switch (this.definition.checkStrategy) {
+      case 'tokendance-key': {
+        // The gateway's model list is public and cannot validate credentials.
+        try {
+          const key = await this.requestTokenDanceAccount<{ effective_rpm?: number }>('key')
+          if (typeof key?.effective_rpm !== 'number') {
+            return { isOk: false, errorMsg: 'Invalid TokenDance key response' }
+          }
+          return { isOk: true, errorMsg: null }
+        } catch (error) {
+          return { isOk: false, errorMsg: toErrorMessage(error, 'TokenDance key check failed') }
+        }
+      }
       case 'embed-probe': {
         const credentialError = this.validateCredentials('api-key')
         if (credentialError) return { isOk: false, errorMsg: credentialError }

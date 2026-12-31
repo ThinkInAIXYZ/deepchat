@@ -81,6 +81,8 @@ const DEEPCHAT_ROUTE_CATALOG_PART_1 = {
   [routes.oauthChatGPTCancelLoginRoute.name]: routes.oauthChatGPTCancelLoginRoute,
   [routes.oauthChatGPTLogoutRoute.name]: routes.oauthChatGPTLogoutRoute,
   [routes.oauthChatGPTDismissNoticeRoute.name]: routes.oauthChatGPTDismissNoticeRoute,
+  [routes.oauthTokenDanceConnectRoute.name]: routes.oauthTokenDanceConnectRoute,
+  [routes.oauthTokenDanceCancelConnectRoute.name]: routes.oauthTokenDanceCancelConnectRoute,
   [routes.oauthTraceEngineBeginConnectRoute.name]: routes.oauthTraceEngineBeginConnectRoute,
   [routes.oauthTraceEngineFinishConnectRoute.name]: routes.oauthTraceEngineFinishConnectRoute,
   [routes.oauthTraceEngineCancelConnectRoute.name]: routes.oauthTraceEngineCancelConnectRoute,

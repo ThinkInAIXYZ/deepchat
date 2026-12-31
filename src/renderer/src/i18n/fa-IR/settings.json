@@ -1026,6 +1026,7 @@
     "disconnected": "جدا شدن موفق",
     "disconnectFailed": "جدا شدن ناموفق",
     "keyStatus": {
+      "accountBalance": "موجودی حساب",
       "remaining": "مقدار باقی مانده",
       "usage": "مورد استفاده"
     },
@@ -1126,6 +1127,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok متصل است",
+    "tokenDanceConnect": "ایجاد کلید TokenDance",
     "traceEngineConnect": "اتصال Trace",
     "traceEngineApprove": "بررسی کنید که Trace Engine همین کد را نشان می‌دهد، سپس درخواست را در آنجا تأیید کنید.",
     "xaiGrokNotConnected": "xAI Grok متصل نیست",

@@ -1472,6 +1472,7 @@
     "disconnected": "རྒྱལ་ཁའི་ངང་འབྲེལ་མཚམས་བཅད་པ།",
     "disconnectFailed": "འབྲེལ་མཚམས་བཅད་མ་ཚུགས་པ།",
     "keyStatus": {
+      "accountBalance": "རྩིས་ཐོའི་ལྷག་དངུལ།",
       "usage": "བེད་སྤྱོད་བྱས་པ།",
       "remaining": "བཅད་གྲངས་ལྷག་མ་"
     },
@@ -1499,6 +1500,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok འབྲེལ་མཐུད་བྱས་པ།",
+    "tokenDanceConnect": "TokenDance ལྡེ་མིག་གསར་བཟོ།",
     "traceEngineConnect": "Trace སྦྲེལ་མཐུད།",
     "traceEngineApprove": "Trace Engine ནང་ཨང་རྟགས་འདི་མངོན་པ་གཏན་འཁེལ་བྱས་རྗེས། དེའི་ནང་རེ་ཞུ་ཆོག་མཆན་སྤྲོད་རོགས།",
     "xaiGrokNotConnected": "xAI Grok འབྲེལ་བ་མེད་པ།",

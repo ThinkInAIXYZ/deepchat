@@ -176,6 +176,7 @@ it.each([
     'https://proxy.test/fluence/v1',
     'fixture'
   ],
+  ['tokendance', 'openai-completions', ' ', 'https://tokendance.space/gateway/v1', 'fixture'],
   ['gutsverse', 'openai-completions', ' ', 'https://api.gutsverse.com/v1', 'fixture'],
   [
     'gutsverse',

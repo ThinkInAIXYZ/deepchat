@@ -110,6 +110,18 @@ export const oauthChatGPTDismissNoticeRoute = defineRouteContract({
   output: ChatGPTStatusResultSchema
 })
 
+export const oauthTokenDanceConnectRoute = defineRouteContract({
+  name: 'oauth.tokenDance.connect',
+  input: z.object({}).strict(),
+  output: OAuthLoginResultSchema
+})
+
+export const oauthTokenDanceCancelConnectRoute = defineRouteContract({
+  name: 'oauth.tokenDance.cancelConnect',
+  input: z.object({}).strict(),
+  output: z.object({})
+})
+
 export const oauthTraceEngineBeginConnectRoute = defineRouteContract({
   name: 'oauth.traceEngine.beginConnect',
   input: z.object({}),

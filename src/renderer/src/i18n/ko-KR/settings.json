@@ -1026,6 +1026,7 @@
     "disconnected": "성공적으로 연결 해제됨",
     "disconnectFailed": "연결 해제 실패",
     "keyStatus": {
+      "accountBalance": "계정 잔액",
       "remaining": "나머지 금액",
       "usage": "사용된"
     },
@@ -1126,6 +1127,7 @@
     },
     "xaiGrokAuth": "xAI Grok OAuth",
     "xaiGrokConnected": "xAI Grok 연결됨",
+    "tokenDanceConnect": "TokenDance 키 만들기",
     "traceEngineConnect": "Trace 연결",
     "traceEngineApprove": "Trace Engine에 같은 코드가 표시되는지 확인한 다음 그곳에서 요청을 승인하세요.",
     "xaiGrokNotConnected": "xAI Grok 연결 안 됨",
