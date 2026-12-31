@@ -1,4 +1,3 @@
-import { z } from 'zod'
 import type {
   GitSkillRepoScanResult,
   SkillExtensionConfig,
@@ -21,526 +20,363 @@ import type {
   AgentSkillImportResult,
   AgentSkillImportSourceInfo
 } from '@shared/types/agentSkillImport'
-import { EntityIdSchema, defineRouteContract } from '../common'
+import { type EntityId, defineRouteContract, type, type RouteContractOutput } from '../common'
 
 export const PUBLIC_SKILL_LIST_MAX_ITEMS = 512
 
-export const PublicSkillAgentIdSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(255)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
-  .refine((value) => !value.includes('..'), { message: 'Agent ID must not contain ..' })
+export type PublicSkillAgentId = string
 
-export const PublicSkillNameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(255)
-  .regex(/^[a-z0-9][a-z0-9._-]*$/)
+export type PublicSkillName = string
 
-export const PublicSkillSchema = z
-  .object({
-    agentId: PublicSkillAgentIdSchema,
-    name: PublicSkillNameSchema,
-    description: z.string().max(1024),
-    category: z.string().max(128).nullable(),
-    platforms: z.array(z.string().min(1).max(64)).max(32),
-    allowedTools: z.array(z.string().min(1).max(128)).max(32),
-    sourceType: z.enum([
-      'builtin',
-      'created',
-      'folder-install',
-      'zip-install',
-      'url-install',
-      'git-install',
-      'adopted',
-      'imported',
-      'project'
-    ]),
-    enabled: z.boolean(),
-    mutable: z.boolean(),
-    managedBy: z.enum(['deepchat', 'plugin', 'user']),
-    metadataTruncated: z.boolean()
-  })
-  .strict()
+export type PublicSkill = {
+  agentId: PublicSkillAgentId
+  name: PublicSkillName
+  description: string
+  category: string | null
+  platforms: string[]
+  allowedTools: string[]
+  sourceType:
+    | 'builtin'
+    | 'created'
+    | 'folder-install'
+    | 'zip-install'
+    | 'url-install'
+    | 'git-install'
+    | 'adopted'
+    | 'imported'
+    | 'project'
+  enabled: boolean
+  mutable: boolean
+  managedBy: 'deepchat' | 'plugin' | 'user'
+  metadataTruncated: boolean
+}
 
-const PublicSkillAgentScopeSchema = z
-  .object({
-    agentId: PublicSkillAgentIdSchema.optional().default('deepchat')
-  })
-  .strict()
+type PublicSkillAgentScope = { agentId: PublicSkillAgentId }
 
-const PublicSkillArchiveFilenameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(255)
-  .refine(
-    (value) => value !== '.' && value !== '..' && !value.includes('/') && !value.includes('\\'),
-    { message: 'Archive filename must be a basename' }
-  )
-  .refine(
-    (value) =>
-      !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value),
-    { message: 'Archive filename contains unsafe display characters' }
-  )
-
-const PublicSkillUrlSchema = z
-  .url()
-  .max(8192)
-  .superRefine((value, context) => {
-    const url = new URL(value)
-    if (url.protocol !== 'https:') {
-      context.addIssue({ code: 'custom', message: 'Skill URL must use HTTPS' })
-    }
-    if (url.username || url.password || url.hash) {
-      context.addIssue({
-        code: 'custom',
-        message: 'Skill URL must not contain credentials or a fragment'
-      })
-    }
-  })
+type PublicSkillAgentScopeInput = { agentId?: PublicSkillAgentId }
 
 export const skillsListPublicRoute = defineRouteContract({
   name: 'skills.listPublic',
-  input: PublicSkillAgentScopeSchema,
-  output: z
-    .object({
-      skills: z.array(PublicSkillSchema).max(PUBLIC_SKILL_LIST_MAX_ITEMS),
-      truncated: z.boolean()
-    })
-    .strict()
+  acceptsEmptyInput: true,
+  input: type<PublicSkillAgentScopeInput>(),
+  output: type<{ skills: PublicSkill[]; truncated: boolean }>()
 })
 
 export const skillsInstallPublicUrlRoute = defineRouteContract({
   name: 'skills.installPublicUrl',
-  input: PublicSkillAgentScopeSchema.extend({
-    url: PublicSkillUrlSchema,
-    overwrite: z.boolean().optional().default(false)
-  }),
-  output: z
-    .object({
-      agentId: PublicSkillAgentIdSchema,
-      name: PublicSkillNameSchema,
-      installed: z.literal(true)
-    })
-    .strict()
+  input: type<PublicSkillAgentScopeInput & { url: string; overwrite?: boolean }>(),
+  output: type<{
+    agentId: PublicSkillAgentId
+    name: PublicSkillName
+    installed: true
+  }>()
 })
 
 export const skillsInstallUploadRoute = defineRouteContract({
   name: 'skills.installUpload',
-  input: PublicSkillAgentScopeSchema.extend({
-    filename: PublicSkillArchiveFilenameSchema,
-    overwrite: z.boolean().optional().default(false)
-  }),
-  output: skillsInstallPublicUrlRoute.output
+  input: type<PublicSkillAgentScopeInput & { filename: string; overwrite?: boolean }>(),
+  output: type<RouteContractOutput<typeof skillsInstallPublicUrlRoute>>()
 })
 
 export const skillsSetPublicStatusRoute = defineRouteContract({
   name: 'skills.setPublicStatus',
-  input: PublicSkillAgentScopeSchema.extend({
-    name: PublicSkillNameSchema,
-    enabled: z.boolean()
-  }),
-  output: z
-    .object({
-      agentId: PublicSkillAgentIdSchema,
-      name: PublicSkillNameSchema,
-      enabled: z.boolean()
-    })
-    .strict()
+  input: type<PublicSkillAgentScopeInput & { name: PublicSkillName; enabled: boolean }>(),
+  output: type<{
+    agentId: PublicSkillAgentId
+    name: PublicSkillName
+    enabled: boolean
+  }>()
 })
 
 export const skillsUninstallPublicRoute = defineRouteContract({
   name: 'skills.uninstallPublic',
-  input: PublicSkillAgentScopeSchema.extend({ name: PublicSkillNameSchema }),
-  output: z
-    .object({
-      agentId: PublicSkillAgentIdSchema,
-      name: PublicSkillNameSchema,
-      removed: z.literal(true)
-    })
-    .strict()
+  input: type<PublicSkillAgentScopeInput & { name: PublicSkillName }>(),
+  output: type<{
+    agentId: PublicSkillAgentId
+    name: PublicSkillName
+    removed: true
+  }>()
 })
 
-export type PublicSkill = z.infer<typeof PublicSkillSchema>
+type SkillInstallConflictStrategy = 'rename' | 'overwrite' | 'skip'
 
-const SkillMetadataSchema = z.custom<SkillMetadata>()
-const UnifiedSkillItemSchema = z.custom<UnifiedSkillItem>()
-const SkillDeleteResultSchema = z.custom<SkillDeleteResult>()
-const SkillInstallOptionsSchema = z.custom<SkillInstallOptions>().optional()
-const SkillInstallResultSchema = z.custom<SkillInstallResult>()
-const SkillInstallConflictStrategySchema = z.enum(['rename', 'overwrite', 'skip']).optional()
-const GitSkillRepoScanResultSchema = z.custom<GitSkillRepoScanResult>()
-const SkillSyncDirectoryConfigSchema = z.custom<SkillSyncDirectoryConfig>().nullable()
-const SkillSyncDirectoryExportPreviewSchema = z.custom<SkillSyncDirectoryExportPreview>()
-const SkillSyncDirectoryImportPreviewSchema = z.custom<SkillSyncDirectoryImportPreview>()
-const SkillSyncDirectoryResultSchema = z.custom<SkillSyncDirectoryResult>()
-const SkillFolderNodeSchema = z.custom<SkillFolderNode>()
-const SkillExtensionConfigSchema = z.custom<SkillExtensionConfig>()
-const SkillScriptDescriptorSchema = z.custom<SkillScriptDescriptor>()
-const AgentSkillImportSourceSchema = z.object({
-  kind: z.literal('external'),
-  toolId: z.string().trim().min(1)
-})
-const AgentSkillImportSourceInfoSchema = z.custom<AgentSkillImportSourceInfo>()
-const AgentSkillImportPreviewSchema = z.custom<AgentSkillImportPreview>()
-const AgentSkillImportResultSchema = z.custom<AgentSkillImportResult>()
-const AgentSkillImportConflictStrategySchema = z.enum(['skip', 'rename', 'overwrite'])
-const AgentSkillImportNameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .regex(/^[a-z0-9][a-z0-9._-]*$/)
-const AgentSkillImportSelectionsSchema = z
-  .array(
-    z.object({
-      skillName: AgentSkillImportNameSchema,
-      strategy: AgentSkillImportConflictStrategySchema,
-      acknowledgedAgentIds: z.array(EntityIdSchema).optional()
-    })
-  )
-  .min(1)
-  .superRefine((items, context) => {
-    const seen = new Set<string>()
-    items.forEach((item, index) => {
-      if (seen.has(item.skillName)) {
-        context.addIssue({
-          code: 'custom',
-          message: `Duplicate Skill selection: ${item.skillName}`,
-          path: [index, 'skillName']
-        })
-      }
-      seen.add(item.skillName)
-    })
-  })
-const AgentSkillScopeSchema = z.object({ agentId: EntityIdSchema })
+type SkillSyncDirectoryConfigContract = SkillSyncDirectoryConfig | null
+
+type AgentSkillImportSource = { kind: 'external'; toolId: string }
+
+type AgentSkillImportConflictStrategy = 'skip' | 'rename' | 'overwrite'
+
+type AgentSkillImportSelections = Array<{
+  skillName: string
+  strategy: AgentSkillImportConflictStrategy
+  acknowledgedAgentIds?: EntityId[]
+}>
+
+type AgentSkillScope = { agentId: EntityId }
 
 export const skillsListMetadataRoute = defineRouteContract({
   name: 'skills.listMetadata',
-  input: AgentSkillScopeSchema,
-  output: z.object({
-    skills: z.array(SkillMetadataSchema)
-  })
+  input: type<AgentSkillScope>(),
+  output: type<{ skills: SkillMetadata[] }>()
 })
 
 export const skillsListCatalogRoute = defineRouteContract({
   name: 'skills.listCatalog',
-  input: AgentSkillScopeSchema.extend({
-    workspacePath: z
-      .string()
-      .trim()
-      .min(1)
-      .max(4096)
-      .regex(/^(?:\/|[A-Za-z]:[\\/]|\\\\)/, 'Workspace path must be absolute')
-      .refine((value) => !value.includes('\0'), 'Workspace path must not contain null bytes')
-      .optional()
-  }),
-  output: z.object({
-    skills: z.array(UnifiedSkillItemSchema)
-  })
+  input: type<AgentSkillScope & { workspacePath?: string }>(),
+  output: type<{ skills: UnifiedSkillItem[] }>()
 })
 
 export const skillsListAllRoute = defineRouteContract({
   name: 'skills.listAll',
-  input: z.object({}),
-  output: z.object({
-    skills: z.array(UnifiedSkillItemSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ skills: UnifiedSkillItem[] }>()
+})
+
+type SkillDraftScope = { sessionId: EntityId; draftId: string }
+
+export const skillsReviewDraftRoute = defineRouteContract({
+  name: 'skills.reviewDraft',
+  input: type<
+    | (SkillDraftScope & { action: 'view' })
+    | (SkillDraftScope & { action: 'install' | 'discard'; revision: number })
+  >(),
+  output: type<
+    | {
+        status: 'pending'
+        name: PublicSkillName
+        revision: number
+        files: Record<string, string>
+      }
+    | { status: 'installed'; name: PublicSkillName }
+    | {
+        status: 'discarded' | 'unavailable' | 'changed' | 'conflict'
+      }
+  >()
 })
 
 export const skillsSetAssignmentsRoute = defineRouteContract({
   name: 'skills.setAssignments',
-  input: AgentSkillScopeSchema.extend({
-    skillNames: z.array(PublicSkillNameSchema).max(PUBLIC_SKILL_LIST_MAX_ITEMS)
-  }),
-  output: z.object({
-    skillNames: z.array(PublicSkillNameSchema)
-  })
+  input: type<AgentSkillScope & { skillNames: PublicSkillName[] }>(),
+  output: type<{ skillNames: PublicSkillName[] }>()
 })
 
 export const skillsDeleteRoute = defineRouteContract({
   name: 'skills.delete',
-  input: z.object({
-    name: PublicSkillNameSchema,
-    acknowledgedAgentIds: z.array(PublicSkillAgentIdSchema)
-  }),
-  output: z.object({ result: SkillDeleteResultSchema })
+  input: type<{ name: PublicSkillName; acknowledgedAgentIds: PublicSkillAgentId[] }>(),
+  output: type<{ result: SkillDeleteResult }>()
 })
 
 export const skillsSetDisabledRoute = defineRouteContract({
   name: 'skills.setDisabled',
-  input: AgentSkillScopeSchema.extend({
-    name: z.string().min(1),
-    disabled: z.boolean()
-  }),
-  output: z.object({
-    saved: z.literal(true)
-  })
+  input: type<AgentSkillScope & { name: string; disabled: boolean }>(),
+  output: type<{ saved: true }>()
 })
 
 export const skillsGetDirectoryRoute = defineRouteContract({
   name: 'skills.getDirectory',
-  input: AgentSkillScopeSchema,
-  output: z.object({
-    path: z.string()
-  })
+  input: type<AgentSkillScope>(),
+  output: type<{ path: string }>()
 })
 
-const skillInstallResultPayloadSchema = () => z.object({ result: SkillInstallResultSchema })
+type SkillInstallResultPayload = { result: SkillInstallResult }
 
 export const skillsInstallFromFolderRoute = defineRouteContract({
   name: 'skills.installFromFolder',
-  input: AgentSkillScopeSchema.extend({
-    folderPath: z.string(),
-    options: SkillInstallOptionsSchema,
-    assignToAgent: z.boolean().optional().default(true)
-  }),
-  output: skillInstallResultPayloadSchema()
+  input: type<
+    AgentSkillScope & {
+      folderPath: string
+      options?: SkillInstallOptions
+      assignToAgent?: boolean
+    }
+  >(),
+  output: type<SkillInstallResultPayload>()
 })
 
 export const skillsInstallFromZipRoute = defineRouteContract({
   name: 'skills.installFromZip',
-  input: AgentSkillScopeSchema.extend({
-    zipPath: z.string(),
-    options: SkillInstallOptionsSchema,
-    assignToAgent: z.boolean().optional().default(true)
-  }),
-  output: skillInstallResultPayloadSchema()
+  input: type<
+    AgentSkillScope & {
+      zipPath: string
+      options?: SkillInstallOptions
+      assignToAgent?: boolean
+    }
+  >(),
+  output: type<SkillInstallResultPayload>()
 })
 
 export const skillsInstallFromUrlRoute = defineRouteContract({
   name: 'skills.installFromUrl',
-  input: AgentSkillScopeSchema.extend({
-    url: z.string(),
-    options: SkillInstallOptionsSchema,
-    assignToAgent: z.boolean().optional().default(true)
-  }),
-  output: skillInstallResultPayloadSchema()
+  input: type<
+    AgentSkillScope & {
+      url: string
+      options?: SkillInstallOptions
+      assignToAgent?: boolean
+    }
+  >(),
+  output: type<SkillInstallResultPayload>()
 })
 
 export const skillsScanGitRepoRoute = defineRouteContract({
   name: 'skills.scanGitRepo',
-  input: AgentSkillScopeSchema.extend({
-    repoUrl: z.string().min(1)
-  }),
-  output: z.object({
-    result: GitSkillRepoScanResultSchema
-  })
+  input: type<AgentSkillScope & { repoUrl: string }>(),
+  output: type<{ result: GitSkillRepoScanResult }>()
 })
 
 export const skillsInstallFromGitRoute = defineRouteContract({
   name: 'skills.installFromGit',
-  input: AgentSkillScopeSchema.extend({
-    repoUrl: z.string().min(1),
-    skillNames: z.array(z.string().min(1)),
-    strategy: SkillInstallConflictStrategySchema,
-    assignToAgent: z.boolean().optional().default(true)
-  }),
-  output: z.object({
-    results: z.array(SkillInstallResultSchema)
-  })
+  input: type<
+    AgentSkillScope & {
+      repoUrl: string
+      skillNames: string[]
+      strategy?: SkillInstallConflictStrategy
+      assignToAgent?: boolean
+    }
+  >(),
+  output: type<{ results: SkillInstallResult[] }>()
 })
 
 export const skillsGetSyncConfigRoute = defineRouteContract({
   name: 'skills.getSyncConfig',
-  input: z.object({}),
-  output: z.object({
-    config: SkillSyncDirectoryConfigSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ config: SkillSyncDirectoryConfigContract }>()
 })
 
 export const skillsSetSyncDirectoryRoute = defineRouteContract({
   name: 'skills.setSyncDirectory',
-  input: z.object({
-    skillsDirectory: z.string().trim().min(1)
-  }),
-  output: z.object({
-    config: z.custom<SkillSyncDirectoryConfig>()
-  })
+  input: type<{ skillsDirectory: string }>(),
+  output: type<{ config: SkillSyncDirectoryConfig }>()
 })
 
 export const skillsPreviewSyncDirectoryExportRoute = defineRouteContract({
   name: 'skills.previewSyncDirectoryExport',
-  input: z.object({
-    skillNames: z.array(z.string().min(1)),
-    includeDisabled: z.boolean().optional()
-  }),
-  output: z.object({
-    preview: SkillSyncDirectoryExportPreviewSchema
-  })
+  input: type<{ skillNames: string[]; includeDisabled?: boolean }>(),
+  output: type<{ preview: SkillSyncDirectoryExportPreview }>()
 })
 
 export const skillsExecuteSyncDirectoryExportRoute = defineRouteContract({
   name: 'skills.executeSyncDirectoryExport',
-  input: z.object({
-    skillNames: z.array(z.string().min(1)),
-    includeDisabled: z.boolean().optional()
-  }),
-  output: z.object({
-    result: SkillSyncDirectoryResultSchema
-  })
+  input: type<{ skillNames: string[]; includeDisabled?: boolean }>(),
+  output: type<{ result: SkillSyncDirectoryResult }>()
 })
 
 export const skillsPreviewSyncDirectoryImportRoute = defineRouteContract({
   name: 'skills.previewSyncDirectoryImport',
-  input: z.object({}),
-  output: z.object({
-    preview: SkillSyncDirectoryImportPreviewSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ preview: SkillSyncDirectoryImportPreview }>()
 })
 
 export const skillsExecuteSyncDirectoryImportRoute = defineRouteContract({
   name: 'skills.executeSyncDirectoryImport',
-  input: z.object({
-    skillNames: z.array(z.string().min(1)),
-    strategy: SkillInstallConflictStrategySchema
-  }),
-  output: z.object({
-    result: SkillSyncDirectoryResultSchema
-  })
+  input: type<{ skillNames: string[]; strategy?: SkillInstallConflictStrategy }>(),
+  output: type<{ result: SkillSyncDirectoryResult }>()
 })
 
-const namedSkillScopeSchema = () => AgentSkillScopeSchema.extend({ name: z.string() })
+type NamedSkillScope = AgentSkillScope & { name: string }
 
 export const skillsUninstallRoute = defineRouteContract({
   name: 'skills.uninstall',
-  input: namedSkillScopeSchema(),
-  output: skillInstallResultPayloadSchema()
+  input: type<NamedSkillScope>(),
+  output: type<SkillInstallResultPayload>()
 })
 
 export const skillsUpdateFileRoute = defineRouteContract({
   name: 'skills.updateFile',
-  input: AgentSkillScopeSchema.extend({
-    name: z.string(),
-    content: z.string()
-  }),
-  output: skillInstallResultPayloadSchema()
+  input: type<AgentSkillScope & { name: string; content: string }>(),
+  output: type<SkillInstallResultPayload>()
 })
 
 export const skillsReadFileRoute = defineRouteContract({
   name: 'skills.readFile',
-  input: AgentSkillScopeSchema.extend({
-    name: z.string().min(1)
-  }),
-  output: z.object({
-    content: z.string()
-  })
+  input: type<AgentSkillScope & { name: string }>(),
+  output: type<{ content: string }>()
 })
 
 export const skillsSaveWithExtensionRoute = defineRouteContract({
   name: 'skills.saveWithExtension',
-  input: AgentSkillScopeSchema.extend({
-    name: z.string(),
-    content: z.string(),
-    config: SkillExtensionConfigSchema
-  }),
-  output: skillInstallResultPayloadSchema()
+  input: type<
+    AgentSkillScope & {
+      name: string
+      content: string
+      config: SkillExtensionConfig
+    }
+  >(),
+  output: type<SkillInstallResultPayload>()
 })
 
 export const skillsGetFolderTreeRoute = defineRouteContract({
   name: 'skills.getFolderTree',
-  input: namedSkillScopeSchema(),
-  output: z.object({
-    nodes: z.array(SkillFolderNodeSchema)
-  })
+  input: type<NamedSkillScope>(),
+  output: type<{ nodes: SkillFolderNode[] }>()
 })
 
 export const skillsOpenFolderRoute = defineRouteContract({
   name: 'skills.openFolder',
-  input: AgentSkillScopeSchema,
-  output: z.object({
-    opened: z.literal(true)
-  })
+  input: type<AgentSkillScope>(),
+  output: type<{ opened: true }>()
 })
 
 export const skillsGetExtensionRoute = defineRouteContract({
   name: 'skills.getExtension',
-  input: namedSkillScopeSchema(),
-  output: z.object({
-    config: SkillExtensionConfigSchema
-  })
+  input: type<NamedSkillScope>(),
+  output: type<{ config: SkillExtensionConfig }>()
 })
 
 export const skillsSaveExtensionRoute = defineRouteContract({
   name: 'skills.saveExtension',
-  input: AgentSkillScopeSchema.extend({
-    name: z.string(),
-    config: SkillExtensionConfigSchema
-  }),
-  output: z.object({
-    saved: z.literal(true)
-  })
+  input: type<AgentSkillScope & { name: string; config: SkillExtensionConfig }>(),
+  output: type<{ saved: true }>()
 })
 
 export const skillsListScriptsRoute = defineRouteContract({
   name: 'skills.listScripts',
-  input: namedSkillScopeSchema(),
-  output: z.object({
-    scripts: z.array(SkillScriptDescriptorSchema)
-  })
+  input: type<NamedSkillScope>(),
+  output: type<{ scripts: SkillScriptDescriptor[] }>()
 })
 
 export const skillsGetActiveRoute = defineRouteContract({
   name: 'skills.getActive',
-  input: z.object({
-    conversationId: EntityIdSchema
-  }),
-  output: z.object({
-    skills: z.array(z.string())
-  })
+  input: type<{ conversationId: EntityId }>(),
+  output: type<{ skills: string[] }>()
 })
 
 export const skillsSetActiveRoute = defineRouteContract({
   name: 'skills.setActive',
-  input: z.object({
-    conversationId: EntityIdSchema,
-    skills: z.array(z.string())
-  }),
-  output: z.object({
-    skills: z.array(z.string())
-  })
+  input: type<{
+    conversationId: EntityId
+    skillProjectDir?: string | null
+    skills: string[]
+  }>(),
+  output: type<{ skills: string[] }>()
 })
 
 export const skillsRemoveActiveRoute = defineRouteContract({
   name: 'skills.removeActive',
-  input: z.object({
-    conversationId: EntityIdSchema,
-    skill: z.string().trim().min(1)
-  }),
-  output: z.object({
-    skills: z.array(z.string())
-  })
+  input: type<{
+    conversationId: EntityId
+    skillProjectDir?: string | null
+    skill: string
+  }>(),
+  output: type<{ skills: string[] }>()
 })
 
 export const skillsListAgentImportSourcesRoute = defineRouteContract({
   name: 'skills.listAgentImportSources',
-  input: z.object({}),
-  output: z.object({
-    sources: z.array(AgentSkillImportSourceInfoSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ sources: AgentSkillImportSourceInfo[] }>()
 })
 
 export const skillsPreviewAgentImportRoute = defineRouteContract({
   name: 'skills.previewAgentImport',
-  input: z.object({
-    source: AgentSkillImportSourceSchema,
-    skillNames: z.array(AgentSkillImportNameSchema).optional()
-  }),
-  output: z.object({
-    preview: AgentSkillImportPreviewSchema
-  })
+  input: type<{ source: AgentSkillImportSource; skillNames?: string[] }>(),
+  output: type<{ preview: AgentSkillImportPreview }>()
 })
 
 export const skillsExecuteAgentImportRoute = defineRouteContract({
   name: 'skills.executeAgentImport',
-  input: z.object({
-    source: AgentSkillImportSourceSchema,
-    items: AgentSkillImportSelectionsSchema
-  }),
-  output: z.object({
-    result: AgentSkillImportResultSchema
-  })
+  input: type<{ source: AgentSkillImportSource; items: AgentSkillImportSelections }>(),
+  output: type<{ result: AgentSkillImportResult }>()
 })

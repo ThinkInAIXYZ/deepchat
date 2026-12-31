@@ -13,9 +13,7 @@ export type DeepChatTapeViewPolicy =
   | 'context_pressure_recovery_shadow'
 
 export type DeepChatTapeViewContextBuilderVersion =
-  | 'legacy-v1'
-  | 'cache-aware-v1'
-  | 'cache-aware-v2'
+  'legacy-v1' | 'cache-aware-v1' | 'cache-aware-v2'
 
 export type DeepChatTapeViewEntryRole = 'system' | 'user' | 'assistant' | 'tool' | null
 
@@ -190,12 +188,10 @@ export interface DeepChatTapeRuntimeViewSkillContextV7 extends DeepChatTapeRunti
 }
 
 export type DeepChatTapeSkillContext =
-  | DeepChatTapeMaterializedSkillContext
-  | DeepChatTapeRuntimeViewSkillContext
+  DeepChatTapeMaterializedSkillContext | DeepChatTapeRuntimeViewSkillContext
 
 export type DeepChatTapeSkillContextV7 =
-  | DeepChatTapeMaterializedSkillContext
-  | DeepChatTapeRuntimeViewSkillContextV7
+  DeepChatTapeMaterializedSkillContext | DeepChatTapeRuntimeViewSkillContextV7
 
 export interface DeepChatTapeViewManifestV6 extends DeepChatTapeViewManifestBase {
   schemaVersion: 6

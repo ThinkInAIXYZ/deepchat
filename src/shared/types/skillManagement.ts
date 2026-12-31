@@ -122,9 +122,7 @@ export interface LegacySkillManagementState {
 }
 
 export type StoredSkillManagementState =
-  | SkillManagementState
-  | LegacySkillManagementStateV2
-  | LegacySkillManagementState
+  SkillManagementState | LegacySkillManagementStateV2 | LegacySkillManagementState
 
 export interface UnifiedSkillItem {
   agentId: string

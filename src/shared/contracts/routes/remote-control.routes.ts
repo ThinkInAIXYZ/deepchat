@@ -1,4 +1,3 @@
-import { z } from 'zod'
 import type {
   PairableRemoteChannel,
   RemoteBindingSummary,
@@ -16,298 +15,194 @@ import type {
   WeixinIlinkLoginSession,
   WeixinIlinkRemoteStatus
 } from '@shared/types/remote'
-import { defineRouteContract } from '../common'
+import { defineRouteContract, type } from '../common'
 
-export const RemoteChannelSchema = z.enum([
-  'telegram',
-  'feishu',
-  'qqbot',
-  'discord',
-  'weixin-ilink'
-])
+export type RemoteControlRouteChannel = 'telegram' | 'feishu' | 'qqbot' | 'discord' | 'weixin-ilink'
 
-export const PairableRemoteChannelSchema = z.enum(['telegram', 'feishu', 'qqbot', 'discord'])
+export type RemoteControlRoutePairableChannel = 'telegram' | 'feishu' | 'qqbot' | 'discord'
 
-const RemoteChannelDescriptorSchema = z.custom<RemoteChannelDescriptor>()
-const RemoteChannelSettingsSchema = z.custom<RemoteChannelSettings>()
-const RemoteChannelStatusSchema = z.custom<RemoteChannelStatus>()
-const RemoteBindingSummarySchema = z.custom<RemoteBindingSummary>()
-const RemotePairingSnapshotSchema = z.custom<RemotePairingSnapshot>()
-const TelegramRemoteStatusSchema = z.custom<TelegramRemoteStatus>()
-const FeishuAuthSessionSchema = z.object({
-  sessionKey: z.string().min(1),
-  authUrl: z.string().url().nullable(),
-  redirectUri: z.string().url(),
-  expiresAt: z.number().int().nonnegative(),
-  message: z.string().optional(),
-  messageKey: z.string().optional()
-}) satisfies z.ZodType<FeishuAuthSession>
-const FeishuAuthResultSchema = z.object({
-  authorized: z.boolean(),
-  openId: z.string().nullable(),
-  unionId: z.string().optional(),
-  name: z.string().optional(),
-  message: z.string().optional(),
-  messageKey: z.string().optional()
-}) satisfies z.ZodType<FeishuAuthResult>
-const FeishuInstallSessionSchema = z.object({
-  sessionKey: z.string().min(1),
-  installUrl: z.string().url(),
-  userCode: z.string(),
-  expiresAt: z.number().int().nonnegative(),
-  intervalMs: z.number().int().positive(),
-  message: z.string().optional(),
-  messageKey: z.string().optional()
-}) satisfies z.ZodType<FeishuInstallSession>
-const FeishuInstallResultSchema = z.object({
-  installed: z.boolean(),
-  brand: z.enum(['feishu', 'lark']).nullable(),
-  appId: z.string().nullable(),
-  openId: z.string().optional(),
-  message: z.string().optional(),
-  messageKey: z.string().optional()
-}) satisfies z.ZodType<FeishuInstallResult>
-const WeixinIlinkRemoteStatusSchema = z.custom<WeixinIlinkRemoteStatus>()
-const WeixinIlinkLoginSessionSchema = z.custom<WeixinIlinkLoginSession>()
-const WeixinIlinkLoginResultSchema = z.custom<WeixinIlinkLoginResult>()
+type FeishuAuthSessionContract = {
+  sessionKey: string
+  authUrl: string | null
+  redirectUri: string
+  expiresAt: number
+  message?: string
+  messageKey?: string
+}
+
+type FeishuAuthResultContract = {
+  authorized: boolean
+  openId: string | null
+  unionId?: string
+  name?: string
+  message?: string
+  messageKey?: string
+}
+
+type FeishuInstallSessionContract = {
+  sessionKey: string
+  installUrl: string
+  userCode: string
+  expiresAt: number
+  intervalMs: number
+  message?: string
+  messageKey?: string
+}
+
+type FeishuInstallResultContract = {
+  installed: boolean
+  brand: 'feishu' | 'lark' | null
+  appId: string | null
+  openId?: string
+  message?: string
+  messageKey?: string
+}
 
 export const remoteControlListChannelsRoute = defineRouteContract({
   name: 'remoteControl.listChannels',
-  input: z.object({}),
-  output: z.object({
-    channels: z.array(RemoteChannelDescriptorSchema)
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ channels: RemoteChannelDescriptor[] }>()
 })
 
 export const remoteControlGetChannelSettingsRoute = defineRouteContract({
   name: 'remoteControl.getChannelSettings',
-  input: z.object({
-    channel: RemoteChannelSchema
-  }),
-  output: z.object({
-    settings: RemoteChannelSettingsSchema
-  })
+  input: type<{ channel: RemoteControlRouteChannel }>(),
+  output: type<{ settings: RemoteChannelSettings }>()
 })
 
 export const remoteControlSaveChannelSettingsRoute = defineRouteContract({
   name: 'remoteControl.saveChannelSettings',
-  input: z.object({
-    channel: RemoteChannelSchema,
-    settings: RemoteChannelSettingsSchema
-  }),
-  output: z.object({
-    settings: RemoteChannelSettingsSchema
-  })
+  input: type<{ channel: RemoteControlRouteChannel; settings: RemoteChannelSettings }>(),
+  output: type<{ settings: RemoteChannelSettings }>()
 })
 
 export const remoteControlGetChannelStatusRoute = defineRouteContract({
   name: 'remoteControl.getChannelStatus',
-  input: z.object({
-    channel: RemoteChannelSchema
-  }),
-  output: z.object({
-    status: RemoteChannelStatusSchema
-  })
+  input: type<{ channel: RemoteControlRouteChannel }>(),
+  output: type<{ status: RemoteChannelStatus }>()
 })
 
 export const remoteControlGetChannelBindingsRoute = defineRouteContract({
   name: 'remoteControl.getChannelBindings',
-  input: z.object({
-    channel: RemoteChannelSchema
-  }),
-  output: z.object({
-    bindings: z.array(RemoteBindingSummarySchema)
-  })
+  input: type<{ channel: RemoteControlRouteChannel }>(),
+  output: type<{ bindings: RemoteBindingSummary[] }>()
 })
 
 export const remoteControlRemoveChannelBindingRoute = defineRouteContract({
   name: 'remoteControl.removeChannelBinding',
-  input: z.object({
-    channel: RemoteChannelSchema,
-    endpointKey: z.string().min(1)
-  }),
-  output: z.object({
-    removed: z.literal(true)
-  })
+  input: type<{ channel: RemoteControlRouteChannel; endpointKey: string }>(),
+  output: type<{ removed: true }>()
 })
 
 export const remoteControlRemoveChannelPrincipalRoute = defineRouteContract({
   name: 'remoteControl.removeChannelPrincipal',
-  input: z.object({
-    channel: PairableRemoteChannelSchema,
-    principalId: z.string().min(1)
-  }),
-  output: z.object({
-    removed: z.literal(true)
-  })
+  input: type<{ channel: RemoteControlRoutePairableChannel; principalId: string }>(),
+  output: type<{ removed: true }>()
 })
 
 export const remoteControlGetChannelPairingSnapshotRoute = defineRouteContract({
   name: 'remoteControl.getChannelPairingSnapshot',
-  input: z.object({
-    channel: PairableRemoteChannelSchema
-  }),
-  output: z.object({
-    snapshot: RemotePairingSnapshotSchema
-  })
+  input: type<{ channel: RemoteControlRoutePairableChannel }>(),
+  output: type<{ snapshot: RemotePairingSnapshot }>()
 })
 
 export const remoteControlCreateChannelPairCodeRoute = defineRouteContract({
   name: 'remoteControl.createChannelPairCode',
-  input: z.object({
-    channel: PairableRemoteChannelSchema
-  }),
-  output: z.object({
-    code: z.string(),
-    expiresAt: z.number().int()
-  })
+  input: type<{ channel: RemoteControlRoutePairableChannel }>(),
+  output: type<{ code: string; expiresAt: number }>()
 })
 
 export const remoteControlClearChannelPairCodeRoute = defineRouteContract({
   name: 'remoteControl.clearChannelPairCode',
-  input: z.object({
-    channel: PairableRemoteChannelSchema
-  }),
-  output: z.object({
-    cleared: z.literal(true)
-  })
+  input: type<{ channel: RemoteControlRoutePairableChannel }>(),
+  output: type<{ cleared: true }>()
 })
 
 export const remoteControlGetTelegramStatusRoute = defineRouteContract({
   name: 'remoteControl.getTelegramStatus',
-  input: z.object({}),
-  output: z.object({
-    status: TelegramRemoteStatusSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ status: TelegramRemoteStatus }>()
 })
 
 export const remoteControlStartFeishuAuthRoute = defineRouteContract({
   name: 'remoteControl.startFeishuAuth',
-  input: z
-    .object({
-      brand: z.enum(['feishu', 'lark']).optional(),
-      appId: z.string().optional(),
-      appSecret: z.string().optional(),
-      redirectUri: z.string().url().optional()
-    })
-    .optional()
-    .default({}),
-  output: z.object({
-    session: FeishuAuthSessionSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<{
+    brand?: 'feishu' | 'lark'
+    appId?: string
+    appSecret?: string
+    redirectUri?: string
+  }>(),
+  output: type<{ session: FeishuAuthSessionContract }>()
 })
 
 export const remoteControlWaitForFeishuAuthRoute = defineRouteContract({
   name: 'remoteControl.waitForFeishuAuth',
-  input: z.object({
-    sessionKey: z.string().min(1),
-    timeoutMs: z.number().int().positive().optional()
-  }),
-  output: z.object({
-    result: FeishuAuthResultSchema
-  })
+  input: type<{ sessionKey: string; timeoutMs?: number }>(),
+  output: type<{ result: FeishuAuthResultContract }>()
 })
 
 export const remoteControlCancelFeishuAuthRoute = defineRouteContract({
   name: 'remoteControl.cancelFeishuAuth',
-  input: z.object({
-    sessionKey: z.string().min(1)
-  }),
-  output: z.object({
-    cancelled: z.literal(true)
-  })
+  input: type<{ sessionKey: string }>(),
+  output: type<{ cancelled: true }>()
 })
 
 export const remoteControlStartFeishuInstallRoute = defineRouteContract({
   name: 'remoteControl.startFeishuInstall',
-  input: z
-    .object({
-      brand: z.enum(['feishu', 'lark']).optional()
-    })
-    .optional()
-    .default({}),
-  output: z.object({
-    session: FeishuInstallSessionSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<{ brand?: 'feishu' | 'lark' }>(),
+  output: type<{ session: FeishuInstallSessionContract }>()
 })
 
 export const remoteControlWaitForFeishuInstallRoute = defineRouteContract({
   name: 'remoteControl.waitForFeishuInstall',
-  input: z.object({
-    sessionKey: z.string().min(1),
-    timeoutMs: z.number().int().positive().optional()
-  }),
-  output: z.object({
-    result: FeishuInstallResultSchema
-  })
+  input: type<{ sessionKey: string; timeoutMs?: number }>(),
+  output: type<{ result: FeishuInstallResultContract }>()
 })
 
 export const remoteControlCancelFeishuInstallRoute = defineRouteContract({
   name: 'remoteControl.cancelFeishuInstall',
-  input: z.object({
-    sessionKey: z.string().min(1)
-  }),
-  output: z.object({
-    cancelled: z.literal(true)
-  })
+  input: type<{ sessionKey: string }>(),
+  output: type<{ cancelled: true }>()
 })
 
 export const remoteControlGetWeixinIlinkStatusRoute = defineRouteContract({
   name: 'remoteControl.getWeixinIlinkStatus',
-  input: z.object({}),
-  output: z.object({
-    status: WeixinIlinkRemoteStatusSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ status: WeixinIlinkRemoteStatus }>()
 })
 
 export const remoteControlStartWeixinIlinkLoginRoute = defineRouteContract({
   name: 'remoteControl.startWeixinIlinkLogin',
-  input: z
-    .object({
-      force: z.boolean().optional()
-    })
-    .optional()
-    .default({}),
-  output: z.object({
-    session: WeixinIlinkLoginSessionSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<{ force?: boolean }>(),
+  output: type<{ session: WeixinIlinkLoginSession }>()
 })
 
 export const remoteControlWaitForWeixinIlinkLoginRoute = defineRouteContract({
   name: 'remoteControl.waitForWeixinIlinkLogin',
-  input: z.object({
-    sessionKey: z.string().min(1),
-    timeoutMs: z.number().int().positive().optional()
-  }),
-  output: z.object({
-    result: WeixinIlinkLoginResultSchema
-  })
+  input: type<{ sessionKey: string; timeoutMs?: number }>(),
+  output: type<{ result: WeixinIlinkLoginResult }>()
 })
 
 export const remoteControlRemoveWeixinIlinkAccountRoute = defineRouteContract({
   name: 'remoteControl.removeWeixinIlinkAccount',
-  input: z.object({
-    accountId: z.string().min(1)
-  }),
-  output: z.object({
-    removed: z.literal(true)
-  })
+  input: type<{ accountId: string }>(),
+  output: type<{ removed: true }>()
 })
 
 export const remoteControlRestartWeixinIlinkAccountRoute = defineRouteContract({
   name: 'remoteControl.restartWeixinIlinkAccount',
-  input: z.object({
-    accountId: z.string().min(1)
-  }),
-  output: z.object({
-    restarted: z.literal(true)
-  })
+  input: type<{ accountId: string }>(),
+  output: type<{ restarted: true }>()
 })
 
-export type RemoteControlRouteChannel = z.infer<typeof RemoteChannelSchema>
-export type RemoteControlRoutePairableChannel = z.infer<typeof PairableRemoteChannelSchema>
-
 const _channelTypeCheck: RemoteControlRouteChannel extends RemoteChannel ? true : never = true
+
 const _pairableChannelTypeCheck: RemoteControlRoutePairableChannel extends PairableRemoteChannel
   ? true
   : never = true

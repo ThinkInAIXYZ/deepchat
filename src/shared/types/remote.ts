@@ -8,12 +8,7 @@ export type RemoteBindingKind = 'dm' | 'group' | 'topic'
 export type TelegramStreamMode = 'draft' | 'final'
 export type FeishuBrand = 'feishu' | 'lark'
 export type RemoteRuntimeState =
-  | 'disabled'
-  | 'stopped'
-  | 'starting'
-  | 'running'
-  | 'backoff'
-  | 'error'
+  'disabled' | 'stopped' | 'starting' | 'running' | 'backoff' | 'error'
 
 export interface RemoteChannelDescriptor {
   id: RemoteChannelId
@@ -136,10 +131,7 @@ export interface DiscordPairingSnapshot {
 }
 
 export type RemotePairingSnapshot =
-  | TelegramPairingSnapshot
-  | FeishuPairingSnapshot
-  | QQBotPairingSnapshot
-  | DiscordPairingSnapshot
+  TelegramPairingSnapshot | FeishuPairingSnapshot | QQBotPairingSnapshot | DiscordPairingSnapshot
 
 export interface WeixinIlinkAccountSummary {
   accountId: string

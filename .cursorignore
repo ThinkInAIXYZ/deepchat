@@ -1,1 +1,3 @@
-resources/mcp/runtime/**/*
+apps/desktop-nsh/.nsh/
+target/
+runtime/

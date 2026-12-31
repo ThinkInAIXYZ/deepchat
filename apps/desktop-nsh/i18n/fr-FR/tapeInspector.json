@@ -1,0 +1,201 @@
+{
+  "title": "Inspecteur de traces",
+  "actions": {
+    "apply": "Appliquer",
+    "expand": "Développer",
+    "collapse": "Réduire",
+    "refresh": "Actualiser",
+    "loadOlder": "Charger les événements de trace précédents",
+    "loadMore": "Charger plus",
+    "loadEvidence": "Charger plus de requêtes de modèle",
+    "loadMatchingEntries": "Charger les entrées correspondantes",
+    "openSession": "Ouvrir l'inspecteur de traces",
+    "openMessage": "Ouvrir dans l'inspecteur de traces",
+    "pause": "Suspendre les mises à jour en direct",
+    "resume": "Reprendre les mises à jour en direct",
+    "loadEarlier": "Charger plus tôt",
+    "exportTrace": "Exporter la trace",
+    "messageTrace": "Trace du message"
+  },
+  "columns": {
+    "name": "Nom",
+    "kind": "Type",
+    "status": "Statut",
+    "start": "Début",
+    "duration": "Durée",
+    "waterfall": "Cascade"
+  },
+  "search": {
+    "loadedLabel": "Rechercher les événements de trace et requêtes de modèle chargées",
+    "loadedPlaceholder": "Rechercher les événements de trace et requêtes de modèle chargées",
+    "loadedScope": "La recherche de texte ne couvre que la plage chargée"
+  },
+  "filters": {
+    "title": "Filtres",
+    "allFamilies": "Toutes les familles",
+    "errorsOnly": "Erreurs uniquement",
+    "all": "Tout",
+    "context": "Contexte",
+    "event": "Événement",
+    "anchor": "Ancre"
+  },
+  "groups": {
+    "run": "Exécution",
+    "request": "Requête de modèle",
+    "attempt": "Tentative du fournisseur",
+    "tool": "Opération d'outil"
+  },
+  "families": {
+    "context": "Matériel de contexte",
+    "journal": "Journal d'exécution",
+    "contract": "Contrat de tâche",
+    "view": "Vue",
+    "attempt": "Tentative du fournisseur",
+    "anchor": "Ancre",
+    "message": "Message",
+    "lineage": "Lignée",
+    "tool": "Outil",
+    "other": "Autre"
+  },
+  "activity": {
+    "userMessage": "Message utilisateur",
+    "assistantMessage": "Message de l'assistant",
+    "user": "Utilisateur",
+    "assistant": "Assistant",
+    "reasoning": "Raisonnement",
+    "media": "Média",
+    "memoryView": "Contexte mémoire assemblé",
+    "directiveView": "Directives mémoire assemblées",
+    "toolCall": "Appel d'outil",
+    "toolResult": "Résultat d'outil",
+    "memorySelection": "{selected} sélectionnées · {dropped} exclues",
+    "tokenUse": "{used} / {budget} jetons",
+    "relations": {
+      "input": "Entrée",
+      "output": "Résultat observé",
+      "later": "Activité ultérieure"
+    }
+  },
+  "evidence": {
+    "request": "Requête de modèle",
+    "earlierSummary": "L'entrée correspondante se trouve plus tôt dans la chronologie",
+    "standaloneSummary": "Aucune entrée terminée correspondante n’est disponible",
+    "earlierHint": "Ces requêtes ont une entrée correspondante exacte hors de la plage chargée. Chargez les pages antérieures limitées pour les intégrer au contexte.",
+    "standaloneHint": "Ces requêtes sont des diagnostics, sont encore en cours d'enregistrement, ou ne contiennent pas d'identifiant de tentative exact. Elles restent visibles sans deviner de correspondance.",
+    "lanes": {
+      "earlier": "Requêtes avec des entrées antérieures ({count})",
+      "request": "Requêtes de modèle autonomes ({count})",
+      "diagnostic": "Diagnostics ({count})"
+    },
+    "scope": {
+      "request": "lié à la requête",
+      "diagnostic": "diagnostic",
+      "earlier": "entrée précédente",
+      "filtered": "masqué par la vue actuelle",
+      "newer": "en attente de la vue en direct",
+      "not_recorded": "pas encore d'entrée d'achèvement"
+    }
+  },
+  "kinds": {
+    "evidence": "requête de modèle",
+    "lane": "collecte de requêtes",
+    "group": "groupe dérivé"
+  },
+  "states": {
+    "unknown": "inconnu",
+    "statusPending": "Entrée de résultat non chargée",
+    "timingPending": "Entrées de début et de fin non appariées",
+    "timingEarlierHistory": "La limite correspondante se trouve dans l'historique précédent",
+    "timingFiltered": "La limite correspondante est masquée par les filtres actuels",
+    "timingAwaitingLive": "En attente de la limite correspondante de la session en direct",
+    "timingNotRecorded": "Cet enregistrement ne contient pas les deux limites de temporisation",
+    "timingInconsistent": "Les limites de temporisation enregistrées sont incohérentes",
+    "notApplicable": "Non applicable à cet élément",
+    "empty": "Aucun événement de trace ni requête de modèle correspondante",
+    "loadedCounts": "{entries} événements de trace · {evidence} requêtes de modèle",
+    "pageLoaded": "{count} événements de trace supplémentaires chargés. Position conservée ; faites défiler pour les afficher.",
+    "pageLoadedComplete": "{count} événements de trace supplémentaires chargés. Début de la trace atteint.",
+    "pageNoMatches": "La plage délimitée suivante ne contenait aucun événement de trace correspondant.",
+    "pageNoMatchesComplete": "Début de la trace atteint ; aucune entrée antérieure ne correspond aux filtres actuels.",
+    "matchingEntriesUnavailable": "Utilisez l'ordre chronologique et effacez les filtres d'entrée pour charger l'historique correspondant",
+    "live": "En direct",
+    "paused": "Suspendu",
+    "liveUnavailable": "Mises à jour en direct indisponibles",
+    "traceExported": "Trace de support exportée"
+  },
+  "waterfall": {
+    "sequence": "Position dans l'ordre d'ajout de la trace (entryId)",
+    "point": "Élément ponctuel ; la durée ne s'applique pas"
+  },
+  "timeline": {
+    "title": "Vue d'ensemble",
+    "actual": "Temps réel",
+    "sequence": "Séquence",
+    "session": "Session",
+    "model": "Modèle",
+    "tools": "Outils",
+    "duration": "Durée",
+    "point": "Point",
+    "error": "Erreur",
+    "earlierNotLoaded": "Événements de trace antérieurs non chargés"
+  },
+  "detail": {
+    "title": "Détails",
+    "selectPrompt": "Sélectionnez une ligne pour inspecter ses détails disponibles",
+    "contextTail": "Activité visible récente avant cette requête",
+    "observedResult": "Résultat observé",
+    "finalSnapshot": "Blocs finaux accumulés associés à cette requête de modèle ; les événements jeton par jeton ne sont pas conservés.",
+    "resultBlocksTruncated": "Seuls les derniers blocs de résultat délimités sont affichés.",
+    "memoryManifestHint": "Ce manifeste enregistre les éléments de mémoire sélectionnés et budgétés. Le contenu exact du prompt historique est disponible dans la requête de modèle associée.",
+    "subsequentActivity": "Activité de conversation ultérieure",
+    "subsequentActivityHint": "Ces blocs sont survenus après la requête, mais les enregistrements plus anciens ne comportent pas assez d'identité pour les lui attribuer.",
+    "integrity": "Intégrité",
+    "provenance": "Provenance",
+    "timing": "Minutage",
+    "payload": "Charge utile autorisée",
+    "raw": "Enregistrement brut assaini",
+    "truncated": "tronqué",
+    "hashes": "Hachages et tailles",
+    "sources": {
+      "tape": "Événement de trace",
+      "message_trace": "Requête de modèle",
+      "derived": "Vue dérivée"
+    }
+  },
+  "fields": {
+    "entryId": "ID d'entrée",
+    "family": "Famille",
+    "name": "Nom",
+    "kind": "Type",
+    "status": "Statut de l'entrée",
+    "disclosure": "Divulgation",
+    "traceId": "Trace ID",
+    "messageId": "ID du message",
+    "requestSeq": "Séquence de requête",
+    "attempt": "Tentative physique",
+    "provider": "Fournisseur",
+    "model": "Modèle",
+    "endpoint": "Point de terminaison",
+    "group": "Groupe",
+    "identity": "Identité",
+    "records": "Éléments"
+  },
+  "integrity": {
+    "valid": "valide",
+    "invalid": "invalide",
+    "unverified": "non vérifié"
+  },
+  "errors": {
+    "load_failed": "Impossible de charger les données de l'Inspecteur",
+    "detail_failed": "Impossible de charger les détails de l'élément",
+    "record_not_found": "L'élément sélectionné n'est plus disponible"
+  },
+  "panel": {
+    "summary": "Session : {sessionId} · {count} entrées",
+    "noSessionShort": "aucune",
+    "emptyTitle": "Aucun enregistrement",
+    "emptyDescription": "Aucune entrée ne correspond au filtre actuel pour cette session.",
+    "noSessionTitle": "Aucune session active",
+    "noSessionDescription": "Ouvrez une conversation pour inspecter sa chronologie d’exécution."
+  }
+}

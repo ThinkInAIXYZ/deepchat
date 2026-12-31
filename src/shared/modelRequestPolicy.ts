@@ -42,9 +42,7 @@ export const MOONSHOT_KIMI_THINKING_ENABLED_TEMPERATURE = 1.0
 export const MOONSHOT_KIMI_THINKING_DISABLED_TEMPERATURE = 0.6
 
 export type RequestParameterPolicy<T> =
-  | { mode: 'passthrough' }
-  | { mode: 'fixed'; value: T }
-  | { mode: 'omit' }
+  { mode: 'passthrough' } | { mode: 'fixed'; value: T } | { mode: 'omit' }
 
 export interface ModelRequestPolicy {
   temperature: RequestParameterPolicy<number>

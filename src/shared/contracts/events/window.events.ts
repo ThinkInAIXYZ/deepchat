@@ -1,9 +1,7 @@
-import { TimestampMsSchema, defineEventContract } from '../common'
-import { WindowStateSchema } from '../domainSchemas'
+import { type TimestampMs, defineEventContract, type } from '../common'
+import type { WindowState } from '../domainSchemas'
 
 export const windowStateChangedEvent = defineEventContract({
   name: 'window.state.changed',
-  payload: WindowStateSchema.extend({
-    version: TimestampMsSchema
-  })
+  payload: type<WindowState & { version: TimestampMs }>()
 })

@@ -1,0 +1,816 @@
+{
+  "sessionReference": {
+    "copy": "Salin rujukan sesi",
+    "groups": {
+      "session": "Sesi",
+      "file": "Fail"
+    },
+    "open": "Buka {title}",
+    "unavailableTitle": "Rujukan sesi tidak tersedia",
+    "unavailableDescription": "Sesi ini telah dipadam, ditetapkan semula atau tidak lagi tersedia.",
+    "unsupportedTitle": "Rujukan sesi tidak disokong",
+    "unsupportedDescription": "Rujukan sesi tidak boleh digunakan dalam sesi ACP.",
+    "targetChangedDescription": "Draf berubah sebelum rujukan sedia. Tambahkannya semula."
+  },
+  "input": {
+    "reviewDraft": "Semak draf daripada pautan sebelum menghantar.",
+    "invalidLink": "Pautan tidak sah atau tidak disokong",
+    "reviewSettings": "Semak tetapan pautan sebelum menggunakannya. Nilai sensitif disembunyikan.",
+    "transcribeFile": "Transkripsi fail audio",
+    "noSpeech": "Tiada pertuturan dikesan",
+    "selectTranscriptionModel": "Pilih model transkripsi dahulu.",
+    "recording": "Merakam…",
+    "invalidCompaction": "Gunakan ambang 5–95 dan jumlah pasangan dalam nombor bulat bukan negatif.",
+    "suggestions": "Cadangan",
+    "placeholder": "Hantar mesej kepada DeepChat, {'@'} boleh merujuk fail, / boleh menggunakan arahan",
+    "fileArea": "kawasan fail",
+    "inputArea": "kawasan input",
+    "functionSwitch": "Suis fungsi",
+    "attach": "Tambah lampiran",
+    "voiceInput": "rakaman tempatan",
+    "voiceInputStop": "Hentikan rakaman tempatan",
+    "voiceRecognitionUnsupportedTitle": "Persekitaran semasa tidak menyokong rakaman tempatan",
+    "voiceRecognitionUnsupportedDescription": "Sila gunakan ciri ini dalam pelayar atau persekitaran desktop yang menyokong rakaman mikrofon.",
+    "voiceRecognitionPermissionDeniedTitle": "Tidak dapat mengakses mikrofon",
+    "voiceRecognitionPermissionDeniedDescription": "Sila benarkan DeepChat menggunakan mikrofon dan cuba lagi.",
+    "voiceRecognitionErrorTitle": "Transkripsi audio gagal",
+    "voiceRecognitionErrorDescription": "Gagal melengkapkan transkripsi audio, sila cuba sebentar lagi.",
+    "send": "hantar",
+    "steer": "panduan",
+    "queue": "menyertai baris gilir",
+    "stop": "berhenti",
+    "fileSelect": "Pilih fail",
+    "pasteFiles": "Menyokong fail salin dan tampal",
+    "dropFiles": "Seret dan lepaskan fail di sini",
+    "promptFilesAdded": "Fail Prompt ditambah",
+    "promptFilesAddedDesc": "Fail {count} berjaya ditambahkan",
+    "promptFilesError": "Ralat pemprosesan fail",
+    "promptFilesErrorDesc": "Pemprosesan fail {count} gagal",
+    "historyPlaceholder": "(Tekan Tab untuk mengisi)",
+    "rateLimitQueue": "Beratur {count}",
+    "rateLimitWait": "Menunggu {seconds}s",
+    "rateLimitQueueTooltip": "Terdapat permintaan {count} dalam baris gilir, dengan selang {interval} saat",
+    "rateLimitReadyTooltip": "Permintaan boleh dihantar dengan selang {interval} saat",
+    "rateLimitWaitingTooltip": "Perlu menunggu {seconds} saat, selang {interval} saat",
+    "acpWorkdir": "direktori kerja",
+    "acpWorkdirTooltip": "Sediakan direktori kerja ACP",
+    "acpWorkdirSelect": "Pilih direktori kerja",
+    "acpWorkdirCurrent": "Direktori kerja semasa: {path}",
+    "acpMode": "model",
+    "acpModeTooltip": "Mod semasa: {mode}",
+    "agentWorkspaceTooltip": "Sediakan direktori kerja Agent",
+    "agentWorkspaceSelect": "Pilih direktori kerja",
+    "agentWorkspaceCurrent": "Direktori kerja semasa: {path}",
+    "workspaceUnavailableTooltip": "Direktori tidak wujud atau tidak boleh diakses: {path}",
+    "mcp": {
+      "badge": "MCP {count}",
+      "title": "MCP didayakan",
+      "empty": "Tiada perkhidmatan didayakan lagi",
+      "openSettings": "Buka tetapan MCP"
+    },
+    "tools": {
+      "badge": "Tools",
+      "title": "Tools",
+      "mcpSection": "MCP",
+      "pluginSection": "pemalam",
+      "builtinSection": "Alat terbina dalam",
+      "loading": "Memuatkan alatan...",
+      "builtinEmpty": "Tiada alat terbina dalam tersedia lagi",
+      "groups": {
+        "agentFilesystem": "sistem fail",
+        "agentCore": "alat teras",
+        "agentImageGeneration": "penjanaan imej",
+        "agentSkills": "Alat kemahiran",
+        "deepchatSettings": "Tetapan DeepChat",
+        "yobrowser": "YoBrowser"
+      }
+    },
+    "toolMode": {
+      "title": "Mod",
+      "modelDefault": "Lalai model",
+      "options": {
+        "agent": "Agent",
+        "code": "Code",
+        "minimal": "Minimal"
+      },
+      "descriptions": {
+        "agent": "Gunakan set alat Agent standard.",
+        "code": "Meluaskan mod Agent dengan alat delegasi, pencabangan, penjejakan matlamat dan kelulusan ahli apabila disokong oleh sesi.",
+        "minimal": "Permudahkan operasi fail sambil mengekalkan alat lain yang didayakan."
+      },
+      "useModelDefault": "Gunakan lalai model",
+      "saving": "Menyimpan mod...",
+      "locked": "Anda boleh menukar mod selepas respons ini selesai.",
+      "updateFailed": "Mod alat tidak dapat dikemas kini."
+    },
+    "sendFailed": "Mesej tidak dihantar",
+    "sendUnconfirmed": "Tidak dapat mengesahkan sama ada mesej telah dihantar",
+    "fileUploadFailed": "Pemprosesan lampiran gagal",
+    "fileUploadFailedDesc": "Tidak dapat memproses fail {count}: {names}",
+    "fileUploadFailedMore": "Tunggu {count}",
+    "unnamedFile": "fail tanpa nama",
+    "audioInputUnsupportedTitle": "Model semasa tidak menyokong lampiran audio",
+    "audioInputUnsupportedDescription": "Model {model} tidak menyokong input audio, lampiran audio {count} telah diabaikan.",
+    "pasteUnsupported": "Tidak dapat membaca kandungan fail yang ditampal. Seret dan lepas fail, salin daripada Finder, atau klik + untuk melampirkan."
+  },
+  "pendingInput": {
+    "resume": "Sambung baris gilir",
+    "resumeFailed": "Gagal menyambung baris gilir",
+    "retry": "Cuba lagi",
+    "retryRequired": "Percubaan semula diperlukan",
+    "retryRequiredDescription": "Mesej ini tidak dihantar. Cuba lagi untuk meneruskan baris gilir.",
+    "retryFailed": "Gagal mencuba semula mesej dalam baris gilir",
+    "steer": "panduan",
+    "queueCount": "Sedia untuk menghantar {count}/{max}",
+    "toSteer": "Ganggu & hantar",
+    "locked": "terkunci",
+    "reorder": "Laraskan pesanan",
+    "files": "Fail {count}",
+    "attachmentsOnly": "Lampiran {count}",
+    "empty": "mesej kosong",
+    "limitReached": "Ruang menunggu penuh (maksimum {max} penyertaan).",
+    "remove": "Buang",
+    "steerUnavailable": "Tidak boleh mengganggu sekarang",
+    "steerFailed": "Gagal mengganggu giliran ini"
+  },
+  "features": {
+    "webSearch": "carian internet",
+    "thoughtForLessThanOneSecond": "Berfikir kurang daripada 1 saat",
+    "thoughtForSeconds": "Terfikir tentang {seconds} saat",
+    "thoughtForSecondsLoading": "Berfikir ({seconds} kedua)",
+    "artifactThinking": "artifact Fikiran",
+    "modeChanged": "Mod telah ditukar kepada: {mode}"
+  },
+  "search": {
+    "results": "Halaman web {0} telah dicari",
+    "searching": "Mencari...",
+    "title": "Hasil carian",
+    "description": "Sejumlah keputusan berkaitan {0} ditemui",
+    "optimizing": "Mengeluarkan niat carian...",
+    "reading": "Mencari dan membaca halaman web...",
+    "error": "Carian gagal"
+  },
+  "messages": {
+    "loadEarlier": "Muatkan mesej terdahulu",
+    "scrollToLatest": "Pergi ke terkini",
+    "minimap": "Peta mesej",
+    "thinking": "Berfikir...",
+    "rateLimitWaiting": "Minta had kekerapan, menunggu dalam baris gilir...",
+    "rateLimitCompactLoading": "Had kelajuan ({seconds} saat)",
+    "rateLimitTitle": "Permintaan had kekerapan",
+    "rateLimitQueue": "kedudukan beratur",
+    "rateLimitEstimated": "Berharap untuk menunggu",
+    "rateLimitQuickSettings": "Laraskan had",
+    "rateLimitSwitchProvider": "Tukar pembekal perkhidmatan",
+    "rateLimitImmediately": "serta merta",
+    "rateLimitSeconds": "Kedua",
+    "rateLimitMinutes": "minit"
+  },
+  "compaction": {
+    "compacting": "Memampatkan konteks...",
+    "compacted": "Konteks dimampatkan",
+    "compactedWithoutSummary": "Konteks dimampatkan tanpa ringkasan",
+    "compactedWithoutLargerSummary": "Konteks dimampatkan tanpa menggunakan ringkasan yang lebih besar",
+    "commandDescription": "Mampatkan konteks sesi",
+    "noopTitle": "Tiada konteks boleh mampat",
+    "noopDescription": "Pada masa ini tiada sejarah perbualan baharu untuk dimampatkan.",
+    "failedTitle": "Mampatan gagal"
+  },
+  "contextOccupancy": {
+    "label": "Penggunaan konteks",
+    "details": "{used} daripada {capacity} token",
+    "provider": "Diukur oleh penyedia",
+    "estimated": "Dianggarkan daripada paparan permintaan",
+    "stale": "Lapuk selepas perubahan model, tetingkap atau mampatan"
+  },
+  "rateLimit": {
+    "queueTooltip": "Terdapat permintaan {count} dalam baris gilir, dengan selang {interval} saat",
+    "readyTooltip": "Permintaan boleh dihantar dengan selang {interval} saat",
+    "waitingTooltip": "Perlu menunggu {seconds} saat, selang {interval} saat"
+  },
+  "notify": {
+    "generationComplete": "Penjanaan selesai",
+    "generationError": "Pembinaan gagal"
+  },
+  "toolCall": {
+    "title": "Panggilan alat",
+    "calling": "Alat panggilan",
+    "response": "tindak balas alat",
+    "end": "Panggilan alat selesai",
+    "error": "Ralat panggilan alat",
+    "clickToView": "Klik untuk melihat butiran",
+    "functionName": "nama fungsi",
+    "params": "parameter",
+    "responseData": "data tindak balas",
+    "subagents": {
+      "summary": "{mode} · {count} subagent",
+      "unnamedTask": "Tugas tanpa nama",
+      "mode": {
+        "parallel": "selari",
+        "chain": "bersiri"
+      },
+      "status": {
+        "queued": "Beratur",
+        "running": "Berlari",
+        "completed": "Selesai",
+        "error": "kesilapan",
+        "cancelled": "Dibatalkan",
+        "waiting_permission": "Menunggu kelulusan kebenaran",
+        "waiting_question": "Menunggu input tambahan"
+      }
+    },
+    "unconfirmed": "Tidak disahkan"
+  },
+  "mode": {
+    "current": "Mod semasa: {mode}",
+    "agent": "Agent",
+    "acpAgent": "ACP Agent",
+    "saveFailed": "Gagal menyimpan pilihan mod"
+  },
+  "topbar": {
+    "backToParent": "Kembali ke sesi ibu bapa",
+    "share": "kongsi",
+    "more": "Lagi"
+  },
+  "subagents": {
+    "label": "subagent"
+  },
+  "advancedSettings": {
+    "button": "Konfigurasi lanjutan",
+    "title": "Konfigurasi lanjutan",
+    "closeHint": "Berdekatan dengan Esc",
+    "systemPrompt": "Kata gesaan sistem",
+    "systemPromptPlaceholder": "Pilih pratetap",
+    "temperature": "suhu",
+    "topP": "Top P",
+    "topPDescription": "Nucleus sampling; leave blank to use provider default",
+    "contextLength": "panjang konteks",
+    "maxTokens": "keluaran maksimum",
+    "thinkingBudget": "Fikirkan tentang bajet",
+    "verbosity": "Jawab secara terperinci",
+    "verbosityPlaceholder": "Pilih tahap verbositi",
+    "currentCustomPrompt": "Penyesuaian semasa",
+    "useDefault": "Gunakan nilai lalai",
+    "decreaseValue": "Kurangkan {label}",
+    "increaseValue": "Tambah {label}",
+    "toggleValue": "Tukar {label}",
+    "validation": {
+      "finiteNumber": "Mesti nombor terhingga",
+      "nonNegativeInteger": "Mestilah integer bukan negatif",
+      "contextLengthAtLeastMaxTokens": "Mesti lebih besar daripada atau sama dengan keluaran maksimum",
+      "maxTokensWithinContextLength": "Mesti kurang daripada atau sama dengan panjang konteks",
+      "topPRange": "Must be greater than 0 and less than or equal to 1"
+    }
+  },
+  "modelPicker": {
+    "empty": "Model tidak ditemui",
+    "audioInputSupported": "Menyokong input audio"
+  },
+  "audio": {
+    "play": "bermain",
+    "pause": "jeda"
+  },
+  "call": {
+    "title": "Panggilan Voice.ai",
+    "description": "Klik untuk menyambung kepada ejen suara Voice.ai, dan kemudian bercakap selepas menjawab panggilan.",
+    "start": "Mulakan panggilan suara",
+    "stop": "tamatkan panggilan",
+    "end": "tutup telefon"
+  },
+  "skills": {
+    "indicator": {
+      "active": "Kemahiran tetap {count}",
+      "none": "Tiada kemahiran tetap"
+    },
+    "panel": {
+      "title": "Kemahiran tetap",
+      "manage": "mengurus",
+      "empty": "Tiada kemahiran pemasangan lagi"
+    }
+  },
+  "workspace": {
+    "title": "ruang kerja",
+    "collapse": "dekat",
+    "expand": "Kembangkan",
+    "sections": {
+      "files": "dokumen",
+      "git": "Git",
+      "subagents": "subagent"
+    },
+    "plan": {
+      "section": "rancangan",
+      "empty": "Tiada tugas lagi",
+      "itemAriaLabel": "{status}：{step}",
+      "status": {
+        "pending": "Belum selesai",
+        "in_progress": "sedang berjalan",
+        "completed": "Selesai"
+      },
+      "completedCount": "{completed}/{total} selesai"
+    },
+    "files": {
+      "section": "dokumen",
+      "empty": "Tiada fail lagi",
+      "loading": "Memuatkan fail...",
+      "noWorkspace": {
+        "title": "Tiada ruang kerja lagi",
+        "description": "Pilih atau seret folder untuk menyediakan ruang kerja anda",
+        "button": "Pilih folder"
+      },
+      "contextMenu": {
+        "openFile": "buka fail",
+        "openWith": "Buka dengan",
+        "openInApp": "Buka dalam {app}",
+        "openInTerminalApp": "Buka folder dalam {app}",
+        "openFailed": "Tidak dapat membuka fail dengan aplikasi tersebut",
+        "preferredAppUnavailable": "Aplikasi pilihan tidak tersedia buat masa ini. Membuka dengan aplikasi lalai sistem.",
+        "revealInFolder": "Buka dalam pengurus fail",
+        "insertPath": "Masukkan ke dalam kotak input",
+        "openWithSystemDefault": "Buka dengan aplikasi lalai sistem"
+      },
+      "watchStatus": {
+        "degraded": "Pemantauan berjalan dalam mod sandaran. Perubahan mungkin dimuat semula dengan lebih perlahan.",
+        "failed": "Pemantauan fail tidak tersedia. Muat semula atau pilih semula ruang kerja."
+      }
+    },
+    "git": {
+      "empty": "Pada masa ini tiada diff untuk dipaparkan.",
+      "clean": "Kawasan kerja bersih",
+      "staged": "Disimpan buat sementara waktu",
+      "unstaged": "Tidak dipentaskan",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
+    },
+    "subagents": {
+      "empty": "Tiada sesi subagent lagi",
+      "self": "ejen semasa",
+      "status": {
+        "working": "Berlari",
+        "error": "kesilapan",
+        "idle": "terbiar"
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
+    },
+    "browser": {
+      "section": "pelayar",
+      "empty": "Tiada halaman tab lagi"
+    },
+    "terminal": {
+      "section": "terminal",
+      "empty": "Belum ada keluaran",
+      "contextMenu": {
+        "terminate": "Tamatkan arahan",
+        "delete": "memadam rekod",
+        "expand": "Kembangkan untuk melihat",
+        "collapse": "lipat"
+      },
+      "output": {
+        "truncated": "[dipotong]"
+      },
+      "noOutput": "Tiada keluaran",
+      "status": {
+        "running": "Berlari",
+        "completed": "kejayaan",
+        "failed": "gagal",
+        "timed_out": "Tamat masa",
+        "aborted": "digugurkan"
+      },
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
+    }
+  },
+  "newThread": {
+    "title": "Bina dan teroka"
+  },
+  "floatingWidget": {
+    "title": "Gambaran keseluruhan tugas",
+    "collapse": "Tutup senarai perbualan terapung",
+    "empty": "Pada masa ini tiada sesi Agent",
+    "executing": "sedang berjalan",
+    "sessionCount": "Sesi {count}",
+    "untitled": "sesi baru",
+    "status": {
+      "inProgress": "sedang berjalan",
+      "done": "Selesai",
+      "error": "kesilapan"
+    }
+  },
+  "permissionMode": {
+    "default": "Keizinan lalai",
+    "fullAccess": "akses penuh",
+    "autoApprove": "Luluskan untuk saya"
+  },
+  "sidebar": {
+    "showMore": "Tunjukkan lagi",
+    "loadMoreFailed": "Gagal memuatkan. Cuba lagi",
+    "allAgents": "Semua Agents",
+    "expandSidebar": "Kembangkan bar sisi",
+    "collapseSidebar": "Runtuhkan bar sisi",
+    "themeToggle": "Tukar tema",
+    "themeLight": "Cerah",
+    "themeDark": "Gelap",
+    "themeSystem": "Sistem",
+    "remoteControlDisabled": "Tidak didayakan",
+    "remoteControlStatus": {
+      "disabled": "Alat kawalan jauh dilumpuhkan",
+      "stopped": "Alat kawalan jauh telah berhenti",
+      "starting": "Alat kawalan jauh bermula",
+      "running": "Alat kawalan jauh berjalan",
+      "backoff": "Alat kawalan jauh mencuba semula",
+      "error": "ralat kawalan jauh"
+    },
+    "groupByDate": "Kumpulan mengikut masa",
+    "groupByProject": "Kumpulan mengikut projek",
+    "pinned": "Sematkan perbualan",
+    "chats": "Sembang",
+    "emptyTitle": "Tiada sesi lagi",
+    "emptyDescription": "Mulakan sesi baharu",
+    "projectGroupActions": "Tindakan kumpulan projek",
+    "moveProjectGroupTop": "Alih ke paling atas",
+    "moveProjectGroupUp": "Alih ke atas",
+    "moveProjectGroupDown": "Alih ke bawah",
+    "moveProjectGroupBottom": "Alih ke paling bawah",
+    "searchCommand": "Search",
+    "chatSection": "Chat",
+    "workspace": "Workspace",
+    "addWorkspace": "Tambah ruang kerja",
+    "manageWorkspaces": "Urus ruang kerja",
+    "openWorkspaceFolder": "Buka folder",
+    "emptyWorkspace": "Kosong",
+    "addWorkspaceFailed": "Gagal menambah ruang kerja"
+  },
+  "spotlight": {
+    "placeholder": "Sesi carian, Agent, tetapan dan tindakan…",
+    "searching": "Mencari…",
+    "emptyTitle": "Tiada hasil yang sepadan",
+    "emptyDescription": "Cuba kata kunci lain atau buka perbualan terbaharu secara terus.",
+    "hints": "↑↓ Pilih · Enter Buka · Esc Tutup · Home/End Lompat",
+    "kind": {
+      "session": "sesi",
+      "message": "maklumat",
+      "agent": "Agent",
+      "setting": "sediakan",
+      "action": "tindakan"
+    }
+  },
+  "inlineSearch": {
+    "placeholder": "Cari sesi semasa",
+    "ariaLabel": "Cari sesi semasa",
+    "previous": "Perlawanan sebelumnya",
+    "next": "perlawanan seterusnya",
+    "close": "Tutup carian"
+  },
+  "onboarding": {
+    "agentSwitch": {
+      "title": "Tukar kepada DeepChat Agent",
+      "description": "Sebelum memulakan sembang, tukar kembali kepada aliran perbualan DeepChat daripada ACP Agent."
+    },
+    "switchModel": {
+      "description": "Pilih model yang anda mahu gunakan untuk perbualan DeepChat pertama anda.",
+      "caption": "Gunakan penukar model yang diserlahkan untuk memilih mana-mana model yang tersedia."
+    },
+    "firstChat": {
+      "description": "Sekarang setelah anda bersedia, hantarkan mesej pertama anda di sini untuk melengkapkan but.",
+      "caption": "Lampu sorot akan kekal dalam kotak input sehingga anda benar-benar menghantar mesej pertama."
+    }
+  },
+  "messageReceipt": {
+    "unread": "Belum dibaca",
+    "read": "Dibaca"
+  },
+  "attachments": {
+    "chooseRepresentation": "Pilih cara menghantar {name}",
+    "representation": "Perwakilan lampiran",
+    "auto": "Automatik",
+    "sendImage": "Hantar imej",
+    "useOcrText": "Gunakan teks OCR",
+    "useEmbeddedText": "Gunakan teks terbenam",
+    "preparing": "Memproses lampiran…",
+    "actionRequiredTitle": "Lampiran memerlukan perhatian",
+    "actionRequiredDescription": "Satu atau beberapa lampiran tidak dapat digunakan. Pilih cara untuk meneruskan.",
+    "attachmentNumber": "Lampiran {number}",
+    "moreIssues": "{count} lagi masalah lampiran",
+    "genericUnavailable": "Tiada kandungan lampiran yang boleh digunakan.",
+    "keepDraft": "Simpan draf",
+    "switchVisionModel": "Tukar kepada model dengan keupayaan penglihatan",
+    "retry": "Cuba lagi",
+    "sendWithoutImageContent": "Langkau kandungan lampiran",
+    "inspectOcrText": "Lihat teks OCR",
+    "ocrBadge": "OCR",
+    "embeddedTextBadge": "Teks",
+    "ocrPartialBadge": "OCR · Separa",
+    "ocrLimitedBadge": "OCR · Terhad",
+    "imageBadge": "Imej",
+    "unavailableBadge": "Tidak tersedia",
+    "ocrPreviewTitle": "Teks OCR — {name}",
+    "ocrPreviewDescription": "Kira-kira {tokens} token telah dihantar sebagai kandungan lampiran yang tidak dipercayai.",
+    "ocrPageCoverage": "Merangkumi teks hingga halaman {page}.",
+    "ocrPageCoveragePartial": "Merangkumi sebahagian halaman {page}.",
+    "ocrTextTruncated": "Teks OCR ini telah dipendekkan sebelum dihantar.",
+    "reasons": {
+      "automatic_ocr_disabled": "OCR automatik dimatikan.",
+      "document_limit_exceeded": "Hanya satu PDF boleh menggunakan OCR bagi setiap permintaan.",
+      "document_too_large": "PDF melebihi had saiz fail.",
+      "image_dimensions_exceeded": "Dimensi imej yang dinyahkod melebihi had keselamatan.",
+      "image_limit_exceeded": "Giliran ini mengandungi lebih banyak imej daripada yang boleh diproses oleh OCR.",
+      "image_payload_unavailable": "Data imej asal tidak lagi tersedia.",
+      "image_too_large": "Imej melebihi had saiz setiap fail.",
+      "ocr_cancelled": "OCR telah dibatalkan.",
+      "ocr_empty": "OCR tidak menemui teks yang boleh digunakan.",
+      "ocr_failed": "OCR tidak dapat memproses lampiran ini.",
+      "ocr_queue_full": "OCR sedang sibuk. Cuba lagi selepas lampiran semasa selesai diproses.",
+      "ocr_resource_limited": "OCR berhenti pada had pemprosesan PDF.",
+      "ocr_runtime_unavailable": "OCR tidak tersedia pada platform atau pemasangan ini.",
+      "invalid_attachment_snapshot": "Data OCR yang disimpan tidak sah.",
+      "turn_ocr_budget_exhausted": "Teks OCR melebihi had teks lampiran mesej ini.",
+      "pdf_text_unavailable": "Tiada teks terbenam tersedia dalam PDF ini.",
+      "requested_image_requires_vision": "“Hantar imej” memerlukan model dengan keupayaan penglihatan.",
+      "turn_image_bytes_exceeded": "Imej dalam giliran ini melebihi had saiz keseluruhan.",
+      "user_skipped_attachment_content": "Kandungan lampiran ditinggalkan mengikut pilihan anda.",
+      "user_skipped_image_content": "Kandungan imej ditinggalkan mengikut pilihan anda.",
+      "unsupported_image_format": "Format imej ini tidak disokong untuk OCR."
+    },
+    "pending": {
+      "blockedCount": "{count} disekat",
+      "blocked": "Disekat",
+      "retry": "Cuba OCR lagi",
+      "sendWithoutImageContent": "Langkau kandungan lampiran",
+      "blockedDescription": "Item ini sedang menunggu keputusan tentang lampiran.",
+      "blockedReasonMore": "{reason} Terdapat {count} lagi masalah.",
+      "resolveFailed": "Mesej yang disekat tidak dapat diselesaikan"
+    }
+  },
+  "skillDraft": {
+    "confirmationTitle": "Draf skill",
+    "confirmationQuestion": "Draf skill telah dijana: {name}",
+    "previewTitle": "Pratonton kandungan draf",
+    "actions": {
+      "view": "Lihat kandungan",
+      "viewDescription": "Pratonton kandungan SKILL.md draf",
+      "install": "Pasang sebagai skill",
+      "installDescription": "Import ke folder skills untuk pengurusan",
+      "discard": "Buang",
+      "discardDescription": "Padam draf sementara ini"
+    },
+    "result": {
+      "viewed": "Pratonton kandungan draf dibuka. Pilih pasang atau buang.",
+      "installed": "Draf skill telah dipasang: {name}",
+      "discarded": "Draf skill telah dibuang.",
+      "changed": "Draf telah berubah. Semak fail terkini sebelum membuat keputusan.",
+      "conflict": "Nama skill ini sudah digunakan. Pilih nama lain untuk draf.",
+      "unavailable": "Draf ini tidak lagi tersedia.",
+      "failed": "Gagal mengendalikan draf skill: {error}"
+    }
+  },
+  "activityCollapse": {
+    "workedFor": "Bekerja selama {duration}",
+    "reasoningCount": "{count} pemikiran",
+    "toolCallCount": "{count} panggilan alat",
+    "expandLabel": "Kembangkan {title}",
+    "collapseLabel": "Runtuhkan {title}",
+    "duration": {
+      "day": "h ",
+      "hour": "j ",
+      "minute": "m ",
+      "second": "s"
+    }
+  },
+  "memory": {
+    "toolbar": "Memori digunakan",
+    "status": {
+      "archived": "Dilupakan"
+    },
+    "actions": {
+      "undo": "Buat asal",
+      "forget": "Lupakan",
+      "edit": "Edit"
+    },
+    "chip": {
+      "title": "Memori dikemas kini {count}",
+      "heading": "Memori dikemas kini",
+      "description": "Pusingan ini menambah memori berikut."
+    },
+    "selection": {
+      "remember": "Ingat ini"
+    },
+    "turn": {
+      "title": "Memori digunakan dalam pusingan ini",
+      "empty": "Tiada memori disuntik untuk pusingan ini",
+      "selected": "Dipilih",
+      "dropped": "Dibuang",
+      "tokens": "Token",
+      "budget": "Bajet",
+      "allocation": "Peruntukan belanjawan sumbangan",
+      "directive": "Arahan",
+      "persona": "Persona",
+      "working": "Memori kerja",
+      "queryRecall": "Ingatan semula pertanyaan",
+      "overhead": "Overhed",
+      "unused": "Tidak digunakan",
+      "overheadSummary": "Overhed {overhead} · Tidak digunakan {unused}",
+      "countOnly": "Rekod ini hanya mempunyai ringkasan kiraan.",
+      "unavailable": "Memori ini tidak lagi tersedia.",
+      "noSelectedDetails": "Tiada butiran memori untuk dipaparkan bagi pusingan ini.",
+      "refreshFailed": "Gagal menyegarkan. Memaparkan memori yang terakhir dimuat.",
+      "error": "Tidak dapat memuatkan memori untuk giliran ini."
+    },
+    "toast": {
+      "undoSuccess": "Memori telah dibuat asal",
+      "undoFailed": "Tidak dapat membuat asal memori",
+      "forgetSuccess": "Memori telah dilupakan",
+      "forgetFailed": "Tidak dapat melupakan memori",
+      "amendFailed": "Tidak dapat mengemas kini memori",
+      "rememberFailed": "Tidak dapat menyimpan memori",
+      "add": {
+        "created": "Disimpan sebagai memori baharu",
+        "updated": "Memori sedia ada dikemas kini",
+        "superseded": "Digabungkan ke dalam memori yang dikemas kini",
+        "challenged": "Direkodkan sebagai memori untuk disemak",
+        "noop": "Tiada memori baharu ditambah"
+      }
+    },
+    "errors": {
+      "actionFailed": "Tindakan gagal. Sila cuba lagi.",
+      "amendRetryable": "Suntingan gagal. Memori asal telah dipulihkan, sila cuba lagi.",
+      "amendRestoreFailed": "Suntingan gagal dan memori asal tidak dapat dipulihkan."
+    }
+  },
+  "orchestration": {
+    "actions": {
+      "openChild": "Buka Agent anak"
+    },
+    "activityTitle": "Aktiviti Agent",
+    "proactive": {
+      "title": "Kerjasama proaktif",
+      "description": "Membolehkan Agent induk mewakilkan tugas apabila kerja bebas atau selari jelas membantu. Mungkin menggunakan lebih banyak masa, token dan sumber.",
+      "reasons": {
+        "session_unavailable": "Sesi ini tidak lagi tersedia.",
+        "agent_unavailable": "Agent yang dipilih tidak tersedia.",
+        "deepchat_agent_required": "Kerjasama proaktif memerlukan DeepChat Agent.",
+        "regular_parent_required": "Kerjasama proaktif tidak tersedia dalam sesi anak.",
+        "agent_policy_unavailable": "Dasar kerjasama tidak dapat dimuatkan.",
+        "subagents_disabled": "Dayakan Subagents untuk Agent ini bagi menggunakan kerjasama proaktif."
+      }
+    }
+  },
+  "guardStop": {
+    "maxToolCalls": "Had panggilan alat dicapai sebelum tugas selesai.",
+    "noProgress": "Hasil alat yang sama berulang kali tidak membawa kemajuan, jadi Agent berhenti.",
+    "maxTurns": "Had pusingan penyedia dicapai sebelum tugas selesai.",
+    "continueMessage": "Teruskan dari tempat anda berhenti tadi."
+  },
+  "acpExtensions": {
+    "inputTitle": "Input requested by {agent}",
+    "expires": "Expires at {time}",
+    "answerFailed": "The answer could not be submitted. Check the form and try again.",
+    "waitingExternal": "Waiting for the agent to confirm completion in the browser.",
+    "externalComplete": "The agent confirmed completion.",
+    "sessionStatus": "Agent status",
+    "staleSnapshot": "Showing the last snapshot. Task actions require a fresh update.",
+    "operationFailed": "The operation could not be completed. Please try again.",
+    "context_compaction": "Context compaction",
+    "retry": "Retrying",
+    "usage": "Cumulative usage",
+    "incompleteUsage": "Usage is incomplete; continuity could not be verified.",
+    "model": "Model",
+    "input": "Input",
+    "output": "Output",
+    "cache": "Cache read",
+    "cost": "Cost",
+    "total": "Total",
+    "unknownCost": "Unknown",
+    "rateLimits": "Rate limits",
+    "refresh": "Refresh",
+    "noData": "No data reported",
+    "resetsAt": "Resets",
+    "balance": "Balance",
+    "monthlyUsed": "Monthly usage",
+    "goal": "Goal",
+    "goalObjective": "Describe the goal",
+    "setGoal": "Start goal",
+    "pause": "Pause",
+    "resume": "Resume",
+    "clear": "Clear",
+    "tokens": "Tokens",
+    "iterations": "Iterations",
+    "tasks": "Tasks",
+    "toolCalls": "Tool calls",
+    "readOutput": "Read output",
+    "cancelTask": "Cancel task",
+    "subagentOutput": "Subagent output",
+    "incompleteOutput": "Output is incomplete.",
+    "reasoning": "Reasoning",
+    "pending": "Pending",
+    "in_progress": "In progress",
+    "running": "Running",
+    "completed": "Completed",
+    "complete": "Complete",
+    "active": "Active",
+    "paused": "Paused",
+    "blocked": "Blocked",
+    "limited": "Limit reached",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "unknown": "Unknown",
+    "timed_out": "Timed out",
+    "killed": "Cancelled",
+    "lost": "Lost",
+    "subagent": "Subagent",
+    "background": "Background",
+    "scheduled": "Scheduled",
+    "steer_accepted": "Accepted; waiting to apply",
+    "steer_applied": "Applied to the current turn",
+    "steer_failed": "Not applied",
+    "steer_unknown": "Delivery unknown; not sent again",
+    "history": "Remote history",
+    "readHistory": "Read history",
+    "historyPreviewOnly": "Preview only: this adapter has no verified replay boundary.",
+    "importHistory": "Import into an empty conversation",
+    "historyPreview": "View history",
+    "user": "You",
+    "assistant": "Assistant",
+    "forkBaseline": "Usage inherited at fork",
+    "forkUsage": "Usage since fork",
+    "unknownBaseline": "The inherited usage baseline is unknown.",
+    "final_answer": "Final answer",
+    "commentary": "Progress",
+    "usageDetails": "Usage details",
+    "cacheWrite": "Cache write",
+    "webSearch": "Web searches",
+    "latestUsage": "Latest operation",
+    "parentTask": "Parent task",
+    "parentRun": "Parent run",
+    "contextWindow": "Context window"
+  },
+  "terminal": {
+    "title": "Terminal",
+    "label": "Terminal sesi",
+    "restart": "Mula semula",
+    "kill": "Hentikan",
+    "workdirChanged": "Direktori berubah · mula semula untuk menggunakan",
+    "status": {
+      "starting": "Memulakan shell…",
+      "exited": "Proses keluar (kod {code})",
+      "error": "Terminal tidak tersedia",
+      "capacity": "Terlalu banyak terminal sedang berjalan. Tutup satu dan cuba lagi.",
+      "otherWindow": "Terminal ini dibuka dalam tetingkap lain"
+    },
+    "noWorkdir": {
+      "title": "Tiada direktori kerja",
+      "description": "Pilih folder untuk membuka terminal di dalamnya"
+    },
+    "workdirMissing": {
+      "title": "Direktori kerja tidak ditemui",
+      "description": "Folder mungkin telah dialihkan atau dipadam. Pilih folder lain."
+    }
+  },
+  "acp": {
+    "checkConfig": "Semak Konfigurasi ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Ringkaskan giliran terdahulu untuk memampatkan konteks perbualan",
+      "new": "Mulakan urutan perbualan baharu",
+      "clear": "Kosongkan mesej dalam perbualan semasa",
+      "acpFallback": "Perintah sesi ACP"
+    },
+    "mentions": {
+      "workspace": "Rujuk direktori ruang kerja aktif",
+      "session": "Cari dan rujuk perbualan terdahulu",
+      "skill": "Panggil kemahiran ejen yang dipautkan"
+    },
+    "suggestionKind": {
+      "file": "Fail",
+      "skill": "Kemahiran",
+      "session": "Sesi",
+      "command": "Perintah",
+      "mention": "Sebutan"
+    }
+  },
+  "interaction": {
+    "interrupted": "Terganggu",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Aplikasi ditutup sebelum jawapan anda.",
+      "permission_interrupted": "Aplikasi ditutup sebelum kebenaran diselesaikan.",
+      "turn_interrupted": "Respons terganggu sebelum selesai."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Had panjang output dicapai.",
+    "maxTurnRequests": "Had permintaan giliran dicapai.",
+    "generic": "Respons dipotong sebelum selesai.",
+    "continue": "Teruskan"
+  }
+}

@@ -1,10 +1,13 @@
-import { z } from 'zod'
-import { StartupBootstrapShellSchema, defineRouteContract } from '../common'
+import {
+  type StartupBootstrapShell,
+  type StartupBootstrapShellInput,
+  defineRouteContract,
+  type
+} from '../common'
 
 export const startupGetBootstrapRoute = defineRouteContract({
   name: 'startup.getBootstrap',
-  input: z.object({}),
-  output: z.object({
-    bootstrap: StartupBootstrapShellSchema
-  })
+  acceptsEmptyInput: true,
+  input: type<Record<string, never>>(),
+  output: type<{ bootstrap: StartupBootstrapShell }>()
 })

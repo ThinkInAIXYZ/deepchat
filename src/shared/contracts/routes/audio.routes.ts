@@ -1,76 +1,45 @@
-import { z } from 'zod'
-import { EntityIdSchema, defineRouteContract } from '../common'
-import { ArtifactIdSchema } from './artifacts.routes'
+import { type EntityId, defineRouteContract, type } from '../common'
+import type { ArtifactId } from './artifacts.routes'
 
 export const AUDIO_TRANSCRIPTION_MAX_INPUT_BYTES = 25 * 1024 * 1024
+
 export const AUDIO_TRANSCRIPTION_MAX_TEXT_CHARACTERS = 1_000_000
 
-export const AudioInputMimeTypeSchema = z
-  .string()
-  .trim()
-  .min(7)
-  .max(255)
-  .transform((value) => value.toLowerCase())
-  .refine(
-    (value) =>
-      /^audio\/[a-z0-9!#$&^_.+-]+(?:;\s*[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+)*$/.test(value),
-    { message: 'Invalid audio MIME type' }
-  )
+export type AudioInputMimeType = string
 
-export const AudioInputFilenameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(255)
-  .refine((value) => value !== '.' && value !== '..' && !/[\\/\p{Cc}]/u.test(value), {
-    message: 'Invalid input filename'
-  })
+export type AudioInputFilename = string
 
-export const AudioTranscriptionUploadInputSchema = z
-  .object({
-    providerId: EntityIdSchema.max(128),
-    modelId: z.string().min(1).max(256),
-    mimeType: AudioInputMimeTypeSchema,
-    filename: AudioInputFilenameSchema.optional()
-  })
-  .strict()
+export type AudioTranscriptionUploadInput = {
+  providerId: EntityId
+  modelId: string
+  mimeType: AudioInputMimeType
+  filename?: AudioInputFilename
+}
 
-export const AudioTranscriptionArtifactInputSchema = z
-  .object({
-    providerId: EntityIdSchema.max(128),
-    modelId: z.string().min(1).max(256),
-    artifactId: ArtifactIdSchema
-  })
-  .strict()
+export type AudioTranscriptionArtifactInput = {
+  providerId: EntityId
+  modelId: string
+  artifactId: ArtifactId
+}
 
-export const AudioTranscriptionOutputSchema = z
-  .object({
-    providerId: EntityIdSchema.max(128),
-    modelId: z.string().min(1).max(256),
-    text: z.string().max(AUDIO_TRANSCRIPTION_MAX_TEXT_CHARACTERS),
-    truncated: z.boolean(),
-    inputBytes: z.number().int().positive().max(AUDIO_TRANSCRIPTION_MAX_INPUT_BYTES),
-    mimeType: AudioInputMimeTypeSchema,
-    durationMs: z
-      .number()
-      .finite()
-      .nonnegative()
-      .max(24 * 60 * 60_000)
-  })
-  .strict()
+export type AudioTranscriptionOutput = {
+  providerId: EntityId
+  modelId: string
+  text: string
+  truncated: boolean
+  inputBytes: number
+  mimeType: AudioInputMimeType
+  durationMs: number
+}
 
 export const audioTranscribeUploadRoute = defineRouteContract({
   name: 'audio.transcribeUpload',
-  input: AudioTranscriptionUploadInputSchema,
-  output: AudioTranscriptionOutputSchema
+  input: type<AudioTranscriptionUploadInput>(),
+  output: type<AudioTranscriptionOutput>()
 })
 
 export const audioTranscribeArtifactRoute = defineRouteContract({
   name: 'audio.transcribeArtifact',
-  input: AudioTranscriptionArtifactInputSchema,
-  output: AudioTranscriptionOutputSchema
+  input: type<AudioTranscriptionArtifactInput>(),
+  output: type<AudioTranscriptionOutput>()
 })
-
-export type AudioTranscriptionUploadInput = z.infer<typeof AudioTranscriptionUploadInputSchema>
-export type AudioTranscriptionArtifactInput = z.infer<typeof AudioTranscriptionArtifactInputSchema>
-export type AudioTranscriptionOutput = z.infer<typeof AudioTranscriptionOutputSchema>

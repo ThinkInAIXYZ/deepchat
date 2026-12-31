@@ -1,13 +1,13 @@
 {
-  "i18n-ally.localesPaths": [
-    "src/renderer/src/i18n"
-  ],
+  "i18n-ally.localesPaths": ["apps/desktop-nsh/i18n"],
   "i18n-ally.keystyle": "nested",
   "i18n-ally.sourceLanguage": "zh-CN",
   "i18n-ally.namespace": true,
   "i18n-ally.pathMatcher": "{locale}/{namespaces}.json",
-  "unocss.disable": true,
-  "prettier.enable": false,
-  "js/ts.tsdk.path": "node_modules/typescript/lib",
-  "js/ts.tsdk.promptToUseWorkspaceVersion": true
+  "editor.defaultFormatter": "biomejs.biome",
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer"
+  },
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.cargo.allTargets": true
 }
