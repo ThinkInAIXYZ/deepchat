@@ -211,6 +211,13 @@ export function ProvidersPage() {
   const importApplyResult = signal<ProviderImportApplyResult | null>(null)
 
   let detailRequestSeq = 0
+  let detailProviderId = ''
+  let draftEdits: Partial<Record<'apiKey' | 'baseUrl' | 'headers' | 'rateLimit' | 'qps', true>> = {}
+
+  const markDraftEdited = (field: keyof typeof draftEdits) => {
+    draftEdits = { ...draftEdits, [field]: true }
+    markSettingsDirty(true)
+  }
 
   const activeProvider = (): ProviderSummaryItem | null =>
     llmProviders().find((p) => p.id === selectedId()) ?? llmProviders()[0] ?? null
@@ -236,10 +243,18 @@ export function ProvidersPage() {
     return list.filter((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q))
   }
 
-  const hydrateProviderDetail = async (provider: ProviderSummaryItem) => {
+  const hydrateProviderDetail = async (provider: ProviderSummaryItem, credentialsOnly = false) => {
+    if (activeProvider()?.id !== provider.id) return
     const seq = ++detailRequestSeq
     keyStatus.set(null)
-    officialTokenDance.set(false)
+    if (detailProviderId !== provider.id) {
+      detailProviderId = provider.id
+      draftEdits = {}
+      hasStoredApiKey.set(false)
+      maskedStoredKey.set('')
+      officialTokenDance.set(false)
+      isCustomProvider.set(provider.id.startsWith('custom-'))
+    }
     const fallbackModels: ProviderModelRow[] = provider.models.map((m) => ({
       id: m.id,
       name: m.name,
@@ -250,25 +265,31 @@ export function ProvidersPage() {
     }))
 
     if (coreStatus().state !== 'ready') {
+      officialTokenDance.set(false)
       providerModels.set(fallbackModels)
-      isCustomProvider.set(provider.id.startsWith('custom-'))
       return
     }
 
     detailLoading.set(true)
     try {
       const [allProviders, dbModels] = await Promise.all([
-        createProviderClient()
-          .getProviders()
-          .catch(() => []),
-        createModelClient()
-          .getDbProviderModels(provider.id)
-          .catch(() => [])
+        createProviderClient().getProviders(),
+        credentialsOnly
+          ? null
+          : createModelClient()
+              .getDbProviderModels(provider.id)
+              .catch(() => [])
       ])
       if (seq !== detailRequestSeq || activeProvider()?.id !== provider.id) return
       const detail = allProviders.find((p) => p.id === provider.id)
       if (detail) {
-        baseUrlDraft.set(detail.baseUrl ?? '')
+        if (!credentialsOnly) {
+          if (!draftEdits.baseUrl) baseUrlDraft.set(detail.baseUrl ?? '')
+          if (!draftEdits.rateLimit) rateLimitEnabled.set(Boolean(detail.rateLimit?.enabled))
+          if (!draftEdits.qps) rateLimitQps.set(String(detail.rateLimit?.qpsLimit ?? 5))
+          if (!draftEdits.headers)
+            customHeadersJson.set(JSON.stringify(detail.customHeaders ?? {}, null, 2))
+        }
         hasStoredApiKey.set(Boolean(detail.apiKey?.trim()))
         maskedStoredKey.set(maskKeyForSummary(detail.apiKey))
         officialTokenDance.set(
@@ -288,16 +309,13 @@ export function ProvidersPage() {
             .catch(() => {})
         }
         isCustomProvider.set(Boolean(detail.custom))
-        rateLimitEnabled.set(Boolean(detail.rateLimit?.enabled))
-        rateLimitQps.set(String(detail.rateLimit?.qpsLimit ?? 5))
-        const headers = (detail as unknown as { customHeaders?: Record<string, string> })
-          .customHeaders
-        customHeadersJson.set(headers ? JSON.stringify(headers, null, 2) : '{}')
       } else {
+        officialTokenDance.set(false)
         hasStoredApiKey.set(false)
         maskedStoredKey.set('')
         isCustomProvider.set(provider.id.startsWith('custom-'))
       }
+      if (!dbModels) return
       if (dbModels.length > 0) {
         providerModels.set(
           dbModels.map((m) => ({
@@ -317,7 +335,7 @@ export function ProvidersPage() {
         providerModels.set(fallbackModels)
       }
     } catch {
-      if (seq === detailRequestSeq) {
+      if (!credentialsOnly && seq === detailRequestSeq) {
         providerModels.set(fallbackModels)
       }
     } finally {
@@ -538,6 +556,8 @@ export function ProvidersPage() {
     }
 
     const keyToSubmit = apiKeyInput().trim()
+    const submittedEdits = draftEdits
+    const limitEnabled = rateLimitEnabled()
     saving.set(true)
     try {
       if (coreStatus().state === 'ready') {
@@ -549,22 +569,23 @@ export function ProvidersPage() {
         await client.updateProviderAtomic(provider.id, updates)
         await client.updateProviderRateLimit(
           provider.id,
-          rateLimitEnabled(),
+          limitEnabled,
           Math.max(1, Number.isFinite(parsedQps) && parsedQps > 0 ? parsedQps : 5)
         )
       }
-      // Clear input only AFTER persistence succeeds (never echo raw secret)
+      if (activeProvider()?.id !== provider.id) return
+      // Clear only the submitted key. The user may already be editing the next draft.
       if (keyToSubmit) {
         hasStoredApiKey.set(true)
         maskedStoredKey.set(maskKeyForSummary(keyToSubmit))
       }
-      apiKeyInput.set('')
-      markSettingsDirty(false)
-      if (
-        (provider.id === 'aiapi-network' || provider.id === 'tokendance') &&
-        activeProvider()?.id === provider.id
-      ) {
-        void hydrateProviderDetail(provider)
+      if (apiKeyInput().trim() === keyToSubmit) apiKeyInput.set('')
+      if (submittedEdits === draftEdits) {
+        draftEdits = {}
+        markSettingsDirty(false)
+      }
+      if (provider.id === 'aiapi-network' || provider.id === 'tokendance') {
+        void hydrateProviderDetail(provider, true)
       }
       pushToast({
         title: `${tr('common.saved')}: ${provider.name}`,
@@ -1379,7 +1400,7 @@ export function ProvidersPage() {
                   placeholder={tr('settings.provider.keyPlaceholder')}
                   onChange={(v) => {
                     apiKeyInput.set(v)
-                    markSettingsDirty(true)
+                    markDraftEdited('apiKey')
                   }}
                 />
                 <Input
@@ -1388,7 +1409,7 @@ export function ProvidersPage() {
                   placeholder={tr('settings.provider.urlPlaceholder')}
                   onChange={(v) => {
                     baseUrlDraft.set(v)
-                    markSettingsDirty(true)
+                    markDraftEdited('baseUrl')
                   }}
                 />
                 <TextArea
@@ -1398,7 +1419,7 @@ export function ProvidersPage() {
                   minHeight={64}
                   onChange={(v) => {
                     customHeadersJson.set(v)
-                    markSettingsDirty(true)
+                    markDraftEdited('headers')
                   }}
                 />
                 <SettingsFieldRow
@@ -1410,7 +1431,7 @@ export function ProvidersPage() {
                         checked={rateLimitEnabled()}
                         onChange={(v) => {
                           rateLimitEnabled.set(v)
-                          markSettingsDirty(true)
+                          markDraftEdited('rateLimit')
                         }}
                       />
                       <View class="w-20">
@@ -1418,7 +1439,7 @@ export function ProvidersPage() {
                           value={rateLimitQps()}
                           onChange={(v) => {
                             rateLimitQps.set(v)
-                            markSettingsDirty(true)
+                            markDraftEdited('qps')
                           }}
                         />
                       </View>
