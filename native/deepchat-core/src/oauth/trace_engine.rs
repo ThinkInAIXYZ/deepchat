@@ -361,18 +361,19 @@ mod tests {
             grant: Some(grant),
         });
         let manual = "http://127.0.0.1:1234/v1";
-        let save =
-            async {
-                timeout(Duration::from_secs(5), requested.notified())
-                    .await
-                    .unwrap();
-                core.handle_route(
-                "providers.update",
-                &json!({"providerId":PROVIDER,"updates":{"baseUrl":manual,"apiKey":"manual-key"}}),
-                7,
-            ).await.unwrap();
-                release.notify_one();
-            };
+        let save = async {
+            timeout(Duration::from_secs(5), requested.notified())
+                .await
+                .unwrap();
+            let updates = json!({
+                "providerId": PROVIDER,
+                "updates": {"baseUrl": manual, "apiKey": "manual-key"}
+            });
+            core.handle_route("providers.update", &updates, 7)
+                .await
+                .unwrap();
+            release.notify_one();
+        };
         let (late, ()) = tokio::join!(core.handle_route(finish, &args, 7), save);
         assert_eq!(late.unwrap()["success"], false);
         let saved = core.providers.get_provider(PROVIDER).unwrap().unwrap();
