@@ -1315,7 +1315,7 @@ export function ProvidersPage() {
                         </Text>
                         <Text class="text-xs font-mono text-foreground">{maskedStoredKey()}</Text>
                       </View>
-                      <If when={provider().id === 'aiapi-network' && keyStatus()}>
+                      <If when={provider().id === 'aiapi-network' ? keyStatus() : null}>
                         {(status) => (
                           <Text class="text-xs text-muted-foreground">
                             {tr('settings.provider.keyStatus.remaining')} {status().limit_remaining}
