@@ -235,21 +235,28 @@ impl OAuthManager {
             _ = cancel.cancelled() => return Ok(json!({"success":false})),
             result = timeout_at(grant.deadline, approve(grant)) => result,
         };
-        {
-            // Serialize cancellation and replacement with the credential commit.
+        // Manual writes invalidate the attempt under the same DB lock, after commit.
+        let connected = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut pending = self.trace_engine.lock().unwrap();
             if cancel.is_cancelled() {
-                return Ok(json!({"success":false}));
+                return Ok(false);
             }
             pending.take();
-            self.save_trace_connection(result.map_err(|_| EXPIRED)??)?;
+            self.save_trace_connection(conn, result.map_err(|_| EXPIRED)??)?;
+            Ok(true)
+        })?;
+        if connected {
+            self.ctx
+                .emit("providers.changed", json!({"providerIds":[PROVIDER]}));
         }
-        self.ctx
-            .emit("providers.changed", json!({"providerIds":[PROVIDER]}));
-        Ok(json!({"success":true}))
+        Ok(json!({"success":connected}))
     }
 
-    fn save_trace_connection(&self, connection: Connection) -> Result<(), String> {
+    fn save_trace_connection(
+        &self,
+        conn: &rusqlite::Connection,
+        connection: Connection,
+    ) -> Result<(), String> {
         let key = self
             .ctx
             .master_key
@@ -260,22 +267,25 @@ impl OAuthManager {
         if encrypted == plain {
             return Err("Secret storage unavailable".into());
         }
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-            let now = now_ms();
-            if tx.execute("UPDATE providers SET base_url=?1, api_key='', updated_at=?2 WHERE id=?3 AND custom=0",
-                params![connection.base_url, now, PROVIDER]).map_err(|e| e.to_string())? != 1 {
-                return Err("Trace Engine provider not found".into());
-            }
-            tx.execute(
-                "INSERT OR REPLACE INTO oauth_sessions
-                (provider_id, state, encrypted_tokens, metadata_json, updated_at)
-                VALUES (?1, 'authenticated', ?2, '{}', ?3)",
-                params![PROVIDER, encrypted, now],
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let now = now_ms();
+        let changed = tx
+            .execute(
+                "UPDATE providers SET base_url=?1, api_key='', updated_at=?2 WHERE id=?3 AND custom=0",
+                params![connection.base_url, now, PROVIDER],
             )
             .map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())
-        })
+        if changed != 1 {
+            return Err("Trace Engine provider not found".into());
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO oauth_sessions
+                (provider_id, state, encrypted_tokens, metadata_json, updated_at)
+                VALUES (?1, 'authenticated', ?2, '{}', ?3)",
+            params![PROVIDER, encrypted, now],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub(crate) fn trace_engine_key(&self, base: &str) -> Option<String> {
@@ -304,13 +314,24 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let base = format!("http://127.0.0.1:{port}/v1");
         let endpoint = base.clone();
+        let requested = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let gate = (requested.clone(), release.clone());
         let app = Router::new()
             .route("/oauth/device_authorization", post(|Json(input):Json<Value>| async move {
                 assert_eq!(input["client_name"],"DeepChat");
                 Json(json!({"device_code":"grant","user_code":"TEST-42","expires_in":60}))
             }))
             .route("/oauth/token", post(move |Json(input):Json<Value>| async move {
-                let base = if input["device_code"] == "grant" { endpoint } else { "https://example.org/v1".into() };
+                let base = match input["device_code"].as_str() {
+                    Some("delayed") => {
+                        gate.0.notify_one();
+                        gate.1.notified().await;
+                        endpoint
+                    }
+                    Some("grant") => endpoint,
+                    _ => "https://example.org/v1".into(),
+                };
                 Json(json!({"access_token":"local-approval","base_url":base}))
             }))
             .route("/v1/models", get(|headers:HeaderMap| async move {
@@ -331,6 +352,33 @@ mod tests {
         assert_eq!(code, "TEST-42");
         grant.device_code = "invalid".into();
         assert!(approve(grant).await.is_err());
+
+        let (_, mut grant) = request_code(port).await.unwrap();
+        grant.device_code = "delayed".into();
+        *core.oauth.trace_engine.lock().unwrap() = Some(Attempt {
+            owner: 7,
+            cancel: CancellationToken::new(),
+            grant: Some(grant),
+        });
+        let manual = "http://127.0.0.1:1234/v1";
+        let save =
+            async {
+                timeout(Duration::from_secs(5), requested.notified())
+                    .await
+                    .unwrap();
+                core.handle_route(
+                "providers.update",
+                &json!({"providerId":PROVIDER,"updates":{"baseUrl":manual,"apiKey":"manual-key"}}),
+                7,
+            ).await.unwrap();
+                release.notify_one();
+            };
+        let (late, ()) = tokio::join!(core.handle_route(finish, &args, 7), save);
+        assert_eq!(late.unwrap()["success"], false);
+        let saved = core.providers.get_provider(PROVIDER).unwrap().unwrap();
+        assert_eq!(saved.base_url, manual);
+        assert_eq!(saved.api_key, "manual-key");
+        assert!(core.oauth.trace_engine_key(&base).is_none());
 
         for cancelled in [true, false] {
             let (_, grant) = request_code(port).await.unwrap();

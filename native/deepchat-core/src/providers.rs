@@ -5206,13 +5206,14 @@ impl ProviderCatalogService {
 
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-            if id == "trace-engine"
-                && (explicit_key_action.is_some_and(|key| key != MASKED_API_KEY)
+            let replace_trace_connection = id == "trace-engine"
+                && (explicit_key_action
+                    .or_else(|| provider.get("apiKey").and_then(Value::as_str))
+                    .is_some_and(|key| key != MASKED_API_KEY)
                     || existing
                         .as_ref()
-                        .is_some_and(|old| old.base_url != base_url)
-                    || !next_plain_key.is_empty())
-            {
+                        .is_some_and(|old| old.base_url != base_url));
+            if replace_trace_connection {
                 tx.execute(
                     "DELETE FROM oauth_sessions WHERE provider_id = ?1",
                     params![id],
@@ -5246,7 +5247,11 @@ impl ProviderCatalogService {
                 ],
             )
             .map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())
+            tx.commit().map_err(|e| e.to_string())?;
+            if replace_trace_connection {
+                self.oauth.cancel_trace_engine(None);
+            }
+            Ok(())
         })?;
         self.ctx
             .emit("providers.changed", json!({ "providerIds": [id.clone()] }));
@@ -8481,6 +8486,9 @@ impl ProviderCatalogService {
                     )
                     .map_err(|e| e.to_string())?;
                     tx.commit().map_err(|e| e.to_string())?;
+                    if pid == "trace-engine" && changed > 0 {
+                        self.oauth.cancel_trace_engine(None);
+                    }
                     Ok(changed)
                 })?;
                 if changed == 0 {

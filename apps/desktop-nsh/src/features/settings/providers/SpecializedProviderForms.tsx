@@ -11,10 +11,11 @@ import { Badge, Button, InlineError, Input, pushToast, Select, StatusPill, tr } 
 export interface SpecializedProviderFormProps {
   providerId: string
   apiType: string
+  traceConnectDisabled: boolean
   onAuthChanged?: () => void
 }
 
-function TraceEngineConnect(props: { onConnected?: () => void }) {
+function TraceEngineConnect(props: { disabled: boolean; onConnected?: () => void }) {
   const busy = signal(false)
   const code = signal('')
   const error = signal('')
@@ -30,9 +31,12 @@ function TraceEngineConnect(props: { onConnected?: () => void }) {
       .catch(() => {})
   }
   cleanup(cancel)
+  effect(() => {
+    if (props.disabled) cancel()
+  })
 
   const connect = async () => {
-    if (busy()) return
+    if (busy() || props.disabled) return
     const id = ++attempt
     busy.set(true)
     error.set('')
@@ -76,7 +80,7 @@ function TraceEngineConnect(props: { onConnected?: () => void }) {
           testID="trace-engine-connect-button"
           size="sm"
           label={tr('settings.provider.traceEngineConnect')}
-          disabled={busy()}
+          disabled={busy() || props.disabled}
           onPress={() => void connect()}
         />
         <If when={busy()}>
@@ -605,7 +609,10 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
       </If>
 
       <If when={props.providerId === 'trace-engine'}>
-        <TraceEngineConnect onConnected={props.onAuthChanged} />
+        <TraceEngineConnect
+          disabled={props.traceConnectDisabled}
+          onConnected={props.onAuthChanged}
+        />
       </If>
 
       <If when={isCopilotOAuth()}>

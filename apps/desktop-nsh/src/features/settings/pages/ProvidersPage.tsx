@@ -1374,6 +1374,7 @@ export function ProvidersPage() {
               <SpecializedProviderForms
                 providerId={provider().id}
                 apiType={provider().apiType}
+                traceConnectDisabled={Boolean(apiKeyInput().trim()) || saving() || removingKey()}
                 onAuthChanged={() => void hydrateProviderDetail(provider())}
               />
 
