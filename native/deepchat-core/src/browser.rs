@@ -3208,7 +3208,7 @@ pub struct BrowserService {
     launch_lock: AsyncMutex<()>,
     child: Mutex<Option<Child>>,
     staged_imports: Mutex<HashMap<String, StagedImport>>,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     import_home_override: Mutex<Option<PathBuf>>,
 }
 
@@ -3233,12 +3233,12 @@ impl BrowserService {
             launch_lock: AsyncMutex::new(()),
             child: Mutex::new(None),
             staged_imports: Mutex::new(HashMap::new()),
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "macos"))]
             import_home_override: Mutex::new(None),
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     fn set_import_home_override(&self, home: Option<PathBuf>) {
         if let Ok(mut guard) = self.import_home_override.lock() {
             *guard = home;

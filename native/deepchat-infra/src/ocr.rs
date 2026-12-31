@@ -320,17 +320,14 @@ impl EncryptedOcrCache {
 }
 
 /// RAII temp directory guard guaranteeing cleanup even on panic/cancellation.
+#[cfg(any(target_os = "macos", test))]
 struct TempDirGuard {
     path: PathBuf,
     _lease: std::fs::File,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl TempDirGuard {
-    fn create() -> Result<Self, String> {
-        Self::create_in(&std::env::temp_dir())
-            .map_err(|e| format!("failed to create OCR temp dir: {e}"))
-    }
-
     fn create_in(root: &Path) -> std::io::Result<Self> {
         let path = root.join(format!("{OCR_TEMP_PREFIX}{}", Uuid::new_v4().simple()));
         let mut builder = std::fs::DirBuilder::new();
@@ -361,6 +358,7 @@ impl TempDirGuard {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
@@ -1477,12 +1475,13 @@ fn run_dim_ocr_on_bytes(bytes: &[u8], file_name: &str) -> Result<dim_ocr::Docume
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (bytes, file_name);
-        return Err("unavailable: Apple Vision text recognition requires macOS".into());
+        Err("unavailable: Apple Vision text recognition requires macOS".into())
     }
 
     #[cfg(target_os = "macos")]
     {
-        let work_dir = TempDirGuard::create()?;
+        let work_dir = TempDirGuard::create_in(&std::env::temp_dir())
+            .map_err(|e| format!("failed to create OCR temp dir: {e}"))?;
         let input_path = work_dir.path().join(file_name);
         std::fs::write(&input_path, bytes)
             .map_err(|e| format!("failed to write OCR temp input: {e}"))?;

@@ -30,10 +30,10 @@ pub fn default_user_data_dir() -> PathBuf {
 
     #[cfg(target_os = "linux")]
     {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            if !xdg.trim().is_empty() {
-                return PathBuf::from(xdg).join("DeepChat");
-            }
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join("DeepChat");
         }
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home).join(".config").join("DeepChat");

@@ -3129,14 +3129,13 @@ fn detect_total_memory_bytes() -> u64 {
     {
         if let Ok(txt) = fs::read_to_string("/proc/meminfo") {
             for line in txt.lines() {
-                if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    if let Some(kb) = rest
+                if let Some(rest) = line.strip_prefix("MemTotal:")
+                    && let Some(kb) = rest
                         .split_whitespace()
                         .next()
                         .and_then(|s| s.parse::<u64>().ok())
-                    {
-                        return kb * 1024;
-                    }
+                {
+                    return kb * 1024;
                 }
             }
         }

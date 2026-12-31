@@ -108,6 +108,7 @@ fn show_native_open_dialog(params: &Value) -> Result<Value, String> {
             "Select File"
         });
     let default_path = params.get("defaultPath").and_then(Value::as_str);
+    #[cfg(target_os = "macos")]
     let extensions: Vec<String> = params
         .get("filters")
         .and_then(Value::as_array)
@@ -214,7 +215,7 @@ fn show_native_open_dialog(params: &Value) -> Result<Value, String> {
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty())
             .collect();
-        return Ok(json!({ "canceled": paths.is_empty(), "filePaths": paths }));
+        Ok(json!({ "canceled": paths.is_empty(), "filePaths": paths }))
     }
 
     #[cfg(target_os = "linux")]
@@ -241,7 +242,7 @@ fn show_native_open_dialog(params: &Value) -> Result<Value, String> {
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty())
             .collect();
-        return Ok(json!({ "canceled": paths.is_empty(), "filePaths": paths }));
+        Ok(json!({ "canceled": paths.is_empty(), "filePaths": paths }))
     }
 }
 
@@ -302,7 +303,7 @@ fn show_native_save_dialog(params: &Value) -> Result<Value, String> {
         if path.is_empty() {
             return Ok(json!({ "canceled": true }));
         }
-        return Ok(json!({ "canceled": false, "filePath": path }));
+        Ok(json!({ "canceled": false, "filePath": path }))
     }
 
     #[cfg(target_os = "linux")]
@@ -325,7 +326,7 @@ fn show_native_save_dialog(params: &Value) -> Result<Value, String> {
         if path.is_empty() {
             return Ok(json!({ "canceled": true }));
         }
-        return Ok(json!({ "canceled": false, "filePath": path }));
+        Ok(json!({ "canceled": false, "filePath": path }))
     }
 }
 
