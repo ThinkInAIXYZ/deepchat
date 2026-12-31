@@ -398,7 +398,8 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   }
 
   const maxTokensSliderSpec = () => {
-    const limit = Math.max(1, Math.floor(activeModelCapabilities().maxTokensLimit))
+    const caps = activeModelCapabilities()
+    const limit = Math.max(1, Math.floor(caps.maxTokensLimit))
     const step =
       limit >= 1024 && limit % 512 === 0
         ? 512
@@ -411,9 +412,11 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               : limit >= 16 && limit % 8 === 0
                 ? 8
                 : 1
-    const min = limit >= 1024 ? 512 : Math.min(limit, step)
+    const required =
+      (thinkingBudgetSetting() ?? 0) > 0 ? (caps.thinkingBudgetRange.minOutputTokens ?? 0) : 0
+    const min = Math.min(limit, Math.max(required, limit >= 1024 ? 512 : step))
     const value = Math.max(min, Math.min(limit, maxTokensSetting()))
-    return { min, max: limit, step, value }
+    return { min, max: limit, step, value, required }
   }
 
   const handleSelectModel = (providerId: string, modelId: string) => {
@@ -1007,6 +1010,10 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                     <Slider
                       label={tr('settings.model.modelConfig.thinkingBudget.label')}
                       showValue
+                      disabled={
+                        (activeModelCapabilities().thinkingBudgetRange.minOutputTokens ?? 0) >
+                        activeModelCapabilities().maxTokensLimit
+                      }
                       value={thinkingBudgetSliderSpec().value}
                       min={thinkingBudgetSliderSpec().min}
                       max={thinkingBudgetSliderSpec().max}
@@ -1244,6 +1251,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   <Slider
                     label={tr('chat.advancedSettings.maxTokens')}
                     showValue
+                    disabled={maxTokensSliderSpec().min === maxTokensSliderSpec().max}
                     value={maxTokensSliderSpec().value}
                     min={maxTokensSliderSpec().min}
                     max={maxTokensSliderSpec().max}
@@ -1254,6 +1262,25 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                       void updateActiveGenerationSettings(activeSessionId(), { maxTokens: v })
                     }}
                   />
+                  <If when={maxTokensSetting() < maxTokensSliderSpec().required}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      label={
+                        maxTokensSliderSpec().required > maxTokensSliderSpec().max
+                          ? `${tr('settings.model.modelConfig.thinkingBudget.label')} → ${tr('settings.model.modelConfig.reasoningEffort.options.none')}`
+                          : `${tr('chat.advancedSettings.maxTokens')}  ${maxTokensSetting()} → ${maxTokensSliderSpec().required}`
+                      }
+                      onPress={() => {
+                        const spec = maxTokensSliderSpec()
+                        if (spec.required > spec.max) handleSelectThinkingBudget(0)
+                        else
+                          void updateActiveGenerationSettings(activeSessionId(), {
+                            maxTokens: spec.required
+                          })
+                      }}
+                    />
+                  </If>
                   <TextArea
                     label={tr('chat.advancedSettings.systemPrompt')}
                     value={systemPromptSetting()}

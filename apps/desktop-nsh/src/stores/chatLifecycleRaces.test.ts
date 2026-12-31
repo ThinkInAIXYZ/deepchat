@@ -1383,6 +1383,51 @@ describe('Permission approval display names strip deepchat_mcp_ prefix', () => {
 })
 
 describe('Composer settings mapping, write serialization, and capability alignment (B2/B5/B9)', () => {
+  test('a response or rollback cannot replace a newer debounced system prompt', async () => {
+    for (const fail of [false, true]) {
+      const sid = `prompt-${fail}`
+      const started = deferred()
+      const gate = deferred()
+      enqueueHandler('sessions.updateGenerationSettings', async () => {
+        started.resolve()
+        await gate.promise
+        if (fail) throw new Error('Save failed')
+        return { settings: { systemPrompt: 'A' } }
+      })
+      const first = updateActiveGenerationSettings(sid, { systemPrompt: 'A' })
+      await started.promise
+      await updateActiveGenerationSettings(sid, { systemPrompt: 'AB' }, { debounceMs: 300 })
+      gate.resolve()
+      expect(await first).toBe(!fail)
+      expect(systemPromptSetting()).toBe('AB')
+      expect(sessionGenerationById()[sid].systemPrompt).toBe('AB')
+      setHandler('sessions.updateGenerationSettings', (input) => ({ settings: input.settings }))
+      await updateActiveGenerationSettings(sid, { systemPrompt: systemPromptSetting() + 'C' })
+      expect(systemPromptSetting()).toBe('ABC')
+    }
+  })
+
+  test('thinking and output edits keep room for an Anthropic answer in either order', async () => {
+    activateNewThreadGenerationSettings()
+    setHandler('models.getConfig', () => ({ config: { maxTokens: 8192, thinkingBudget: 1024 } }))
+    setHandler('models.getCapabilities', () => ({
+      capabilities: {
+        supportsReasoning: true,
+        reasoningPortrait: { mode: 'budget', defaultEnabled: false, budget: { min: 1024 } },
+        thinkingBudgetRange: { min: 1024, minOutputTokens: 2048 }
+      }
+    }))
+    await refreshActiveModelCapabilities('anthropic', 'claude-haiku-4-5')
+    expect(thinkingBudgetSetting()).toBe(1024)
+    expect(getFirstTurnGenerationSettings()).toBeUndefined()
+    await updateActiveGenerationSettings(null, { maxTokens: 1024 })
+    expect(getFirstTurnGenerationSettings()).toEqual({ maxTokens: 2048 })
+    await updateActiveGenerationSettings(null, { thinkingBudget: 0, maxTokens: 1024 })
+    expect(maxTokensSetting()).toBe(1024)
+    await updateActiveGenerationSettings(null, { thinkingBudget: 1024 })
+    expect(getFirstTurnGenerationSettings()).toEqual({ thinkingBudget: 1024, maxTokens: 2048 })
+  })
+
   test('budget-mode, effort-mode, and fixed-mode capabilities avoid fabrication and sync NewThread defaults', async () => {
     // 1. Budget-only model (Gemini 2.5 Flash) — must NOT fabricate effort options!
     setHandler('models.getCapabilities', () => ({
@@ -1443,7 +1488,7 @@ describe('Composer settings mapping, write serialization, and capability alignme
     expect(systemPromptSetting()).toBe('Agent default prompt')
     expect(getFirstTurnGenerationSettings()).toBeUndefined()
 
-    // 2. Effort model with defaultEnabled: true (GPT-5.6) — preserves 'off' & 'max' and syncs first-turn payload
+    // 2. An unedited first turn inherits reasoning from the model.
     setHandler('models.getCapabilities', () => ({
       capabilities: {
         identity: {
@@ -1488,7 +1533,14 @@ describe('Composer settings mapping, write serialization, and capability alignme
       'max'
     ])
     expect(thinkingEffort()).toBe('medium')
-    expect(getFirstTurnGenerationSettings()).toEqual({ reasoningEffort: 'medium' })
+    expect(getFirstTurnGenerationSettings()).toBeUndefined()
+    enqueueHandler('models.getConfig', () => ({ config: { reasoningEffort: 'low' } }))
+    await refreshActiveModelCapabilities('openai', 'gpt-5.6')
+    expect(thinkingEffort()).toBe('low')
+    expect(getFirstTurnGenerationSettings()).toBeUndefined()
+    await updateActiveGenerationSettings(null, { reasoningEffort: 'high' })
+    expect(getFirstTurnGenerationSettings()).toEqual({ reasoningEffort: 'high' })
+    resetDraftGenerationOverrides()
 
     // 3. Effort model with defaultEnabled: false (Claude Opus 4.7) — offers 'off', defaults OFF
     setHandler('models.getCapabilities', () => ({
@@ -2004,7 +2056,7 @@ describe('Composer settings mapping, write serialization, and capability alignme
     await refreshActiveModelCapabilities('google', 'gemini-2.5-pro')
     expect(canDisableThinkingBudget(activeModelCapabilities())).toBe(false)
     expect(thinkingBudgetSetting()).toBe(-1)
-    expect(getFirstTurnGenerationSettings()).toEqual({ thinkingBudget: -1 })
+    expect(getFirstTurnGenerationSettings()).toBeUndefined()
 
     // Disableable gemini-2.5-flash (min: 0) allows off
     setHandler('models.getCapabilities', () => ({

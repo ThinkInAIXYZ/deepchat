@@ -49,6 +49,7 @@ export type ResolvedModelCapabilitySnapshot = {
     min?: number
     max?: number
     default?: number
+    minOutputTokens?: number
   }
   supportsSearch: boolean
   searchExecution?: 'provider'

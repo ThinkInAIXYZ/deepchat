@@ -4500,7 +4500,7 @@ impl ProviderCatalogService {
             .map(ResolvedReasoningPortrait::to_json)
             .unwrap_or(Value::Null);
 
-        let thinking_budget_range = if let Some(p) = &portrait {
+        let mut thinking_budget_range = if let Some(p) = &portrait {
             if p.has_budget_support() {
                 p.budget
                     .as_ref()
@@ -4515,6 +4515,16 @@ impl ProviderCatalogService {
             json!({})
         };
 
+        if portrait
+            .as_ref()
+            .is_some_and(|p| p.has_budget_support() || p.mode.as_deref() == Some("budget"))
+            && (Self::is_anthropic_route_with_conn(conn, provider_id, model_id, route_override)
+                || Self::is_bedrock_route_with_conn(conn, provider_id))
+        {
+            // Dim reserves half of small allowances for the answer. These routes
+            // require at least 1024 tokens left for explicit thinking.
+            thinking_budget_range["minOutputTokens"] = json!(2048);
+        }
         let ml = model_id.to_ascii_lowercase();
         let route_type = route_override
             .and_then(|ro| ro.get("type"))

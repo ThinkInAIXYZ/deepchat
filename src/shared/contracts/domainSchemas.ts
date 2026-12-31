@@ -521,6 +521,7 @@ export type ModelCapabilities = {
     min?: number
     max?: number
     default?: number
+    minOutputTokens?: number
   }
   supportsSearch: boolean
   searchExecution?: 'provider'

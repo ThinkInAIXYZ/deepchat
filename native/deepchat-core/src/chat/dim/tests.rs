@@ -5198,6 +5198,7 @@ async fn capabilities_policies_model_configs_set_model_and_video_gating() {
     assert_eq!(haiku["reasoningPortrait"]["defaultEnabled"], json!(false));
     assert_eq!(haiku["supportsReasoningEffort"], json!(false));
     assert_eq!(haiku["thinkingBudgetRange"]["min"], json!(1024));
+    assert_eq!(haiku["thinkingBudgetRange"]["minOutputTokens"], 2048);
 
     // B3: Temperature & Top-P request policies honor reasoningEnabled
     let k3 = core

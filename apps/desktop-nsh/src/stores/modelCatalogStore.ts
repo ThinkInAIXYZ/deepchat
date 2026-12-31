@@ -72,6 +72,7 @@ export type ThinkingEffortOption = 'off' | 'minimal' | 'low' | 'medium' | 'high'
 export interface ThinkingBudgetBounds {
   min?: number
   max?: number
+  minOutputTokens?: number
   default?: number
   auto?: number
   off?: number
@@ -86,6 +87,8 @@ export interface ActiveModelCapabilityBounds {
   thinkingBudgetRange: ThinkingBudgetBounds
   defaultReasoningEnabled?: boolean
   defaultReasoningEffort?: ThinkingEffortOption
+  configuredReasoningEffort?: ThinkingEffortOption
+  configuredThinkingBudget?: number
   defaultToolMode?: ToolMode
   defaultTemperature?: number
   temperatureMode: 'editable' | 'fixed' | 'unsupported'
@@ -148,6 +151,12 @@ export function resolveDefaultThinkingEffort(
   caps: ActiveModelCapabilityBounds
 ): ThinkingEffortOption {
   if (!caps.supportsReasoning || caps.effortOptions.length === 0) return 'off'
+  if (
+    caps.configuredReasoningEffort &&
+    caps.effortOptions.includes(caps.configuredReasoningEffort)
+  ) {
+    return caps.configuredReasoningEffort
+  }
   if (caps.defaultReasoningEnabled === false) return 'off'
   if (
     caps.defaultReasoningEffort &&
@@ -166,6 +175,14 @@ export function resolveDefaultThinkingEffort(
 
 export function resolveDefaultThinkingBudget(caps: ActiveModelCapabilityBounds): number | null {
   if (!caps.supportsReasoning || !caps.supportsThinkingBudget) return null
+  const configured = caps.configuredThinkingBudget
+  if (
+    configured !== undefined &&
+    (configured > 0 ||
+      (configured === -1 && caps.thinkingBudgetRange.auto === -1) ||
+      (configured === 0 && canDisableThinkingBudget(caps)))
+  )
+    return configured
   if (caps.defaultReasoningEnabled === false) return 0
   if (caps.defaultReasoningEnabled === true) {
     const range = caps.thinkingBudgetRange
@@ -1052,28 +1069,8 @@ export function setDraftGenerationField<K extends keyof SessionGenerationSetting
 }
 
 export function getFirstTurnGenerationSettings(): Partial<SessionGenerationSettings> | undefined {
-  const overrides: Partial<SessionGenerationSettings> = { ...draftGenerationOverrides() }
-  const caps = activeModelCapabilities()
-  if (
-    !caps.loading &&
-    caps.supportsReasoning &&
-    caps.defaultReasoningEnabled === true &&
-    overrides.reasoningEffort === undefined &&
-    overrides.thinkingBudget === undefined
-  ) {
-    if (caps.effortOptions.length > 0) {
-      const eff = resolveDefaultThinkingEffort(caps)
-      if (eff !== 'off') {
-        overrides.reasoningEffort = eff
-      }
-    } else if (caps.supportsThinkingBudget) {
-      const budget = resolveDefaultThinkingBudget(caps)
-      if (budget !== null && budget !== 0) {
-        overrides.thinkingBudget = budget
-      }
-    }
-  }
-  return Object.keys(overrides).length > 0 ? overrides : undefined
+  const overrides = draftGenerationOverrides()
+  return Object.keys(overrides).length > 0 ? { ...overrides } : undefined
 }
 
 export function applyGenerationStateToSignals(state: Partial<GenerationSettingsState>): void {
@@ -1201,6 +1198,7 @@ export async function hydrateSessionGenerationSettings(
     if ((generationWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart) {
       return
     }
+    if (debouncedGenerationPatchesBySession.has(sessionId)) return
     const raw = await createSessionClient().getSessionGenerationSettings(sessionId)
     if (!raw) return
     if ((generationWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart) {
@@ -1330,6 +1328,16 @@ export async function updateActiveGenerationSettings(
   patch: Partial<SessionGenerationSettings>,
   options?: { debounceMs?: number; refreshCapabilities?: boolean }
 ): Promise<boolean> {
+  if (patch.thinkingBudget !== undefined || patch.maxTokens !== undefined) {
+    const caps = activeModelCapabilities()
+    const min = caps.thinkingBudgetRange.minOutputTokens
+    const budget =
+      patch.thinkingBudget === undefined ? thinkingBudgetSetting() : patch.thinkingBudget
+    if (min && budget && budget > 0 && (patch.maxTokens ?? maxTokensSetting()) < min) {
+      if (caps.maxTokensLimit < min) return false
+      patch = { ...patch, maxTokens: min }
+    }
+  }
   const localPatch: Partial<GenerationSettingsState> = {}
   if (typeof patch.temperature === 'number' && Number.isFinite(patch.temperature)) {
     localPatch.temperature = patch.temperature
@@ -1385,6 +1393,8 @@ export async function updateActiveGenerationSettings(
 
   const debounceMs = options?.debounceMs ?? 0
   if (debounceMs > 0) {
+    // Invalidate an in-flight response or rollback as soon as the edit is visible.
+    bumpSessionGenerationWriteSeq(sessionId)
     const merged: Partial<SessionGenerationSettings> = {
       ...(debouncedGenerationPatchesBySession.get(sessionId) ?? {}),
       ...patch
@@ -1573,6 +1583,7 @@ export async function refreshActiveModelCapabilities(
     const portraitBudget = portrait?.budget
     const rangeFromCaps = caps?.thinkingBudgetRange ?? {}
     const thinkingBudgetRange: ThinkingBudgetBounds = {
+      ...(rangeFromCaps.minOutputTokens ? { minOutputTokens: rangeFromCaps.minOutputTokens } : {}),
       ...(typeof (portraitBudget?.min ?? rangeFromCaps.min) === 'number'
         ? { min: portraitBudget?.min ?? rangeFromCaps.min }
         : {}),
@@ -1636,6 +1647,8 @@ export async function refreshActiveModelCapabilities(
       thinkingBudgetRange,
       defaultReasoningEnabled,
       defaultReasoningEffort,
+      configuredReasoningEffort: parseThinkingEffort(cfg?.reasoningEffort) ?? undefined,
+      configuredThinkingBudget: cfg?.thinkingBudget,
       defaultToolMode,
       defaultTemperature,
       temperatureMode,
@@ -1676,7 +1689,10 @@ export async function refreshActiveModelCapabilities(
       if (activeGenerationOwnerId && activeGen) {
         sessionGenerationById.update((map) => ({
           ...map,
-          [activeGenerationOwnerId!]: { ...activeGen, thinkingBudget: resolvedBudget }
+          [activeGenerationOwnerId!]: {
+            ...map[activeGenerationOwnerId!],
+            thinkingBudget: resolvedBudget
+          }
         }))
       }
     } else if (thinkingBudgetSetting() === 0 && !canDisableThinkingBudget(nextCaps)) {
@@ -1685,7 +1701,10 @@ export async function refreshActiveModelCapabilities(
       if (activeGenerationOwnerId && activeGen) {
         sessionGenerationById.update((map) => ({
           ...map,
-          [activeGenerationOwnerId!]: { ...activeGen, thinkingBudget: resolvedBudget }
+          [activeGenerationOwnerId!]: {
+            ...map[activeGenerationOwnerId!],
+            thinkingBudget: resolvedBudget
+          }
         }))
       }
     }
