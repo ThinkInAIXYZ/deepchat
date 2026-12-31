@@ -12,6 +12,30 @@ afterAll(async () => {
   }
 })
 
+test('saving after a provider switch keeps the delayed model list with its owner', async () => {
+  for (const id of ['aiapi-network', 'tokendance']) {
+    await using app = await open('./src/TestProvidersPage.tsx', {
+      platform: 'macos',
+      width: 1200,
+      height: 1300
+    })
+    const save = 'id:provider-save-btn'
+    const oldRow = 'id:provider-toggle-model-first-model'
+    const newRow = `id:provider-toggle-model-${id}-model`
+    await app.waitUntil(() => app.shows(oldRow))
+    await app.press(`id:provider-row-${id}`)
+    expect(app.shows(oldRow)).toBe(false)
+    expect(app.enabled(save)).toBe(false)
+    await app.press('id:load-fields')
+    await app.waitUntil(() => app.enabled(save))
+    expect(app.shows(newRow)).toBe(false)
+    await app.press(save)
+    await app.waitUntil(() => app.shows(newRow))
+    await app.press(newRow)
+    expect(app.shows(`text:${id}/${id}-model`)).toBe(true)
+  }
+})
+
 test('uses monochrome provider marks and prefers the routed model family', async () => {
   const { resolveProviderIcon: icon } = await import('./src/ui/ProviderIcon')
   for (const id of ['haryai', 'spicyapi']) {

@@ -210,7 +210,9 @@ export function ProvidersPage() {
   const importCustomApiTypes = signal<Record<string, ProviderImportCustomApiType>>({})
   const importApplyResult = signal<ProviderImportApplyResult | null>(null)
 
-  let detailRequestSeq = 0
+  let connectionRequestSeq = 0
+  let modelRequestSeq = 0
+  const initializedProviderId = signal<string | null>(null)
   let detailProviderId = ''
   let draftEdits: Partial<Record<'apiKey' | 'baseUrl' | 'headers' | 'rateLimit' | 'qps', true>> = {}
 
@@ -243,18 +245,8 @@ export function ProvidersPage() {
     return list.filter((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q))
   }
 
-  const hydrateProviderDetail = async (provider: ProviderSummaryItem, credentialsOnly = false) => {
-    if (activeProvider()?.id !== provider.id) return
-    const seq = ++detailRequestSeq
-    keyStatus.set(null)
-    if (detailProviderId !== provider.id) {
-      detailProviderId = provider.id
-      draftEdits = {}
-      hasStoredApiKey.set(false)
-      maskedStoredKey.set('')
-      officialTokenDance.set(false)
-      isCustomProvider.set(provider.id.startsWith('custom-'))
-    }
+  const hydrateProviderModels = async (provider: ProviderSummaryItem) => {
+    const seq = ++modelRequestSeq
     const fallbackModels: ProviderModelRow[] = provider.models.map((m) => ({
       id: m.id,
       name: m.name,
@@ -265,57 +257,14 @@ export function ProvidersPage() {
     }))
 
     if (coreStatus().state !== 'ready') {
-      officialTokenDance.set(false)
       providerModels.set(fallbackModels)
+      detailLoading.set(false)
       return
     }
-
     detailLoading.set(true)
     try {
-      const [allProviders, dbModels] = await Promise.all([
-        createProviderClient().getProviders(),
-        credentialsOnly
-          ? null
-          : createModelClient()
-              .getDbProviderModels(provider.id)
-              .catch(() => [])
-      ])
-      if (seq !== detailRequestSeq || activeProvider()?.id !== provider.id) return
-      const detail = allProviders.find((p) => p.id === provider.id)
-      if (detail) {
-        if (!credentialsOnly) {
-          if (!draftEdits.baseUrl) baseUrlDraft.set(detail.baseUrl ?? '')
-          if (!draftEdits.rateLimit) rateLimitEnabled.set(Boolean(detail.rateLimit?.enabled))
-          if (!draftEdits.qps) rateLimitQps.set(String(detail.rateLimit?.qpsLimit ?? 5))
-          if (!draftEdits.headers)
-            customHeadersJson.set(JSON.stringify(detail.customHeaders ?? {}, null, 2))
-        }
-        hasStoredApiKey.set(Boolean(detail.apiKey?.trim()))
-        maskedStoredKey.set(maskKeyForSummary(detail.apiKey))
-        officialTokenDance.set(
-          provider.id === 'tokendance' &&
-            detail.apiType === 'openai-completions' &&
-            !detail.custom &&
-            isTokenDanceGateway(detail.baseUrl)
-        )
-        if ((provider.id === 'aiapi-network' || officialTokenDance()) && hasStoredApiKey()) {
-          void createProviderClient()
-            .getKeyStatus(provider.id)
-            .then((status) => {
-              if (seq === detailRequestSeq && activeProvider()?.id === provider.id) {
-                keyStatus.set(status)
-              }
-            })
-            .catch(() => {})
-        }
-        isCustomProvider.set(Boolean(detail.custom))
-      } else {
-        officialTokenDance.set(false)
-        hasStoredApiKey.set(false)
-        maskedStoredKey.set('')
-        isCustomProvider.set(provider.id.startsWith('custom-'))
-      }
-      if (!dbModels) return
+      const dbModels = await createModelClient().getDbProviderModels(provider.id)
+      if (seq !== modelRequestSeq || activeProvider()?.id !== provider.id) return
       if (dbModels.length > 0) {
         providerModels.set(
           dbModels.map((m) => ({
@@ -335,20 +284,92 @@ export function ProvidersPage() {
         providerModels.set(fallbackModels)
       }
     } catch {
-      if (!credentialsOnly && seq === detailRequestSeq) {
+      if (seq === modelRequestSeq && activeProvider()?.id === provider.id) {
         providerModels.set(fallbackModels)
       }
     } finally {
-      if (seq === detailRequestSeq && activeProvider()?.id === provider.id) {
-        detailLoading.set(false)
-      }
+      if (seq === modelRequestSeq) detailLoading.set(false)
     }
+  }
+
+  const hydrateProviderConnection = async (
+    provider: ProviderSummaryItem,
+    credentialsOnly = false
+  ) => {
+    const seq = ++connectionRequestSeq
+    keyStatus.set(null)
+    if (coreStatus().state !== 'ready') {
+      officialTokenDance.set(false)
+      if (offlinePreviewMode()) initializedProviderId.set(provider.id)
+      return
+    }
+    const allProviders = await createProviderClient()
+      .getProviders()
+      .catch(() => null)
+    if (!allProviders || seq !== connectionRequestSeq || activeProvider()?.id !== provider.id)
+      return
+    const detail = allProviders.find((p) => p.id === provider.id)
+    if (detail) {
+      if (!credentialsOnly) {
+        if (!draftEdits.baseUrl) baseUrlDraft.set(detail.baseUrl ?? '')
+        if (!draftEdits.rateLimit) rateLimitEnabled.set(Boolean(detail.rateLimit?.enabled))
+        if (!draftEdits.qps) rateLimitQps.set(String(detail.rateLimit?.qpsLimit ?? 5))
+        if (!draftEdits.headers)
+          customHeadersJson.set(JSON.stringify(detail.customHeaders ?? {}, null, 2))
+        initializedProviderId.set(provider.id)
+      }
+      hasStoredApiKey.set(Boolean(detail.apiKey?.trim()))
+      maskedStoredKey.set(maskKeyForSummary(detail.apiKey))
+      officialTokenDance.set(
+        provider.id === 'tokendance' &&
+          detail.apiType === 'openai-completions' &&
+          !detail.custom &&
+          isTokenDanceGateway(detail.baseUrl)
+      )
+      if ((provider.id === 'aiapi-network' || officialTokenDance()) && hasStoredApiKey()) {
+        void createProviderClient()
+          .getKeyStatus(provider.id)
+          .then((status) => {
+            if (seq === connectionRequestSeq && activeProvider()?.id === provider.id) {
+              keyStatus.set(status)
+            }
+          })
+          .catch(() => {})
+      }
+      isCustomProvider.set(Boolean(detail.custom))
+    } else {
+      initializedProviderId.set(null)
+      officialTokenDance.set(false)
+      hasStoredApiKey.set(false)
+      maskedStoredKey.set('')
+      isCustomProvider.set(provider.id.startsWith('custom-'))
+    }
+  }
+
+  const hydrateProviderDetail = async (provider: ProviderSummaryItem) => {
+    if (activeProvider()?.id !== provider.id) return
+    await Promise.all([hydrateProviderConnection(provider), hydrateProviderModels(provider)])
   }
 
   effect(() => {
     const provider = activeProvider()
     const ready = coreStatus().state === 'ready'
     if (!provider) return
+    if (detailProviderId !== provider.id) {
+      detailProviderId = provider.id
+      initializedProviderId.set(null)
+      providerModels.set([])
+      apiKeyInput.set('')
+      baseUrlDraft.set('')
+      customHeadersJson.set('{}')
+      rateLimitEnabled.set(false)
+      rateLimitQps.set('5')
+      draftEdits = {}
+      hasStoredApiKey.set(false)
+      maskedStoredKey.set('')
+      officialTokenDance.set(false)
+      isCustomProvider.set(provider.id.startsWith('custom-'))
+    }
     void ready
     queueMicrotask(() => void hydrateProviderDetail(provider))
   })
@@ -358,7 +379,6 @@ export function ProvidersPage() {
     requestSettingsLeaveAction(() => {
       selectedId.set(providerId)
       testResult.set(null)
-      apiKeyInput.set('')
       modelSearch.set('')
     })
   }
@@ -415,7 +435,8 @@ export function ProvidersPage() {
 
   const toggleModelEnabled = async (model: ProviderModelRow, enabled: boolean) => {
     const provider = activeProvider()
-    if (!provider) return
+    if (!provider || provider.id !== detailProviderId || !providerModels().includes(model)) return
+    const seq = modelRequestSeq
     if (coreStatus().state !== 'ready' && !offlinePreviewMode()) {
       pushToast({
         title: tr('common.error.operationFailed'),
@@ -431,6 +452,7 @@ export function ProvidersPage() {
         await createModelClient().updateModelStatus(provider.id, model.id, enabled)
         await loadModelCatalog()
       } catch (err) {
+        if (seq !== modelRequestSeq || activeProvider()?.id !== provider.id) return
         providerModels.update((list) =>
           list.map((m) => (m.id === model.id ? { ...m, enabled: prev } : m))
         )
@@ -514,7 +536,7 @@ export function ProvidersPage() {
   // H06: Validate custom headers JSON & rate limit BEFORE clearing apiKeyInput; only clear after save succeeds
   const saveProviderConfig = async () => {
     const provider = activeProvider()
-    if (!provider || saving()) return
+    if (!provider || initializedProviderId() !== provider.id || saving()) return
 
     let parsedHeaders: Record<string, string> | undefined
     const rawHeaders = customHeadersJson().trim()
@@ -585,7 +607,7 @@ export function ProvidersPage() {
         markSettingsDirty(false)
       }
       if (provider.id === 'aiapi-network' || provider.id === 'tokendance') {
-        void hydrateProviderDetail(provider, true)
+        void hydrateProviderConnection(provider, true)
       }
       pushToast({
         title: `${tr('common.saved')}: ${provider.name}`,
@@ -1327,6 +1349,7 @@ export function ProvidersPage() {
                   />
                   <Button
                     testID="provider-save-btn"
+                    disabled={initializedProviderId() !== provider().id}
                     variant="primary"
                     size="sm"
                     icon="save"
@@ -1548,13 +1571,19 @@ export function ProvidersPage() {
                                     return
                                   }
                                   const prev = providerModels()
+                                  const seq = modelRequestSeq
+                                  const providerId = provider().id
                                   providerModels.update((list) => list.filter((m) => m.id !== mid))
                                   if (coreStatus().state === 'ready') {
                                     void createModelClient()
-                                      .removeCustomModel(provider().id, mid)
+                                      .removeCustomModel(providerId, mid)
                                       .then(() => void loadModelCatalog())
                                       .catch((err) => {
-                                        providerModels.set(prev)
+                                        if (
+                                          seq === modelRequestSeq &&
+                                          activeProvider()?.id === providerId
+                                        )
+                                          providerModels.set(prev)
                                         pushToast({
                                           title: tr('common.error.operationFailed'),
                                           description:
@@ -1567,6 +1596,7 @@ export function ProvidersPage() {
                               />
                             </If>
                             <Switch
+                              testID={`provider-toggle-model-${model().id}`}
                               checked={model().enabled}
                               onChange={(v) => void toggleModelEnabled(model(), v)}
                             />
