@@ -4040,6 +4040,11 @@ impl ProviderCatalogService {
             caps.max_tokens = max_tok;
             caps.derived_max_tokens = true;
         }
+        // QuickSilver Pro has no catalog entry and its model list has no modality data.
+        if provider_id.eq_ignore_ascii_case("quicksilverpro") && lower == "deepseek-v4.1-flash-1214"
+        {
+            caps.vision = true;
+        }
         if is_text_only_input_provider(provider_id) {
             caps.vision = false;
         }
@@ -14709,6 +14714,7 @@ mod tests {
                 preset("quicksilverpro"),
                 &json!({"data":[
                     {"id":"deepseek-v4.1-flash-1214","context_length":1048576},
+                    {"id":"glm-5.4","context_length":1048576},
                     {"id":"jev-1.13","context_length":32000},
                     {"id":"trio-spark-v1.3","context_length":1024},
                     {"id":"flux.2-pro"},
@@ -14717,10 +14723,24 @@ mod tests {
                 ]}),
             )
             .unwrap();
-        assert_eq!(models.len(), 1);
+        assert_eq!(models.len(), 2);
         assert_eq!(models[0]["id"], "deepseek-v4.1-flash-1214");
         assert_eq!(models[0]["providerId"], "quicksilverpro");
         assert_eq!(models[0]["contextLength"], 1048576);
+        assert_eq!(models[1]["id"], "glm-5.4");
+        // Chat attachment routing reads the profile, before and after a model refresh.
+        for refreshed in [false, true] {
+            if refreshed {
+                svc.persist_discovered_models("quicksilverpro", &models, "remote")
+                    .unwrap();
+            }
+            for (model, vision) in models.iter().zip([true, false]) {
+                let id = model["id"].as_str().unwrap();
+                assert_eq!(model["vision"], vision, "{id}");
+                let (caps, _) = svc.generation_profile("quicksilverpro", id, &json!({}));
+                assert_eq!(caps.vision, vision, "{id} refreshed={refreshed}");
+            }
+        }
 
         let models = svc
             .discover_models_from_payload(
