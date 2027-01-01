@@ -21,6 +21,8 @@ concurrency:
 env:
   CI: 'true'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  # Match the workspace's nsh-core and QuickJS ABI.
+  NSH_VERSION: v0.10.1
 
 jobs:
   preflight:
@@ -91,7 +93,7 @@ jobs:
     name: nsh-package-macos(${{ matrix.arch }})
     needs: preflight
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -110,11 +112,11 @@ jobs:
 
       - name: Import Apple Developer ID signing certificate
         id: cert
-        if: env.CSC_LINK != '' && env.CSC_KEY_PASSWORD != ''
         env:
           CSC_LINK: ${{ secrets.DEEPCHAT_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.DEEPCHAT_CSC_KEY_PASS }}
         run: |
+          : "${CSC_LINK:?Missing signing certificate}" "${CSC_KEY_PASSWORD:?Missing certificate password}"
           KEYCHAIN_PATH="$RUNNER_TEMP/deepchat-signing.keychain-db"
           KEYCHAIN_PASS="$(uuidgen)"
           security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
@@ -133,20 +135,10 @@ jobs:
 
       - name: Build Freefall computer-use helper and plugin catalog
         env:
-          SIGN_IDENTITY: ${{ steps.cert.outputs.identity }}
-          CSC_LINK: ${{ secrets.DEEPCHAT_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.DEEPCHAT_CSC_KEY_PASS }}
+          CSC_KEYCHAIN: ${{ runner.temp }}/deepchat-signing.keychain-db
           DEEPCHAT_APPLE_NOTARY_TEAM_ID: ${{ secrets.DEEPCHAT_APPLE_NOTARY_TEAM_ID }}
-        run: |
-          if [[ -n "$SIGN_IDENTITY" && -n "$DEEPCHAT_APPLE_NOTARY_TEAM_ID" ]]; then
-            export PACKAGE_PURPOSE="distribution"
-            export build_for_release="2"
-            cargo xtask plugin bundle --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose distribution
-          else
-            unset CSC_LINK CSC_KEY_PASSWORD DEEPCHAT_APPLE_NOTARY_TEAM_ID build_for_release
-            export PACKAGE_PURPOSE="verification"
-            cargo xtask plugin bundle --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose verification
-          fi
+          build_for_release: '2'
+        run: cargo xtask plugin bundle --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose distribution
 
       - name: Package macOS NSH app, DMG, Squirrel.Mac ZIP, and NSH archive
         env:
@@ -155,21 +147,17 @@ jobs:
           DEEPCHAT_APPLE_NOTARY_TEAM_ID: ${{ secrets.DEEPCHAT_APPLE_NOTARY_TEAM_ID }}
           DEEPCHAT_APPLE_NOTARY_PASSWORD: ${{ secrets.DEEPCHAT_APPLE_NOTARY_PASSWORD }}
         run: |
-          sign_args=()
-          if [[ -n "$SIGN_IDENTITY" ]]; then
-            sign_args+=(--sign "$SIGN_IDENTITY")
-            if [[ -n "$DEEPCHAT_APPLE_NOTARY_USERNAME" && -n "$DEEPCHAT_APPLE_NOTARY_TEAM_ID" && -n "$DEEPCHAT_APPLE_NOTARY_PASSWORD" ]]; then
-              sign_args+=(--notarize)
-            fi
-          else
-            sign_args+=(--sign -)
-          fi
+          : "${SIGN_IDENTITY:?Missing Developer ID}" "${DEEPCHAT_APPLE_NOTARY_USERNAME:?Missing notary account}"
+          : "${DEEPCHAT_APPLE_NOTARY_TEAM_ID:?Missing team ID}" "${DEEPCHAT_APPLE_NOTARY_PASSWORD:?Missing notary password}"
+          out="dist-nsh/darwin-${{ matrix.arch }}"
           cargo xtask package \
             --target macos \
             --arch "${{ matrix.arch }}" \
             --require-helpers \
-            --out "dist-nsh/darwin-${{ matrix.arch }}" \
-            "${sign_args[@]}"
+            --out "$out" \
+            --sign "$SIGN_IDENTITY" --notarize
+          xcrun stapler validate "$out/DeepChat.app"
+          xcrun stapler validate "$out"/*.dmg
 
       - name: Upload macOS NSH package
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -184,7 +172,7 @@ jobs:
     name: nsh-package-windows(${{ matrix.arch }})
     needs: preflight
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2025-vs2026' }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -199,8 +187,9 @@ jobs:
       - name: Install NSH CLI and NSIS
         shell: pwsh
         run: |
+          "OPENSSL_SRC_PERL=$((Get-Command perl.exe).Source)" >> $env:GITHUB_ENV
           irm https://nsh.dev/install.ps1 | iex
-          "$env:USERPROFILE\.nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y --no-progress
             "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
