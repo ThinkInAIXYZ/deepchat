@@ -491,6 +491,7 @@ struct RunningServerState {
     prompts: Vec<Value>,
     resources: Vec<Value>,
     resource_templates: Vec<Value>,
+    started_manually_while_disabled: bool,
     #[allow(dead_code)]
     started_at: i64,
 }
@@ -1764,6 +1765,85 @@ impl McpService {
         Ok((cfg, saved_rev))
     }
 
+    fn update_existing_server_config_with_revision(
+        &self,
+        name: &str,
+        mutate: impl FnOnce(&mut Value) -> Result<(), String>,
+    ) -> Result<(Value, Value, u64), String> {
+        if name.trim().is_empty() {
+            return Err("MCP server name cannot be empty".into());
+        }
+        let (prev_cfg, saved, saved_rev, invalidated_sid) = {
+            let mut revisions = self
+                .server_revisions
+                .lock()
+                .map_err(|_| "MCP revision lock poisoned".to_string())?;
+            let Some(prev) = self.list_server_configs()?.remove(name) else {
+                return Err(format!("MCP server not found: {name}"));
+            };
+            let mut next = prev.clone();
+            mutate(&mut next)?;
+            normalize_server_config_in_place(&mut next);
+            let invalidated = attach_identity_metadata(&mut next, Some(&prev));
+            let now = now_ms();
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                conn.execute(
+                    "UPDATE mcp_servers SET config_json = ?2, updated_at = ?3 WHERE name = ?1",
+                    params![name, next.to_string(), now],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+            let should_bump = prev
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                != next
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                || prev.get("serverId") != next.get("serverId")
+                || server_runtime_config_changed(&prev, &next);
+            let saved_rev = if should_bump {
+                let entry = revisions.entry(name.to_string()).or_insert(0);
+                *entry += 1;
+                *entry
+            } else {
+                revisions.get(name).copied().unwrap_or(0)
+            };
+            let invalidated_sid = if invalidated {
+                next.get("serverId")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            } else {
+                None
+            };
+            (prev, next, saved_rev, invalidated_sid)
+        };
+        if let Some(sid) = invalidated_sid {
+            self.invalidate_bindings_for_server(&sid);
+        }
+        if is_builtin_inmemory_server(&saved) {
+            let refreshed = self.running.try_lock().ok().and_then(|mut running| {
+                running.get_mut(name).map(|state| {
+                    let info = Self::apply_builtin_config_to_running_state(state, name, &saved);
+                    let cached = CachedRunningServerTools::from_running(state);
+                    (info, cached)
+                })
+            });
+            if let Some(((_, _, missing_err), cached)) = refreshed {
+                self.set_running_tools_cache_entry(name, cached);
+                self.record_diag(name, |d| {
+                    d.connection_state = "running".into();
+                    d.lifecycle_status = "connected".into();
+                    d.last_error = missing_err;
+                });
+                self.publish_tool_catalog_snapshot();
+            }
+        }
+        Ok((prev_cfg, saved, saved_rev))
+    }
+
     /// Renames a server while strictly preserving its immutable `serverId`.
     pub fn rename_server(&self, old_name: &str, new_name: &str) -> Result<Value, String> {
         let cfg = {
@@ -2078,7 +2158,11 @@ impl McpService {
                         });
                         PublishOutcome::Failed { lc, reason, err }
                     }
-                    Ok(state) => {
+                    Ok(mut state) => {
+                        let cfg_enabled =
+                            cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                        state.started_manually_while_disabled =
+                            mode == ServerStartMode::Manual && !cfg_enabled;
                         let missing_required_config = state.missing_required_config();
                         let model_callable = state.is_model_callable();
                         let declared_tool_count = state.tools.len();
@@ -2244,7 +2328,14 @@ impl McpService {
             return self.refresh_running_builtin_server(name, saved).await;
         }
 
-        let was_running = self.running.lock().await.contains_key(name);
+        let running_info = self
+            .running
+            .lock()
+            .await
+            .get(name)
+            .map(|s| s.started_manually_while_disabled);
+        let was_running = running_info.is_some();
+        let was_manual_while_disabled = running_info == Some(true);
         let runtime_changed = server_runtime_config_changed(prev_cfg, saved);
         if prev_enabled && !next_enabled {
             let _ = self.stop_server_for_revision(name, saved_rev).await;
@@ -2256,14 +2347,25 @@ impl McpService {
             } else if !prev_enabled || runtime_changed {
                 let _ = self.start_server_auto(name, Some(saved_rev)).await;
             }
-        } else if was_running {
-            if !global_enabled {
+        } else if !was_manual_while_disabled || !global_enabled {
+            let needs_stop = was_running
+                || self
+                    .diagnostics
+                    .lock()
+                    .ok()
+                    .and_then(|g| {
+                        g.get(name).map(|d| {
+                            d.connection_state == "starting" || d.lifecycle_status == "connecting"
+                        })
+                    })
+                    .unwrap_or(false);
+            if needs_stop {
                 let _ = self.stop_server_for_revision(name, saved_rev).await;
-            } else if runtime_changed {
-                let _ = self
-                    .start_server_with_mode(name, ServerStartMode::Manual, Some(saved_rev))
-                    .await;
             }
+        } else if runtime_changed {
+            let _ = self
+                .start_server_with_mode(name, ServerStartMode::Manual, Some(saved_rev))
+                .await;
         }
         self.running.lock().await.contains_key(name)
     }
@@ -2477,6 +2579,7 @@ impl McpService {
             prompts: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
+            started_manually_while_disabled: false,
             started_at: now_ms(),
         }
     }
@@ -2678,6 +2781,7 @@ impl McpService {
             prompts,
             resources,
             resource_templates,
+            started_manually_while_disabled: false,
             started_at: now_ms(),
         })
     }
@@ -2860,28 +2964,41 @@ impl McpService {
             prompts: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
+            started_manually_while_disabled: false,
             started_at: now_ms(),
         };
 
-        let caps = init_result.get("capabilities");
-        let has_prompts_cap = caps.and_then(|c| c.get("prompts")).is_some();
-        let has_resources_cap = caps.and_then(|c| c.get("resources")).is_some();
+        let caps = init_result.get("capabilities").and_then(Value::as_object);
+        let has_tools_cap = caps
+            .and_then(|c| c.get("tools"))
+            .is_some_and(|v| !v.is_null());
+        let has_prompts_cap = caps
+            .and_then(|c| c.get("prompts"))
+            .is_some_and(|v| !v.is_null());
+        let has_resources_cap = caps
+            .and_then(|c| c.get("resources"))
+            .is_some_and(|v| !v.is_null());
 
         let raw_tools = self
-            .paginate_remote_list(&state, "tools/list", "tools")
+            .paginate_remote_list(&state, "tools/list", "tools", !has_tools_cap)
             .await?;
         state.tools = extract_validated_tools(&json!({ "tools": raw_tools }));
         if has_prompts_cap {
             state.prompts = self
-                .paginate_remote_list(&state, "prompts/list", "prompts")
+                .paginate_remote_list(&state, "prompts/list", "prompts", false)
                 .await?;
         }
         if has_resources_cap {
             state.resources = self
-                .paginate_remote_list(&state, "resources/list", "resources")
+                .paginate_remote_list(&state, "resources/list", "resources", false)
                 .await?;
             state.resource_templates = self
-                .paginate_remote_list(&state, "resources/templates/list", "resourceTemplates")
+                .paginate_remote_list(
+                    &state,
+                    "resources/templates/list",
+                    "resourceTemplates",
+                    true,
+                )
                 .await?;
         }
 
@@ -3139,6 +3256,7 @@ impl McpService {
         state: &RunningServerState,
         method: &str,
         list_key: &str,
+        allow_method_not_found: bool,
     ) -> Result<Vec<Value>, String> {
         let mut items = Vec::new();
         let mut seen_cursors: HashSet<String> = HashSet::new();
@@ -3151,15 +3269,18 @@ impl McpService {
             let res = match self.remote_rpc(state, method, params).await {
                 Ok(value) => value,
                 Err(err)
-                    if method != "tools/list" && err.starts_with("MCP RPC error (-32601):") =>
+                    if allow_method_not_found
+                        && cursor.is_none()
+                        && err.starts_with("MCP RPC error (-32601):") =>
                 {
                     break;
                 }
                 Err(err) => return Err(err),
             };
-            if let Some(arr) = res.get(list_key).and_then(Value::as_array) {
-                items.extend(arr.iter().cloned());
-            }
+            let arr = res.get(list_key).and_then(Value::as_array).ok_or_else(|| {
+                format!("MCP remote RPC `{method}` response missing `{list_key}` array")
+            })?;
+            items.extend(arr.iter().cloned());
             let next_cursor = res
                 .get("nextCursor")
                 .and_then(Value::as_str)
@@ -3549,6 +3670,108 @@ impl McpService {
         Ok(())
     }
 
+    async fn remove_server_config_and_stop(
+        &self,
+        name: &str,
+        require_existing: bool,
+    ) -> Result<(), String> {
+        enum RemoveAction {
+            RemovedRunning {
+                state: Box<RunningServerState>,
+                stop_rev: u64,
+            },
+            CancelledPending,
+            Noop,
+        }
+        let (was_builtin, action) = {
+            let mut running = self.running.lock().await;
+            let mut revisions = self
+                .server_revisions
+                .lock()
+                .map_err(|_| "MCP revision lock poisoned".to_string())?;
+            let existing = self.list_server_configs()?.remove(name);
+            let was_builtin = EXTERNAL_PRESET_NAMES.contains(&name)
+                || existing.as_ref().is_some_and(|c| {
+                    c.get("type").and_then(Value::as_str) == Some("inmemory")
+                        || c.get("source").and_then(Value::as_str) == Some("builtin")
+                });
+            let deleted = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                conn.execute("DELETE FROM mcp_servers WHERE name = ?1", params![name])
+                    .map_err(|e| e.to_string())
+            })?;
+            if require_existing && deleted == 0 {
+                return Err(format!("MCP server not found: {name}"));
+            }
+            let entry = revisions.entry(name.to_string()).or_insert(0);
+            *entry += 1;
+            let stop_rev = *entry;
+            let action = if let Some(state) = running.remove(name) {
+                self.remove_running_tools_cache_entry(name);
+                self.record_diag(name, |d| {
+                    d.connection_state = "stopped".into();
+                    d.lifecycle_status = "stopped".into();
+                    d.last_error = None;
+                });
+                RemoveAction::RemovedRunning {
+                    state: Box::new(state),
+                    stop_rev,
+                }
+            } else {
+                let was_connecting = self
+                    .diagnostics
+                    .lock()
+                    .ok()
+                    .and_then(|g| {
+                        g.get(name).map(|d| {
+                            d.connection_state == "starting" || d.lifecycle_status == "connecting"
+                        })
+                    })
+                    .unwrap_or(false);
+                if was_connecting {
+                    self.record_diag(name, |d| {
+                        d.connection_state = "stopped".into();
+                        d.lifecycle_status = "stopped".into();
+                        d.last_error = None;
+                    });
+                    RemoveAction::CancelledPending
+                } else {
+                    RemoveAction::Noop
+                }
+            };
+            (was_builtin, action)
+        };
+        if was_builtin {
+            let mut removed: Vec<String> = self
+                .get_mcp_setting("removedBuiltInServers")
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            if !removed.iter().any(|s| s == name) {
+                removed.push(name.to_string());
+                let _ = self.set_mcp_setting("removedBuiltInServers", &json!(removed));
+            }
+        }
+        match action {
+            RemoveAction::RemovedRunning { state, stop_rev } => {
+                self.publish_tool_catalog_snapshot();
+                Self::discard_unpublished_server_state(*state).await;
+                let still_owns = self
+                    .server_revisions
+                    .lock()
+                    .ok()
+                    .is_some_and(|g| g.get(name).copied().unwrap_or(0) == stop_rev);
+                if still_owns {
+                    self.emit_stopped_events(name);
+                }
+            }
+            RemoveAction::CancelledPending => {
+                self.emit_stopped_events(name);
+            }
+            RemoveAction::Noop => {}
+        }
+        self.emit_config_changed();
+        Ok(())
+    }
+
     /// Stops a running MCP server and reaps any on-demand stdio child process within <= 5s!
     pub async fn stop_server(&self, name: &str) -> bool {
         self.stop_server_with_expected_revision(name, None).await
@@ -3566,7 +3789,10 @@ impl McpService {
     ) -> bool {
         enum StopAction {
             Stale,
-            Removed(Box<RunningServerState>),
+            Removed {
+                state: Box<RunningServerState>,
+                stop_rev: u64,
+            },
             CancelledPending,
             Noop,
         }
@@ -3582,9 +3808,19 @@ impl McpService {
             {
                 StopAction::Stale
             } else {
-                *revisions.entry(name.to_string()).or_insert(0) += 1;
+                let entry = revisions.entry(name.to_string()).or_insert(0);
+                *entry += 1;
+                let stop_rev = *entry;
                 if let Some(state) = running.remove(name) {
-                    StopAction::Removed(Box::new(state))
+                    self.remove_running_tools_cache_entry(name);
+                    self.record_diag(name, |d| {
+                        d.connection_state = "stopped".into();
+                        d.lifecycle_status = "stopped".into();
+                    });
+                    StopAction::Removed {
+                        state: Box::new(state),
+                        stop_rev,
+                    }
                 } else {
                     let was_connecting = self
                         .diagnostics
@@ -3611,8 +3847,17 @@ impl McpService {
             }
         };
         match action {
-            StopAction::Removed(state) => {
-                self.finish_server_stop(name, *state).await;
+            StopAction::Removed { state, stop_rev } => {
+                self.publish_tool_catalog_snapshot();
+                Self::discard_unpublished_server_state(*state).await;
+                let still_owns = self
+                    .server_revisions
+                    .lock()
+                    .ok()
+                    .is_some_and(|g| g.get(name).copied().unwrap_or(0) == stop_rev);
+                if still_owns {
+                    self.emit_stopped_events(name);
+                }
                 true
             }
             StopAction::CancelledPending => {
@@ -7173,23 +7418,17 @@ impl McpService {
                 if let Err(err) = self.guard_not_plugin_owned(name, Some(&patch)) {
                     return Some(Err(err));
                 }
-                let mut cur = self
-                    .list_server_configs()
-                    .ok()
-                    .and_then(|mut m| m.remove(name))
-                    .unwrap_or_else(|| json!({}));
-                let prev_cfg = cur.clone();
-                if is_builtin_inmemory_server(&cur) {
-                    if let Err(err) = apply_builtin_server_update(name, &mut cur, &patch) {
-                        return Some(Err(err));
+                match self.update_existing_server_config_with_revision(name, |cur| {
+                    if is_builtin_inmemory_server(cur) {
+                        apply_builtin_server_update(name, cur, &patch)?;
+                    } else if let (Some(cm), Some(pm)) = (cur.as_object_mut(), patch.as_object()) {
+                        for (k, v) in pm {
+                            cm.insert(k.clone(), v.clone());
+                        }
                     }
-                } else if let (Some(cm), Some(pm)) = (cur.as_object_mut(), patch.as_object()) {
-                    for (k, v) in pm {
-                        cm.insert(k.clone(), v.clone());
-                    }
-                }
-                match self.save_server_config_with_revision(name, cur) {
-                    Ok((saved, saved_rev)) => {
+                    Ok(())
+                }) {
+                    Ok((prev_cfg, saved, saved_rev)) => {
                         let explicit_enabled = patch.get("enabled").and_then(Value::as_bool);
                         let _ = self
                             .reconcile_updated_server(
@@ -7215,46 +7454,10 @@ impl McpService {
                 if let Err(err) = self.guard_not_plugin_owned(name, None) {
                     return Some(Err(err));
                 }
-                let was_builtin = EXTERNAL_PRESET_NAMES.contains(&name)
-                    || self
-                        .list_server_configs()
-                        .ok()
-                        .and_then(|m| m.get(name).cloned())
-                        .is_some_and(|c| {
-                            c.get("type").and_then(Value::as_str) == Some("inmemory")
-                                || c.get("source").and_then(Value::as_str) == Some("builtin")
-                        });
-                let _ = self.stop_server(name).await;
-                let res = {
-                    let mut revisions = match self.server_revisions.lock() {
-                        Ok(g) => g,
-                        Err(_) => return Some(Err("MCP revision lock poisoned".to_string())),
-                    };
-                    let res = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        conn.execute("DELETE FROM mcp_servers WHERE name = ?1", params![name])
-                            .map_err(|e| e.to_string())?;
-                        Ok(())
-                    });
-                    if res.is_ok() {
-                        *revisions.entry(name.to_string()).or_insert(0) += 1;
-                    }
-                    res
-                };
-                if let Err(e) = res {
-                    return Some(Err(e));
+                match self.remove_server_config_and_stop(name, false).await {
+                    Ok(()) => Some(Ok(json!({ "removed": true }))),
+                    Err(e) => Some(Err(e)),
                 }
-                if was_builtin {
-                    let mut removed: Vec<String> = self
-                        .get_mcp_setting("removedBuiltInServers")
-                        .and_then(|v| serde_json::from_value(v).ok())
-                        .unwrap_or_default();
-                    if !removed.iter().any(|s| s == name) {
-                        removed.push(name.to_string());
-                        let _ = self.set_mcp_setting("removedBuiltInServers", &json!(removed));
-                    }
-                }
-                self.emit_config_changed();
-                Some(Ok(json!({ "removed": true })))
             }
             "mcp.setServerEnabled" => {
                 let name = input
@@ -7269,16 +7472,13 @@ impl McpService {
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let saved_rev = if let Ok(mut configs) = self.list_server_configs()
-                    && let Some(mut cfg) = configs.remove(name)
-                {
-                    cfg["enabled"] = json!(enabled);
-                    self.save_server_config_with_revision(name, cfg)
-                        .ok()
-                        .map(|(_, rev)| rev)
-                } else {
-                    None
-                };
+                let saved_rev = self
+                    .update_existing_server_config_with_revision(name, |cfg| {
+                        cfg["enabled"] = json!(enabled);
+                        Ok(())
+                    })
+                    .ok()
+                    .map(|(_, _, rev)| rev);
                 if enabled {
                     let _ = self
                         .start_server_with_mode(name, ServerStartMode::Manual, saved_rev)
@@ -7409,25 +7609,17 @@ impl McpService {
                 if let Err(err) = self.guard_not_plugin_owned(name, Some(&updates)) {
                     return Some(Err(err));
                 }
-                let Some(mut cur) = self
-                    .list_server_configs()
-                    .ok()
-                    .and_then(|mut m| m.remove(name))
-                else {
-                    return Some(Err(format!("MCP server not found: {name}")));
-                };
-                let prev_cfg = cur.clone();
-                if is_builtin_inmemory_server(&cur) {
-                    let mut mapped_patch = json!({});
-                    apply_public_updates_to_internal(&mut mapped_patch, &updates);
-                    if let Err(err) = apply_builtin_server_update(name, &mut cur, &mapped_patch) {
-                        return Some(Err(err));
+                match self.update_existing_server_config_with_revision(name, |cur| {
+                    if is_builtin_inmemory_server(cur) {
+                        let mut mapped_patch = json!({});
+                        apply_public_updates_to_internal(&mut mapped_patch, &updates);
+                        apply_builtin_server_update(name, cur, &mapped_patch)?;
+                    } else {
+                        apply_public_updates_to_internal(cur, &updates);
                     }
-                } else {
-                    apply_public_updates_to_internal(&mut cur, &updates);
-                }
-                match self.save_server_config_with_revision(name, cur) {
-                    Ok((saved, saved_rev)) => {
+                    Ok(())
+                }) {
+                    Ok((prev_cfg, saved, saved_rev)) => {
                         let explicit_enabled = updates.get("enabled").and_then(Value::as_bool);
                         let is_running = self
                             .reconcile_updated_server(
@@ -7457,18 +7649,14 @@ impl McpService {
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let Some(mut cfg) = self
-                    .list_server_configs()
-                    .ok()
-                    .and_then(|mut m| m.remove(name))
-                else {
-                    return Some(Err(format!("MCP server not found: {name}")));
-                };
-                cfg["enabled"] = json!(enabled);
-                let (saved, saved_rev) = match self.save_server_config_with_revision(name, cfg) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
-                };
+                let (_, saved, saved_rev) =
+                    match self.update_existing_server_config_with_revision(name, |cfg| {
+                        cfg["enabled"] = json!(enabled);
+                        Ok(())
+                    }) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    };
                 if enabled {
                     let _ = self
                         .start_server_with_mode(name, ServerStartMode::Manual, Some(saved_rev))
@@ -7530,50 +7718,10 @@ impl McpService {
                 if let Err(err) = self.guard_not_plugin_owned(name, None) {
                     return Some(Err(err));
                 }
-                let was_builtin = EXTERNAL_PRESET_NAMES.contains(&name)
-                    || self
-                        .list_server_configs()
-                        .ok()
-                        .and_then(|m| m.get(name).cloned())
-                        .is_some_and(|c| {
-                            c.get("type").and_then(Value::as_str) == Some("inmemory")
-                                || c.get("source").and_then(Value::as_str) == Some("builtin")
-                        });
-                let _ = self.stop_server(name).await;
-                let res = {
-                    let mut revisions = match self.server_revisions.lock() {
-                        Ok(g) => g,
-                        Err(_) => return Some(Err("MCP revision lock poisoned".to_string())),
-                    };
-                    let res = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        let changes = conn
-                            .execute("DELETE FROM mcp_servers WHERE name = ?1", params![name])
-                            .map_err(|e| e.to_string())?;
-                        if changes == 0 {
-                            return Err(format!("MCP server not found: {name}"));
-                        }
-                        Ok(())
-                    });
-                    if res.is_ok() {
-                        *revisions.entry(name.to_string()).or_insert(0) += 1;
-                    }
-                    res
-                };
-                if let Err(e) = res {
-                    return Some(Err(e));
+                match self.remove_server_config_and_stop(name, true).await {
+                    Ok(()) => Some(Ok(json!({ "serverName": name, "removed": true }))),
+                    Err(e) => Some(Err(e)),
                 }
-                if was_builtin {
-                    let mut removed: Vec<String> = self
-                        .get_mcp_setting("removedBuiltInServers")
-                        .and_then(|v| serde_json::from_value(v).ok())
-                        .unwrap_or_default();
-                    if !removed.iter().any(|s| s == name) {
-                        removed.push(name.to_string());
-                        let _ = self.set_mcp_setting("removedBuiltInServers", &json!(removed));
-                    }
-                }
-                self.emit_config_changed();
-                Some(Ok(json!({ "serverName": name, "removed": true })))
             }
 
             // === Tools, Prompts, Resources ===
@@ -15011,40 +15159,63 @@ done"#;
     #[tokio::test]
     async fn mcp_delayed_disable_reconciliation_does_not_invalidate_newer_enable_startup() {
         use axum::{Json, Router, routing::post};
+        use std::sync::atomic::AtomicUsize;
         use tokio::sync::Notify;
 
         let init_entered = Arc::new(Notify::new());
         let release_init = Arc::new(Notify::new());
+        let second_hits = Arc::new(AtomicUsize::new(0));
         let init_entered_srv = Arc::clone(&init_entered);
         let release_init_srv = Arc::clone(&release_init);
+        let second_hits_srv = Arc::clone(&second_hits);
 
-        let app = Router::new().route(
-            "/mcp-slow",
-            post(move |Json(req): Json<Value>| {
-                let init_entered = Arc::clone(&init_entered_srv);
-                let release_init = Arc::clone(&release_init_srv);
-                async move {
-                    let id = req.get("id").cloned().unwrap_or(json!(1));
-                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-                    let result = match method {
-                        "initialize" => {
-                            init_entered.notify_one();
-                            release_init.notified().await;
-                            json!({ "protocolVersion": "2025-03-26", "capabilities": {} })
-                        }
-                        "tools/list" => json!({
-                            "tools": [{
-                                "name": "enabled_tool",
-                                "description": "Active",
-                                "inputSchema": { "type": "object" }
-                            }]
-                        }),
-                        _ => json!({}),
-                    };
-                    Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
-                }
-            }),
-        );
+        let app = Router::new()
+            .route(
+                "/mcp-slow",
+                post(move |Json(req): Json<Value>| {
+                    let init_entered = Arc::clone(&init_entered_srv);
+                    let release_init = Arc::clone(&release_init_srv);
+                    async move {
+                        let id = req.get("id").cloned().unwrap_or(json!(1));
+                        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                        let result = match method {
+                            "initialize" => {
+                                init_entered.notify_one();
+                                release_init.notified().await;
+                                json!({ "protocolVersion": "2025-03-26", "capabilities": {} })
+                            }
+                            "tools/list" => json!({
+                                "tools": [{
+                                    "name": "enabled_tool",
+                                    "description": "Active",
+                                    "inputSchema": { "type": "object" }
+                                }]
+                            }),
+                            _ => json!({}),
+                        };
+                        Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                    }
+                }),
+            )
+            .route(
+                "/mcp-second",
+                post(move |Json(req): Json<Value>| {
+                    let second_hits = Arc::clone(&second_hits_srv);
+                    async move {
+                        second_hits.fetch_add(1, Ordering::SeqCst);
+                        let id = req.get("id").cloned().unwrap_or(json!(1));
+                        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                        let result = match method {
+                            "initialize" => {
+                                json!({ "protocolVersion": "2025-03-26", "capabilities": {} })
+                            }
+                            "tools/list" => json!({ "tools": [] }),
+                            _ => json!({}),
+                        };
+                        Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                    }
+                }),
+            );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -15066,7 +15237,7 @@ done"#;
             )
             .unwrap();
 
-        // Update A saves enabled=false, capturing disable_rev, then pauses before reconciling stop
+        // 1. Update A saves enabled=false, capturing disable_rev, then pauses before reconciling stop
         let mut disable_patch = enabled_cfg.clone();
         disable_patch["enabled"] = json!(false);
         let (disabled_cfg, disable_rev) = mcp
@@ -15097,6 +15268,42 @@ done"#;
         let (enable_res, ()) = tokio::join!(enable_b, delayed_disable_a);
         assert_eq!(enable_res.unwrap().unwrap()["updated"], true);
         assert!(mcp.running.lock().await.contains_key("flip-srv"));
+
+        // 2. Starting from an enabled, running server: pause update A after saving enabled=false,
+        // let B change baseUrl while keeping enabled=false -> must stop and NEVER restart on new URL
+        let running_enabled_cfg = mcp.list_server_configs().unwrap()["flip-srv"].clone();
+        let mut disable_patch_2 = running_enabled_cfg.clone();
+        disable_patch_2["enabled"] = json!(false);
+        let (disabled_cfg_a, disable_rev_a) = mcp
+            .save_server_config_with_revision("flip-srv", disable_patch_2)
+            .unwrap();
+
+        let second_url = format!("{origin}/mcp-second");
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({
+                "serverName": "flip-srv",
+                "config": { "baseUrl": second_url, "enabled": false }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let stale_a_running = mcp
+            .reconcile_updated_server(
+                "flip-srv",
+                &running_enabled_cfg,
+                &disabled_cfg_a,
+                Some(false),
+                disable_rev_a,
+            )
+            .await;
+        assert!(!stale_a_running);
+        assert!(!mcp.running.lock().await.contains_key("flip-srv"));
+        assert_eq!(second_hits.load(Ordering::SeqCst), 0);
+        let saved_after = mcp.list_server_configs().unwrap()["flip-srv"].clone();
+        assert_eq!(saved_after["enabled"], false);
+        assert_eq!(saved_after["baseUrl"], second_url);
 
         mcp.shutdown().await;
         server_task.abort();
@@ -15293,6 +15500,310 @@ done"#;
             Some("fresh-oauth-token")
         );
         assert!(!mcp.running.lock().await.contains_key("oauth-500"));
+
+        mcp.shutdown().await;
+        server_task.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_remove_with_slow_stdio_cleanup_cannot_leave_live_instance() {
+        use axum::{Json, Router, routing::post};
+
+        let app = Router::new().route(
+            "/mcp-http",
+            post(|Json(req): Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(json!(1));
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                let result = match method {
+                    "initialize" => json!({ "protocolVersion": "2025-03-26", "capabilities": {} }),
+                    "tools/list" => json!({ "tools": [] }),
+                    _ => json!({}),
+                };
+                Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        let term_marker = tmp.path().join("term-received");
+        let release_exit = tmp.path().join("release-exit");
+        let script = format!(
+            r#"trap 'printf ok > "{term}"; while [ ! -f "{release}" ]; do sleep 0.02; done; exit 0' TERM
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":"2025-03-26","capabilities":{{}}}}}}'
+      ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"tools":[]}}}}'
+      ;;
+  esac
+done"#,
+            term = term_marker.display(),
+            release = release_exit.display()
+        );
+
+        mcp.handle_route(
+            "mcp.addServer",
+            &json!({
+                "serverName": "slow-rm",
+                "config": {
+                    "type": "stdio",
+                    "command": "/bin/sh",
+                    "args": ["-c", script],
+                    "enabled": true
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(mcp.running.lock().await.contains_key("slow-rm"));
+        assert_eq!(mcp.active_stdio_process_count().await, 1);
+
+        let remove_payload = json!({ "serverName": "slow-rm" });
+        let remove_fut = mcp.handle_route("mcp.removeServer", &remove_payload);
+        let concurrent_update = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !term_marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("stdio child did not receive SIGTERM during removal");
+
+            let upd_err = mcp
+                .handle_route(
+                    "mcp.updateServer",
+                    &json!({
+                        "serverName": "slow-rm",
+                        "config": {
+                            "type": "http",
+                            "baseUrl": format!("{origin}/mcp-http"),
+                            "enabled": true
+                        }
+                    }),
+                )
+                .await
+                .unwrap()
+                .expect_err("update during removal cleanup must fail as not found");
+            assert!(upd_err.contains("not found"), "{upd_err}");
+
+            let pub_upd_err = mcp
+                .handle_route(
+                    "mcp.updatePublic",
+                    &json!({
+                        "serverName": "slow-rm",
+                        "updates": {
+                            "type": "http",
+                            "baseUrl": format!("{origin}/mcp-http")
+                        }
+                    }),
+                )
+                .await
+                .unwrap()
+                .expect_err("public update during removal cleanup must fail as not found");
+            assert!(pub_upd_err.contains("not found"), "{pub_upd_err}");
+
+            let start_err = mcp
+                .handle_route("mcp.startServer", &json!({ "serverName": "slow-rm" }))
+                .await
+                .unwrap()
+                .expect_err("start during removal cleanup must fail");
+            assert!(start_err.contains("not configured"), "{start_err}");
+            assert!(!mcp.running.lock().await.contains_key("slow-rm"));
+
+            std::fs::write(&release_exit, "go").unwrap();
+        };
+
+        let (rm_res, ()) = tokio::join!(remove_fut, concurrent_update);
+        assert_eq!(rm_res.unwrap().unwrap()["removed"], true);
+        assert!(!mcp.running.lock().await.contains_key("slow-rm"));
+        assert!(!mcp.list_server_configs().unwrap().contains_key("slow-rm"));
+        assert_eq!(mcp.active_stdio_process_count().await, 0);
+
+        // removePublic on a missing server still returns an explicit not-found error
+        let rm_missing = mcp
+            .handle_route("mcp.removePublic", &json!({ "serverName": "slow-rm" }))
+            .await
+            .unwrap()
+            .expect_err("removePublic on missing server must fail");
+        assert!(rm_missing.contains("not found"), "{rm_missing}");
+
+        mcp.shutdown().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_capabilities_honor_resources_only_and_require_list_arrays() {
+        use axum::{Json, Router, routing::post};
+
+        let app = Router::new()
+            .route(
+                "/resources-only",
+                post(|Json(req): Json<Value>| async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let payload = match method {
+                        "initialize" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": "2025-03-26",
+                                "capabilities": { "resources": {} }
+                            }
+                        }),
+                        "tools/list" | "resources/templates/list" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "Method not found" }
+                        }),
+                        "resources/list" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "resources": [{
+                                    "uri": "file:///guide.md",
+                                    "name": "guide"
+                                }]
+                            }
+                        }),
+                        _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                    };
+                    Json(payload)
+                }),
+            )
+            .route(
+                "/advertised-tools-unimplemented",
+                post(|Json(req): Json<Value>| async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let payload = match method {
+                        "initialize" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": "2025-03-26",
+                                "capabilities": { "tools": {} }
+                            }
+                        }),
+                        "tools/list" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "Method not found" }
+                        }),
+                        _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                    };
+                    Json(payload)
+                }),
+            )
+            .route(
+                "/malformed-tools-result",
+                post(|Json(req): Json<Value>| async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let result = match method {
+                        "initialize" => json!({
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": {} }
+                        }),
+                        "tools/list" => json!({}),
+                        _ => json!({}),
+                    };
+                    Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                }),
+            )
+            .route(
+                "/empty-tools-array",
+                post(|Json(req): Json<Value>| async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let result = match method {
+                        "initialize" => json!({
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": {} }
+                        }),
+                        "tools/list" => json!({ "tools": [] }),
+                        _ => json!({}),
+                    };
+                    Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        // 1. Resources-only server returning -32601 for unadvertised tools/list starts & fetches resources
+        mcp.save_server_config(
+            "res-only",
+            json!({ "type": "http", "baseUrl": format!("{origin}/resources-only"), "enabled": true }),
+        )
+        .unwrap();
+        let res_started = mcp.start_server("res-only").await.unwrap();
+        assert_eq!(res_started["started"], true);
+        assert_eq!(res_started["toolCount"], 0);
+        let listed_resources = mcp
+            .handle_route("mcp.listResources", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(listed_resources["resources"][0]["uri"], "file:///guide.md");
+
+        // 2. Server advertising tools must fail if tools/list returns -32601
+        mcp.save_server_config(
+            "bad-adv-tools",
+            json!({
+                "type": "http",
+                "baseUrl": format!("{origin}/advertised-tools-unimplemented"),
+                "enabled": true
+            }),
+        )
+        .unwrap();
+        let adv_err = mcp.start_server("bad-adv-tools").await.unwrap_err();
+        assert!(adv_err.contains("-32601"), "{adv_err}");
+        assert!(!mcp.running.lock().await.contains_key("bad-adv-tools"));
+
+        // 3. Successful tools/list returning result: {} without a `tools` array must fail
+        mcp.save_server_config(
+            "bad-tools-shape",
+            json!({
+                "type": "http",
+                "baseUrl": format!("{origin}/malformed-tools-result"),
+                "enabled": true
+            }),
+        )
+        .unwrap();
+        let shape_err = mcp.start_server("bad-tools-shape").await.unwrap_err();
+        assert!(shape_err.contains("missing `tools` array"), "{shape_err}");
+        assert!(!mcp.running.lock().await.contains_key("bad-tools-shape"));
+
+        // 4. Empty tools array is valid and starts cleanly
+        mcp.save_server_config(
+            "empty-tools",
+            json!({
+                "type": "http",
+                "baseUrl": format!("{origin}/empty-tools-array"),
+                "enabled": true
+            }),
+        )
+        .unwrap();
+        let empty_started = mcp.start_server("empty-tools").await.unwrap();
+        assert_eq!(empty_started["started"], true);
+        assert_eq!(empty_started["toolCount"], 0);
+        assert!(mcp.running.lock().await.contains_key("empty-tools"));
 
         mcp.shutdown().await;
         server_task.abort();
