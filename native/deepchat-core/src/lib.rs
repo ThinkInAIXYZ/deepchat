@@ -3156,6 +3156,16 @@ rl.on('line', (line) => {
         }
     }
 
+    // Return all six sections so a normal compaction needs no repair request.
+    pub(crate) const COMPACTION_SUMMARY: &str = concat!(
+        "## Current Task\nverified-summary\n\n",
+        "## Next Step\nContinue the task.\n\n",
+        "## User Rules\nNone.\n\n",
+        "## Key Paths\nNone.\n\n",
+        "## Ruled-Out Approaches\nNone.\n\n",
+        "## Completed Work\nNone."
+    );
+
     #[tokio::test]
     async fn conversation_stream_and_compaction_boundaries() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3191,7 +3201,7 @@ rl.on('line', (line) => {
                     let content = if filter {
                         "partial recap"
                     } else if summary {
-                        "verified-summary"
+                        COMPACTION_SUMMARY
                     } else {
                         "answer"
                     };
@@ -3224,7 +3234,7 @@ rl.on('line', (line) => {
             .create_session("deepchat", "Test", None, "mock-history", "gpt-mock", false)
             .unwrap();
         let sid = session["id"].as_str().unwrap();
-        let pair = |i: usize| {
+        let pair = |i: usize, result: &str| {
             core.sessions
                 .append_message(
                     sid,
@@ -3235,7 +3245,13 @@ rl.on('line', (line) => {
                 )
                 .unwrap();
             core.sessions
-                .append_message(sid, "assistant", "reply", "sent", &json!({}))
+                .append_message(
+                    sid,
+                    "assistant",
+                    &format!("reply-{i}! {result}"),
+                    "sent",
+                    &json!({}),
+                )
                 .unwrap();
         };
         let send = async |text: &'static str| {
@@ -3255,7 +3271,7 @@ rl.on('line', (line) => {
             .unwrap();
         };
         for i in 0..100 {
-            pair(i);
+            pair(i, "OK");
         }
         send("LATEST").await;
         assert!(requests.lock().unwrap()[0].contains("LATEST"));
@@ -3275,8 +3291,10 @@ rl.on('line', (line) => {
             .unwrap();
         // Dim keeps the most recent turn on a manual compaction.
         assert_eq!(compact["state"]["cursorOrderSeq"], 202);
+        // The overflow cut must save space even after retaining the questions and handoff.
+        let result = "Previous result. ".repeat(48);
         for i in 100..105 {
-            pair(i);
+            pair(i, &result);
         }
         send("OVERLIMIT").await;
         {
@@ -3284,10 +3302,11 @@ rl.on('line', (line) => {
             let log = &log[2..];
             assert_eq!(log.len(), 5);
             assert!(log[1].contains("question-0!") && log[1].contains("LATEST"));
-            assert!(log[2].contains("verified-summary") && !log[2].contains("question-0!"));
+            // Dim can carry user inputs across a cut. Replies distinguish the retained pairs.
+            assert!(log[2].contains("verified-summary") && !log[2].contains("reply-0!"));
             assert!(log[3].contains("question-102!") && !log[3].contains("question-103!"));
             assert!(log[4].contains("question-103!") && log[4].contains("OVERLIMIT"));
-            assert!(!log[4].contains("question-102!"));
+            assert!(log[4].contains("reply-103!") && !log[4].contains("reply-102!"));
         }
         send("PARTIAL").await;
         let rows = core.sessions.list_messages(sid, -1).unwrap();

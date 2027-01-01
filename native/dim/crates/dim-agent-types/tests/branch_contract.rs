@@ -73,7 +73,7 @@ fn every_internal_control_is_excluded_by_the_shared_v1_boundary() {
         }),
         EventKind::ApprovalRequest(ApprovalRequestData {
             approval_id: "approval".into(),
-            source: BranchSource::Tool {
+            source: ApprovalSource::Tool {
                 turn_id: "turn".into(),
                 request_id: "request".into(),
                 call_id: "call".into(),

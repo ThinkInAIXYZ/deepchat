@@ -27,12 +27,10 @@ tools.list({ type?, cursor? }) -> Page
   type: \"builtin\" | \"extension\" | \"mcp\" (or array); pass nextCursor as cursor while hasMore is true
   Page: {tools: [{name, type, server?, originalName?, temporary?, description}], total, returned, hasMore, nextCursor}
 tools.schema(name | names[]) -> [{name, inputSchema}]
-tools.call(name, args) -> tool result
+tools.call(name, args) -> {content}
   args is a JSON object.
-  {content, structuredContent?, isError?, ...}: content is a string or content blocks; structuredContent holds structured data.
-  Returning an unmodified result (even inside arrays or objects) outputs only {content}.
+  content is a string or content blocks.
   For the value alone: return (await tools.call(name, args)).content
-  For structured data: pick fields from result.structuredContent explicitly.
   A failed tool throws ToolCallError with code, message, and optional data. Catch only expected probe failures.
   Use Promise.all for independent reads and await edits before tests.
   run_js cannot call itself.

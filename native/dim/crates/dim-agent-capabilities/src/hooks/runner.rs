@@ -25,7 +25,7 @@ use dim_agent_runtime::{
     QueryValue, SessionConfig, SessionScope, Timeline, TimelineQuery, TimelineQueryScope,
 };
 use dim_agent_types::{
-    AgentEvent, ApprovalDecision, ApprovalRequestData, BranchSource, ContentBlock, EventKind,
+    AgentEvent, ApprovalDecision, ApprovalRequestData, ApprovalSource, ContentBlock, EventKind,
     InputBlock, InputMessageData, InputMode, JsonObject, PermissionPreset, PromptReference,
     ROOT_BRANCH_ID, TimelinePosition, ToolCall, ToolDefinition, ToolResultData, TurnOutcome,
     UserInput,
@@ -2082,7 +2082,7 @@ impl Branch {
         let bound = match &event.kind {
             EventKind::ToolResult(data) => self.binding.bound_definitions(&data.request_id).ok(),
             EventKind::ApprovalRequest(data) => match &data.source {
-                BranchSource::Tool { request_id, .. } => {
+                ApprovalSource::Tool { request_id, .. } => {
                     self.binding.bound_definitions(request_id).ok()
                 }
                 _ => None,
@@ -2567,7 +2567,7 @@ impl Branch {
             return Ok(());
         }
         let request_id = match &data.source {
-            BranchSource::Tool { request_id, .. } => Some(request_id.as_str()),
+            ApprovalSource::Tool { request_id, .. } => Some(request_id.as_str()),
             _ => None,
         };
         let aliases = self.tool_aliases(request_id, trigger, &bound).await?;
@@ -2645,7 +2645,7 @@ impl Branch {
             });
         }
         let request_id = match &request.source {
-            BranchSource::Tool { request_id, .. } => Some(request_id.as_str()),
+            ApprovalSource::Tool { request_id, .. } => Some(request_id.as_str()),
             _ => None,
         };
         let bound = request_id
@@ -2694,14 +2694,13 @@ impl Branch {
             "permission_decision".into(),
             Value::String(permission_decision.into()),
         );
-        if let BranchSource::Tool {
-            call_id, turn_id, ..
-        } = &request.source
-        {
+        if let Some(turn_id) = request.source.turn_id() {
+            payload.insert("turn_id".into(), Value::String(turn_id.to_owned()));
+            fields.turn_id = Some(turn_id.to_owned());
+        }
+        if let ApprovalSource::Tool { call_id, .. } = &request.source {
             payload.insert("tool_use_id".into(), Value::String(call_id.clone()));
-            payload.insert("turn_id".into(), Value::String(turn_id.clone()));
             fields.tool_use_id = Some(call_id.clone());
-            fields.turn_id = Some(turn_id.clone());
         }
         let unload = async {
             tokio::select! {
@@ -2862,12 +2861,11 @@ async fn approval_point(
         ),
         ("reason".to_owned(), Value::String(data.reason.clone())),
     ];
-    if let BranchSource::Tool {
-        call_id, turn_id, ..
-    } = &data.source
-    {
+    if let Some(turn_id) = data.source.turn_id() {
+        fields.push(("turn_id".to_owned(), Value::String(turn_id.to_owned())));
+    }
+    if let ApprovalSource::Tool { call_id, .. } = &data.source {
         fields.push(("tool_use_id".to_owned(), Value::String(call_id.clone())));
-        fields.push(("turn_id".to_owned(), Value::String(turn_id.clone())));
     }
 
     let noticed = handlers(snapshot, HookEvent::Notification, Some(&name), aliases);
@@ -3545,7 +3543,7 @@ mod tests {
     fn approval_request() -> ApprovalRequestData {
         ApprovalRequestData {
             approval_id: "approval-1".into(),
-            source: BranchSource::Host {
+            source: ApprovalSource::Host {
                 operation_id: "operation-1".into(),
             },
             call: ApprovalCallData {

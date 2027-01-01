@@ -1514,6 +1514,72 @@ async fn recorded_body(request: ModelRequest, connection: ModelConnection) -> Va
 }
 
 #[tokio::test]
+async fn chat_done_without_finish_reason_keeps_the_malformed_response_failure() {
+    for protocol in [ModelProtocol::OpenaiChat, ModelProtocol::OpenaiCompatible] {
+        let body = sse(&[
+            json!({"id":"c","object":"chat.completion.chunk","created":1,"model":"test-model","choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}),
+        ]) + "data: [DONE]\n\n";
+        let (fetch, requests) = recorded_fetch([body]);
+        let driver = driver_with(fetch);
+        let stream = driver
+            .invoke(
+                Arc::new(request()),
+                connection(protocol),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let output = chunks(stream).await;
+        assert!(
+            matches!(output.last(), Some(Err(HostError::Failed {kind: HostErrorKind::Other, model: Some(model), ..})) if model.kind == ModelFailureKind::MalformedResponse),
+            "{output:?}"
+        );
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn chat_tools_preserve_the_requested_effort_and_sampling() {
+    for model in [
+        "gpt-5.4",
+        "gpt-5.5",
+        "gpt-5.6-sol",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "relay-model",
+    ] {
+        for tools in [false, true] {
+            for effort in [None, Some("provider-default"), Some("none"), Some("medium")] {
+                let mut call = request();
+                call.model_id = model.into();
+                call.tools = tools.then(|| Arc::new(vec![function_tool()]));
+                let mut config = json!({"temperature":0.25});
+                if let Some(effort) = effort {
+                    config["reasoning"] = json!({"effort":effort});
+                }
+                call.config = Some(serde_json::from_value(config).unwrap());
+                let body = recorded_body(call, connection(ModelProtocol::OpenaiChat)).await;
+                let expected = effort.filter(|e| {
+                    *e != "provider-default" && !(model == "gpt-6-astra" && *e == "none")
+                });
+                assert_eq!(
+                    body.get("reasoning_effort"),
+                    expected.map(Value::from).as_ref(),
+                    "{body}"
+                );
+                let sampling = model == "relay-model"
+                    || (model.starts_with("gpt-5.") && effort == Some("none"));
+                assert_eq!(
+                    body.get("temperature"),
+                    sampling.then(|| json!(0.25)).as_ref(),
+                    "{body}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn official_route_search_without_function_tools_omits_tool_choice() {
     let body = recorded_body(
         search_request(Some(true), vec![Message::text(Role::User, "查一下")]),
@@ -1642,7 +1708,6 @@ async fn a_suggestion_request_after_a_search_turn_declares_no_search_tool() {
 async fn a_request_started_while_polling_the_stream_is_recorded_once() {
     use aimux_provider::language_model_message::LanguageModelMessage;
     use aimux_provider::options::CallOptions;
-    use aimux_provider_utils::observe_leaf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CountingFetch {
@@ -1668,7 +1733,6 @@ async fn a_request_started_while_polling_the_stream_is_recorded_once() {
 
     impl Drop for Recording {
         fn drop(&mut self) {
-            let _ = crate::recording::set_request_recording(None);
             let _ = std::fs::remove_dir_all(&self.directory);
         }
     }
@@ -1677,21 +1741,28 @@ async fn a_request_started_while_polling_the_stream_is_recorded_once() {
         directory: std::env::temp_dir()
             .join(format!("dim-recording-lazy-{}", uuid::Uuid::new_v4())),
     };
-    crate::recording::set_request_recording(Some(&recording.directory)).unwrap();
-    let capture =
-        crate::recording::capture("lazy-call".into(), false).expect("recording is enabled");
-    capture.input(
-        &CallOptions::new(vec![LanguageModelMessage::user_text("recorded")]),
-        "recording.test",
-        "test-model",
+    let instance = crate::ModelRequestRecording::default();
+    instance.set_directory(Some(&recording.directory)).unwrap();
+    let mut capture = instance
+        .capture(|| "lazy-call".into())
+        .expect("recording is enabled");
+    let mut options = CallOptions::new(vec![LanguageModelMessage::user_text("recorded")]);
+    options.provider_options = Some(
+        aimux_provider::shared::provider_namespace(
+            "test",
+            json!({"nested":[{"headers":{"x-trace":"private-trace"}}]}),
+        )
+        .unwrap(),
     );
-    let mut pending = capture.pending();
+    capture.input(&options, "recording.test", "test-model");
+    let recorder = capture.recorder.clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let fetch: FetchFunction = Arc::new(CountingFetch {
         calls: calls.clone(),
     });
-    let fetch = observe_leaf(Some(fetch));
-    let url = url::Url::parse("http://recording.test/v1/chat/completions").unwrap();
+    let fetch = capture.observe(fetch);
+    let url =
+        url::Url::parse("http://recording.test/v1/chat/completions?custom=private-query").unwrap();
     let lazy = futures_util::stream::once(async move {
         let mut response = fetch
             .fetch(FetchRequest::new(http::Method::POST, url))
@@ -1703,7 +1774,7 @@ async fn a_request_started_while_polling_the_stream_is_recorded_once() {
         Ok::<_, AiMuxError>(response.status.as_u16())
     })
     .boxed();
-    let mut stream = capture.scope_stream(lazy);
+    let mut stream = lazy;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,
@@ -1711,11 +1782,9 @@ async fn a_request_started_while_polling_the_stream_is_recorded_once() {
     );
     assert_eq!(stream.next().await.unwrap().unwrap(), 200);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    pending.cancelled();
-    drop(pending);
-    drop(stream);
-    capture.recorder.try_flush().unwrap();
     drop(capture);
+    drop(stream);
+    recorder.try_flush().unwrap();
 
     let content = std::fs::read_to_string(recording.directory.join("recordings.jsonl")).unwrap();
     let lines: Vec<Value> = content
@@ -1729,6 +1798,8 @@ async fn a_request_started_while_polling_the_stream_is_recorded_once() {
         1,
         "one cancelled lazy call keeps one line: {content}"
     );
+    assert!(!content.contains("private-trace"));
+    assert!(!content.contains("private-query"));
     assert_eq!(lines[0]["callId"], "lazy-call");
     assert_eq!(lines[0]["outcome"]["status"], "cancelled");
     assert_eq!(lines[0]["exchanges"].as_array().unwrap().len(), 1);

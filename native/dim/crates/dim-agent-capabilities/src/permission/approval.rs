@@ -17,7 +17,7 @@ use dim_agent_runtime::{
 };
 use dim_agent_types::{
     AgentEvent, ApprovalCallData, ApprovalCancelledData, ApprovalDecision, ApprovalRequestData,
-    ApprovalRespondData, ApprovalToolMeta, BranchSource, EventDraft, EventKind, McpToolOrigin,
+    ApprovalRespondData, ApprovalSource, ApprovalToolMeta, EventDraft, EventKind, McpToolOrigin,
     McpToolOwner, McpToolSource, PendingRequestSummary, PermissionRisk, TimelinePosition,
     grant::{GrantMode, GrantScope, SessionGrant},
 };
@@ -52,7 +52,7 @@ const SETTLED_TOOL_META: usize = 64;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdmitRequest {
     pub call: ApprovalCallData,
-    pub source: BranchSource,
+    pub source: ApprovalSource,
     pub risk: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
@@ -62,7 +62,7 @@ pub struct AdmitRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PromptRequest {
     pub call: ApprovalCallData,
-    pub source: BranchSource,
+    pub source: ApprovalSource,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<String>,
@@ -110,7 +110,7 @@ impl ApprovalToolMetas {
 }
 
 impl AdmitRequest {
-    pub fn new(call: ApprovalCallData, source: BranchSource, risk: Option<&str>) -> Self {
+    pub fn new(call: ApprovalCallData, source: ApprovalSource, risk: Option<&str>) -> Self {
         Self {
             call,
             source,
@@ -262,8 +262,8 @@ pub struct Approval {
 }
 
 impl Approval {
-    fn set_tool_live_approval(&self, source: &BranchSource, waiting: bool) {
-        if let BranchSource::Tool {
+    fn set_tool_live_approval(&self, source: &ApprovalSource, waiting: bool) {
+        if let ApprovalSource::Tool {
             request_id,
             call_id,
             ..
@@ -1382,7 +1382,7 @@ impl Approval {
                         turn_interrupted = true;
                     }
                     EventKind::ApprovalRequest(data) => {
-                        if let BranchSource::Tool {
+                        if let ApprovalSource::Tool {
                             request_id,
                             call_id,
                             ..

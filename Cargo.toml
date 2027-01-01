@@ -31,7 +31,7 @@ exclude = [
 [workspace.package]
 # Inherited by vendored native/dim/crates/* (MIT).
 # DeepChat crates declare explicit version, edition, license = "Apache-2.0", and publish = false.
-version = "0.1.0-alpha.44"
+version = "0.1.0-alpha.46"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"
@@ -56,11 +56,12 @@ rutis = "0.26.0"
 rutis-loader = { version = "0.26.0", features = ["runtimes"] }
 rutis-bridge = "0.26.0"
 
-# Aimux provider transport (pinned to match Dim & async-trait =0.1.92)
-aimux-core = { version = "=0.8.1" }
-aimux-provider = { version = "=0.8.1" }
-aimux-provider-utils = { version = "=0.8.1", features = ["ws"] }
-aimux-providers = { version = "=0.8.1", default-features = false }
+# Aimux provider transport (pinned to match Dim)
+aimux-core = { version = "=0.9.0" }
+aimux-devtools = { version = "=0.9.0" }
+aimux-provider = { version = "=0.9.0" }
+aimux-provider-utils = { version = "=0.9.0", features = ["ws"] }
+aimux-providers = { version = "=0.9.0", default-features = false }
 
 # Shared dependencies inherited by vendored Dim crates
 schemars = "1"

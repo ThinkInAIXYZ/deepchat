@@ -3,8 +3,8 @@ use crate::core::TailLock;
 use crate::lifecycle::{CloseOnce, guarded};
 use crate::*;
 use dim_agent_types::{
-    AgentEvent, BranchEndData, EventKind, InputMessageData, InterruptScope, StopInterruptData,
-    TimelinePosition,
+    AgentEvent, BranchEndData, EventKind, InputMessageData, InputMode, InterruptScope,
+    StopInterruptData, TimelinePosition,
 };
 use rutis::Ctx;
 use rutis::host::{CtxHost, FiberView};
@@ -441,7 +441,7 @@ impl BranchRuntime {
         data.validate()
             .map_err(|reason| AgentError::InvalidInput(reason.into()))
     }
-    fn admit_input(&self) -> Result<()> {
+    pub(crate) fn admit_input(&self) -> Result<()> {
         if self.ended() {
             return Err(AgentError::BranchEnded(self.id.clone()));
         }
@@ -704,6 +704,22 @@ impl BranchRuntime {
             }
         }
     }
+    fn can_share_stop(&self, interrupt: u64) -> bool {
+        if interrupt == 0 {
+            return true;
+        }
+        if self.dispatcher.sequence() < interrupt {
+            return !self
+                .timeline
+                .any_undispatched_after(interrupt, |event| match &event.kind {
+                    EventKind::ContextCompact(_) => true,
+                    EventKind::InputMessage(input) => input.effective_mode() != InputMode::Append,
+                    _ => false,
+                });
+        }
+        self.loop_snapshot()
+            .is_ok_and(|snapshot| snapshot.phase != LoopPhase::Running)
+    }
     pub(crate) fn stop(self: &Arc<Self>, reason: String) -> BoxFuture<'static, Result<u64>> {
         if self.close.started() {
             let id = self.id().to_owned();
@@ -712,14 +728,8 @@ impl BranchRuntime {
         let mut active = self.stop_operation.lock().unwrap();
         let (operation, written) = match &*active {
             Some((operation, written))
-                if !operation.finished() && {
-                    let interrupt = written.load(Ordering::Acquire);
-                    interrupt == 0
-                        || self.dispatcher.sequence() < interrupt
-                        || self
-                            .loop_snapshot()
-                            .is_ok_and(|snapshot| snapshot.phase != LoopPhase::Running)
-                } =>
+                if !operation.finished()
+                    && self.can_share_stop(written.load(Ordering::Acquire)) =>
             {
                 (operation.clone(), written.clone())
             }

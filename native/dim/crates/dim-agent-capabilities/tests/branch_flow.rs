@@ -110,28 +110,6 @@ impl ModelDriver for FlowModel {
             && messages[end - 1].role == Role::User
             && said(&messages[end - 1]).starts_with("tool:");
         let current = command && Some(end - 1) == request.operator_message();
-        let answered = if current {
-            let mut earlier = end - 1;
-            let mut summary = None;
-            while earlier > 0 {
-                earlier -= 1;
-                let text = said(&messages[earlier]);
-                if text.starts_with("<dim-digest>") {
-                    continue;
-                }
-                summary = (text.starts_with("<dim-summary>") && text.contains(ANSWERED_OPERATOR))
-                    .then_some(earlier);
-                break;
-            }
-            summary
-        } else {
-            None
-        };
-        if let Some(summary) = answered {
-            let mut echo = (*request).clone();
-            echo.messages.truncate(summary + 1);
-            return EchoModel.invoke(Arc::new(echo), connection, cancel);
-        }
         if !current {
             return EchoModel.invoke(request, connection, cancel);
         }
@@ -168,6 +146,7 @@ enum Rewrite {
 }
 #[derive(Default)]
 struct Probe {
+    switch_on_open: Mutex<Option<(String, String)>>,
     rewrite: Mutex<Rewrite>,
     entered: Notify,
     release: Notify,
@@ -202,6 +181,7 @@ async fn batch_reads(timeline: &Timeline) -> BatchReads {
     ]
 }
 struct ProbePlugin {
+    opening: Key<BranchOpening>,
     probe: Arc<Probe>,
     timeline: Key<Timeline>,
     dispatcher: Key<Dispatcher>,
@@ -216,6 +196,7 @@ impl ProbePlugin {
             timeline: names.key()?,
             dispatcher: names.key()?,
             identity: names.key()?,
+            opening: Key::of().instance(names.instance(BRANCH_GROUP)?),
             commands: names.key()?,
             registry: names.key()?,
         })
@@ -230,6 +211,7 @@ impl DynPlugin for ProbePlugin {
             self.timeline.erase(),
             self.dispatcher.erase(),
             self.identity.erase(),
+            self.opening.erase(),
             self.commands.erase(),
             self.registry.erase(),
         ]
@@ -242,6 +224,24 @@ impl DynPlugin for ProbePlugin {
             let commands = ctx.require_at(&self.commands)?;
             let registry = ctx.require_at(&self.registry)?;
             let probe = self.probe.clone();
+            if let Some((child, parent)) = probe.switch_on_open.lock().unwrap().clone()
+                && identity.identity().branch_id == child
+            {
+                let tree = commands.clone();
+                ctx.require_at(&self.opening)?
+                    .admit_with(Box::new(move |_| {
+                        Box::pin(async move {
+                            tree.set_default(
+                                parent,
+                                BranchSource::User {
+                                    operation_id: "on resume".into(),
+                                },
+                            )
+                            .await
+                            .map(|_| ())
+                        })
+                    }))?;
+            }
             *probe.commands.lock().unwrap() = Some(commands);
             *probe.tool_registry.lock().unwrap() = Some(registry);
             if identity.identity().branch_id == "main" {
@@ -2136,6 +2136,7 @@ async fn an_ending_line_refuses_updates_and_steer_replacements_while_its_turn_is
 
 #[derive(Default)]
 struct TestStore {
+    held_read: Mutex<Option<(BranchRead, CloseWindow)>>,
     memory: Arc<MemoryTimelineStore>,
     queries: Mutex<Vec<(String, Vec<String>)>>,
     event_queries: Mutex<Vec<String>>,
@@ -2148,6 +2149,40 @@ struct TestStore {
     seam: Mutex<Seam>,
     holding: tokio::sync::Notify,
     close_window: Mutex<Option<CloseWindow>>,
+}
+
+enum BranchRead {
+    Idle,
+    Identity,
+    Purpose,
+}
+impl BranchRead {
+    fn matches(&self, query: &QuerySpec, kinds: &[String]) -> bool {
+        let QuerySelect::Fields { fields } = &query.select else {
+            return false;
+        };
+        match self {
+            Self::Idle => {
+                kinds == ["input/message"]
+                    && fields.as_slice() == ["id"]
+                    && matches!(query.pick, Some(QueryPick::First))
+            }
+            Self::Identity => {
+                let Some(QueryFilter::And { conditions }) = &query.filter else {
+                    return false;
+                };
+                conditions.iter().any(|filter| {
+                    let QueryFilter::Any { field, condition } = filter else {
+                        return false;
+                    };
+                    field == "data.blocks"
+                        && matches!(condition.as_ref(), QueryFilter::In { values, .. }
+                            if values.iter().any(|key| key.as_str() == Some("branch:line")))
+                })
+            }
+            Self::Purpose => fields.as_slice() == ["data.prompt"],
+        }
+    }
 }
 
 type CloseWindow = (String, Arc<Notify>, Arc<Notify>);
@@ -2173,6 +2208,13 @@ impl TestStore {
     fn disarm(&self) {
         *self.armed.lock().unwrap() = None;
     }
+    fn hold_read(&self, branch: &str, read: BranchRead) -> (Arc<Notify>, Arc<Notify>) {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *self.held_read.lock().unwrap() =
+            Some((read, (branch.into(), entered.clone(), release.clone())));
+        (entered, release)
+    }
     fn slow_opening_read(&self, branch: &str, delay: Duration) {
         *self.slow.lock().unwrap() = Some((branch.into(), delay));
     }
@@ -2193,6 +2235,9 @@ impl TestStore {
     }
     fn hold_next_default(&self, branch: &str) {
         self.seam.lock().unwrap().armed = Some((branch.into(), "branch/default".into()));
+    }
+    fn hold_next_note(&self, branch: &str) {
+        self.seam.lock().unwrap().armed = Some((branch.into(), "default-note".into()));
     }
     fn hold_next_final(&self, branch: &str) {
         self.seam.lock().unwrap().armed = Some((branch.into(), "branch-final".into()));
@@ -2282,6 +2327,17 @@ impl TimelineStore for TestStore {
         }
         Box::pin(async move {
             let selected = query.filter.as_ref().map(kinds).unwrap_or_default();
+            let gate = self
+                .held_read
+                .lock()
+                .unwrap()
+                .take_if(|(read, (branch, _, _))| {
+                    branch == &scope.key.branch_id && read.matches(query, &selected)
+                });
+            if let Some((_, (_, entered, release))) = gate {
+                entered.notify_one();
+                release.notified().await;
+            }
             let slow = self.slow.lock().unwrap().clone();
             if selected.as_slice() == ["input/message"]
                 && let Some((branch, delay)) = slow
@@ -2392,10 +2448,12 @@ impl TimelineStore for TestStore {
         let mut seam = self.seam.lock().unwrap();
         let hold = seam.armed.as_ref().is_some_and(|(branch, kind)| {
             branch == &key.branch_id
-                && if kind == "branch-final" {
-                    events.iter().any(final_message)
-                } else {
-                    events.iter().any(|record| record.event.kind.key() == kind)
+                && match kind.as_str() {
+                    "branch-final" => events.iter().any(final_message),
+                    "default-note" => events.iter().any(|record| {
+                        !status_notes(std::slice::from_ref(&record.event)).is_empty()
+                    }),
+                    _ => events.iter().any(|record| record.event.kind.key() == kind),
                 }
         });
         if hold {
@@ -7837,7 +7895,7 @@ async fn a_nested_line_is_told_its_own_parent_at_open() {
             MemoryTimelineStore::default(),
         )))
         .session_value(Arc::new(HistoryRenderer::default()))
-        .process_value(Arc::new(ModelHost(Arc::new(EchoModel))))
+        .process_value(Arc::new(ModelHost(Arc::new(FlowModel))))
         .session_value(Arc::new(ToolHost::new(Arc::new(MockTools))))
         .session_value(Arc::new(PrepareContextHost(Arc::new(IdentityContext))))
         .session_value(Arc::new(ContextModelHost(Some(Arc::new(Compact)))))
@@ -14496,6 +14554,456 @@ async fn records_end(session: &Session, line: &str) {
     panic!("line {line} was never recorded as ended: an admitted end must settle under the tree");
 }
 
+async fn user_line(session: &Session, parent: &str, prompt: &str) -> String {
+    let line = soon(session.branch(
+        parent.into(),
+        0,
+        BranchOptions {
+            source: BranchSource::User {
+                operation_id: prompt.into(),
+            },
+            ..options(prompt)
+        },
+    ))
+    .await
+    .unwrap();
+    soon(session.idle(&line)).await.unwrap();
+    line
+}
+
+async fn start_switch(session: &Session, target: &str) -> tokio::task::JoinHandle<()> {
+    let moved = tokio::spawn({
+        let session = session.clone();
+        let target = target.to_owned();
+        async move { switch(&session, &target).await }
+    });
+    let tree = session.session_service::<TimelineTree>().unwrap();
+    soon(answers_default(&tree, target)).await;
+    assert!(
+        soon(dim_agent_capabilities::timeline_tree::lock_default(
+            &tree, target
+        ))
+        .await
+        .is_some()
+    );
+    moved
+}
+
+async fn restart_during_switch(
+    agent: &MinimalHost,
+    session: &Session,
+    branch: &str,
+    during: impl Future<Output = ()>,
+) {
+    use dim_agent_capabilities::timeline_tree::BranchLine;
+    let line = session.line(branch).unwrap();
+    let original = line.service::<BranchLine>().unwrap();
+    let (result, ()) = tokio::join!(agent.loader().restart("BranchTool"), during);
+    result.unwrap();
+    soon(async {
+        while !line
+            .service::<BranchLine>()
+            .is_ok_and(|current| !Arc::ptr_eq(&current, &original))
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn branch_writer_delivers_an_end_behind_a_note_awaiting_publication() {
+    let store = Arc::new(TestStore::default());
+    let probe = Arc::new(Probe::default());
+    let agent = MinimalHost::start(&builder_with_store(&probe, store.clone()))
+        .await
+        .unwrap();
+    let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+        .await
+        .unwrap();
+    let id = session.id().to_owned();
+    let b = user_line(&session, "main", "parent").await;
+    switch(&session, &b).await;
+    let child = open_line_from(&session, &b, "child").await;
+    quiet(&session, &b).await;
+    let key = format!(r#"<dim-branch-ended branch="{child}">"#);
+    session
+        .submit("pause dispatcher".into(), InputMode::Append, &b)
+        .await
+        .unwrap();
+    soon(probe.entered.notified()).await;
+    soon(session.end_branch(
+        &child,
+        BranchSource::Host {
+            operation_id: "end".into(),
+        },
+    ))
+    .await
+    .unwrap();
+    store.hold_next_note(&b);
+    let moved = start_switch(&session, "main").await;
+    soon(store.wait_holding()).await;
+    probe.release.notify_one();
+    soon(async {
+        while !store
+            .seam
+            .lock()
+            .unwrap()
+            .behind
+            .iter()
+            .any(|(_, batch, _)| {
+                batch.iter().any(|record| {
+                    !blocks_with(std::slice::from_ref(&record.event), &key).is_empty()
+                })
+            })
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    restart_during_switch(&agent, &session, &b, async {
+        soon(moved).await.unwrap();
+        store.release();
+    })
+    .await;
+    assert_eq!(
+        blocks_with(&local_events(&session, &b).await, &key).len(),
+        1
+    );
+    soon(agent.close()).await.unwrap();
+    let restored = setup_with(&store).await;
+    let session = soon(restored.restore_session(id, Default::default()))
+        .await
+        .unwrap();
+    assert_eq!(
+        blocks_with(&local_events(&session, &b).await, &key).len(),
+        1
+    );
+    soon(restored.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_note_order_survives_a_reload_during_purpose_read_or_publication() {
+    let mut histories = Vec::new();
+    for hold_purpose in [true, false] {
+        let store = Arc::new(TestStore::default());
+        let agent = setup_with(&store).await;
+        let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+            .await
+            .unwrap();
+        let b = if hold_purpose {
+            open_line(&session, "tool line").await
+        } else {
+            user_line(&session, "main", "user line").await
+        };
+        let c = user_line(&session, "main", "other").await;
+        let gate = if hold_purpose {
+            Some(store.hold_read("main", BranchRead::Purpose))
+        } else {
+            store.hold_next_note(&b);
+            None
+        };
+        let first = start_switch(&session, &b).await;
+        match &gate {
+            Some((entered, _)) => soon(entered.notified()).await,
+            None => soon(store.wait_holding()).await,
+        }
+        let second = start_switch(&session, &c).await;
+        let third = start_switch(&session, &b).await;
+        owed_notes(&session, &c, 2).await;
+        restart_during_switch(&agent, &session, &b, async {
+            soon(first).await.unwrap();
+            match gate {
+                Some((_, release)) => release.notify_one(),
+                None => store.release(),
+            }
+        })
+        .await;
+        soon(second).await.unwrap();
+        soon(third).await.unwrap();
+        switch(&session, "main").await;
+        let notes = status_notes(&local_events(&session, &b).await);
+        histories.push((notes, c));
+        soon(agent.close()).await.unwrap();
+    }
+    assert_eq!(
+        histories
+            .iter()
+            .map(|(notes, _)| notes.len())
+            .collect::<Vec<_>>(),
+        [4, 4]
+    );
+    for (notes, c) in histories {
+        for (note, (is_default, other)) in
+            notes
+                .iter()
+                .zip([(true, "main"), (false, &c), (true, &c), (false, "main")])
+        {
+            assert!(
+                note.contains(&format!(r#"default="{is_default}""#)),
+                "{note}"
+            );
+            let action = if is_default {
+                "switched from"
+            } else {
+                "moved from this line to"
+            };
+            assert!(note.contains(&format!("{action} line {other}.")), "{note}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_note_survives_delayed_dispatch_on_a_return_to_the_same_line() {
+    let probe = Arc::new(Probe::default());
+    let agent = setup(&probe).await;
+    let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+        .await
+        .unwrap();
+    let b = user_line(&session, "main", "b").await;
+    session
+        .submit("pause dispatcher".into(), InputMode::Append, &b)
+        .await
+        .unwrap();
+    soon(probe.entered.notified()).await;
+    switch(&session, &b).await;
+    session
+        .submit("pause dispatcher".into(), InputMode::Append, &b)
+        .await
+        .unwrap();
+    switch(&session, "main").await;
+    probe.release.notify_one();
+    soon(probe.entered.notified()).await;
+    switch(&session, &b).await;
+    let notes = status_notes(&local_events(&session, &b).await);
+    probe.release.notify_one();
+    soon(agent.close()).await.unwrap();
+    assert_eq!(notes.len(), 3);
+    assert_eq!(notes[0], notes[2]);
+    assert!(notes[1].contains(r#"default="false""#));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_note_survives_a_switch_during_branch_tool_reload() {
+    let store = Arc::new(TestStore::default());
+    let agent = setup_with(&store).await;
+    let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+        .await
+        .unwrap();
+    let b = user_line(&session, "main", "b").await;
+    let (entered, release) = store.hold_read(&b, BranchRead::Identity);
+    let during = async {
+        soon(entered.notified()).await;
+        switch(&session, &b).await;
+        assert_eq!(session.default_branch().unwrap(), b);
+        release.notify_one();
+    };
+    let (result, ()) = tokio::join!(agent.loader().restart("BranchTool"), during);
+    result.unwrap();
+    let events = soon(until_events(&session, &b, |events| {
+        !status_notes(events).is_empty()
+    }))
+    .await;
+    assert_eq!(status_notes(&events).len(), 1);
+    soon(agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_note_stays_queued_when_its_writer_unloads_before_the_reply() {
+    let agent = setup(&Arc::new(Probe::default())).await;
+    let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+        .await
+        .unwrap();
+    let mut held = dim_agent_capabilities::timeline_tree::testing::hold_writers(session.id());
+    let b = user_line(&session, "main", "b").await;
+    soon(held_writers(&mut held, &[&b])).await;
+    let tree = session.session_service::<TimelineTree>().unwrap();
+    let mut moved = Box::pin(switch(&session, &b));
+    tokio::select! {
+        _ = &mut moved => panic!("the switch did not wait for the installed writer"),
+        _ = answers_default(&tree, &b) => {}
+    }
+    restart_during_switch(&agent, &session, &b, async {
+        moved.await;
+        assert!(status_notes(&local_events(&session, &b).await).is_empty());
+        held.release();
+    })
+    .await;
+    soon(held_writers(&mut held, &[&b])).await;
+    switch(&session, "main").await;
+    let notes = status_notes(&local_events(&session, &b).await);
+    assert_eq!(notes.len(), 2);
+    assert!(notes[0].contains(r#"default="true""#));
+    assert!(notes[1].contains(r#"default="false""#));
+    soon(agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn branch_writer_delivers_an_end_during_session_close() {
+    let store = Arc::new(TestStore::default());
+    let probe = Arc::new(Probe::default());
+    let agent = MinimalHost::start(&builder_with_store(&probe, store.clone()))
+        .await
+        .unwrap();
+    let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+        .await
+        .unwrap();
+    let id = session.id().to_owned();
+    let a = open_line(&session, "one").await;
+    let b = open_line(&session, "two").await;
+    soon(session.idle("main")).await.unwrap();
+    let source = BranchSource::Host {
+        operation_id: "end".into(),
+    };
+    let mut hold = dim_agent_capabilities::timeline_tree::testing::hold_end_record(&id, &b);
+    let closing_b = tokio::spawn({
+        let session = session.clone();
+        let source = source.clone();
+        async move { session.end_branch(&b, source).await }
+    });
+    soon(hold.arrived()).await;
+    pause(&session, &probe).await;
+    soon(session.end_branch(&a, source)).await.unwrap();
+    let closing = session.close();
+    probe.release.notify_one();
+    let key = format!(r#"<dim-branch-ended branch="{a}">"#);
+    soon(until_events(&session, "main", |events| {
+        !blocks_with(events, &key).is_empty()
+    }))
+    .await;
+    hold.release();
+    assert!(matches!(
+        soon(closing_b).await.unwrap(),
+        Ok(()) | Err(AgentError::Closed(_))
+    ));
+    soon(closing).await.unwrap();
+    soon(agent.close()).await.unwrap();
+    let restored = setup_with(&store).await;
+    let session = soon(restored.restore_session(id, Default::default()))
+        .await
+        .unwrap();
+    let after = local_events(&session, "main").await;
+    assert_eq!(blocks_with(&after, &key).len(), 1);
+    soon(restored.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_note_does_not_block_a_switch_while_restoring_a_descendant() {
+    let store = Arc::new(TestStore::default());
+    let agent = setup_with(&store).await;
+    let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+        .await
+        .unwrap();
+    let id = session.id().to_owned();
+    let b = user_line(&session, "main", "parent").await;
+    let c = user_line(&session, &b, "child").await;
+    soon(agent.close()).await.unwrap();
+    let probe = Arc::new(Probe::default());
+    *probe.switch_on_open.lock().unwrap() = Some((c, b));
+    let mut builder = builder_with_store(&probe, store);
+    builder.startup_timeout(Duration::from_secs(2));
+    let agent = MinimalHost::start(&builder).await.unwrap();
+    soon(agent.restore_session(id, Default::default()))
+        .await
+        .unwrap();
+    soon(agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn branch_writer_finishes_an_idle_notice_during_branch_tool_reload() {
+    use dim_agent_capabilities::timeline_tree::BranchLine;
+    let store = Arc::new(TestStore::default());
+    let agent = setup_with(&store).await;
+    let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+        .await
+        .unwrap();
+    let b = open_line(&session, "one").await;
+    let key = format!(r#"<dim-branch-idle branch="{b}""#);
+    soon(until_events(&session, "main", |events| {
+        !blocks_with(events, &key).is_empty()
+    }))
+    .await;
+    soon(session.idle("main")).await.unwrap();
+    let line = session.line(&b).unwrap();
+    let original = line.service::<BranchLine>().unwrap();
+    let (entered, release) = store.hold_read(&b, BranchRead::Idle);
+    session
+        .submit("one more turn".into(), InputMode::Queue, &b)
+        .await
+        .unwrap();
+    soon(entered.notified()).await;
+    soon(session.idle(&b)).await.unwrap();
+    let during = async {
+        soon(async {
+            while line
+                .service::<BranchLine>()
+                .is_ok_and(|current| Arc::ptr_eq(&current, &original))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        release.notify_one();
+    };
+    let (result, ()) = tokio::join!(agent.loader().restart("BranchTool"), during);
+    result.unwrap();
+    let events = soon(until_events(&session, "main", |events| {
+        blocks_with(events, &key).len() >= 2
+    }))
+    .await;
+    assert_eq!(blocks_with(&events, &key).len(), 2);
+    soon(agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn branch_writer_stops_before_reading_the_parent_for_a_note_during_close() {
+    use dim_agent_capabilities::timeline_tree::BranchLine;
+    let store = Arc::new(TestStore::default());
+    let agent = setup_with(&store).await;
+    let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+        .await
+        .unwrap();
+    let b = open_line(&session, "one").await;
+    let key = format!(r#"<dim-branch-idle branch="{b}""#);
+    soon(until_events(&session, "main", |events| {
+        !blocks_with(events, &key).is_empty()
+    }))
+    .await;
+    soon(session.idle("main")).await.unwrap();
+    let line = session.line(&b).unwrap();
+    let (entered, release) = store.hold_read(&b, BranchRead::Idle);
+    for text in ["first", "second"] {
+        session
+            .submit(text.into(), InputMode::Queue, &b)
+            .await
+            .unwrap();
+        soon(session.idle(&b)).await.unwrap();
+        if text == "first" {
+            soon(entered.notified()).await;
+        }
+    }
+    let moved = start_switch(&session, &b).await;
+    let (reading, finish) = store.hold_read("main", BranchRead::Purpose);
+    let mut closing = session.close();
+    soon(moved).await.unwrap();
+    soon(async {
+        while line.service::<BranchLine>().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    release.notify_one();
+    tokio::select! {
+        result = soon(&mut closing) => result.unwrap(),
+        _ = reading.notified() => {
+            finish.notify_one();
+            soon(closing).await.unwrap();
+            panic!("closing tried to read the parent for a note the line cannot accept");
+        }
+    }
+    soon(agent.close()).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_committed_before_its_writer_starts_still_owes_its_note() {
     let probe = Arc::new(Probe::default());
@@ -14550,11 +15058,24 @@ async fn a_move_committed_before_its_writer_starts_still_owes_its_note() {
             .expect("the move commits")
         }
     };
-    switch(&b).await;
-    switch(&c).await;
-    switch(&b).await;
+    let first = switch(&b);
+    let second = switch(&c);
+    let third = switch(&b);
+    tokio::pin!(first, second, third);
+    for (target, mut pending) in [
+        (&b, first.as_mut()),
+        (&c, second.as_mut()),
+        (&b, third.as_mut()),
+    ] {
+        tokio::select! {
+            _ = &mut pending => panic!("switch to {target} replied before its writer started"),
+            _ = answers_default(&tree, target) => {}
+        }
+    }
     held.release();
-    let notes = owed_notes(&session, &b, 3).await;
+    tokio::join!(first, second, third);
+    let notes = status_notes(&local_events(&session, &b).await);
+    assert_eq!(notes.len(), 3);
     assert!(notes[0].contains(r#"default="true""#), "{}", notes[0]);
     assert!(notes[0].contains("switched from line main"), "{}", notes[0]);
     assert!(notes[1].contains(r#"default="false""#), "{}", notes[1]);
@@ -14571,7 +15092,8 @@ async fn a_move_committed_before_its_writer_starts_still_owes_its_note() {
         "{}",
         notes[2]
     );
-    let at_c = owed_notes(&session, &c, 2).await;
+    let at_c = status_notes(&local_events(&session, &c).await);
+    assert_eq!(at_c.len(), 2);
     assert!(at_c[0].contains(r#"default="true""#), "{}", at_c[0]);
     assert!(
         at_c[0].contains(&format!("switched from line {b}")),
@@ -14592,6 +15114,74 @@ async fn a_move_committed_before_its_writer_starts_still_owes_its_note() {
         "every queued move reaches its participant once, and none reaches the root"
     );
     soon(agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_note_on_the_previous_default_holds_only_its_own_reply() {
+    let store = Arc::new(TestStore::default());
+    let agent = setup_with(&store).await;
+    let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+        .await
+        .unwrap();
+    let b = user_line(&session, "main", "first").await;
+    let c = user_line(&session, "main", "second").await;
+    switch(&session, &b).await;
+    store.hold_next_note(&b);
+    let mut moved = Box::pin(switch(&session, &c));
+    tokio::select! {
+        biased;
+        _ = &mut moved => panic!("the reply skipped the previous default"),
+        _ = async {
+            store.wait_holding().await;
+            switch(&session, "main").await;
+            assert_eq!(status_notes(&local_events(&session, &c).await).len(), 2);
+        } => {}
+    }
+    store.release();
+    moved.await;
+    let notes = status_notes(&local_events(&session, &b).await);
+    assert_eq!(notes.len(), 2);
+    assert!(notes[1].contains(r#"default="false""#));
+    soon(agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_note_does_not_undo_the_move_and_is_recovered_on_load() {
+    for close_during_write in [false, true] {
+        let store = Arc::new(TestStore::default());
+        let agent = setup_with(&store).await;
+        let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
+            .await
+            .unwrap();
+        let id = session.id().to_owned();
+        let line = user_line(&session, "main", "switch here").await;
+        store.hold_next_note(&line);
+        let mut moved = Box::pin(switch(&session, &line));
+        tokio::select! {
+            _ = &mut moved => panic!("the reply preceded note publication"),
+            _ = store.wait_holding() => {}
+        }
+        assert_eq!(session.default_branch().unwrap(), line);
+        if close_during_write {
+            let closing = session.close();
+            moved.await;
+            store.release_failed();
+            let _ = soon(closing).await;
+        } else {
+            store.release_failed();
+            moved.await;
+        }
+        let _ = soon(agent.close()).await;
+        let restored = setup_with(&store).await;
+        let session = soon(restored.restore_session(id, Default::default()))
+            .await
+            .unwrap();
+        assert_eq!(session.default_branch().unwrap(), line);
+        let notes = status_notes(&local_events(&session, &line).await);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains(r#"default="true""#));
+        soon(restored.close()).await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -14658,6 +15248,11 @@ async fn a_cancelled_move_whose_publication_fails_keeps_the_tree_until_it_settle
         result = &mut moved => panic!("the move answered before its fact committed: {result:?}"),
         _ = store.wait_holding() => {}
     }
+    assert_eq!(
+        tree.default_branch().unwrap(),
+        dim_agent_types::ROOT_BRANCH_ID,
+        "an allocated move must stay invisible until publication"
+    );
     drop(moved);
     let mut next = Box::pin(tree.set_default_branch(
         second.clone(),

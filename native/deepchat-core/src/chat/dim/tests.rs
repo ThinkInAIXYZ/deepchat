@@ -2069,7 +2069,12 @@ async fn dim_recall_reads_compacted_turns_and_respects_session_preferences() {
         let messages = body["messages"].as_array().unwrap();
         let last = messages.last().unwrap();
         if body["messages"].to_string().contains("<transcript>") {
-            return reply(json!({"content":"Short summary"}), 20, 3);
+            return reply(json!({"content": crate::tests::COMPACTION_SUMMARY}), 20, 48);
+        }
+        // Compaction can retain user inputs verbatim. Put the search hit in an older reply.
+        if last["content"] == "List the records" {
+            let text = format!("orchard violet-628 {}", "old text ".repeat(800));
+            return reply(json!({"content": text}), 20, 1600);
         }
         if last["content"] == "Look back" {
             requests.lock().unwrap().push(body);
@@ -2080,12 +2085,7 @@ async fn dim_recall_reads_compacted_turns_and_respects_session_preferences() {
     })
     .await;
     let sid = session(&core, "History");
-    send(
-        &core,
-        &sid,
-        &format!("orchard violet-628 {}", "old text ".repeat(800)),
-    )
-    .await;
+    send(&core, &sid, "List the records").await;
     send(&core, &sid, "Keep this turn").await;
     let target = json!({"sessionId":sid});
     let compacted = core
@@ -2111,7 +2111,7 @@ async fn dim_recall_reads_compacted_turns_and_respects_session_preferences() {
     let requests = log.lock().unwrap();
     assert_eq!(requests.len(), 2);
     let history = requests[0]["messages"].to_string();
-    assert!(history.contains("Short summary") && !history.contains("violet-628"));
+    assert!(history.contains("verified-summary") && !history.contains("violet-628"));
     for (i, request) in requests.iter().enumerate() {
         let tools = request["tools"].as_array().unwrap();
         assert_eq!(
@@ -2166,7 +2166,7 @@ async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repe
             let mut log = log.lock().unwrap();
             log.push(text.clone());
             if text.contains("<transcript>") {
-                return reply(json!({"content": "verified-summary"}), 19, 3);
+                return reply(json!({"content": crate::tests::COMPACTION_SUMMARY}), 19, 48);
             }
             if log.len() == 1 {
                 let tool = call(0, "only", "read_file", json!({"path": "a"}));
@@ -2218,13 +2218,19 @@ async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repe
                 .append_message(
                     &sid,
                     "user",
-                    &json!({"text":format!("old-{i}")}).to_string(),
+                    &json!({"text":format!("request-{i}")}).to_string(),
                     "sent",
                     &meta,
                 )
                 .unwrap();
             core.sessions
-                .append_message(&sid, "assistant", &answer, "sent", &json!({}))
+                .append_message(
+                    &sid,
+                    "assistant",
+                    &format!("reply-{i} {answer}"),
+                    "sent",
+                    &json!({}),
+                )
                 .unwrap();
         }
         let effects = Arc::new(AtomicUsize::new(0));
@@ -2278,8 +2284,9 @@ async fn second_step_compacts_on_threshold_or_one_context_rejection_without_repe
         let last = log.last().unwrap();
         assert!(
             last.contains("verified-summary")
-                && last.contains("old-7")
-                && !last.contains("old-0")
+                && last.contains("request-7")
+                && last.contains("reply-7")
+                && !last.contains("reply-0")
                 && last.contains("result"),
             "{overflow} {trace:?}"
         );
@@ -3138,7 +3145,7 @@ async fn idle_context_occupancy_and_compaction_work_without_active_turn() {
     provider(&core, |body, _| {
         let text = body["messages"].to_string();
         if text.contains("<transcript>") {
-            reply(json!({"content": "idle-compacted-summary"}), 24, 6)
+            reply(json!({"content": crate::tests::COMPACTION_SUMMARY}), 24, 48)
         } else {
             reply(json!({"content": "ok"}), 10, 2)
         }

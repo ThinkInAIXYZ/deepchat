@@ -769,7 +769,7 @@ impl<'a> Narrative<'a> {
                     }
                 }
                 EventKind::ApprovalRequest(data) => {
-                    if let BranchSource::Tool {
+                    if let ApprovalSource::Tool {
                         request_id,
                         call_id,
                         ..

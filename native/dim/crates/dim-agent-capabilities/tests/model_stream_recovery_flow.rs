@@ -530,9 +530,18 @@ async fn an_idle_timeout_before_any_committed_event_retries_in_place() {
             "an idle timeout before any committed output retries in place; the turn ended with {ended:?}"
         );
 
-        send(&retry, reply("retry"));
-        drop(retry);
+        let mut progress = support::observe_progress(&session, "main").await;
+        let mut answer = reply("retry");
+        let end = answer.split_off(2);
+        send(&retry, answer);
         model.release.notify_one();
+        let preview = progress.wait_for(|p| p.text == "answer").await.unwrap().clone();
+        let events = chain_events(&session, "main", ..).await.unwrap();
+        let start = events.iter().find(|e| matches!(&e.kind, EventKind::ModelStart(d)
+            if Some(&d.request_id) == preview.request_id.as_ref())).unwrap();
+        assert_eq!(preview.text_after_sequence, Some(start.sequence));
+        send(&retry, end);
+        drop(retry);
         session.idle("main").await.unwrap();
 
         assert_eq!(model.calls.load(Ordering::SeqCst), 2);

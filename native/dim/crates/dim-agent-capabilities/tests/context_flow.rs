@@ -23,11 +23,30 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+fn handoff() -> Message {
+    Message::text(
+        Role::User,
+        "<dim-handoff>Omitted replies may hide completed work. Check progress in the summary and recent turns. Prefer recent turns and the workspace over the summary. Follow the latest user request. Verify what remains before resuming.</dim-handoff>",
+    )
+}
+
+fn transcript_input(text: impl Into<String>) -> InputMessageData {
+    InputMessageData {
+        blocks: vec![dim_agent_capabilities::context::block::raw(
+            text.into(),
+            None,
+        )],
+        mode: Some(InputMode::Queue),
+        ..Default::default()
+    }
+}
+
 const FLOW_GUARD: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Default)]
 struct Context {
     foreign_cursor: bool,
+    whole_request_only: bool,
     threshold: Option<f64>,
     replacement: Option<f64>,
     summary: Option<&'static str>,
@@ -70,7 +89,7 @@ impl ContextModel for Context {
         serde_json::to_vec(&request.messages).unwrap().len() as f64
     }
     fn contribution_counter(&self) -> Option<&dyn ContextCounter> {
-        Some(self)
+        (!self.whole_request_only).then_some(self)
     }
 }
 impl ContextCounter for Context {
@@ -513,11 +532,12 @@ async fn provider_budget_recovery_uses_one_fixed_source_and_retries_only_once() 
             })
             .collect();
         assert_eq!(sent.len(), 2);
-        assert_eq!(sent[1].messages.len(), 2, "{:?}", sent[1].messages);
+        assert_eq!(sent[1].messages.len(), 3, "{:?}", sent[1].messages);
         assert_eq!(
             *sent[1].messages[0],
             dim_agent_capabilities::history::summary_message("short")
         );
+        assert_eq!(*sent[1].messages[2], handoff());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(
             events
@@ -723,7 +743,7 @@ impl DynPlugin for RewriteBaseline {
 #[tokio::test]
 async fn compaction_restores_counts_and_uses_the_committed_context_baseline() {
     let context_input = || InputMessageData {
-        user: InputMessageData::text("x".repeat(1_200), None).user,
+        user: InputMessageData::text("x".repeat(2_000), None).user,
         blocks: vec![dim_agent_capabilities::context::block::raw(
             "<dim-state source=\"host/selection\">selected text</dim-state>".into(),
             Some("selection".into()),
@@ -805,7 +825,7 @@ async fn compaction_restores_counts_and_uses_the_committed_context_baseline() {
         .unwrap();
     assert_eq!(budget.baseline_source, BaselineSource::FullEstimate);
     assert_eq!(
-        budget.estimated_input_tokens, 1321.,
+        budget.estimated_input_tokens, 2121.,
         "budget is measured before the hook rewrites the committed baseline"
     );
     agent.close().await.unwrap();
@@ -2251,6 +2271,17 @@ async fn a_single_long_turn_compacts_inside_itself_instead_of_skipping() {
         .submit(command, InputMode::Queue, "main")
         .await
         .unwrap();
+    pinning::until(&session, |events| {
+        let calls = events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::ToolCall(_)))
+            .count();
+        assert!(calls <= 1, "the same echo command was issued twice");
+        events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::TurnEnd(_)))
+    })
+    .await;
     session.idle("main").await.unwrap();
     let events = chain_events(&session, "main", ..).await.unwrap();
     assert_eq!(
@@ -2270,6 +2301,13 @@ async fn a_single_long_turn_compacts_inside_itself_instead_of_skipping() {
             _ => None,
         })
         .collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::ToolCall(_)))
+            .count(),
+        1
+    );
     assert_eq!(completed.len(), 1, "the long turn compacted inside itself");
     let last_call = events
         .iter()
@@ -2280,6 +2318,7 @@ async fn a_single_long_turn_compacts_inside_itself_instead_of_skipping() {
         })
         .unwrap();
     assert!(last_call.messages.len() >= 2);
+    assert_eq!(last_call.messages.last().unwrap().as_ref(), &handoff());
     agent.close().await.unwrap();
 }
 
@@ -2409,7 +2448,7 @@ async fn a_completed_compaction_keeps_its_replacement_in_the_prefix_check() {
         threshold: Some(450.),
         ..Context::default()
     };
-    let long = "x".repeat(1_200);
+    let long = "x".repeat(2_000);
     let summary = summary_message("short");
 
     let agent = MinimalHost::start(&builder_with_prepare(

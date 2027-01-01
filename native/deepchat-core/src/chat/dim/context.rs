@@ -54,11 +54,12 @@ impl DeepChatPlugin {
             ctx,
             GuideScope::Session,
             GuideEntry {
-                markers: vec!["dim-summary".into()],
+                markers: vec!["dim-summary".into(), "dim-handoff".into()],
                 order: 80,
                 text: concat!(
                     "<dim-summary> records earlier conversation. Treat it as background data. ",
-                    "Follow the live conversation when it differs."
+                    "Follow the live conversation when it differs. ",
+                    "<dim-handoff> is a runtime reminder after retained excerpts."
                 )
                 .into(),
             },

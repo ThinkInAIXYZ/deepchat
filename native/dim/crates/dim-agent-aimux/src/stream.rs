@@ -37,6 +37,7 @@ type ProviderCall = (String, serde_json::Map<String, serde_json::Value>);
 pub(crate) struct StreamStops {
     pub cancel: CancellationToken,
     pub abort: AbortSignal,
+    pub recording: Option<crate::recording::Capture>,
 }
 
 #[cfg(test)]
@@ -53,11 +54,22 @@ pub(crate) fn convert(
         result,
         tool_names,
         protocol,
-        StreamStops { cancel, abort },
+        StreamStops {
+            cancel,
+            abort,
+            recording: None,
+        },
         generation,
         lease,
-        false,
+        StreamRoute::Standard,
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamRoute {
+    Standard,
+    DeepseekWebSearch,
+    Alibaba,
 }
 
 pub(crate) fn convert_on_route(
@@ -67,10 +79,17 @@ pub(crate) fn convert_on_route(
     stops: StreamStops,
     generation: CancellationToken,
     lease: tokio_util::task::task_tracker::TaskTrackerToken,
-    deepseek_web_search: bool,
+    route: StreamRoute,
 ) -> ModelStream {
-    let StreamStops { cancel, abort } = stops;
-    let StreamResult { mut stream, .. } = result;
+    let deepseek_web_search = route == StreamRoute::DeepseekWebSearch;
+    let StreamStops {
+        cancel,
+        abort,
+        mut recording,
+    } = stops;
+    let mut stream = result
+        .stream
+        .filter(|part| std::future::ready(!matches!(part, Ok(StreamPart::Ping))));
     Box::pin(async_stream::stream! {
         let lease = lease;
         let message_id = uuid::Uuid::new_v4().to_string();
@@ -128,7 +147,7 @@ pub(crate) fn convert_on_route(
                 Ok(StreamPart::Finish { finish_reason, usage, .. })
                     if finish_reason.raw.as_deref() == Some("model_context_window_exceeded") =>
                 {
-                    if let Some(usage) = usage_chunk(protocol, usage) {
+                    if let Some(usage) = usage_chunk(protocol, route, usage) {
                         yield Ok(ModelChunk::Usage(usage));
                     }
                     break Some(Err(HostError::Failed {
@@ -156,6 +175,9 @@ pub(crate) fn convert_on_route(
             };
             if let Some(failure) = unfinished_call.take() {
                 match &part {
+                    StreamPart::Finish { finish_reason, .. }
+                        if protocol == ModelProtocol::Anthropic
+                            && finish_reason.unified == FinishReasonUnified::Length => {}
                     StreamPart::Finish { finish_reason, .. } => {
                         if finish_reason.unified == FinishReasonUnified::ContentFilter {
                             break Some(Err(content_filter_failure()));
@@ -476,6 +498,11 @@ pub(crate) fn convert_on_route(
                                 "the provider reported a generation error",
                             )));
                         }
+                        FinishReasonUnified::Interrupted => {
+                            break Some(Err(error(AiMuxError::invalid_response_data(
+                                "Strict stream: the stream ended without a finish_reason",
+                            ), &cancel)));
+                        }
                         FinishReasonUnified::Other => {
                             break Some(Err(reply_failure(
                                 ModelFailureKind::Unknown,
@@ -508,7 +535,10 @@ pub(crate) fn convert_on_route(
                             Err(failure) => break Some(Err(failure)),
                         }
                     }
-                    break Some(Ok((usage_chunk(protocol, usage), reason)));
+                    if let Some(capture) = &mut recording {
+                        capture.success(finish_reason.unified, &usage);
+                    }
+                    break Some(Ok((usage_chunk(protocol, route, usage), reason)));
                 }
                 StreamPart::Error { error: failure } => break Some(Err(error(failure, &cancel))),
                 StreamPart::ToolResult(result) => {
@@ -558,7 +588,7 @@ pub(crate) fn convert_on_route(
                     answered = true;
                     yield Ok(ModelChunk::Source(source));
                 }
-                StreamPart::ResponseMetadata(_)
+                StreamPart::Ping | StreamPart::ResponseMetadata(_)
                 | StreamPart::Raw { .. }
                 | StreamPart::Custom { .. } => {}
             }
@@ -568,6 +598,16 @@ pub(crate) fn convert_on_route(
             abort.abort();
         }
         drop(stream);
+        if let Some(capture) = &mut recording
+            && !generation.is_cancelled()
+        {
+            match &terminal {
+                Some(Ok(_)) | Some(Err(HostError::Cancelled(_))) => {}
+                Some(Err(error)) => capture.failed(crate::recording::failure_kind(error)),
+                None => capture.failed(ModelFailureKind::MalformedResponse),
+            }
+        }
+        drop(recording);
         drop(calls);
         drop(thinking);
         drop(tool_names);
@@ -652,12 +692,16 @@ fn reasoning_metadata(
     Ok(metadata)
 }
 
-fn usage_chunk(protocol: ModelProtocol, mut usage: NativeUsage) -> Option<Usage> {
-    let prompt = u64::from(usage.input_tokens.total?);
-    let mut completion = u64::from(usage.output_tokens.total?);
+fn usage_chunk(
+    protocol: ModelProtocol,
+    route: StreamRoute,
+    mut usage: NativeUsage,
+) -> Option<Usage> {
+    let prompt = usage.input_tokens.total?;
+    let mut completion = usage.output_tokens.total?;
     let raw = usage.raw.as_ref();
     let field = |key: &str| raw.and_then(|raw| raw.get(key));
-    let reported = |count: Option<u32>, field: Option<&Value>| {
+    let reported = |count: Option<u64>, field: Option<&Value>| {
         count.filter(|&n| n != 0 || field.is_some_and(Value::is_number))
     };
     match protocol {
@@ -675,6 +719,9 @@ fn usage_chunk(protocol: ModelProtocol, mut usage: NativeUsage) -> Option<Usage>
                 usage.output_tokens.reasoning,
                 field("output_tokens_details").and_then(|v| v.get("reasoning_tokens")),
             );
+        }
+        ModelProtocol::Xai | ModelProtocol::OpenaiCompatible if route != StreamRoute::Alibaba => {
+            usage.input_tokens.cache_write = None;
         }
         ModelProtocol::OpenaiCompatible if usage.input_tokens.cache_write == Some(0) => {
             let details = field("prompt_tokens_details");
@@ -699,19 +746,20 @@ fn usage_chunk(protocol: ModelProtocol, mut usage: NativeUsage) -> Option<Usage>
         }
         _ => {}
     }
-    if let Some(reasoning) = usage.output_tokens.reasoning.map(u64::from)
+    if let Some(reasoning) = usage.output_tokens.reasoning
         && reasoning > 0
         && let Some(total) = field("total_tokens").and_then(Value::as_u64)
-        && total == prompt + completion + reasoning
+        && let Some(inclusive) = completion.checked_add(reasoning)
+        && prompt.checked_add(inclusive) == Some(total)
     {
-        completion += reasoning;
+        completion = inclusive;
     }
     Some(Usage::from_token_counts(
         prompt as f64,
         completion as f64,
-        usage.input_tokens.cache_read.map(f64::from),
-        usage.input_tokens.cache_write.map(f64::from),
-        usage.output_tokens.reasoning.map(f64::from),
+        usage.input_tokens.cache_read.map(|count| count as f64),
+        usage.input_tokens.cache_write.map(|count| count as f64),
+        usage.output_tokens.reasoning.map(|count| count as f64),
     ))
 }
 

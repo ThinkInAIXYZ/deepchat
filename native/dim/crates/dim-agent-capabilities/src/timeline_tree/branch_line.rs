@@ -47,7 +47,7 @@ pub(super) enum Decision {
     Ended(String),
     Idle { turn: String, status: &'static str },
     Parent,
-    Moved { became_default: bool, other: String },
+    Moved(OwedMove),
 }
 #[derive(Default)]
 pub(super) struct LineView {
@@ -58,6 +58,7 @@ pub(super) struct LineView {
     pub(super) idle_notice: IdleNotice,
     pub(super) children: BTreeMap<String, Child>,
     pub(super) identity: Option<(String, bool)>,
+    pub(super) last_note_sequence: u64,
     pub(super) roster: Option<(String, bool)>,
     pub(super) legacy_roster: LegacyRoster,
     pub(super) steered: Option<String>,
@@ -193,7 +194,6 @@ impl DynPlugin for BranchLinePlugin {
         Box::pin(async move {
             let timeline = ctx.require_at(&self.timeline)?;
             let dispatcher = ctx.require_at(&self.dispatcher)?;
-            let _lifecycle = ctx.require_at(&self.lifecycle)?;
             let lifecycle = ctx.require_at(&self.lifecycle)?;
             let session = ctx.require_at(&self.session)?;
             let tree = Arc::downgrade(&ctx.require_at(&self.tree)?);
@@ -275,12 +275,20 @@ impl DynPlugin for BranchLinePlugin {
             line.want(Decision::Roster);
             line.want(Decision::Parent);
             let writer = line.clone();
-            let phase = lifecycle.clone();
+            line.tree()?.register_writer(
+                &line.own,
+                MoveWriter {
+                    branch: lifecycle.clone(),
+                    session: session.clone(),
+                    scope: line.scope.clone(),
+                    stop: line.stop.clone(),
+                },
+            );
             let tasks = TaskTracker::new();
             tasks.spawn(async move {
                 tokio::select! {
                     _ = writer.stop.cancelled() => return,
-                    active = phase.activated() => if !active { return },
+                    active = lifecycle.activated() => if !active { return },
                 }
                 if !session.activated().await {
                     return;
@@ -711,6 +719,7 @@ impl BranchLine {
                         key: Some(key),
                         retire,
                     } = block
+                        && (event.sequence >= view.last_note_sequence || key != &line_key())
                     {
                         view.input_block(&event.id, text, key, *retire);
                     }
@@ -1052,18 +1061,8 @@ impl BranchLine {
                 let _ = self.write(decision).await;
                 continue;
             }
-            if let Some(change) = self.tree().ok().and_then(|tree| tree.next_move(&self.own)) {
-                let became_default = change.to == self.own;
-                let other = match became_default {
-                    true => change.from.unwrap_or_else(|| ROOT_BRANCH_ID.into()),
-                    false => change.to,
-                };
-                let _ = self
-                    .write(Decision::Moved {
-                        became_default,
-                        other,
-                    })
-                    .await;
+            if let Some(owed) = self.tree().ok().and_then(|tree| tree.next_move(&self.own)) {
+                let _ = self.write(Decision::Moved(owed)).await;
                 continue;
             }
             let parent_change = async {
@@ -1257,11 +1256,8 @@ impl BranchLine {
                 };
                 self.write_line(&parent, data).await.map(|_| ())
             }
-            Decision::Moved {
-                became_default,
-                other,
-            } => {
-                self.write_move_note(role, replace, parent.as_deref(), became_default, other)
+            Decision::Moved(owed) => {
+                self.write_move_note(role, replace, parent.as_deref(), owed)
                     .await
             }
             Decision::Parent => {
@@ -1542,9 +1538,8 @@ impl BranchLine {
             mode: Some(InputMode::Append),
             ..InputMessageData::default()
         };
-        crate::agent_loop::branch_input::append_own(&self.timeline, data, Vec::new())
-            .map(|_| ())?;
-        self.view.lock().unwrap().identity = Some((text, false));
+        let note = crate::agent_loop::branch_input::append_own(&self.timeline, data, Vec::new())?;
+        self.record_note(note.sequence, text);
         Ok(())
     }
     pub(super) async fn write_move_note(
@@ -1552,12 +1547,17 @@ impl BranchLine {
         role: LineRole,
         replace: bool,
         parent: Option<&str>,
-        became_default: bool,
-        other: String,
+        (change, done): OwedMove,
     ) -> Result<()> {
         if !receives_note(role, replace) {
             return Ok(());
         }
+        let became_default = change.to == self.own;
+        let other = if became_default {
+            change.from.unwrap_or_else(|| ROOT_BRANCH_ID.into())
+        } else {
+            change.to
+        };
         let block = if self.view.lock().unwrap().identity.is_none() {
             self.block(&line_key()).await?
         } else {
@@ -1576,9 +1576,19 @@ impl BranchLine {
             mode: Some(InputMode::Append),
             ..InputMessageData::default()
         };
-        self.write_own(data).await?;
-        self.view.lock().unwrap().identity = Some((text, false));
+        let note = self.write_own(data).await?;
+        self.record_note(note.sequence, text);
+        if let Some(done) = done {
+            let _ = done.send(note.sequence);
+            #[cfg(feature = "testing")]
+            testing::writers(&self.scope.session_id(), &self.own).await;
+        }
         Ok(())
+    }
+    fn record_note(&self, sequence: u64, text: String) {
+        let mut view = self.view.lock().unwrap();
+        view.last_note_sequence = sequence;
+        view.identity = Some((text, false));
     }
     pub(super) async fn note_text(
         &self,

@@ -104,9 +104,10 @@ impl DynPlugin for GoalSession {
                     Box::pin(async move {
                         if method == "session.goal.get" {
                             let id = owner.branch_of(&params)?;
-                            let read = read_goal(&owner.tree, &owner.identity, id, &cancel);
+                            let run = requested_run(&params)?;
+                            let read = read_goal(&owner.tree, &owner.identity, id, run, &cancel);
                             return tokio::select! {
-                                result = read => reply(result?),
+                                result = read => result,
                                 _ = cancel.cancelled() => Err(RpcError::interrupted()),
                             };
                         }
@@ -117,6 +118,16 @@ impl DynPlugin for GoalSession {
             Ok(Effect::Done)
         })
     }
+}
+
+fn requested_run(params: &Value) -> Result<Option<u64>, RpcError> {
+    params
+        .get("run")
+        .map(|run| {
+            dim_agent_types::deserialize_event_sequence(run)
+                .map_err(|_| RpcError::invalid("run must be a positive safe integer"))
+        })
+        .transpose()
 }
 
 struct Owner {
@@ -179,7 +190,9 @@ impl Owner {
                     Change::Set { objective, judge }
                 }
             }
-            "pause" => Change::Pause,
+            "pause" => Change::Pause {
+                run: requested_run(&params)?,
+            },
             "resume" => Change::Resume,
             "clear" => Change::Clear,
             _ => return Err(RpcError::invalid(format!("unknown method {method}"))),
@@ -191,6 +204,9 @@ impl Owner {
             .map_err(|failure| match failure {
                 GoalLineFailure::NoGoal(branch) => {
                     RpcError::app(-32000, "no_goal", format!("No goal on {branch}."))
+                }
+                error @ GoalLineFailure::RunNotActive(_) => {
+                    RpcError::app(-32000, "goal_run_not_active", error.to_string())
                 }
                 other => RpcError::from(other.into_agent()),
             })?;
@@ -204,24 +220,35 @@ async fn read_goal(
     tree: &Arc<TimelineTree>,
     identity: &Arc<SessionScope>,
     id: String,
+    run: Option<u64>,
     cancel: &CancellationToken,
-) -> Result<dim_agent_types::GoalRead, AgentError> {
+) -> Result<Value, RpcError> {
     match tree.line(id.clone()) {
-        Ok(entry) if entry.state != dim_agent_runtime::BranchDirectoryState::Open => {
-            crate::read::current(tree, &id, cancel).await
+        Ok(entry) if entry.state == dim_agent_runtime::BranchDirectoryState::Open => {
+            let (method, args) = match run {
+                Some(sequence) => ("readRun", vec![sequence.into()]),
+                None => ("read", vec![]),
+            };
+            match goal_line(identity, &id, method, args).await {
+                Err(GoalLineFailure::BranchEnded(_)) => {}
+                Err(error) => return Err(error.into_agent().into()),
+                Ok(result) => {
+                    return result.ok_or_else(|| RpcError::wire(-32603, "Missing goal read"));
+                }
+            }
         }
-        Ok(_) => match goal_line(identity, &id, "read", vec![]).await {
-            Err(GoalLineFailure::BranchEnded(_)) => crate::read::current(tree, &id, cancel).await,
-            result => result
-                .map_err(GoalLineFailure::into_agent)
-                .and_then(|read| {
-                    serde_json::from_value::<dim_agent_types::GoalRead>(read.unwrap_or_default())
-                        .map_err(|error| AgentError::fault("goalLine", error.to_string()))
-                }),
-        },
-        Err(AgentError::UnknownBranch(_)) => crate::read::current(tree, &id, cancel).await,
-        Err(error) => Err(error),
+        Ok(_) | Err(AgentError::UnknownBranch(_)) => {}
+        Err(error) => return Err(error.into()),
     }
+    let (current, start) = crate::read::current(tree, &id, cancel).await?;
+    let Some(sequence) = run else {
+        return reply(current);
+    };
+    let run = crate::read::history(&current, start, sequence, &|query| {
+        Box::pin(tree.read(id.clone(), query))
+    })
+    .await?;
+    reply(dim_agent_types::GoalRunRead { current, run })
 }
 
 async fn goal_line(
@@ -289,6 +316,11 @@ impl ToolHandler for GoalUpdate {
             let written = serde_json::to_value(&change).expect("a change is data");
             match goal_line(&self.identity, &context.branch_id, "change", vec![written]).await {
                 Ok(_) => Ok(ToolResult::text(format!("goal_update recorded: {status}."))),
+                Err(GoalLineFailure::RunNotActive(_)) if status == "blocked" => {
+                    Ok(ToolResult::text(
+                        "The user paused the goal. This blocked report did not change its status.",
+                    ))
+                }
                 Err(error) => Ok(ToolResult::error(error.to_string())),
             }
         })

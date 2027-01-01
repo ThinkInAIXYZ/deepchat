@@ -39,6 +39,7 @@ pub type Consume<S, T> = for<'a> fn(
 pub enum RecoveryContext<'a> {
     Conversation(Option<&'a FailureChain>),
     Standalone,
+    SingleAttempt,
 }
 
 pub async fn invoke<S: Send + RetryObserver, T>(
@@ -90,9 +91,10 @@ pub async fn invoke<S: Send + RetryObserver, T>(
             let Err(error @ HostError::Failed { model, kind, .. }) = &result else {
                 break result;
             };
-            let forbidden = policy
-                .as_ref()
-                .is_some_and(|policy| policy.forbids_retry(error));
+            let forbidden = matches!(context, RecoveryContext::SingleAttempt)
+                || policy
+                    .as_ref()
+                    .is_some_and(|policy| policy.forbids_retry(error));
             retry_forbidden = forbidden;
             let rejection = recovery
                 .as_ref()

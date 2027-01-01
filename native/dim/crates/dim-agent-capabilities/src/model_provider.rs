@@ -87,6 +87,8 @@ pub struct ModelProgress {
     pub thinking_started_at: Option<u64>,
     pub text: String,
     pub text_offset: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_after_sequence: Option<u64>,
     pub thinking: String,
     pub thinking_offset: u64,
     pub tools: Vec<ToolProgress>,
@@ -672,7 +674,12 @@ impl NativeModelProvider {
             call.request.tools.as_deref().map(Vec::as_slice),
         );
         let mut attempt = ConversationAttempt {
-            output: Output::new(self.timeline.clone(), self.progress.clone(), call.clone()),
+            output: Output::new(
+                self.timeline.clone(),
+                self.progress.clone(),
+                call.clone(),
+                self.context.request_start_sequence(&call.request_id),
+            ),
             context: self.context.clone(),
             request_id: call.request_id.clone(),
         };

@@ -24,6 +24,7 @@ pub mod v1;
 pub use activity::*;
 pub use checkpoint::*;
 pub use content::*;
+pub use event_sequence::deserialize as deserialize_event_sequence;
 pub use events::*;
 pub use goal::*;
 pub use input::*;

@@ -56,8 +56,20 @@ pub async fn input_replacements(
     branch: &str,
     deleted: u64,
 ) -> Result<HashMap<u64, String>> {
-    let head = tree.line(branch.into())?.head;
-    let end = tree.page_end(branch.into(), 0, deleted, head).await?;
+    history_replacements(
+        crate::timeline_tree::read::HistorySource::Live(tree),
+        branch,
+        deleted,
+    )
+    .await
+}
+
+pub async fn history_replacements(
+    source: crate::timeline_tree::read::HistorySource<'_>,
+    branch: &str,
+    deleted: u64,
+) -> Result<HashMap<u64, String>> {
+    let end = source.batch_end_at(branch, deleted).await?;
     let rank = end - deleted + 1;
     let mut messages = query(deleted, &["input/message"], &["id", "position.sequence"]);
     messages.query.order_by.push(dim_agent_runtime::QueryOrder {
@@ -65,7 +77,7 @@ pub async fn input_replacements(
         direction: dim_agent_runtime::TimelineQueryDirection::Descending,
     });
     messages.page.as_mut().unwrap().limit = NonZeroU64::new(rank).unwrap();
-    let QueryOutput::Rows { rows } = tree.read(branch.into(), messages).await?.result else {
+    let QueryOutput::Rows { rows } = source.read(branch, messages).await?.result else {
         unreachable!("input identities")
     };
     if rows.len() as u64 != rank {
@@ -74,12 +86,7 @@ pub async fn input_replacements(
     let mut links = HashMap::with_capacity(rows.len());
     for (sequence, row) in (deleted..=end).zip(rows.into_iter().rev()) {
         let [id, position] = row.values.try_into().expect("input identity and position");
-        if sequence == deleted
-            && tree
-                .page_end(branch.into(), 0, decode(position)?, end)
-                .await?
-                != end
-        {
+        if sequence == deleted && source.batch_end_at(branch, decode(position)?).await? != end {
             return Ok(HashMap::new());
         }
         links.insert(sequence, decode(id)?);
@@ -236,6 +243,7 @@ pub(crate) async fn inherit_operator_appends(
 impl InputQueue {
     pub(super) fn write(
         &self,
+        state: &mut QueueState,
         decisions: Vec<Decision>,
         through: u64,
     ) -> Result<(u64, WithdrawalAnswer)> {
@@ -244,10 +252,12 @@ impl InputQueue {
         }
         let mut deleted = None;
         let mut replacement = None;
+        let mut applied = Vec::new();
         let mut drafts = Vec::new();
         for decision in decisions {
             match decision {
                 Decision::Apply(input_id, mode) => {
+                    applied.push((drafts.len(), input_id.clone()));
                     drafts.push(
                         EventKind::InputApplied(InputAppliedData {
                             input_id,
@@ -267,6 +277,12 @@ impl InputQueue {
             }
         }
         let events = self.timeline.append_batch(drafts)?;
+        for (index, input_id) in applied {
+            let sequence = events[index].sequence;
+            if let Some(entry) = state.entries.iter_mut().find(|entry| entry.id == input_id) {
+                entry.sequence = sequence;
+            }
+        }
         Ok((
             events.last().expect("nonempty decisions").sequence,
             (
@@ -436,7 +452,7 @@ impl InputQueue {
         }
         let mut entries = Vec::new();
         let mut decisions = Vec::new();
-        let mut latest_driver = 0;
+        let mut has_driver_after_boundary = false;
         for handover in [false, true] {
             let mut request = pending_inputs(
                 through,
@@ -601,14 +617,6 @@ impl InputQueue {
                     }
                     let (released, applied_at, mode) = if let Some((at, mode)) = applied.remove(&id)
                     {
-                        if let Some((withdraw, _)) = &withdraw
-                            && *withdraw < at
-                        {
-                            return Err(AgentError::fault(
-                                "InputQueue",
-                                "an input was applied after its withdrawal",
-                            ));
-                        }
                         (
                             true,
                             at,
@@ -636,16 +644,20 @@ impl InputQueue {
                         }
                         value => decode(value)?,
                     };
-                    if released && mode != InputMode::Append {
-                        latest_driver = latest_driver.max(applied_at);
+                    if released && mode != InputMode::Append && applied_at > boundary {
+                        has_driver_after_boundary = true;
                     }
                     state.queued += 1;
                     entries.push((
                         sequence,
                         Entry {
                             id,
-                            sequence,
-                            kind: EntryKind::Input { mode, released },
+                            sequence: if released { applied_at } else { sequence },
+                            kind: EntryKind::Input {
+                                mode,
+                                released,
+                                will_open: false,
+                            },
                         },
                     ));
                 }
@@ -653,8 +665,8 @@ impl InputQueue {
                 request.page.as_mut().unwrap().after = Some(next);
             }
         }
-        if state.turn.is_idle() && latest_driver > boundary {
-            let interrupted = match self
+        let interrupted = if has_driver_after_boundary {
+            match self
                 .last(query(through, &["stop/interrupt"], &["position.sequence"]))
                 .await?
             {
@@ -663,13 +675,29 @@ impl InputQueue {
                     decode(at)?
                 }
                 None => 0,
-            };
-            if latest_driver > interrupted {
-                state.turn = TurnSlot::Starting;
+            }
+        } else {
+            0
+        };
+        for (_, entry) in &mut entries {
+            if let EntryKind::Input {
+                mode,
+                released: true,
+                will_open,
+                ..
+            } = &mut entry.kind
+                && *mode != InputMode::Append
+                && entry.sequence > boundary
+                && entry.sequence > interrupted
+            {
+                *will_open = true;
             }
         }
         entries.sort_by_key(|(sequence, _)| *sequence);
         state.entries = entries.into_iter().map(|(_, entry)| entry).collect();
+        if state.turn.is_idle() && state.has_starting_driver() {
+            state.turn = TurnSlot::Starting;
+        }
         let mut held = false;
         let release: Vec<_> = state
             .entries
@@ -678,6 +706,7 @@ impl InputQueue {
                 let EntryKind::Input {
                     mode,
                     released: false,
+                    ..
                 } = entry.kind
                 else {
                     return None;
@@ -694,20 +723,20 @@ impl InputQueue {
         decisions.sort_by_key(|(at, _)| *at);
         let mut published = through;
         for (_, decision) in decisions {
-            (published, _) = self.write(vec![decision], published)?;
+            (published, _) = self.write(&mut state, vec![decision], published)?;
         }
         if state.ending {
             if !matches!(state.turn, TurnSlot::Open(_)) {
                 state.turn = TurnSlot::Idle;
                 let settlement = state.settle();
-                (published, _) = self.write(settlement, published)?;
+                (published, _) = self.write(&mut state, settlement, published)?;
             }
         } else {
             let releases = release
                 .into_iter()
                 .flat_map(|id| state.release(&id))
                 .collect();
-            (published, _) = self.write(releases, published)?;
+            (published, _) = self.write(&mut state, releases, published)?;
         }
         self.await_publication(published).await?;
         self.publish(published, state.queued);

@@ -1,22 +1,36 @@
-use aimux_core::recording::{
-    HttpExchange, JsonlRecorder, OutcomeRecord, OutcomeStatus, ProviderRecord, Recorder,
-    RecorderFetchObserver, RecordingError, ResponseRecord, init_recording, recorder,
+use aimux_devtools::recording::{
+    CapturePolicy, Captured, Exchange, ForbiddenReason, JsonlRecorder, OutcomeRecord,
+    OutcomeStatus, RecordedOutcomeError, Recorder, RecorderFetchObserver, RecordingError,
 };
-use aimux_provider::options::CallOptions;
-use aimux_provider::shared::SharedProviderOptions;
-use aimux_provider_utils::{DiagnosticScope, FetchObserver, ScopedDiagnosticStream};
-use futures_util::Stream;
+use aimux_provider::{
+    options::CallOptions,
+    types::{FinishReasonUnified, Usage},
+};
+use aimux_provider_utils::{
+    DiagnosticScope, ExchangePolicy, ExchangePolicyLookup, Fetch, FetchError, FetchFunction,
+    FetchObserver, FetchRequest, FetchResponse, baseline_exchange_policy, observe_leaf,
+};
+use dim_agent_capabilities::host::HostError;
+use dim_agent_types::ModelFailureKind;
 use std::{
-    future::Future,
     path::Path,
     sync::{Arc, RwLock},
 };
 
-struct StartupRecorder(Arc<dyn Recorder>);
+struct Writer(Option<JsonlRecorder>);
 
-fn redact_headers(headers: &mut [(String, String)]) {
-    for (_, value) in headers {
-        *value = "[REDACTED]".into();
+impl Writer {
+    fn sink(&self) -> &JsonlRecorder {
+        self.0.as_ref().expect("writer lives until drop")
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let writer = self.0.take();
+            runtime.spawn_blocking(move || drop(writer));
+        }
     }
 }
 
@@ -25,42 +39,22 @@ fn redact_option_headers(value: &mut serde_json::Value) {
         serde_json::Value::Object(fields) => {
             for (name, value) in fields {
                 if name.eq_ignore_ascii_case("headers") {
-                    if let Some(headers) = value.as_object_mut() {
-                        for value in headers.values_mut() {
-                            *value = "[REDACTED]".into();
-                        }
-                    }
+                    *value = "[REDACTED]".into();
                 } else {
                     redact_option_headers(value);
                 }
             }
         }
-        serde_json::Value::Array(values) => {
-            for value in values {
-                redact_option_headers(value);
-            }
-        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(redact_option_headers),
         _ => {}
     }
 }
 
-fn redact_provider_options(options: &mut SharedProviderOptions) {
-    for namespace in options.values_mut() {
-        for (name, value) in namespace.iter_mut() {
-            if name.eq_ignore_ascii_case("headers") {
-                if let Some(headers) = value.as_object_mut() {
-                    for value in headers.values_mut() {
-                        *value = "[REDACTED]".into();
-                    }
-                }
-            } else {
-                redact_option_headers(value);
-            }
-        }
+impl Recorder for Writer {
+    fn exchange_policy_lookup(&self) -> ExchangePolicyLookup {
+        self.sink().exchange_policy_lookup()
     }
-}
 
-impl Recorder for StartupRecorder {
     fn record_input(&self, call_id: &str, options: &CallOptions, provider: &str, model_id: &str) {
         let mut options = options.clone();
         if let Some(headers) = &mut options.headers {
@@ -69,120 +63,123 @@ impl Recorder for StartupRecorder {
             }
         }
         if let Some(providers) = &mut options.provider_options {
-            redact_provider_options(providers);
+            for namespace in providers.values_mut() {
+                for (key, value) in namespace {
+                    if key.eq_ignore_ascii_case("headers") {
+                        *value = "[REDACTED]".into();
+                    } else {
+                        redact_option_headers(value);
+                    }
+                }
+            }
         }
-        self.0.record_input(call_id, &options, provider, model_id);
+        self.sink()
+            .record_input(call_id, &options, provider, model_id);
     }
+
     fn record_session(&self, call_id: &str, session_id: &str, step: u32) {
-        self.0.record_session(call_id, session_id, step);
+        self.sink().record_session(call_id, session_id, step);
     }
-    fn record_provider(&self, call_id: &str, snapshot: &ProviderRecord) {
-        self.0.record_provider(call_id, snapshot);
-    }
-    fn record_exchange(&self, call_id: &str, exchange: &HttpExchange) {
+
+    fn record_exchange(&self, call_id: &str, exchange: &Exchange) {
         let mut exchange = exchange.clone();
-        redact_headers(&mut exchange.request.headers);
-        if let Some(response) = &mut exchange.response {
-            redact_headers(&mut response.headers);
+        exchange.request.url =
+            aimux_provider_utils::redaction::sanitize_url_str(&exchange.request.url);
+        for header in &mut exchange.request.headers {
+            header.value = None;
         }
-        self.0.record_exchange(call_id, &exchange);
+        self.sink().record_exchange(call_id, &exchange);
     }
-    fn record_exchange_update(
-        &self,
-        call_id: &str,
-        attempt: u32,
-        exchange_index: u32,
-        response: &ResponseRecord,
-        error: Option<String>,
-    ) {
-        let mut response = response.clone();
-        redact_headers(&mut response.headers);
-        self.0
-            .record_exchange_update(call_id, attempt, exchange_index, &response, error);
-    }
+
     fn record_outcome(&self, call_id: &str, outcome: &OutcomeRecord) {
-        self.0.record_outcome(call_id, outcome);
+        self.sink().record_outcome(call_id, outcome);
     }
+
     fn record_transport_closed(&self, call_id: &str) {
-        self.0.record_transport_closed(call_id);
+        self.sink().record_transport_closed(call_id);
     }
+
     fn flush(&self) {
-        self.0.flush();
+        self.sink().flush();
     }
+
     fn try_flush(&self) -> Result<(), RecordingError> {
-        self.0.try_flush()
+        self.sink().try_flush()
+    }
+}
+
+struct RecordedFetch {
+    scope: DiagnosticScope,
+    inner: FetchFunction,
+}
+
+#[async_trait::async_trait]
+impl Fetch for RecordedFetch {
+    async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        DiagnosticScope::scope(Some(self.scope.clone()), self.inner.fetch(request)).await
     }
 }
 
 pub(crate) struct Capture {
     pub(crate) recorder: Arc<dyn Recorder>,
-    pub(crate) call_id: String,
-    scope: DiagnosticScope,
+    call_id: String,
+    terminal: Option<OutcomeRecord>,
+}
+
+pub(crate) fn failure_kind(error: &HostError) -> ModelFailureKind {
+    match error {
+        HostError::Failed {
+            model: Some(facts), ..
+        } => facts.kind,
+        _ => ModelFailureKind::Unknown,
+    }
 }
 
 impl Capture {
-    pub(crate) fn input(&self, options: &CallOptions, provider: &str, model_id: &str) {
+    pub(crate) fn observe(&self, inner: FetchFunction) -> FetchFunction {
+        let observer: Arc<dyn FetchObserver> = Arc::new(RecorderFetchObserver::for_call(
+            self.call_id.clone(),
+            self.recorder.clone(),
+        ));
+        Arc::new(RecordedFetch {
+            scope: DiagnosticScope::new(self.call_id.clone(), vec![observer]),
+            inner: observe_leaf(Some(inner)),
+        })
+    }
+
+    pub(crate) fn input(&mut self, options: &CallOptions, provider: &str, model_id: &str) {
         self.recorder
             .record_input(&self.call_id, options, provider, model_id);
+        self.terminal = Some(OutcomeRecord::cancelled());
     }
 
-    pub(crate) fn scope<F: Future>(&self, future: F) -> impl Future<Output = F::Output> {
-        DiagnosticScope::scope(Some(self.scope.clone()), future)
+    pub(crate) fn success(&mut self, reason: FinishReasonUnified, usage: &Usage) {
+        self.terminal = Some(OutcomeRecord::success(
+            reason,
+            &aimux_core::generate_text::as_language_model_usage(usage),
+        ));
     }
 
-    pub(crate) fn scope_stream<S: Stream + Unpin>(&self, stream: S) -> ScopedDiagnosticStream<S> {
-        DiagnosticScope::scope_stream(Some(self.scope.clone()), stream)
-    }
-
-    pub(crate) fn pending(&self) -> Pending {
-        Pending {
-            recorder: self.recorder.clone(),
-            call_id: self.call_id.clone(),
-            terminal: None,
-            armed: true,
-        }
-    }
-}
-
-pub(crate) struct Pending {
-    recorder: Arc<dyn Recorder>,
-    call_id: String,
-    terminal: Option<OutcomeRecord>,
-    armed: bool,
-}
-
-impl Pending {
-    pub(crate) fn failed(&mut self, message: &str) {
+    pub(crate) fn failed(&mut self, kind: ModelFailureKind) {
         self.terminal = Some(OutcomeRecord {
             status: OutcomeStatus::Error,
-            error: Some(message.to_owned()),
+            error: Some(RecordedOutcomeError {
+                name: format!("{kind:?}"),
+            }),
+            error_detail: Captured::Forbidden {
+                reason: ForbiddenReason::CapturePolicy,
+            },
             ..OutcomeRecord::default()
         });
-    }
-
-    pub(crate) fn cancelled(&mut self) {
-        self.terminal = Some(OutcomeRecord {
-            status: OutcomeStatus::Cancelled,
-            ..OutcomeRecord::default()
-        });
-    }
-
-    pub(crate) fn disarm(&mut self) {
-        self.armed = false;
     }
 }
 
-impl Drop for Pending {
+impl Drop for Capture {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
+        if let Some(outcome) = self.terminal.take() {
+            self.recorder.record_outcome(&self.call_id, &outcome);
+            self.recorder.record_transport_closed(&self.call_id);
         }
-        let outcome = self.terminal.take().unwrap_or(OutcomeRecord {
-            status: OutcomeStatus::Cancelled,
-            ..OutcomeRecord::default()
-        });
-        self.recorder.record_outcome(&self.call_id, &outcome);
-        self.recorder.record_transport_closed(&self.call_id);
     }
 }
 
@@ -193,7 +190,21 @@ pub struct ModelRequestRecording {
 
 impl ModelRequestRecording {
     pub fn set_directory(&self, directory: Option<&Path>) -> Result<(), RecordingError> {
-        let next = open_recorder(directory)?;
+        let next = match directory {
+            Some(directory) => {
+                secure(directory)?;
+                let writer = JsonlRecorder::try_new_with_options(
+                    directory,
+                    CapturePolicy::Payload,
+                    |provider| ExchangePolicy {
+                        nonsemantic_headers: &["x-request-id", "request-id", "x-amzn-requestid"],
+                        ..baseline_exchange_policy(provider)
+                    },
+                )?;
+                Some(Arc::new(Writer(Some(writer))) as Arc<dyn Recorder>)
+            }
+            None => None,
+        };
         let previous = std::mem::replace(
             &mut *self.recorder.write().unwrap_or_else(|e| e.into_inner()),
             next,
@@ -202,58 +213,18 @@ impl ModelRequestRecording {
         Ok(())
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.recorder
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-    }
-
-    pub(crate) fn capture(&self, call_id: String, startup: bool) -> Option<Capture> {
+    pub(crate) fn capture(&self, call_id: impl FnOnce() -> String) -> Option<Capture> {
         let recorder = self
             .recorder
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()?;
-        Some(build_capture(recorder, call_id, startup))
+        Some(Capture {
+            recorder,
+            call_id: call_id(),
+            terminal: None,
+        })
     }
-}
-
-fn build_capture(mut recorder: Arc<dyn Recorder>, call_id: String, startup: bool) -> Capture {
-    if startup {
-        recorder = Arc::new(StartupRecorder(recorder));
-    }
-    let observer: Arc<dyn FetchObserver> = Arc::new(RecorderFetchObserver::for_call(
-        call_id.clone(),
-        recorder.clone(),
-    ));
-    let scope = DiagnosticScope::new(call_id.clone(), vec![observer]);
-    Capture {
-        recorder,
-        call_id,
-        scope,
-    }
-}
-
-pub(crate) fn capture(call_id: String, startup: bool) -> Option<Capture> {
-    let recorder = recorder()?;
-    Some(build_capture(recorder, call_id, startup))
-}
-
-fn open_recorder(directory: Option<&Path>) -> Result<Option<Arc<dyn Recorder>>, RecordingError> {
-    match directory {
-        Some(directory) => {
-            secure(directory)?;
-            let recorder = JsonlRecorder::try_new(directory)?;
-            Ok(Some(Arc::new(recorder) as Arc<dyn Recorder>))
-        }
-        None => Ok(None),
-    }
-}
-
-pub fn set_request_recording(directory: Option<&Path>) -> Result<(), RecordingError> {
-    init_recording(open_recorder(directory)?);
-    Ok(())
 }
 
 #[cfg(unix)]

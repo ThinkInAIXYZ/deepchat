@@ -402,6 +402,16 @@ impl Line {
     pub fn ended(&self) -> bool {
         self.0.ended()
     }
+    pub fn append_if_active(&self, kind: dim_agent_types::EventKind) -> crate::Result<Option<u64>> {
+        match self
+            .timeline()
+            .append_batch_registered(vec![kind.into()], |_| self.0.admit_input())
+        {
+            Ok(events) => Ok(Some(events[0].sequence)),
+            Err(AgentError::BranchEnded(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
     pub fn watch(&self) -> tokio::sync::watch::Receiver<()> {
         self.0.watch()
     }

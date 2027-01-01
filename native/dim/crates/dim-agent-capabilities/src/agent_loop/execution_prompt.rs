@@ -57,6 +57,16 @@ async fn boundary(
     }
 }
 
+pub fn describe_local_boundary(
+    settings: &Switches,
+    boundary: LaunchBoundary,
+    preset: PermissionPreset,
+    platform: Option<&HostPlatform>,
+) -> String {
+    let os = platform.map_or(Os::CURRENT, HostPlatform::os);
+    body(settings, boundary, preset, os)
+}
+
 fn body(settings: &Switches, boundary: LaunchBoundary, preset: PermissionPreset, os: Os) -> String {
     let (writable, readable, network, temp_lifetime) = match boundary {
         LaunchBoundary::Open => {

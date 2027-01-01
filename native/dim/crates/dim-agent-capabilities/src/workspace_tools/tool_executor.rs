@@ -247,14 +247,14 @@ async fn run_child(
                 admitted,
                 context.clone(),
                 cancel,
-                Some(publication),
+                publication,
             )
             .await
         },
     ))
     .catch_unwind()
     .await;
-    let mut result = match outcome {
+    let result = match outcome {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
             if matches!(&error, HostError::Cancelled(reason) if reason == CAPABILITY_RELOADING) {
@@ -283,9 +283,8 @@ async fn run_child(
     if let Some(settled) = disposition {
         draft.tags = Some(vec![settled.tag(&call.id)]);
     }
-    if writer && let Some(fields) = &mut result.structured_content {
+    if writer {
         limit_file_changes(&mut draft, |_, _| true);
-        fields.retain(|key, _| key != "fileChange");
     }
     executor
         .timeline
@@ -536,6 +535,7 @@ impl DynPlugin for ToolExecutorPlugin {
                         });
                         let batch = batch.clone();
                         let call_event_id = event.id.clone();
+                        let call_sequence = event.sequence;
                         let worker = owner.clone();
                         let timeline = timeline.clone();
                         let faults = faults.clone();
@@ -601,6 +601,8 @@ impl DynPlugin for ToolExecutorPlugin {
                                 } else {
                                     None
                                 };
+                                let publication = ToolCallPublication::default();
+                                publication.assign(&timeline, call_sequence);
                                 let calls = batch.calls.iter().cloned().enumerate().map(
                                     |(index, call)| {
                                     let binding = binding.clone();
@@ -608,6 +610,7 @@ impl DynPlugin for ToolExecutorPlugin {
                                     let live = live.clone();
                                     let approval = approval.clone();
                                     let timeline = timeline.clone();
+                                    let publication = publication.clone();
                                     let executor_ctx = worker.ctx.clone();
                                     let environments_key = worker.environments.clone();
                                     let cancel = cancel.clone();
@@ -741,7 +744,7 @@ impl DynPlugin for ToolExecutorPlugin {
                                                             admitted,
                                                             context.clone(),
                                                             cancel.clone(),
-                                                            None,
+                                                            publication,
                                                         ))
                                                         .catch_unwind()
                                                         .await;
@@ -1284,7 +1287,7 @@ async fn admit(
         .admit_pinned(
             AdmitRequest::new(
                 approval_call.clone(),
-                BranchSource::Tool {
+                ApprovalSource::Tool {
                     turn_id: context.turn_id.clone(),
                     request_id: context.request_id.clone(),
                     call_id: call.id.clone(),
@@ -1327,7 +1330,7 @@ async fn run(
     admitted: Admitted,
     mut context: ToolExecutionContext,
     cancel: CancellationToken,
-    publication: Option<ToolCallPublication>,
+    publication: ToolCallPublication,
 ) -> Result<ToolResult, HostError> {
     context.env_cwd = admitted.bound_env.map(|bound| bound.resolved.cwd);
     let request = RunCall {
@@ -1336,13 +1339,9 @@ async fn run(
         caller: context,
     };
     let cancelled = cancelled_on(&cancel);
-    match publication {
-        Some(publication) => {
-            ToolRegistry::run_in_batch(registry, request, cancelled, Some(publication)).await
-        }
-        None => registry.run(request, cancelled).await,
-    }
-    .map_err(ToolError::into_host_error)
+    ToolRegistry::run_in_batch(registry, request, cancelled, Some(publication))
+        .await
+        .map_err(ToolError::into_host_error)
 }
 
 struct Turn {

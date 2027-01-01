@@ -114,8 +114,19 @@ async fn keyed_blocks_replay_verbatim_after_repeated_compaction_until_retired() 
             _ => None,
         })
         .unwrap();
+    let last = events
+        .iter()
+        .rev()
+        .find_map(|e| match &e.kind {
+            EventKind::ContextCompaction(ContextCompactionData {
+                outcome: ContextCompactionResult::Completed { replacement, .. },
+                ..
+            }) => Some(replacement.len()),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(
-        *request.messages[1],
+        *request.messages[last],
         Message::text(Role::User, "<live>a</live>")
     );
     assert!(

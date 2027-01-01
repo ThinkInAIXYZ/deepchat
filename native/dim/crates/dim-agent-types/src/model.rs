@@ -1323,9 +1323,24 @@ pub struct CompactionStrategyRecord {
     pub details: JsonObject,
 }
 
+impl CompactionStrategyRecord {
+    pub fn missing_sections(&self) -> Vec<String> {
+        self.details
+            .get("missingSections")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompactionSummary {
+    #[serde(skip)]
+    pub missing_sections: Vec<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

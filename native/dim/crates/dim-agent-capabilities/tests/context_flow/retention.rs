@@ -25,8 +25,8 @@ async fn compact_after_small_turns(
     session
         .input(
             InputMessageData {
-                blocks: vec![block],
-                ..InputMessageData::text("x".repeat(1_200), Some(InputMode::Queue))
+                blocks: vec![block, context_block::raw("x".repeat(2_400), None)],
+                ..Default::default()
             },
             "main",
         )
@@ -78,7 +78,7 @@ async fn a_cut_on_the_retention_window_boundary_stays_a_legal_cut() {
         .await
         .unwrap();
     session
-        .submit("x".repeat(1_200), InputMode::Queue, "main")
+        .submit("x".repeat(1_350), InputMode::Queue, "main")
         .await
         .unwrap();
     session.idle("main").await.unwrap();
@@ -165,15 +165,22 @@ async fn retention_keeps_the_longest_tail_the_bound_allows() {
     );
 
     let (_, plain) =
-        compact_after_small_turns(context_block::raw(block.clone(), None), Some(1_400.)).await;
+        compact_after_small_turns(context_block::raw(block.clone(), None), Some(950.)).await;
     let (events, keyed) = compact_after_small_turns(
         context_block::raw(block.clone(), Some("state".into())),
-        Some(1_400.),
+        Some(950.),
     )
     .await;
     assert!(keyed < plain, "keyed {keyed}, plain {plain}");
     let request = first_call_after_compaction(&events);
-    assert_eq!(*request.messages[1], Message::text(Role::User, &block));
+    assert_eq!(
+        request
+            .messages
+            .iter()
+            .filter(|m| ***m == Message::text(Role::User, &block))
+            .count(),
+        1
+    );
     assert!(
         kept_tokens(&request) <= 0.5 * (4096. - 64.),
         "{:?}",
@@ -187,7 +194,7 @@ async fn a_tail_that_cannot_fit_the_bound_is_replaced_entirely() {
         Arc::new(EchoModel),
         HistoryRenderer::default(),
         Context {
-            threshold: Some(3_600.),
+            threshold: Some(3_300.),
             ..Context::default()
         },
     ))
@@ -200,7 +207,7 @@ async fn a_tail_that_cannot_fit_the_bound_is_replaced_entirely() {
     session
         .input(
             InputMessageData {
-                blocks: vec![context_block::raw("k".repeat(900), Some("state".into()))],
+                blocks: vec![context_block::raw("k".repeat(200), Some("state".into()))],
                 ..InputMessageData::text("x".repeat(1_200), Some(InputMode::Queue))
             },
             "main",
@@ -266,18 +273,36 @@ async fn a_tail_that_cannot_fit_the_bound_is_replaced_entirely() {
         project_context_history(&context).unwrap().len()
     );
     let request = first_call_after_compaction(&events);
-    assert_eq!(request.messages.len(), 3, "{:?}", request.messages);
+    assert_eq!(request.messages.len(), 5, "{:?}", request.messages);
     assert!(
         serde_json::to_string(&request.messages[0])
             .unwrap()
             .contains("<dim-summary>")
     );
-    assert!(
-        serde_json::to_string(&request.messages[1])
-            .unwrap()
-            .contains("[input "),
-        "the running turn's input is pinned"
-    );
+    let MessageContent::Text(reply) = &request
+        .messages
+        .iter()
+        .find(|m| m.role == Role::Assistant)
+        .unwrap()
+        .content
+    else {
+        panic!("expected a shortened reply")
+    };
+    let id = reply
+        .rsplit_once("[event ")
+        .unwrap()
+        .1
+        .strip_suffix(']')
+        .unwrap();
+    let result =
+        dim_agent_capabilities::agent_loop::narrative::recall::testing::Narrative::new(&events)
+            .answer(
+                "later",
+                serde_json::json!({"open": id}).as_object().unwrap(),
+            );
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    assert!(matches!(result.content, ToolContent::Text(text) if text.contains(&"x".repeat(1200))));
+    assert_eq!(*request.messages[3], handoff());
     assert!(
         !serde_json::to_string(&request.messages[1])
             .unwrap()
@@ -285,8 +310,12 @@ async fn a_tail_that_cannot_fit_the_bound_is_replaced_entirely() {
         "a keyed block is replayed from the baseline, never pinned"
     );
     assert_eq!(
+        *request.messages[4],
+        Message::text(Role::User, "k".repeat(200))
+    );
+    assert_eq!(
         *request.messages[2],
-        Message::text(Role::User, "k".repeat(900))
+        Message::text(Role::User, "z".repeat(800))
     );
     agent.close().await.unwrap();
 }
@@ -475,7 +504,13 @@ async fn automatic_compaction_waits_for_a_quarter_of_the_budget_of_new_history()
             .count()
     };
     session
-        .submit("x".repeat(1_500), InputMode::Queue, "main")
+        .input(
+            InputMessageData {
+                user: InputMessageData::text("x".repeat(400), None).user,
+                ..transcript_input("r".repeat(1_500))
+            },
+            "main",
+        )
         .await
         .unwrap();
     session.idle("main").await.unwrap();
@@ -537,10 +572,10 @@ async fn compact_marked(
     session
         .input(
             InputMessageData {
-                blocks: vec![context_block::raw(
-                    "k".repeat(block),
-                    keyed.then(|| "state".to_owned()),
-                )],
+                blocks: vec![
+                    context_block::raw("r".repeat(2_000), None),
+                    context_block::raw("k".repeat(block), keyed.then(|| "state".to_owned())),
+                ],
                 ..InputMessageData::text("x".repeat(200), Some(InputMode::Queue))
             },
             "main",
@@ -584,7 +619,7 @@ fn completed_mark(events: &[Arc<AgentEvent>]) -> Option<InsufficientSpace> {
 
 #[tokio::test]
 async fn a_compaction_whose_resident_parts_exceed_half_the_budget_is_marked() {
-    let events = compact_marked(32_000., 8_000., 13_000., 12_400, true).await;
+    let events = compact_marked(32_000., 8_000., 15_500., 12_400, true).await;
     let mark = completed_mark(&events).expect("a mark");
     assert_eq!(mark.parts[0].part, InsufficientSpacePartName::KeyedBaseline);
     assert!(mark.parts[0].tokens > 12_000., "{:?}", mark.parts);
@@ -603,7 +638,7 @@ async fn a_summary_that_overshoots_the_budget_fails_the_recovery_request() {
         Context {
             window: 8_192.,
             output: 2_048.,
-            summary: Some(Box::leak("s".repeat(6_000).into_boxed_str())),
+            summary: Some(Box::leak("s".repeat(5_553).into_boxed_str())),
             ..Context::default()
         },
     ))
@@ -614,7 +649,7 @@ async fn a_summary_that_overshoots_the_budget_fails_the_recovery_request() {
         .await
         .unwrap();
     session
-        .submit("x".repeat(8_000), InputMode::Queue, "main")
+        .input(transcript_input("x".repeat(8_000)), "main")
         .await
         .unwrap();
     session.idle("main").await.unwrap();
@@ -704,7 +739,6 @@ async fn a_child_branch_regrows_from_its_own_history() {
         HistoryRenderer::default(),
         Context {
             threshold: Some(3_000.),
-            summary: Some(Box::leak("s".repeat(1_100).into_boxed_str())),
             ..Context::default()
         },
     ))
@@ -714,7 +748,7 @@ async fn a_child_branch_regrows_from_its_own_history() {
         .create_session(SessionConfig::default(), Default::default())
         .await
         .unwrap();
-    for text in ["p".repeat(1_500), "q".repeat(1_500)] {
+    for text in ["p".repeat(1_500), "q".repeat(100)] {
         session
             .submit(text, InputMode::Queue, "main")
             .await
@@ -758,6 +792,14 @@ async fn a_child_branch_regrows_from_its_own_history() {
         .unwrap();
     session.idle(&child).await.unwrap();
     let child_events = chain_events(&session, &child, ..).await.unwrap();
+    let budget = child_events
+        .iter()
+        .rev()
+        .find_map(|event| match &event.kind {
+            EventKind::ContextBudget(data) => Some(data.estimated_input_tokens),
+            _ => None,
+        })
+        .expect("the child's preparation");
     let inherited = events
         .iter()
         .filter(|event| matches!(event.kind, EventKind::ContextCompactionStart(_)))
@@ -772,21 +814,13 @@ async fn a_child_branch_regrows_from_its_own_history() {
     assert_eq!(
         starts.len(),
         inherited + 1,
-        "the child compacts on the history it wrote: {starts:?}"
+        "the child compacts on the history it wrote: {starts:?} at {budget}"
     );
     assert_eq!(
         starts.last(),
         Some(&CompactionTrigger::Threshold),
         "at the threshold, without overflow recovery"
     );
-    let budget = child_events
-        .iter()
-        .rev()
-        .find_map(|event| match &event.kind {
-            EventKind::ContextBudget(data) => Some(data.estimated_input_tokens),
-            _ => None,
-        })
-        .expect("the child's preparation");
     assert!(
         (3_000.0..=4_032.0).contains(&budget),
         "the estimate reaches the threshold within the input budget: {budget}"

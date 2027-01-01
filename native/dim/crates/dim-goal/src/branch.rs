@@ -9,8 +9,8 @@ use dim_agent_runtime::{
     TimelineQueryDirection, TimelineQueryScope,
 };
 use dim_agent_types::{
-    AgentEvent, BranchSource, EventDraft, EventKind, ExecStatus, GoalRead, InputBlock,
-    InputMessageData, InterruptScope, TurnEndData, TurnOutcome,
+    AgentEvent, BranchSource, EventDraft, EventKind, ExecStatus, GoalRead, GoalRun, GoalRunRead,
+    InputBlock, InputMessageData, InterruptScope, TurnEndData, TurnOutcome,
 };
 use rutis::Ctx;
 use rutis::host::{CtxHost, DynPlugin, Effect, Key, TypeKey};
@@ -41,7 +41,14 @@ pub enum Change {
     Edit {
         objective: String,
     },
-    Pause,
+    Pause {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "pause_run"
+        )]
+        run: Option<u64>,
+    },
     Resume,
     Clear,
     Report {
@@ -50,12 +57,16 @@ pub enum Change {
     },
 }
 
+fn pause_run<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u64>, D::Error> {
+    dim_agent_types::deserialize_event_sequence(value).map(Some)
+}
+
 impl Change {
     fn trigger(&self, branch: &str) -> InputMessageData {
         match self {
             Self::Set { objective, judge } => text::set(branch, objective, *judge),
             Self::Edit { objective } => text::edit(branch, objective),
-            Self::Pause => text::pause(branch),
+            Self::Pause { .. } => text::pause(branch),
             Self::Resume => text::resume(branch),
             Self::Clear => text::clear(branch),
             Self::Report { completed, summary } => text::report(
@@ -118,6 +129,7 @@ pub struct GoalLine {
 pub enum GoalLineFailure {
     InvalidInput(String),
     NoGoal(String),
+    RunNotActive(String),
     InUse(String),
     Closed(String),
     UnknownBranch(String),
@@ -194,6 +206,9 @@ impl GoalLineFailure {
     pub(crate) fn into_agent(self) -> AgentError {
         match self {
             Self::InvalidInput(message) => AgentError::InvalidInput(message),
+            Self::RunNotActive(branch) => {
+                AgentError::InvalidInput(format!("Goal run is not active on {branch}."))
+            }
             Self::NoGoal(branch) => AgentError::InvalidInput(format!("No goal on {branch}.")),
             Self::InUse(message) => AgentError::InUse(message),
             Self::Closed(message) => AgentError::Closed(message),
@@ -234,6 +249,7 @@ impl From<AgentError> for GoalLineFailure {
 impl std::fmt::Display for GoalLineFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::RunNotActive(branch) => write!(f, "Goal run is not active on {branch}."),
             Self::NoGoal(branch) => write!(f, "No goal on {branch}."),
             other => std::fmt::Display::fmt(&other.clone().into_agent(), f),
         }
@@ -243,8 +259,29 @@ impl std::fmt::Display for GoalLineFailure {
 #[rutis::service]
 impl GoalLine {
     pub async fn read(&self) -> Result<GoalRead, GoalLineFailure> {
-        self.owner.current().await.map_err(GoalLineFailure::of)
+        self.owner
+            .current(|_, read| read)
+            .await
+            .map_err(GoalLineFailure::of)
     }
+
+    pub async fn read_run(&self, sequence: u64) -> Result<GoalRunRead, GoalLineFailure> {
+        let (current, start, cached) = self
+            .owner
+            .current(|state, read| (read, state.start, state.runs.cached(sequence)))
+            .await?;
+        let run = match cached {
+            Some(run) => Some(run),
+            None => {
+                crate::read::history(&current, start, sequence, &|query| {
+                    Box::pin(self.owner.timeline.query(query))
+                })
+                .await?
+            }
+        };
+        Ok(GoalRunRead { current, run })
+    }
+
     pub async fn change(&self, change: Change) -> Result<u64, GoalLineFailure> {
         self.owner.change(change).await
     }
@@ -427,7 +464,7 @@ impl DynPlugin for GoalBranch {
                     "Goal".into(),
                     KEYS.iter()
                         .copied()
-                        .chain([recovery::KEY])
+                        .chain([recovery::KEY, recovery::RUN_KEY])
                         .map(str::to_owned)
                         .collect(),
                     Arc::new(move || {
@@ -436,7 +473,7 @@ impl DynPlugin for GoalBranch {
                     }),
                     Arc::new(move |event| {
                         let owner = consuming.clone();
-                        Box::pin(async move { owner.ingest(&event, true) })
+                        Box::pin(async move { owner.ingest(&event).await })
                     }),
                 )
                 .await?;
@@ -480,7 +517,8 @@ enum Answers {
     },
     Conclusion(u64),
     EvaluationFailed(u64),
-    Fact,
+    Interrupt,
+    Evaluated,
 }
 
 impl Answers {
@@ -498,6 +536,7 @@ impl Answers {
 #[derive(Default)]
 struct State {
     fold: Fold,
+    runs: recovery::Runs,
     source_through: u64,
     decisions: CancellationToken,
     decision_tasks: TaskTracker,
@@ -535,7 +574,7 @@ impl State {
             }
             Answers::Conclusion(evaluation) => !self.fold.conclusion_decides(after, evaluation),
             Answers::EvaluationFailed(evaluation) => !self.fold.pauses_at_failure(evaluation),
-            Answers::Fact => false,
+            Answers::Interrupt | Answers::Evaluated => false,
         }
     }
 }
@@ -675,6 +714,17 @@ impl Owner {
             return Err(GoalLineFailure::Closed(self.branch_id.clone()));
         }
         let _write = self.write_guard().await?;
+        let check_run = |state: &State| {
+            if let Change::Pause { run: Some(run) } = &change
+                && (!state.fold.running() || state.runs.cached(*run) != Some(GoalRun::Active))
+            {
+                return Err(GoalLineFailure::RunNotActive(self.branch_id.clone()));
+            }
+            Ok(())
+        };
+        if matches!(change, Change::Pause { run: Some(_) }) {
+            check_run(&self.state.lock().unwrap())?;
+        }
         let result: Result<u64, GoalLineFailure> = async {
             self.settle_decisions().await?;
             #[cfg(feature = "testing")]
@@ -696,8 +746,12 @@ impl Owner {
                     if self.timeline.committed() != head {
                         continue;
                     }
+                    check_run(&lock)?;
                     let (attrs, op) = fold::change_of(&trigger.blocks)
                         .expect("a change carries its own trigger marker");
+                    if op == "blocked" && lock.fold.state.reason() == Some("user") {
+                        return Err(GoalLineFailure::RunNotActive(self.branch_id.clone()));
+                    }
                     let (objective, mut state, mut judge) = lock.fold.after_change(op, &attrs);
                     if objective.is_none() {
                         state = text::State::None;
@@ -724,7 +778,7 @@ impl Owner {
                 let operation = match &change {
                     Change::Set { .. } => "set",
                     Change::Edit { .. } => "edit",
-                    Change::Pause => "pause",
+                    Change::Pause { .. } => "pause",
                     Change::Resume => "resume",
                     Change::Clear => "clear",
                     Change::Report {
@@ -765,14 +819,24 @@ impl Owner {
                         operation, objective, state, judge, None,
                     ))
                 };
-                let Some(events) =
-                    self.append_business_if_head(vec![record, trigger], business, Some(1), head)?
+                let Some(events) = self.append_business_if_head(
+                    vec![record, trigger],
+                    business,
+                    Some(1),
+                    head,
+                    None,
+                )?
                 else {
                     continue;
                 };
                 break events;
             };
-            let sequence = events[1].sequence;
+            let sequence = events
+                .iter()
+                .rev()
+                .find(|event| matches!(event.kind, EventKind::InputMessage(_)))
+                .expect("the change trigger")
+                .sequence;
             let mut lock = self.state.lock().unwrap();
             lock.recorded = lock.recorded.max(sequence);
             lock.written.insert(sequence);
@@ -957,12 +1021,15 @@ impl Owner {
             .map_err(AgentError::from)
     }
 
-    pub(super) async fn current(&self) -> Result<GoalRead, AgentError> {
+    async fn current<T>(
+        &self,
+        snapshot: impl FnOnce(&State, GoalRead) -> T,
+    ) -> Result<T, AgentError> {
         if self.stopped() {
             return Err(AgentError::Closed(self.branch_id.clone()));
         }
         self.await_fold().await?;
-        let through = self.timeline.committed();
+        let mut through = self.timeline.committed();
         let mut write_status = self.write_status.subscribe();
         loop {
             if let Some(error) = self
@@ -976,10 +1043,14 @@ impl Owner {
             }
             write_status.borrow_and_update().clone()?;
             if self.dispatcher.sequence() >= through {
-                return Ok(crate::read::view(
-                    &self.branch_id,
-                    through,
-                    &self.state.lock().unwrap().fold,
+                let state = self.state.lock().unwrap();
+                if state.source_through > through {
+                    through = self.timeline.committed();
+                    continue;
+                }
+                return Ok(snapshot(
+                    &state,
+                    crate::read::view(&self.branch_id, through, &state.fold),
                 ));
             }
             tokio::select! {
@@ -996,6 +1067,7 @@ impl Owner {
         mut business: Option<recovery::BusinessState>,
         trigger: Option<usize>,
         head: u64,
+        answers: Option<Answers>,
     ) -> Result<Option<Vec<Arc<AgentEvent>>>, AgentError> {
         let admitted = if trigger.is_some() {
             Some(self.tree.line(self.branch_id.clone())?)
@@ -1027,6 +1099,11 @@ impl Owner {
         // Written only at `head`; `last_write` is recorded under the state
         // lock held across the write.
         let mut state = self.state.lock().unwrap();
+        if let Some(business) = &business
+            && let Some(stop) = state.runs.stop(business, &state.fold, answers)?
+        {
+            drafts.insert(0, stop);
+        }
         let events = self.timeline.append_at(head, drafts)?;
         if let Some(events) = &events {
             state.last_write = events.last().expect("batch").sequence;
@@ -1080,6 +1157,7 @@ impl Owner {
             )),
             None,
             head,
+            None,
         )?
         else {
             return Ok(());
@@ -1239,13 +1317,14 @@ impl Owner {
         }
     }
 
-    fn ingest(self: &Arc<Self>, event: &AgentEvent, live: bool) -> Result<(), AgentError> {
+    async fn ingest(self: &Arc<Self>, event: &AgentEvent) -> Result<(), AgentError> {
         let sequence = event.sequence;
         if let EventKind::Extension(data) = &event.kind
             && data.key() == recovery::KEY
         {
             let business = recovery::BusinessState::decode(data.data().clone())?;
             let mut state = self.state.lock().unwrap();
+            state.runs.change(sequence, &business);
             business.apply(&mut state.fold);
             state.fold.state_after = sequence;
             state.fold.record_after = sequence;
@@ -1254,7 +1333,7 @@ impl Owner {
             return Ok(());
         }
         #[cfg(feature = "testing")]
-        if live {
+        {
             match &event.kind {
                 EventKind::TurnStart(_) => {
                     crate::testing::fold_turn_start(&self.session_id, &self.branch_id, sequence)
@@ -1265,10 +1344,17 @@ impl Owner {
                 _ => {}
             }
         }
+        let batch_end = if matches!(event.kind, EventKind::InputMessage(_)) {
+            self.timeline.batch_end_at(sequence).await?
+        } else {
+            sequence
+        };
         let turn_start = {
             let mut state = self.state.lock().unwrap();
-            let turn_start = state.fold.turn_start;
-            state.fold.apply(event);
+            let State { fold, runs, .. } = &mut *state;
+            let turn_start = fold.turn_start;
+            fold.apply(event);
+            runs.observe(event, batch_end, fold)?;
             if fold::is_opening(&event.kind) {
                 state.start = Some(sequence);
             }
@@ -1283,13 +1369,7 @@ impl Owner {
             turn_start
         };
         if fold::is_opening(&event.kind) {
-            self.state.lock().unwrap().start = Some(sequence);
-            if live {
-                self.decide_start(sequence);
-            }
-            return Ok(());
-        }
-        if !live {
+            self.decide_start(sequence);
             return Ok(());
         }
         match &event.kind {
@@ -1421,7 +1501,7 @@ impl Owner {
                     .record(
                         at,
                         Some(text::State::Paused(reason.to_owned())),
-                        Answers::Fact,
+                        Answers::Interrupt,
                     )
                     .await
                     .map(|_| ())
@@ -1572,7 +1652,7 @@ impl Owner {
             )
             .await;
             if self
-                .append_business_if_head(vec![input], Some(business), None, through)?
+                .append_business_if_head(vec![input], Some(business), None, through, Some(answers))?
                 .is_none()
             {
                 continue;
@@ -1749,7 +1829,9 @@ impl Owner {
                 .map(|request| request.summary.clone())
                 .expect("an evaluation decision names a pending request");
             let objective = state.fold.objective.clone().unwrap_or_default();
-            state.fold.start_evaluation(after);
+            let State { fold, runs, .. } = &mut *state;
+            runs.evaluating(fold.turn_end.as_ref().expect("evaluated turn"));
+            fold.start_evaluation(after);
             return Ok(Some((summary, objective)));
         }
     }
@@ -2210,8 +2292,8 @@ impl Owner {
     fn report_record(&self, sequence: u64, conclusion: &Conclusion) -> Option<DeferredRecord> {
         let state = self.state.lock().unwrap();
         let (status, answers) = match fold::decide_conclusion(&state.fold, sequence, conclusion)? {
-            ConclusionAction::Completed(text) => (text::State::Completed(text), Answers::Fact),
-            ConclusionAction::Blocked(text) => (text::State::Blocked(text), Answers::Fact),
+            ConclusionAction::Completed(text) => (text::State::Completed(text), Answers::Evaluated),
+            ConclusionAction::Blocked(text) => (text::State::Blocked(text), Answers::Evaluated),
             ConclusionAction::Failed => (
                 text::State::Paused("evaluation_failed".to_owned()),
                 Answers::Conclusion(conclusion.evaluation),
@@ -2253,12 +2335,20 @@ impl Owner {
                 .await?;
             }
             ConclusionAction::Completed(text) => {
-                self.record(sequence, Some(text::State::Completed(text)), Answers::Fact)
-                    .await?;
+                self.record(
+                    sequence,
+                    Some(text::State::Completed(text)),
+                    Answers::Evaluated,
+                )
+                .await?;
             }
             ConclusionAction::Blocked(text) => {
-                self.record(sequence, Some(text::State::Blocked(text)), Answers::Fact)
-                    .await?;
+                self.record(
+                    sequence,
+                    Some(text::State::Blocked(text)),
+                    Answers::Evaluated,
+                )
+                .await?;
             }
             ConclusionAction::Continue => {
                 #[cfg(feature = "testing")]

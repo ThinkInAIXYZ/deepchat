@@ -26,3 +26,21 @@ pub struct GoalRead {
     pub through: u64,
     pub goal: Option<GoalView>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GoalRun {
+    Active,
+    Stopped {
+        #[serde(rename = "turnId")]
+        turn_id: Option<String>,
+    },
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalRunRead {
+    #[serde(flatten)]
+    pub current: GoalRead,
+    pub run: Option<GoalRun>,
+}

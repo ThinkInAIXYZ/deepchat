@@ -41,6 +41,7 @@ impl TestServer {
         let endpoint = Endpoint::default();
         let router = Router::new()
             .route("/v1/chat/completions", post(respond))
+            .route("/v1/messages", post(limit_tool_input))
             .route("/v1/responses", post(respond_responses))
             .route("/v1/tags/responses", post(respond_tags))
             .route(
@@ -113,6 +114,35 @@ fn sse_value(events: &[Value]) -> String {
         body.push_str(&format!("data: {event}\n\n"));
     }
     body
+}
+
+async fn limit_tool_input(
+    State(endpoint): State<Endpoint>,
+    Json(request): Json<Value>,
+) -> Response {
+    let messages = request["messages"].to_string();
+    let partial = if messages.contains("partial") {
+        r#"{"text":"#
+    } else {
+        "{}"
+    };
+    endpoint.requests.lock().unwrap().push(request);
+    let mut frames = vec![
+        json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"test-model","usage":{"input_tokens":3,"output_tokens":0}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"echo","input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":partial}}),
+    ];
+    if messages.contains("closed partial") {
+        frames.push(json!({"type":"content_block_stop","index":0}));
+    }
+    frames.extend([
+        json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":5}}),
+        json!({"type":"message_stop"}),
+    ]);
+    Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Body::from(sse_value(&frames)))
+        .unwrap()
 }
 
 async fn respond_responses(
@@ -224,6 +254,9 @@ async fn respond(
         return Response::builder()
             .status(401)
             .header("content-type", "application/json")
+            .header("x-request-id", "fixture-request-id")
+            .header("x-unregistered", "private-response-value")
+            .header("set-cookie", "private-cookie-value")
             .body(Body::from(
                 r#"{"error":{"message":"Expired credential","code":"token_expired"}}"#,
             ))
@@ -324,9 +357,21 @@ fn builder(models: Arc<AimuxModels>, tools: Arc<dyn ToolDriver>) -> AgentBuilder
     builder
 }
 async fn model_agent(models: Arc<AimuxModels>, custom: Option<AgentBuilder>) -> MinimalHost {
+    model_agent_with_recording(models, custom, Default::default()).await
+}
+
+async fn model_agent_with_recording(
+    models: Arc<AimuxModels>,
+    custom: Option<AgentBuilder>,
+    instance: dim_agent_aimux::ModelRequestRecording,
+) -> MinimalHost {
     let mut builder = custom.unwrap_or_else(|| builder(models.clone(), Arc::new(MockTools)));
     builder
-        .plugin(|_| Ok(Box::new(AimuxPlugin::default())))
+        .plugin(move |_| {
+            Ok(Box::new(
+                AimuxPlugin::default().with_recording(instance.clone()),
+            ))
+        })
         .plugin(move |_| Ok(Box::new(ConfiguredModelsPlugin(models.clone()))));
     MinimalHost::start(&builder).await.unwrap()
 }
@@ -811,6 +856,67 @@ async fn interrupt_releases_native_request_and_keeps_other_branches_usable() {
     }).await.unwrap();
 }
 
+#[tokio::test]
+async fn anthropic_output_limits_never_dispatch_a_truncated_tool() {
+    let server = TestServer::start().await;
+    let mut config = configuration(&server.url);
+    config.providers[0].kind = ModelProtocol::Anthropic;
+    let agent = model_agent(Arc::new(AimuxModels::from_config(config).unwrap()), None).await;
+    for prompt in ["partial", "valid object", "closed partial"] {
+        let session = agent
+            .create_session(session_config(), Default::default())
+            .await
+            .unwrap();
+        session
+            .submit(prompt.into(), InputMode::Queue, "main")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), session.idle("main"))
+            .await
+            .unwrap()
+            .unwrap();
+        let events = chain_events(&session, "main", ..).await.unwrap();
+        assert!(
+            output_failure(&events).is_some_and(|error| error.contains("max_tokens")),
+            "{events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(&event.kind,
+            EventKind::ModelOutputEnd(data) if matches!(&data.outcome,
+                ModelOutputOutcome::Failed { failure: Some(failure), .. }
+                    if failure.kind == ModelFailureKind::OutputLimit))));
+        assert!(
+            matches!(
+                events.iter().rev().find_map(|event| match &event.kind {
+                    EventKind::TurnEnd(data) => Some(&data.outcome),
+                    _ => None,
+                }),
+                Some(TurnOutcome::Completed { reason }) if reason == "output_limit"
+            ),
+            "{prompt}: {events:?}"
+        );
+        for event in &events {
+            match &event.kind {
+                EventKind::ToolCall(_) => panic!("truncated call was dispatched"),
+                EventKind::ToolResult(data) => {
+                    assert!(data.call_event_id.is_none());
+                    assert!(
+                        data.results
+                            .iter()
+                            .all(|entry| entry.result.is_error == Some(true))
+                    );
+                }
+                _ => {}
+            }
+        }
+        session.close().await.unwrap();
+        let mut requests = server.endpoint.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "one continuation for {prompt}");
+        requests.clear();
+    }
+    agent.close().await.unwrap();
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_native_outputs_do_not_execute_tools_or_invent_usage() {
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -1231,33 +1337,30 @@ async fn before_committed_request_controls_model_settings_and_tool_admission() {
     }).await.unwrap();
 }
 
-static RECORDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 struct Recording {
     directory: std::path::PathBuf,
-    _lock: tokio::sync::MutexGuard<'static, ()>,
+    instance: dim_agent_aimux::ModelRequestRecording,
 }
 
 impl Recording {
-    async fn start() -> Self {
-        let lock = RECORDING.lock().await;
-        let directory = std::env::temp_dir().join(format!(
-            "dim-recording-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        dim_agent_aimux::recording::set_request_recording(Some(&directory)).unwrap();
+    fn start() -> Self {
+        let directory =
+            std::env::temp_dir().join(format!("dim-recording-{}", uuid::Uuid::new_v4()));
+        let instance = dim_agent_aimux::ModelRequestRecording::default();
+        instance.set_directory(Some(&directory)).unwrap();
         Self {
             directory,
-            _lock: lock,
+            instance,
         }
     }
 
+    fn plugin(&self) -> AimuxPlugin {
+        AimuxPlugin::default().with_recording(self.instance.clone())
+    }
+
     fn restart(&self) {
-        dim_agent_aimux::recording::set_request_recording(None).unwrap();
-        dim_agent_aimux::recording::set_request_recording(Some(&self.directory)).unwrap();
+        self.instance.set_directory(None).unwrap();
+        self.instance.set_directory(Some(&self.directory)).unwrap();
     }
 
     fn lines(&self) -> Vec<Value> {
@@ -1300,14 +1403,14 @@ impl Recording {
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        let _ = dim_agent_aimux::recording::set_request_recording(None);
+        let _ = self.instance.set_directory(None);
         let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 
 #[test]
 fn overlapping_recorders_append_complete_jsonl_lines() {
-    use aimux_core::recording::{JsonlRecorder, OutcomeRecord, OutcomeStatus, Recorder};
+    use aimux_devtools::recording::{JsonlRecorder, OutcomeRecord, OutcomeStatus, Recorder};
 
     let directory =
         std::env::temp_dir().join(format!("dim-recording-overlap-{}", uuid::Uuid::new_v4()));
@@ -1363,7 +1466,7 @@ fn overlapping_recorders_append_complete_jsonl_lines() {
 
 #[test]
 fn a_repeated_transport_close_does_not_append_an_incomplete_line() {
-    use aimux_core::recording::{JsonlRecorder, OutcomeRecord, OutcomeStatus, Recorder};
+    use aimux_devtools::recording::{JsonlRecorder, OutcomeRecord, OutcomeStatus, Recorder};
 
     let directory =
         std::env::temp_dir().join(format!("dim-recording-close-{}", uuid::Uuid::new_v4()));
@@ -1402,9 +1505,10 @@ fn a_repeated_transport_close_does_not_append_an_incomplete_line() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recorded_requests_write_their_wire_exchange() {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let recording = Recording::start().await;
+        let recording = Recording::start();
         let server = TestServer::start().await;
-        let agent = model_agent(server.models(), None).await;
+        let agent =
+            model_agent_with_recording(server.models(), None, recording.instance.clone()).await;
         let session = agent
             .create_session(session_config(), Default::default())
             .await
@@ -1432,20 +1536,21 @@ async fn recorded_requests_write_their_wire_exchange() {
             1,
             "one line per call, including the transport close"
         );
+        assert_eq!(recorded["schema"], 3);
         let exchange = &recorded["exchanges"][0];
         assert_eq!(exchange["response"]["status"].as_u64(), Some(200));
-        assert!(
-            exchange["request"]["body"]
-                .as_str()
-                .unwrap()
-                .contains("\"messages\"")
-        );
-        assert!(exchange["timing"]["latencyMs"].is_number());
-        assert_eq!(recorded["provider"]["provider"], "openai.chat");
-        assert_eq!(recorded["provider"]["modelId"], "test-model");
+        let bytes = aimux_provider_utils::uint8_utils::convert_base64_to_uint8_array(
+            exchange["request"]["body"]["value"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("\"messages\""));
+        assert!(exchange["timing"]["responseHeadOffsetUs"].is_number());
+        assert!(exchange["timing"]["terminalOffsetUs"].is_number());
+        assert_eq!(recorded["target"]["model"]["provider"], "openai.chat");
+        assert_eq!(recorded["target"]["model"]["modelId"], "test-model");
         assert_eq!(recorded["outcome"]["status"], "success");
         assert!(recorded["complete"].as_bool().unwrap());
-        assert!(recorded["input"]["prompt"].is_array());
+        assert!(recorded["input"]["value"]["prompt"].is_array());
 
         recording.restart();
         session
@@ -1481,11 +1586,11 @@ async fn recorded_requests_write_their_wire_exchange() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recorded_connection_headers_redact_sensitive_names() {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let recording = Recording::start().await;
+        let recording = Recording::start();
         let server = TestServer::start().await;
         let url = format!("{}/chat/completions", server.url);
         let root = rutis::Ctx::root().unwrap();
-        root.plugin(AimuxPlugin::default()).await.unwrap();
+        root.plugin(recording.plugin()).await.unwrap();
         let host = root.get::<ModelHost>().unwrap();
         let connection = ModelConnection::Http(HttpModelConnection {
             api_key: None,
@@ -1525,11 +1630,14 @@ async fn recorded_connection_headers_redact_sensitive_names() {
                 line["exchanges"][0]["request"]["url"].as_str() == Some(url.as_str())
             })
             .await;
-        let headers = lines[0]["input"]["options"]["headers"].as_object().unwrap();
+        let headers = lines[0]["input"]["value"]["options"]["headers"]
+            .as_object()
+            .unwrap();
         assert_eq!(headers["x-portkey-virtual-key"], "[REDACTED]");
         assert_eq!(headers["helicone-auth"], "[REDACTED]");
         assert_eq!(headers["x-team-secret"], "[REDACTED]");
-        assert_eq!(headers["x-trace-id"], "trace-visible");
+        assert_eq!(headers["x-trace-id"], "[REDACTED]");
+        assert!(!lines[0].to_string().contains("trace-visible"));
         let recorded = lines[0].to_string();
         for secret in ["pk-virtual-secret", "helicone-secret", "zz-team-credential"] {
             assert!(!recorded.contains(secret), "{secret} was recorded");
@@ -1544,11 +1652,11 @@ async fn recorded_connection_headers_redact_sensitive_names() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recorded_failures_and_cancellations_close_their_record() {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let recording = Recording::start().await;
+        let recording = Recording::start();
         let server = TestServer::start().await;
         let url = format!("{}/chat/completions", server.url);
         let root = rutis::Ctx::root().unwrap();
-        root.plugin(AimuxPlugin::default()).await.unwrap();
+        root.plugin(recording.plugin()).await.unwrap();
         let host = root.get::<ModelHost>().unwrap();
         let request = |text: &str| {
             Arc::new(ModelRequest::new(
@@ -1592,15 +1700,55 @@ async fn recorded_failures_and_cancellations_close_their_record() {
         let lines = recording
             .wait(1, |line| {
                 line["exchanges"][0]["request"]["url"].as_str() == Some(url.as_str())
-                    && line["input"]["prompt"]
+                    && line["input"]["value"]["prompt"]
                         .to_string()
                         .contains("reject401 recorded")
             })
             .await;
         assert_eq!(lines.len(), 1, "one line for a failed call");
         assert_eq!(lines[0]["outcome"]["status"], "error");
+        assert_eq!(lines[0]["outcome"]["error"]["name"], "AuthRejected");
+        assert_eq!(lines[0]["outcome"]["errorDetail"]["type"], "forbidden");
         assert_eq!(lines[0]["exchanges"][0]["response"]["status"], 401);
+        let headers = lines[0]["exchanges"][0]["response"]["headers"]
+            .as_array()
+            .unwrap();
+        assert!(
+            headers
+                .iter()
+                .any(|h| h["name"] == "x-request-id" && h["value"] == "fixture-request-id")
+        );
+        let line = lines[0].to_string();
+        assert!(!line.contains("private-response-value"));
+        assert!(!line.contains("private-cookie-value"));
         assert!(lines[0]["complete"].as_bool().unwrap());
+
+        let mut broken = host
+            .0
+            .invoke(
+                request("truncated"),
+                connection("key"),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let mut failed = false;
+        while let Some(chunk) = broken.next().await {
+            failed |= chunk.is_err();
+        }
+        assert!(failed);
+        let lines = recording
+            .wait(1, |line| {
+                line["input"]["value"]["prompt"]
+                    .to_string()
+                    .contains("truncated")
+            })
+            .await;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["outcome"]["status"], "error");
+        assert_eq!(lines[0]["outcome"]["error"]["name"], "MalformedResponse");
+        assert_eq!(lines[0]["outcome"]["errorDetail"]["type"], "forbidden");
+        assert_eq!(lines[0]["complete"], true);
 
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
@@ -1618,7 +1766,9 @@ async fn recorded_failures_and_cancellations_close_their_record() {
         let lines = recording
             .wait(1, |line| {
                 line["exchanges"][0]["request"]["url"].as_str() == Some(url.as_str())
-                    && line["input"]["prompt"].to_string().contains("slowheaders")
+                    && line["input"]["value"]["prompt"]
+                        .to_string()
+                        .contains("slowheaders")
             })
             .await;
         assert_eq!(lines.len(), 1, "one line for a cancelled call");
@@ -2299,9 +2449,14 @@ fn context_selection() -> ModelSelection {
 async fn recorded_call_ids_survive_provider_usage_calibration() {
     tokio::time::timeout(Duration::from_secs(20), async {
         use dim_agent_capabilities::prompt::{Prompt, PromptConfigure};
-        let recording = Recording::start().await;
+        let recording = Recording::start();
         let server = TestServer::start().await;
-        let agent = model_agent(server.models(), Some(context_builder(server.models()))).await;
+        let agent = model_agent_with_recording(
+            server.models(),
+            Some(context_builder(server.models())),
+            recording.instance.clone(),
+        )
+        .await;
         let session = agent
             .create_session(session_config(), Default::default())
             .await

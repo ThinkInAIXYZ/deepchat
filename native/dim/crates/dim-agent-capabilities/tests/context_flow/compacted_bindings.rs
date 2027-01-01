@@ -231,11 +231,16 @@ impl Files {
             .unwrap()
     }
     async fn turn(&self, session: &Session, prompt: &str, steps: Vec<Step>) {
+        self.turn_input(
+            session,
+            InputMessageData::text(prompt, Some(InputMode::Queue)),
+            steps,
+        )
+        .await;
+    }
+    async fn turn_input(&self, session: &Session, input: InputMessageData, steps: Vec<Step>) {
         self.model.push(steps);
-        session
-            .submit(prompt.into(), InputMode::Queue, "main")
-            .await
-            .unwrap();
+        session.input(input, "main").await.unwrap();
         session.idle("main").await.unwrap();
     }
     async fn compact(&self, session: &Session) -> String {
@@ -309,13 +314,13 @@ fn code(result: &ToolResult) -> Option<&str> {
     result.structured_content.as_ref()?.get("code")?.as_str()
 }
 
-fn filler() -> String {
-    "filler ".repeat(300)
+fn filler() -> InputMessageData {
+    transcript_input("filler ".repeat(300))
 }
 
 async fn read_then_turn(files: &Files, session: &Session, name: &str, body: &str) {
     files
-        .turn(session, &filler(), vec![Step::Says("hello")])
+        .turn_input(session, filler(), vec![Step::Says("hello")])
         .await;
     std::fs::write(files.dir.join(name), body).unwrap();
     files
@@ -461,9 +466,9 @@ async fn a_compaction_that_cuts_a_written_binding_refuses_the_next_write() {
     let session = files.session().await;
     std::fs::write(files.dir.join("new.txt"), "alpha\n").unwrap();
     files
-        .turn(
+        .turn_input(
             &session,
-            &filler(),
+            filler(),
             vec![
                 Step::Calls(vec![("read", json!({ "path": "new.txt" }))]),
                 Step::Calls(vec![("write", write("new.txt", "written\n"))]),

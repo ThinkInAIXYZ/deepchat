@@ -277,7 +277,7 @@ fn order(events: &[Arc<AgentEvent>], id: &str) -> usize {
 async fn a_summary_over_its_plan_moves_the_cut() {
     let strategy = Overshoot::new(400., vec![Box::leak("d".repeat(2_100).into_boxed_str())]);
     let (agent, session) = replanned_session(Arc::new(EchoModel), strategy.clone()).await;
-    turns(&session, 6, 400).await;
+    turns(&session, 8, 300).await;
     let (command, events) = compact_now(&session).await;
     let (diagnostics, _) = completed(&events, command);
     assert_eq!(
@@ -311,7 +311,7 @@ async fn a_second_summary_that_overshoots_completes_marked() {
         ],
     );
     let (agent, session) = replanned_session(Arc::new(EchoModel), strategy.clone()).await;
-    turns(&session, 6, 400).await;
+    turns(&session, 9, 300).await;
     let (command, events) = compact_now(&session).await;
     let (diagnostics, _) = completed(&events, command);
     assert_eq!(strategy.cuts().len(), 2, "there is no third pass");
@@ -340,7 +340,7 @@ async fn a_modest_second_overshoot_is_marked() {
         strategy.clone(),
     )
     .await;
-    turns(&session, 6, 500).await;
+    turns(&session, 7, 500).await;
     let (command, events) = compact_now(&session).await;
     let (diagnostics, _) = completed(&events, command);
     assert_eq!(strategy.cuts().len(), 2, "the strategy runs a second pass");
@@ -366,7 +366,7 @@ async fn a_modest_second_overshoot_is_marked() {
 async fn a_skipped_re_plan_leaves_the_first_result_marked() {
     let strategy = Overshoot::skipping(400., vec![Box::leak("d".repeat(2_100).into_boxed_str())]);
     let (agent, session) = replanned_session(Arc::new(EchoModel), strategy.clone()).await;
-    turns(&session, 6, 400).await;
+    turns(&session, 8, 300).await;
     let (command, events) = compact_now(&session).await;
     let (diagnostics, _) = completed(&events, command);
     assert_eq!(
@@ -399,7 +399,14 @@ async fn a_compaction_that_replaced_everything_is_not_re_planned() {
     let (command, events) = compact_now(&session).await;
     let (diagnostics, replacement) = completed(&events, command);
     assert_eq!(strategy.cuts().len(), 1, "no later cut exists");
-    assert_eq!(replacement.len(), 1, "the replacement is the summary alone");
+    assert_eq!(replacement.len(), 3);
+    assert_eq!(replacement[1].role, Role::User);
+    assert!(
+        serde_json::to_string(&replacement[1])
+            .unwrap()
+            .contains("[input ")
+    );
+    assert_eq!(replacement[2], handoff());
     let mark = diagnostics
         .insufficient_space
         .expect("only the summary is too large");

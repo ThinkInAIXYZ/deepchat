@@ -7,6 +7,8 @@ pub const APPROVAL_TOOL_FEATURE: &str = "session.approval.tool";
 
 pub const APPROVAL_GRANT_FEATURE: &str = "session.approval.grant";
 
+pub const APPROVAL_TURN_FEATURE: &str = "session.approval.turn";
+
 pub const USAGE_SOURCE_FEATURE: &str = "session.usage.source";
 
 #[derive(Debug, Serialize, Deserialize)]
