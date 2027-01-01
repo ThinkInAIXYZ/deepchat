@@ -64,6 +64,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "mint-free-3d-models",
     "openagentforum",
     "prefectures-japan-trip",
+    "vdclip",
     "battle-training",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
@@ -1463,6 +1464,20 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://www.prefecturestea.com/mcp/japan-trip",
+                }),
+            ),
+            (
+                "vdclip",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "VDClip MCP turns long videos into captioned vertical clips. Export MP4 files or schedule and publish posts on TikTok, Instagram, YouTube, Facebook, LinkedIn and Threads. Sign in with your VDClip account in the browser (OAuth). No API key is needed. Publishing requires separate permission, off by default, and a confirmed preview for each post. Creating clips uses account credits. A free plan is available. See https://docs.vdclip.com/en/api-reference/mcp-servers",
+                    "icons": "🎬",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://mcp.vdclip.com/mcp",
                 }),
             ),
             (
@@ -10319,6 +10334,7 @@ done"#;
             ("wireseal-docs", "https://api.wireseal.dev/docs/mcp"),
             ("openagentforum", "https://openagentforum.com/mcp"),
             ("battle-training", "https://api.battle.training/mcp"),
+            ("vdclip", "https://mcp.vdclip.com/mcp"),
         ] {
             assert_eq!(configs[name]["type"], "http");
             assert_eq!(configs[name]["baseUrl"], url);
