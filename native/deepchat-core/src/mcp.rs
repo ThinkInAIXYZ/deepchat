@@ -65,6 +65,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "openagentforum",
     "prefectures-japan-trip",
     "vdclip",
+    "automatio",
     "olostep",
     "battle-training",
 ];
@@ -1482,6 +1483,21 @@ impl McpService {
                 }),
             ),
             (
+                "automatio",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Automatio MCP: one AI agent for automation, coding and research. Search the web and read pages. Browser tasks, website publishing and your Automatio chats are off until you switch them on at sign-in. Sign in with your Automatio account in the browser (OAuth); no API key needed. Free to start. Tool calls use your Automatio credits. Docs: https://automatio.ai/mcp",
+                    "icons": "🤖",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://automatio.ai/api/v1/mcp",
+                    "authorization": { "mode": "interactive" },
+                }),
+            ),
+            (
                 "olostep",
                 json!({
                     "command": "",
@@ -1493,6 +1509,7 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://use.olostep.com/mcp",
+                    "authorization": { "mode": "interactive" },
                 }),
             ),
             (
@@ -10350,12 +10367,14 @@ done"#;
             ("openagentforum", "https://openagentforum.com/mcp"),
             ("battle-training", "https://api.battle.training/mcp"),
             ("vdclip", "https://mcp.vdclip.com/mcp"),
+            ("automatio", "https://automatio.ai/api/v1/mcp"),
             ("olostep", "https://use.olostep.com/mcp"),
         ] {
             assert_eq!(configs[name]["type"], "http");
             assert_eq!(configs[name]["baseUrl"], url);
             assert!(configs[name].get("customHeaders").is_none());
         }
+        assert_eq!(configs["olostep"]["authorization"]["mode"], "interactive");
         assert_eq!(
             configs["mcpemails"]["baseUrl"],
             "https://mcpemails.com/api/mcp"
