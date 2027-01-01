@@ -46,6 +46,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "aistupidlevel",
     "aiapi-network",
     "tokendance",
+    "quicksilverpro",
     "anonrouter",
     "cheaper-inference",
     "api-route",
@@ -1318,6 +1319,17 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
         "https://tokendance.space/docs/quickstart",
         "https://tokendance.space/models",
         TOKENDANCE_GATEWAY,
+    ),
+    preset(
+        "quicksilverpro",
+        "QuickSilver Pro",
+        "openai-completions",
+        "https://api.quicksilverpro.io/v1",
+        "https://quicksilverpro.io",
+        "https://quicksilverpro.io/dashboard/",
+        "https://quicksilverpro.io/docs/",
+        "https://quicksilverpro.io/models/",
+        "https://api.quicksilverpro.io/v1",
     ),
     preset(
         "beatapi",
@@ -4027,6 +4039,11 @@ impl ProviderCatalogService {
             caps.context_length = ctx;
             caps.max_tokens = max_tok;
             caps.derived_max_tokens = true;
+        }
+        // QuickSilver Pro has no catalog entry and its model list has no modality data.
+        if provider_id.eq_ignore_ascii_case("quicksilverpro") && lower == "deepseek-v4.1-flash-1214"
+        {
+            caps.vision = true;
         }
         if is_text_only_input_provider(provider_id) {
             caps.vision = false;
@@ -7249,6 +7266,20 @@ impl ProviderCatalogService {
             return Ok(out);
         }
 
+        if pid_lower == "quicksilverpro" {
+            // Media entries lack context_length. System One models reject chat requests.
+            let mut records = records;
+            records.retain(|record| {
+                let id = record["id"].as_str().unwrap_or_default().trim();
+                positive_u64(record.get("context_length")).is_some()
+                    && !id.starts_with("jev-")
+                    && !id.starts_with("trio-spark-")
+            });
+            let mut models =
+                self.discover_openai_derived_models(provider_id, "openrouter", &records);
+            models.retain(|model| model["type"] == "chat");
+            return Ok(models);
+        }
         if pid_lower == "oaklm" {
             return Ok(self.discover_openai_derived_models(provider_id, "openrouter", &records));
         }
@@ -8070,7 +8101,7 @@ impl ProviderCatalogService {
 
         if matches!(
             pid_lower.as_str(),
-            "nodecode" | "llmhub" | "trace-engine" | "aiapi-network"
+            "nodecode" | "llmhub" | "trace-engine" | "aiapi-network" | "quicksilverpro"
         ) && self.resolve_provider_secret(&p).trim().is_empty()
         {
             return Err("API key is required".into());
@@ -14181,7 +14212,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 148);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 149);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -14294,7 +14325,7 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 94);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 95);
         assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 72);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
@@ -14603,6 +14634,7 @@ mod tests {
         for (id, domain) in [
             ("llmhub", "llmhub.com.cn"),
             ("aiapi-network", "aiapi.network"),
+            ("quicksilverpro", "quicksilverpro.io"),
             ("nodecode", "nodecode.ai"),
             ("haryai", "haryai.com"),
             ("oaklm", "oaklm.com"),
@@ -14676,6 +14708,39 @@ mod tests {
         assert_eq!(model["functionCall"], true);
         assert_eq!(model["reasoning"], true);
         assert_eq!(model["vision"], false);
+
+        let models = svc
+            .discover_models_from_payload(
+                preset("quicksilverpro"),
+                &json!({"data":[
+                    {"id":"deepseek-v4.1-flash-1214","context_length":1048576},
+                    {"id":"glm-5.4","context_length":1048576},
+                    {"id":"jev-1.13","context_length":32000},
+                    {"id":"trio-spark-v1.3","context_length":1024},
+                    {"id":"flux.2-pro"},
+                    {"id":"qwen3-tts","context_length":0},
+                    {"id":"text-embedding-3-small","context_length":8192}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["id"], "deepseek-v4.1-flash-1214");
+        assert_eq!(models[0]["providerId"], "quicksilverpro");
+        assert_eq!(models[0]["contextLength"], 1048576);
+        assert_eq!(models[1]["id"], "glm-5.4");
+        // Chat attachment routing reads the profile, before and after a model refresh.
+        for refreshed in [false, true] {
+            if refreshed {
+                svc.persist_discovered_models("quicksilverpro", &models, "remote")
+                    .unwrap();
+            }
+            for (model, vision) in models.iter().zip([true, false]) {
+                let id = model["id"].as_str().unwrap();
+                assert_eq!(model["vision"], vision, "{id}");
+                let (caps, _) = svc.generation_profile("quicksilverpro", id, &json!({}));
+                assert_eq!(caps.vision, vision, "{id} refreshed={refreshed}");
+            }
+        }
 
         let models = svc
             .discover_models_from_payload(

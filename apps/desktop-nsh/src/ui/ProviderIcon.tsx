@@ -49,6 +49,7 @@ import oaklmIcon from '../../assets/llm-icons/oaklm.svg'
 import llmhubIcon from '../../assets/llm-icons/llmhub.svg'
 import nodecodeIcon from '../../assets/llm-icons/nodecode.svg'
 import tokenDanceIcon from '../../assets/llm-icons/tokendance.svg'
+import quicksilverProIcon from '../../assets/llm-icons/quicksilverpro.svg'
 import traceEngineIcon from '../../assets/llm-icons/trace-engine.svg'
 import haryaiIcon from '../../assets/llm-icons/haryai.svg'
 import spicyapiIcon from '../../assets/llm-icons/spicyapi.svg'
@@ -369,6 +370,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   llmhub: { src: llmhubIcon },
   nodecode: { src: nodecodeIcon },
   tokendance: { src: tokenDanceIcon },
+  quicksilverpro: { src: quicksilverProIcon },
   'trace-engine': { src: traceEngineIcon },
   'nodecode-cyber-v1': { src: nodecodeIcon },
   haryai: { src: haryaiIcon, mono: true },
@@ -389,6 +391,7 @@ const STRICT_PREFIX_ICON_KEYS = new Set([
   'voight',
   'spicyapi',
   'aiapi-network',
+  'quicksilverpro',
   'llmhub',
   'nodecode',
   'nodecode-cyber-v1',

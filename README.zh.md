@@ -382,6 +382,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
     <td><img src="./apps/desktop-nsh/assets/llm-icons/ppio-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="PPIO"> <a href="https://ppinfra.com/">PPIO</a></td>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/qiniu.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Qiniu"> <a href="https://www.qiniu.com">Qiniu</a></td>
   </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/quicksilverpro.svg" width="20" height="20" align="absmiddle" alt="QuickSilver Pro"> <a href="https://quicksilverpro.io">QuickSilver Pro</a></td>
+    <td></td>
+  </tr>
 </table>
 
 </details>
