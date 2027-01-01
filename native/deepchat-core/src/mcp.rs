@@ -595,6 +595,7 @@ struct RunningServerState {
     prompts: Vec<Value>,
     resources: Vec<Value>,
     resource_templates: Vec<Value>,
+    auth_generation: Option<u64>,
     #[allow(dead_code)]
     started_at: i64,
 }
@@ -1554,14 +1555,15 @@ async fn handle_loopback_oauth_connection(
         .await
     {
         Ok(completed) => {
-            if let Some(plugin_id) = completed.managed_plugin_id {
+            let auth_generation = completed.auth_generation;
+            let status_res = if let Some(plugin_id) = completed.managed_plugin_id {
                 if let Some(mcp) = ctx.self_weak.get().and_then(Weak::upgrade) {
                     mcp.finish_managed_server_auth_status(
                         &plugin_id,
                         &server_name,
                         &auth_key,
                         &server_cfg,
-                        completed.auth_generation,
+                        auth_generation,
                     )
                     .await
                 } else {
@@ -1570,21 +1572,39 @@ async fn handle_loopback_oauth_connection(
                 }
             } else {
                 Ok(completed.status)
-            }
+            };
+            status_res.map(|status| (status, auth_generation))
         }
         Err(err) => Err(err),
     };
 
     match final_res {
-        Ok(status) => {
-            ctx.emit_auth_changed(&server_name, status);
-            let _ = write_http_response(
-                &mut stream,
-                "200 OK",
-                "text/html; charset=utf-8",
-                &oauth_callback_html(true, None),
-            )
-            .await;
+        Ok((status, auth_generation)) => {
+            let still_current =
+                ctx.oauth_auth_generations.lock().ok().is_some_and(|gens| {
+                    gens.get(&auth_key).copied().unwrap_or(0) == auth_generation
+                });
+            if still_current {
+                ctx.emit_auth_changed(&server_name, status);
+                let _ = write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    &oauth_callback_html(true, None),
+                )
+                .await;
+            } else {
+                let _ = write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/html; charset=utf-8",
+                    &oauth_callback_html(
+                        false,
+                        Some("OAuth sign-in was cancelled by sign-out or superseded."),
+                    ),
+                )
+                .await;
+            }
         }
         Err(err) => {
             if err.state_updated {
@@ -3303,6 +3323,7 @@ impl McpService {
             prompts: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
+            auth_generation: None,
             started_at: now_ms(),
         }
     }
@@ -3504,6 +3525,7 @@ impl McpService {
             prompts,
             resources,
             resource_templates,
+            auth_generation: None,
             started_at: now_ms(),
         })
     }
@@ -3670,6 +3692,7 @@ impl McpService {
             prompts: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
+            auth_generation: None,
             started_at: now_ms(),
         };
 
@@ -4285,7 +4308,26 @@ impl McpService {
 
     /// Stops a running MCP server and reaps any on-demand stdio child process within <= 5s!
     pub async fn stop_server(&self, name: &str) -> bool {
-        let removed = self.running.lock().await.remove(name);
+        self.stop_server_matching(name, |_| true).await
+    }
+
+    async fn stop_server_matching(
+        &self,
+        name: &str,
+        predicate: impl FnOnce(&RunningServerState) -> bool,
+    ) -> bool {
+        let removed = {
+            let mut running = self.running.lock().await;
+            if running.get(name).is_some_and(predicate) {
+                let state = running.remove(name);
+                if state.is_some() {
+                    self.remove_running_tools_cache_entry(name);
+                }
+                state
+            } else {
+                None
+            }
+        };
         if let Some(state) = removed {
             self.finish_server_stop(name, state).await;
             return true;
@@ -4294,11 +4336,24 @@ impl McpService {
     }
 
     async fn finish_server_stop(&self, name: &str, state: RunningServerState) {
-        self.remove_running_tools_cache_entry(name);
-        self.publish_tool_catalog_snapshot();
+        let still_absent = {
+            let running = self.running.lock().await;
+            if !running.contains_key(name) {
+                self.remove_running_tools_cache_entry(name);
+                true
+            } else {
+                false
+            }
+        };
+        if still_absent {
+            self.publish_tool_catalog_snapshot();
+        }
         if let Some(stdio_arc) = state.stdio {
             let mut handle = stdio_arc.lock().await;
             handle.terminate().await;
+        }
+        if self.running.lock().await.contains_key(name) {
+            return;
         }
         self.record_diag(name, |d| {
             d.connection_state = "stopped".into();
@@ -4925,6 +4980,23 @@ impl McpService {
     }
 
     #[cfg(test)]
+    pub(crate) fn has_cached_plugin_tools_for_test(
+        &self,
+        plugin_id: &str,
+        server_id: &str,
+    ) -> bool {
+        let in_mem = self
+            .discovered_plugin_tools
+            .lock()
+            .ok()
+            .is_some_and(|g| g.get(server_id).is_some_and(|v| !v.is_empty()));
+        let on_disk = self
+            .get_mcp_setting(&Self::plugin_tools_cache_key(plugin_id, server_id))
+            .is_some();
+        in_mem || on_disk
+    }
+
+    #[cfg(test)]
     fn has_active_oauth_callback_listener(&self) -> bool {
         self.oauth_callback_listener
             .lock()
@@ -5019,20 +5091,47 @@ impl McpService {
         bound_port
     }
 
+    fn current_oauth_auth_generation(&self, auth_key: &str) -> u64 {
+        self.oauth_auth_generations
+            .lock()
+            .ok()
+            .and_then(|gens| gens.get(auth_key).copied())
+            .unwrap_or(0)
+    }
+
+    fn clear_oauth_session_state_locked(&self, auth_key: &str) {
+        if let Ok(mut g) = self.auth_states.lock() {
+            g.remove(auth_key);
+        }
+        if let Ok(mut g) = self.auth_errors.lock() {
+            g.remove(auth_key);
+        }
+        if let Ok(mut g) = self.pending_oauth_flows.lock() {
+            g.remove(auth_key);
+        }
+        if let Ok(mut g) = self.completed_oauth_states.lock() {
+            g.remove(auth_key);
+        }
+        self.clear_server_token(auth_key);
+    }
+
     async fn start_oauth_flow(
         &self,
         auth_key: &str,
         server_name: &str,
         cfg: &Value,
         managed_plugin_id: Option<&str>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, OAuthCompletionError> {
         let server_type = cfg.get("type").and_then(Value::as_str).unwrap_or("stdio");
         if server_type != "http" && server_type != "sse" {
             let msg = format!(
                 "OAuth authentication is only supported for HTTP/SSE MCP servers (`{server_name}` is `{server_type}`)"
             );
             self.set_auth_error_state(auth_key, &msg);
-            return Err(msg);
+            return Err(OAuthCompletionError {
+                message: msg,
+                state_updated: true,
+            });
         }
         if cfg
             .pointer("/authorization/mode")
@@ -5043,7 +5142,10 @@ impl McpService {
                 "OAuth authentication is disabled for this server (authorization mode is none)."
                     .to_string();
             self.set_auth_error_state(auth_key, &msg);
-            return Err(msg);
+            return Err(OAuthCompletionError {
+                message: msg,
+                state_updated: true,
+            });
         }
         let Some(base_url) = cfg
             .get("baseUrl")
@@ -5055,24 +5157,47 @@ impl McpService {
                 "MCP server `{server_name}` requires an HTTPS (or loopback HTTP) baseUrl for OAuth sign-in."
             );
             self.set_auth_error_state(auth_key, &msg);
-            return Err(msg);
-        };
-
-        let meta = match self.discover_mcp_oauth_metadata(base_url, cfg).await {
-            Ok(m) => m,
-            Err(err) => {
-                if let Ok(mut g) = self.pending_oauth_flows.lock() {
-                    g.remove(auth_key);
-                }
-                self.stop_oauth_callback_listener_if_idle();
-                self.set_auth_error_state(auth_key, &err);
-                return Err(err);
-            }
+            return Err(OAuthCompletionError {
+                message: msg,
+                state_updated: true,
+            });
         };
 
         self.in_flight_oauth_starts.fetch_add(1, Ordering::AcqRel);
         let _start_guard = OAuthStartGuard {
             oauth_ctx: self.oauth_callback_context(),
+        };
+
+        // Supersede any earlier sign-in attempt before the first await so its callback or
+        // in-flight token exchange cannot complete while this attempt discovers metadata.
+        let auth_generation = {
+            let mut gens =
+                self.oauth_auth_generations
+                    .lock()
+                    .map_err(|_| OAuthCompletionError {
+                        message: "OAuth state unavailable".to_string(),
+                        state_updated: false,
+                    })?;
+            let next = gens.get(auth_key).copied().unwrap_or(0).wrapping_add(1);
+            gens.insert(auth_key.to_string(), next);
+            if let Ok(mut g) = self.pending_oauth_flows.lock() {
+                g.remove(auth_key);
+            }
+            if let Ok(mut g) = self.completed_oauth_states.lock() {
+                g.remove(auth_key);
+            }
+            next
+        };
+
+        let meta = match self.discover_mcp_oauth_metadata(base_url, cfg).await {
+            Ok(m) => m,
+            Err(err) => {
+                return Err(self.oauth_callback_context().fail_if_generation_current(
+                    auth_key,
+                    auth_generation,
+                    err,
+                ));
+            }
         };
 
         let bound_port = self.ensure_oauth_callback_listener().await;
@@ -5083,19 +5208,28 @@ impl McpService {
         {
             Ok(pair) => pair,
             Err(err) => {
-                if let Ok(mut g) = self.pending_oauth_flows.lock() {
-                    g.remove(auth_key);
-                }
-                self.set_auth_error_state(auth_key, &err);
-                return Err(err);
+                return Err(self.oauth_callback_context().fail_if_generation_current(
+                    auth_key,
+                    auth_generation,
+                    err,
+                ));
             }
         };
 
         let (code_verifier, code_challenge) = crate::oauth::generate_pkce_pair();
         let state = generate_oauth_state();
 
-        let mut auth_url_parsed = url::Url::parse(&meta.authorization_endpoint)
-            .map_err(|e| format!("Invalid OAuth authorization endpoint: {e}"))?;
+        let mut auth_url_parsed = match url::Url::parse(&meta.authorization_endpoint) {
+            Ok(u) => u,
+            Err(e) => {
+                let msg = format!("Invalid OAuth authorization endpoint: {e}");
+                return Err(self.oauth_callback_context().fail_if_generation_current(
+                    auth_key,
+                    auth_generation,
+                    msg,
+                ));
+            }
+        };
         let configured_scopes: Vec<String> = cfg
             .pointer("/authorization/scopes")
             .and_then(Value::as_array)
@@ -5132,14 +5266,22 @@ impl McpService {
         }
         let auth_url = auth_url_parsed.to_string();
 
-        // Register the pending flow and fence earlier exchanges before launching the browser.
+        // Register the pending flow only if no newer sign-in or sign-out superseded this attempt.
         {
-            let mut gens = self
+            let gens = self
                 .oauth_auth_generations
                 .lock()
-                .map_err(|_| "OAuth state unavailable".to_string())?;
-            let auth_generation = gens.get(auth_key).copied().unwrap_or(0).wrapping_add(1);
-            gens.insert(auth_key.to_string(), auth_generation);
+                .map_err(|_| OAuthCompletionError {
+                    message: "OAuth state unavailable".to_string(),
+                    state_updated: false,
+                })?;
+            if gens.get(auth_key).copied().unwrap_or(0) != auth_generation {
+                return Err(OAuthCompletionError {
+                    message: "OAuth sign-in was superseded by a newer sign-in or sign-out"
+                        .to_string(),
+                    state_updated: false,
+                });
+            }
             let flow = PendingMcpOAuthFlow {
                 server_name: server_name.to_string(),
                 server_cfg: cfg.clone(),
@@ -5160,9 +5302,6 @@ impl McpService {
             if let Ok(mut g) = self.pending_oauth_flows.lock() {
                 g.insert(auth_key.to_string(), flow);
             }
-            if let Ok(mut g) = self.completed_oauth_states.lock() {
-                g.remove(auth_key);
-            }
             if let Ok(mut g) = self.auth_states.lock() {
                 g.insert(auth_key.to_string(), "authenticating".into());
             }
@@ -5175,11 +5314,25 @@ impl McpService {
             && let Err(e) = ctx.host.open_external(&auth_url)
         {
             let msg = format!("Failed to open browser for OAuth sign-in: {e}");
-            if let Ok(mut g) = self.pending_oauth_flows.lock() {
-                g.remove(auth_key);
-            }
-            self.set_auth_error_state(auth_key, &msg);
-            return Err(msg);
+            let updated = {
+                let gens = self
+                    .oauth_auth_generations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if gens.get(auth_key).copied().unwrap_or(0) == auth_generation {
+                    if let Ok(mut g) = self.pending_oauth_flows.lock() {
+                        g.remove(auth_key);
+                    }
+                    self.set_auth_error_state(auth_key, &msg);
+                    true
+                } else {
+                    false
+                }
+            };
+            return Err(OAuthCompletionError {
+                message: msg,
+                state_updated: updated,
+            });
         }
 
         let mut status = self.build_server_auth_status(server_name, auth_key, cfg, None);
@@ -5211,19 +5364,7 @@ impl McpService {
                 .unwrap_or_else(|e| e.into_inner());
             let next = gens.get(auth_key).copied().unwrap_or(0).wrapping_add(1);
             gens.insert(auth_key.to_string(), next);
-            if let Ok(mut g) = self.auth_states.lock() {
-                g.remove(auth_key);
-            }
-            if let Ok(mut g) = self.auth_errors.lock() {
-                g.remove(auth_key);
-            }
-            if let Ok(mut g) = self.pending_oauth_flows.lock() {
-                g.remove(auth_key);
-            }
-            if let Ok(mut g) = self.completed_oauth_states.lock() {
-                g.remove(auth_key);
-            }
-            self.clear_server_token(auth_key);
+            self.clear_oauth_session_state_locked(auth_key);
         }
         self.stop_oauth_callback_listener_if_idle();
     }
@@ -5236,20 +5377,65 @@ impl McpService {
         cfg: &Value,
         expected_generation: u64,
     ) -> Result<Value, OAuthCompletionError> {
-        self.oauth_callback_context()
-            .invalidate_managed_server_cache(plugin_id, server_id);
-        let refresh_res = self.refresh_managed_server_tools(server_id).await;
-        let still_current =
-            self.oauth_auth_generations.lock().ok().is_some_and(|gens| {
+        // Clear pre-login cached tools only if this auth generation is still current.
+        {
+            let gens = self
+                .oauth_auth_generations
+                .lock()
+                .map_err(|_| OAuthCompletionError {
+                    message: "OAuth state unavailable".to_string(),
+                    state_updated: false,
+                })?;
+            if gens.get(auth_key).copied().unwrap_or(0) != expected_generation {
+                return Err(OAuthCompletionError {
+                    message: "OAuth sign-in was cancelled by sign-out".to_string(),
+                    state_updated: false,
+                });
+            }
+            self.oauth_callback_context()
+                .invalidate_managed_server_cache(plugin_id, server_id);
+        }
+
+        // Stop any pre-login running instance only while this auth generation is still current,
+        // so a stale attempt can never tear down a newer login's live server.
+        let removed_prelogin = {
+            let mut running = self.running.lock().await;
+            let still_current = self.oauth_auth_generations.lock().ok().is_some_and(|gens| {
                 gens.get(auth_key).copied().unwrap_or(0) == expected_generation
             });
-        if !still_current {
-            let _ = self.stop_server(server_id).await;
+            if still_current {
+                let state = running.remove(server_id);
+                if state.is_some() {
+                    self.remove_running_tools_cache_entry(server_id);
+                }
+                state
+            } else {
+                None
+            }
+        };
+        if let Some(state) = removed_prelogin {
+            self.finish_server_stop(server_id, state).await;
+        }
+
+        let refresh_res = self
+            .discover_managed_server_tools_if_needed_for_auth_generation(
+                server_id,
+                Some(expected_generation),
+            )
+            .await;
+
+        if self.current_oauth_auth_generation(auth_key) != expected_generation {
+            let _ = self
+                .stop_server_matching(server_id, |st| {
+                    st.auth_generation == Some(expected_generation)
+                })
+                .await;
             return Err(OAuthCompletionError {
                 message: "OAuth sign-in was cancelled by sign-out".to_string(),
                 state_updated: false,
             });
         }
+
         let status = self.build_server_auth_status(server_id, auth_key, cfg, None);
         let authenticated = status
             .get("authenticated")
@@ -5262,11 +5448,11 @@ impl McpService {
                 .map(String::from)
                 .or_else(|| refresh_res.err())
                 .unwrap_or_else(|| "MCP authorization was rejected by server".to_string());
-            self.set_auth_error_state(auth_key, &msg);
-            return Err(OAuthCompletionError {
-                message: msg,
-                state_updated: true,
-            });
+            return Err(self.oauth_callback_context().fail_if_generation_current(
+                auth_key,
+                expected_generation,
+                msg,
+            ));
         }
         Ok(status)
     }
@@ -5287,6 +5473,7 @@ impl McpService {
             })?;
         self.start_oauth_flow(&auth_key, server_id, &cfg, Some(plugin_id))
             .await
+            .map_err(|e| e.message)
     }
 
     pub async fn complete_managed_server_auth(
@@ -5321,15 +5508,33 @@ impl McpService {
 
     pub async fn logout_managed_server_auth(&self, plugin_id: &str, server_id: &str) -> Value {
         let auth_key = format!("plugin:{plugin_id}:{server_id}");
-        self.invalidate_oauth_session(&auth_key);
-        if let Ok(mut g) = self.discovered_plugin_tools.lock() {
-            g.remove(server_id);
-        }
-        if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
-            g.remove(server_id);
-        }
-        let _ = self.delete_mcp_setting(&Self::plugin_tools_cache_key(plugin_id, server_id));
-        let _ = self.stop_server(server_id).await;
+        // Advance auth generation and clear credentials + cached discovery tools atomically so
+        // an in-flight post-login tools/list cannot republish signed-in tools in memory or on disk.
+        let logout_generation = {
+            let mut gens = self
+                .oauth_auth_generations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let next = gens.get(&auth_key).copied().unwrap_or(0).wrapping_add(1);
+            gens.insert(auth_key.clone(), next);
+            self.clear_oauth_session_state_locked(&auth_key);
+            if let Ok(mut g) = self.discovered_plugin_tools.lock() {
+                g.remove(server_id);
+            }
+            if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+                g.remove(server_id);
+            }
+            let _ = self.delete_mcp_setting(&Self::plugin_tools_cache_key(plugin_id, server_id));
+            next
+        };
+        self.stop_oauth_callback_listener_if_idle();
+        let _ = self
+            .stop_server_matching(server_id, |st| {
+                let current_gen = self.current_oauth_auth_generation(&auth_key);
+                current_gen == logout_generation || st.auth_generation != Some(current_gen)
+            })
+            .await;
+        self.publish_tool_catalog_snapshot();
         let cfg = self
             .managed_plugin_servers
             .lock()
@@ -5382,19 +5587,41 @@ impl McpService {
 
     /// Lazily spawns a plugin-managed `onDemand` MCP server if not already running.
     pub async fn ensure_managed_server_started(&self, server_id: &str) -> Result<usize, String> {
+        self.ensure_managed_server_started_for_auth_generation(server_id, None)
+            .await
+    }
+
+    async fn ensure_managed_server_started_for_auth_generation(
+        &self,
+        server_id: &str,
+        expected_auth_generation: Option<u64>,
+    ) -> Result<usize, String> {
         let spec = self
             .managed_plugin_servers
             .lock()
             .ok()
             .and_then(|g| g.get(server_id).cloned())
             .ok_or_else(|| format!("Managed plugin MCP server `{server_id}` is not registered"))?;
-        if let Some(existing) = self.running.lock().await.get(server_id) {
+        let auth_key = format!("plugin:{}:{}", spec.plugin_id, spec.server_id);
+        let target_auth_generation = expected_auth_generation
+            .unwrap_or_else(|| self.current_oauth_auth_generation(&auth_key));
+        if expected_auth_generation
+            .is_some_and(|exp| self.current_oauth_auth_generation(&auth_key) != exp)
+        {
+            return Err(format!(
+                "Managed plugin MCP server `{server_id}` authorization changed before startup"
+            ));
+        }
+        if let Some(existing) = self.running.lock().await.get(server_id)
+            && (expected_auth_generation.is_none()
+                || existing.auth_generation == Some(target_auth_generation))
+        {
             return Ok(existing.tools.len());
         }
 
         let binding_hash = Self::compute_binding_hash(&spec.config);
         let identity = McpServerIdentity {
-            server_id: format!("plugin:{}:{}", spec.plugin_id, spec.server_id),
+            server_id: auth_key.clone(),
             config_generation: 1,
             binding_hash: binding_hash.clone(),
         };
@@ -5403,7 +5630,7 @@ impl McpService {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or("stdio");
-        let state = match server_type {
+        let mut state = match server_type {
             "http" | "sse" => {
                 self.start_remote_server(&spec.server_id, &spec.config, identity)
                     .await?
@@ -5413,6 +5640,7 @@ impl McpService {
                     .await?
             }
         };
+        state.auth_generation = Some(target_auth_generation);
         let discovered = state.tools.clone();
         let tool_count = discovered.len();
         let era_diag = match state.era {
@@ -5420,9 +5648,18 @@ impl McpService {
             _ => "modern",
         };
         let cached_running = CachedRunningServerTools::from_running(&state);
-        let fp = self.managed_discovery_fingerprint(&spec);
         {
             let mut guard = self.running.lock().await;
+            // Serialize publication and disk persistence with logout and superseding logins.
+            let gens = self
+                .oauth_auth_generations
+                .lock()
+                .map_err(|e| e.to_string())?;
+            if gens.get(&auth_key).copied().unwrap_or(0) != target_auth_generation {
+                return Err(format!(
+                    "Managed plugin MCP server `{server_id}` authorization changed during startup"
+                ));
+            }
             // Check the exact registration (including disable/re-enable) while publishing.
             // Dropping an unregistered or duplicate state also drops its stdio process.
             let managed = self
@@ -5440,6 +5677,7 @@ impl McpService {
             if let Some(existing) = guard.get(&spec.server_id) {
                 return Ok(existing.tools.len());
             }
+            let fp = self.managed_discovery_fingerprint(&spec);
             guard.insert(spec.server_id.clone(), state);
             self.set_running_tools_cache_entry(&spec.server_id, cached_running);
             if !discovered.is_empty()
@@ -5450,30 +5688,32 @@ impl McpService {
             if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
                 g.insert(spec.server_id.clone(), fp);
             }
+            if !discovered.is_empty() {
+                self.save_cached_plugin_tools(
+                    &spec.plugin_id,
+                    &spec.server_id,
+                    &binding_hash,
+                    &discovered,
+                );
+            }
         }
-        if !discovered.is_empty() {
-            self.save_cached_plugin_tools(
-                &spec.plugin_id,
+        if self.current_oauth_auth_generation(&auth_key) == target_auth_generation {
+            self.record_diag(&spec.server_id, |d| {
+                d.connection_state = "running".into();
+                d.lifecycle_status = "connected".into();
+                d.last_error = None;
+                d.era = era_diag.into();
+            });
+            self.emit_server_status(
                 &spec.server_id,
-                &binding_hash,
-                &discovered,
+                "connected",
+                true,
+                Some("on-demand"),
+                None,
+                None,
             );
         }
-        self.record_diag(&spec.server_id, |d| {
-            d.connection_state = "running".into();
-            d.lifecycle_status = "connected".into();
-            d.last_error = None;
-            d.era = era_diag.into();
-        });
         self.publish_tool_catalog_snapshot();
-        self.emit_server_status(
-            &spec.server_id,
-            "connected",
-            true,
-            Some("on-demand"),
-            None,
-            None,
-        );
         Ok(tool_count)
     }
 
@@ -5869,6 +6109,15 @@ impl McpService {
         &self,
         server_id: &str,
     ) -> Result<usize, String> {
+        self.discover_managed_server_tools_if_needed_for_auth_generation(server_id, None)
+            .await
+    }
+
+    async fn discover_managed_server_tools_if_needed_for_auth_generation(
+        &self,
+        server_id: &str,
+        expected_auth_generation: Option<u64>,
+    ) -> Result<usize, String> {
         let Some(spec) = self
             .managed_plugin_servers
             .lock()
@@ -5882,10 +6131,16 @@ impl McpService {
         if !spec.catalog_tools.is_empty() {
             return Ok(spec.catalog_tools.len());
         }
+        let auth_key = format!("plugin:{}:{}", spec.plugin_id, spec.server_id);
+        let target_auth_generation = expected_auth_generation
+            .unwrap_or_else(|| self.current_oauth_auth_generation(&auth_key));
         let fp = self.managed_discovery_fingerprint(&spec);
         let res = match tokio::time::timeout(
             MANAGED_PLUGIN_DISCOVERY_TIMEOUT,
-            self.ensure_managed_server_started(server_id),
+            self.ensure_managed_server_started_for_auth_generation(
+                server_id,
+                Some(target_auth_generation),
+            ),
         )
         .await
         {
@@ -5894,6 +6149,13 @@ impl McpService {
                 "Timed out discovering tools for plugin MCP server `{server_id}`"
             )),
         };
+        let gens = self
+            .oauth_auth_generations
+            .lock()
+            .map_err(|e| e.to_string())?;
+        if gens.get(&auth_key).copied().unwrap_or(0) != target_auth_generation {
+            return res;
+        }
         let managed = self
             .managed_plugin_servers
             .lock()
@@ -8346,17 +8608,23 @@ impl McpService {
                         Some(Ok(json!({ "status": status })))
                     }
                     Err(e) => {
-                        let status =
-                            self.build_server_auth_status(&sname, sid, &cfg, Some(e.clone()));
-                        self.emit(
-                            "mcp.server.auth.changed",
-                            json!({
-                                "serverName": sname,
-                                "status": status,
-                                "version": self.next_version(),
-                            }),
-                        );
-                        Some(Err(e))
+                        if e.state_updated {
+                            let status = self.build_server_auth_status(
+                                &sname,
+                                sid,
+                                &cfg,
+                                Some(e.message.clone()),
+                            );
+                            self.emit(
+                                "mcp.server.auth.changed",
+                                json!({
+                                    "serverName": sname,
+                                    "status": status,
+                                    "version": self.next_version(),
+                                }),
+                            );
+                        }
+                        Some(Err(e.message))
                     }
                 }
             }
@@ -12721,6 +12989,187 @@ done"#;
         mcp.shutdown().await;
         assert!(!mcp.has_active_oauth_callback_listener());
         assert!(mcp.pending_oauth_flows.lock().unwrap().is_empty());
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn starting_new_oauth_attempt_supersedes_prior_attempt_before_metadata_discovery() {
+        use axum::{
+            Router,
+            http::StatusCode,
+            routing::{get, post},
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+
+        let expected_challenge = Arc::new(Mutex::new(Option::<String>::None));
+        let expected_challenge_srv = Arc::clone(&expected_challenge);
+        let meta_started_tx: Arc<Mutex<Option<oneshot::Sender<()>>>> = Arc::new(Mutex::new(None));
+        let meta_started_srv = Arc::clone(&meta_started_tx);
+        let meta_release_rx: Arc<AsyncMutex<Option<oneshot::Receiver<()>>>> =
+            Arc::new(AsyncMutex::new(None));
+        let meta_release_srv = Arc::clone(&meta_release_rx);
+
+        let origin_as = origin.clone();
+        let app = Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || {
+                    let origin = origin_as.clone();
+                    let meta_started_srv = Arc::clone(&meta_started_srv);
+                    let meta_release_srv = Arc::clone(&meta_release_srv);
+                    async move {
+                        if let Some(tx) = meta_started_srv.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        let gate = meta_release_srv.lock().await.take();
+                        if let Some(rx) = gate {
+                            let _ = rx.await;
+                        }
+                        axum::Json(json!({
+                            "issuer": origin,
+                            "authorization_endpoint": format!("{origin}/authorize"),
+                            "token_endpoint": format!("{origin}/token"),
+                            "registration_endpoint": format!("{origin}/register")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/register",
+                post(|| async {
+                    (
+                        StatusCode::CREATED,
+                        axum::Json(json!({
+                            "client_id": "supersede-client",
+                            "token_endpoint_auth_method": "none"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/token",
+                post(move |raw_body: String| {
+                    let expected_challenge_srv = Arc::clone(&expected_challenge_srv);
+                    async move {
+                        let form: HashMap<String, String> =
+                            url::form_urlencoded::parse(raw_body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                        let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                        if expected_challenge_srv.lock().unwrap().as_deref()
+                            != Some(computed.as_str())
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({ "error": "invalid_grant" })),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "access_token": "attempt-b-token",
+                                "token_type": "Bearer",
+                                "expires_in": 3600
+                            })),
+                        )
+                    }
+                }),
+            );
+
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp, events) = build_test_mcp_with_events(tmp.path());
+        let mcp = Arc::new(mcp);
+        mcp.set_oauth_redirect_port_for_test(Some(0));
+
+        let saved = mcp
+            .save_server_config(
+                "supersede-test",
+                json!({
+                    "type": "http",
+                    "baseUrl": format!("{origin}/mcp"),
+                    "enabled": false,
+                }),
+            )
+            .unwrap();
+        let sid = saved["serverId"].as_str().unwrap().to_string();
+
+        // Start attempt A.
+        let start_a = mcp
+            .handle_route("mcp.startServerAuth", &json!({ "serverId": sid }))
+            .await
+            .unwrap()
+            .unwrap();
+        let auth_a = url::Url::parse(start_a["status"]["authUrl"].as_str().unwrap()).unwrap();
+        let qa: HashMap<String, String> = auth_a.query_pairs().into_owned().collect();
+        let redirect_a = qa["redirect_uri"].clone();
+        let state_a = qa["state"].clone();
+        *expected_challenge.lock().unwrap() = qa.get("code_challenge").cloned();
+
+        // Start attempt B and pause it inside metadata discovery before its first await finishes.
+        let (started_tx, started_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        *meta_started_tx.lock().unwrap() = Some(started_tx);
+        *meta_release_rx.lock().await = Some(release_rx);
+
+        let mcp_b = Arc::clone(&mcp);
+        let sid_b = sid.clone();
+        let start_b_task = tokio::spawn(async move {
+            mcp_b
+                .handle_route("mcp.startServerAuth", &json!({ "serverId": sid_b }))
+                .await
+                .unwrap()
+        });
+        started_rx.await.unwrap();
+
+        // Attempt A's callback must already be rejected and must not emit authenticated while B is discovering metadata.
+        events.lock().unwrap().clear();
+        let client = reqwest::Client::new();
+        let late_a = client
+            .get(format!("{redirect_a}?code=code-a&state={state_a}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(late_a.status(), StatusCode::BAD_REQUEST);
+        assert!(mcp.load_server_token(&sid).is_none());
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(name, ev)| name == "mcp.server.auth.changed"
+                    && ev["status"]["authenticated"] == true),
+            "superseded attempt A must not emit authenticated during attempt B's start"
+        );
+
+        // Release attempt B and verify B completes cleanly.
+        let _ = release_tx.send(());
+        let start_b = start_b_task.await.unwrap().expect("attempt B must succeed");
+        let auth_b = url::Url::parse(start_b["status"]["authUrl"].as_str().unwrap()).unwrap();
+        let qb: HashMap<String, String> = auth_b.query_pairs().into_owned().collect();
+        *expected_challenge.lock().unwrap() = qb.get("code_challenge").cloned();
+
+        let ok_b = client
+            .get(format!(
+                "{}?code=code-b&state={}",
+                qb["redirect_uri"], qb["state"]
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_b.status(), StatusCode::OK);
+        assert_eq!(
+            mcp.load_server_token(&sid).as_deref(),
+            Some("attempt-b-token")
+        );
 
         server_task.abort();
     }

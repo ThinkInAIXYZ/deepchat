@@ -1254,16 +1254,16 @@ export function McpSettingsPage() {
     msg: string
   ) => {
     if (generation !== authCallbackGeneration) return
-    const hadDeferredSuccess =
+    const hasDeferredSuccess = () =>
       deferredAuthSuccess?.serverName === serverName &&
       deferredAuthSuccess.generation === generation
-    const latest = hadDeferredSuccess
+    const latest = hasDeferredSuccess()
       ? null
       : await createMcpClient()
           .getServerAuthStatus(serverName)
           .catch(() => null)
     if (generation !== authCallbackGeneration) return
-    if (hadDeferredSuccess || latest?.authenticated || latest?.state === 'authenticated') {
+    if (hasDeferredSuccess() || latest?.authenticated || latest?.state === 'authenticated') {
       closeAuthCallbackDialog()
       void refreshMcp(selectedName() ?? serverName)
       pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
