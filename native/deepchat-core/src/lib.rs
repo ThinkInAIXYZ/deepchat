@@ -17,6 +17,7 @@ pub mod llm;
 pub mod mcp;
 pub mod memory;
 pub mod oauth;
+mod pdf_text;
 pub mod plugins;
 pub mod providers;
 pub mod remote;

@@ -34,6 +34,7 @@ encoding_rs = "0.8"
 futures-util = "0.3"
 hmac = "0.12"
 html-escape = "0.2"
+lopdf = { version = "0.48", default-features = false }
 prost = "0.14"
 pulldown-cmark = "0.13"
 quick-xml = "0.42"
