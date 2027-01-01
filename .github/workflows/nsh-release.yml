@@ -107,6 +107,9 @@ jobs:
           - { target: windows, arch: arm64, runner: windows-11-arm }
     env:
       PACKAGE_DIR: dist-nsh/${{ matrix.target }}-${{ matrix.arch }}
+      # Avoid linking the entire desktop and agent engine in one LLVM unit on hosted runners.
+      CARGO_PROFILE_RUNNER_LTO: 'off'
+      CARGO_PROFILE_RUNNER_CODEGEN_UNITS: '16'
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
