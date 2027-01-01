@@ -38,7 +38,7 @@
 - [🧩 ACP 連携（Agent Client Protocol）](#-acp-連携agent-client-protocol)
 - [📡 リモートコントロール](#-リモートコントロール)
 - [🤖 サポートされているモデルプロバイダー](#-サポートされているモデルプロバイダー)
-  - [OpenAI/Gemini/Anthropic API形式の任意のモデルプロバイダーと互換性あり](#openaigeminianthropic-api形式の任意のモデルプロバイダーと互換性あり)
+  - [カスタムプロバイダー](#カスタムプロバイダー)
 - [🔍 ユースケース](#-ユースケース)
 - [💻 開発ガイド](#-開発ガイド)
   - [前提条件](#前提条件)
@@ -213,485 +213,256 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
 ## 🤖 サポートされているモデルプロバイダー
 
 <table>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/deepseek-color.svg" width="50" height="50" alt="Deepseek Icon"><br/>
-      <a href="https://deepseek.com/">Deepseek</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/moonshot.svg" width="50" height="50" alt="Moonshot Icon"><br/>
-      <a href="https://moonshot.ai/">Moonshot</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/openai.svg" width="50" height="50" alt="OpenAI Icon"><br/>
-      <a href="https://openai.com/">OpenAI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/gemini-color.svg" width="50" height="50" alt="Gemini Icon"><br/>
-      <a href="https://gemini.google.com/">Gemini</a>
-    </td>
+  <tr align="center" valign="top">
+    <td width="320"><div><img src="./apps/desktop-nsh/assets/llm-icons/openai.svg#gh-light-mode-only" width="36" height="36" alt="OpenAI"></div><a href="https://openai.com/">OpenAI</a></td>
+    <td width="320"><div><img src="./apps/desktop-nsh/assets/llm-icons/gemini-color.svg#gh-light-mode-only" width="36" height="36" alt="Gemini"></div><a href="https://gemini.google.com/">Gemini</a></td>
+    <td width="320"><div><img src="./apps/desktop-nsh/assets/llm-icons/claude-color.svg#gh-light-mode-only" width="36" height="36" alt="Anthropic"></div><a href="https://www.anthropic.com/">Anthropic</a></td>
   </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/ollama.svg" width="50" height="50" alt="Ollama Icon"><br/>
-      <a href="https://ollama.com/">Ollama</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/qiniu.svg" width="50" height="50" alt="Qiniu Icon"><br/>
-      <a href="https://www.qiniu.com">Qiniu</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/newapi.svg" width="50" height="50" alt="New API Icon"><br/>
-      <a href="https://www.newapi.ai/">New API</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/grok.svg" width="50" height="50" alt="Grok Icon"><br/>
-      <a href="https://x.ai/">Grok</a>
-    </td>
+  <tr align="center" valign="top">
+    <td><div><img src="./apps/desktop-nsh/assets/llm-icons/grok.svg#gh-light-mode-only" width="36" height="36" alt="Grok"></div><a href="https://x.ai/">Grok</a></td>
+    <td><div><img src="./apps/desktop-nsh/assets/llm-icons/moonshot.svg#gh-light-mode-only" width="36" height="36" alt="Moonshot"></div><a href="https://moonshot.ai/">Moonshot</a></td>
+    <td><div><img src="./apps/desktop-nsh/assets/llm-icons/deepseek-color.svg#gh-light-mode-only" width="36" height="36" alt="DeepSeek"></div><a href="https://deepseek.com/">DeepSeek</a></td>
   </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/zhipu-color.svg" width="50" height="50" alt="Zhipu Icon"><br/>
-      <a href="https://open.bigmodel.cn/">Zhipu</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/ppio-color.svg" width="50" height="50" alt="PPIO Icon"><br/>
-      <a href="https://ppinfra.com/">PPIO</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/minimax-color.svg" width="50" height="50" alt="MiniMax Icon"><br/>
-      <a href="https://platform.minimaxi.com/">MiniMax</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/fireworks-color.svg" width="50" height="50" alt="Fireworks Icon"><br/>
-      <a href="https://fireworks.ai/">Fireworks</a>
-    </td>
+  <tr align="center" valign="top">
+    <td><div><img src="./apps/desktop-nsh/assets/llm-icons/ollama.svg#gh-light-mode-only" width="36" height="36" alt="Ollama"></div><a href="https://ollama.com/">Ollama</a></td>
+    <td><div><img src="./apps/desktop-nsh/assets/llm-icons/lmstudio.svg#gh-light-mode-only" width="36" height="36" alt="LM Studio"></div><a href="https://lmstudio.ai/docs/app">LM Studio</a></td>
+    <td><div><img src="./apps/desktop-nsh/assets/llm-icons/rapid-mlx.svg#gh-light-mode-only" width="36" height="36" alt="Rapid-MLX"></div><a href="https://rapidmlx.com">Rapid-MLX</a></td>
   </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/aihubmix.png" width="50" height="50" alt="AIHubMix Icon"><br/>
-      <a href="https://aihubmix.com/">AIHubMix</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/doubao-color.svg" width="50" height="50" alt="Doubao Icon"><br/>
-      <a href="https://console.volcengine.com/ark/">Doubao</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/alibabacloud-color.svg" width="50" height="50" alt="DashScope Icon"><br/>
-      <a href="https://www.aliyun.com/product/bailian">DashScope</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/groq.svg" width="50" height="50" alt="Groq Icon"><br/>
-      <a href="https://groq.com/">Groq</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/jiekou-color.svg" width="50" height="50" alt="JieKou.AI Icon"><br/>
-      <a href="https://jiekou.ai?utm_source=github_deepchat">JieKou.AI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/zenmux-color.svg" width="50" height="50" alt="ZenMux Icon"><br/>
-      <a href="https://zenmux.ai/">ZenMux</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/github.svg" width="50" height="50" alt="GitHub Models Icon"><br/>
-      <a href="https://github.com/marketplace/models">GitHub Models</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/lmstudio.svg" width="50" height="50" alt="LM Studio Icon"><br/>
-      <a href="https://lmstudio.ai/docs/app">LM Studio</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/hunyuan-color.svg" width="50" height="50" alt="Hunyuan Icon"><br/>
-      <a href="https://cloud.tencent.com/product/hunyuan">Hunyuan</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/302ai.svg" width="50" height="50" alt="302.AI Icon"><br/>
-      <a href="https://302ai.cn/">302.AI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/together-color.svg" width="50" height="50" alt="Together Icon"><br/>
-      <a href="https://www.together.ai/">Together</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/poe-color.svg" width="50" height="50" alt="Poe Icon"><br/>
-      <a href="https://poe.com/">Poe</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/vercel.svg" width="50" height="50" alt="Vercel AI Gateway Icon"><br/>
-      <a href="https://vercel.com/ai">Vercel AI Gateway</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/openrouter.svg" width="50" height="50" alt="OpenRouter Icon"><br/>
-      <a href="https://openrouter.ai/">OpenRouter</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/azure-color.svg" width="50" height="50" alt="Azure OpenAI Icon"><br/>
-      <a href="https://azure.microsoft.com/en-us/products/ai-services/openai-service">Azure OpenAI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/tokenflux-color.svg" width="50" height="50" alt="TokenFlux Icon"><br/>
-      <a href="https://tokenflux.ai/">TokenFlux</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/burncloud-color.svg" width="50" height="50" alt="BurnCloud Icon"><br/>
-      <a href="https://www.burncloud.com/">BurnCloud</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/openai.svg" width="50" height="50" alt="OpenAI Responses Icon"><br/>
-      <a href="https://openai.com/">OpenAI Responses</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/cherryin-color.png" width="50" height="50" alt="CherryIn Icon"><br/>
-      <a href="https://open.cherryin.ai/console">CherryIn</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/modelscope-color.svg" width="50" height="50" alt="ModelScope Icon"><br/>
-      <a href="https://modelscope.cn/">ModelScope</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/aws-bedrock.svg" width="50" height="50" alt="AWS Bedrock Icon"><br/>
-      <a href="https://aws.amazon.com/bedrock/">AWS Bedrock</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/voiceai.svg" width="50" height="50" alt="Voice.ai Icon"><br/>
-      <a href="https://voice.ai/">Voice.ai</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/vertexai-color.svg" width="50" height="50" alt="Vertex AI Icon"><br/>
-      <a href="https://cloud.google.com/vertex-ai">Vertex AI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/github.svg" width="50" height="50" alt="GitHub Copilot Icon"><br/>
-      <a href="https://github.com/features/copilot">GitHub Copilot</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/xiaomi.png" width="50" height="50" alt="Xiaomi Icon"><br/>
-      <a href="https://platform.xiaomimimo.com/#/docs/quick-start/first-api-call">Xiaomi</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/o3-fan.png" width="50" height="50" alt="o3.fan Icon"><br/>
-      <a href="https://o3.fan">o3.fan</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/novitaai.svg" width="50" height="50" alt="Novita AI Icon"><br/>
-      <a href="https://novita.ai/">Novita AI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/astraflow.png" width="50" height="50" alt="Astraflow Icon"><br/>
-      <a href="https://astraflow.ucloud.cn/">Astraflow</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/claude-color.svg" width="50" height="50" alt="Anthropic Icon"><br/>
-      <a href="https://www.anthropic.com/">Anthropic</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/siliconcloud-color.svg" width="50" height="50" alt="SiliconFlow Icon"><br/>
-      <a href="https://www.siliconflow.cn/">SiliconFlow</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/orcarouter.svg" width="50" height="50" alt="OrcaRouter Icon"><br/>
-      <a href="https://www.orcarouter.ai/">OrcaRouter</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/synthorai.svg" width="50" height="50" alt="Synthorai Icon"><br/>
-      <a href="https://synthorai.io/">Synthorai</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/requesty.png" width="50" height="50" alt="Requesty Icon"><br/>
-      <a href="https://www.requesty.ai/">Requesty</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/opper.svg" width="50" height="50" alt="Opper Icon"><br/>
-      <a href="https://opper.ai/">Opper</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/aistupidlevel.svg" width="50" height="50" alt="AI Stupid Level Icon"><br/>
-      <a href="https://aistupidlevel.info/">AI Stupid Level</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/runcrate.svg" width="50" height="50" alt="Runcrate Icon"><br/>
-      <a href="https://www.runcrate.ai/?utm_source=deepchat">Runcrate</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/cloudgpu.svg" width="50" height="50" alt="CloudGPU Icon"><br/>
-      <a href="https://cloudgpu.app/?utm_source=deepchat">CloudGPU</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/cheapaimodel.svg" width="50" height="50" alt="cheapaimodel Icon"><br/>
-      <a href="https://cheapaimodel.ai/?utm_source=deepchat">cheapaimodel</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/obscurify.svg" width="50" height="50" alt="Obscurify.ai Icon"><br/>
-      <a href="https://obscurify.ai/?utm_source=deepchat">Obscurify.ai</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/wally-color.svg" width="50" height="50" alt="Wally Icon"><br/>
-      <a href="https://www.runwally.com/">Wally</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/trustedrouter.svg" width="50" height="50" alt="TrustedRouter Icon"><br/>
-      <a href="https://trustedrouter.com/">TrustedRouter</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/standardcompute.svg" width="50" height="50" alt="Standard Compute Icon"><br/>
-      <a href="https://standardcompute.com/">Standard Compute</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/martllm.svg" width="50" height="50" alt="MartLLM Icon"><br/>
-      <a href="https://martllm.com/?ref=agent:deepchat">MartLLM</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/openllm.svg" width="50" height="50" alt="OpenLLM Icon"><br/>
-      <a href="https://www.openllm.sh/">OpenLLM</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/wiro.svg" width="50" height="50" alt="Wiro AI Icon"><br/>
-      <a href="https://wiro.ai/">Wiro AI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/worldrouter.svg" width="50" height="50" alt="WorldRouter Icon"><br/>
-      <a href="https://www.worldrouter.ai/">WorldRouter</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/aigrow.svg" width="50" height="50" alt="AIGROW Icon"><br/>
-      <a href="https://aigrow.gg/ai-api">AIGROW</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/teamorouter.svg" width="50" height="50" alt="TeamoRouter Icon"><br/>
-      <a href="https://teamorouter.com/?utm_source=deepchat">TeamoRouter</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/straitly.svg" width="50" height="50" alt="Straitly Icon"><br/>
-      <a href="https://straitly.ai/">Straitly</a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/rapid-mlx.svg" width="50" height="50" alt="Rapid-MLX Icon"><br/>
-      <a href="https://rapidmlx.com">Rapid-MLX</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/dory2-metal.svg" width="50" height="50" alt="dory2-metal Icon"><br/>
-      <a href="https://github.com/maralski/dory2-metal">dory2-metal</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/trace-engine.svg" width="50" height="50" alt="Trace Engine Icon"><br/>
-      <a href="https://yourtraceapp.com/engine">Trace Engine</a>
-    </td>
-  </tr>
-
-  <tr align="center">
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/llmtr.svg" width="50" height="50" alt="LLMTR Icon"><br/>
-      <a href="https://llmtr.com/?utm_source=deepchat">LLMTR</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/jembatanai.svg" width="50" height="50" alt="JembatanAI Icon"><br/>
-      <a href="https://jembatanai.com/en/">JembatanAI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/synap.svg" width="50" height="50" alt="Synap Icon"><br/>
-      <a href="https://synap402.com/">Synap</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/morse.svg" width="50" height="50" alt="Morse Icon"><br/>
-      <a href="https://trymorse.ai/inference">Morse</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/atlara.svg" width="50" height="50" alt="Atlara Icon"><br/>
-      <a href="https://atlara.ai">Atlara</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/assetfeed.svg" width="50" height="50" alt="AssetFeed Icon"><br/>
-      <a href="https://assetfeed.com">AssetFeed</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/cysuo.svg" width="50" height="50" alt="Cysuo Icon"><br/>
-      <a href="https://cysuo.com">Cysuo</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/lazu.svg" width="50" height="50" alt="Lazu Icon"><br/>
-      <a href="https://lazu.ai">Lazu</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/genmagic.svg" width="50" height="50" alt="GenMagic Icon"><br/>
-      <a href="https://genmagic.co">GenMagic</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/uncensoredlabs.svg" width="50" height="50" alt="UncensoredLabs Icon"><br/>
-      <a href="https://uncensoredlabs.dev">UncensoredLabs</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/infer.svg" width="50" height="50" alt="Infer Icon"><br/>
-      <a href="https://infer.flow7.org">Infer</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/apistore.svg" width="50" height="50" alt="API Store Icon"><br/>
-      <a href="https://apistore.cloud/">API Store</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/impact-relay.svg" width="50" height="50" alt="Impact Relay Icon"><br/>
-      <a href="https://impact-relay.com">Impact Relay</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/brocoding.svg" width="50" height="50" alt="Brocoding Icon"><br/>
-      <a href="https://brocod.ing">Brocoding</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/ruapi.png" width="50" height="50" alt="RuAPI Icon"><br/>
-      <a href="https://www.ruapi.ai/?lng=en&amp;utm_source=deepchat">RuAPI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/airub.svg" width="50" height="50" alt="airub Icon"><br/>
-      <a href="https://airub.ru">airub</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/xiuai.svg" width="50" height="50" alt="XiuAI Icon"><br/>
-      <a href="https://xiu.ai">XiuAI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/fluence.svg" width="50" height="50" alt="Fluence Icon"><br/>
-      <a href="https://inference.fluence.cloud">Fluence</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/heabsy.svg" width="50" height="50" alt="Heabsy Icon"><br/>
-      <a href="https://heabsy.com">Heabsy</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/hopscotch.svg" width="50" height="50" alt="Hopscotch Icon"><br/>
-      <a href="https://hopscotchlabs.ai">Hopscotch</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/amuxai.svg" width="50" height="50" alt="Amux AI Icon"><br/>
-      <a href="https://amux.ai">Amux AI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/topxai.svg" width="50" height="50" alt="TopxAI Icon"><br/>
-      <a href="https://api.topxai.xyz">TopxAI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/lunomi.svg" width="50" height="50" alt="Lunomi Icon"><br/>
-      <a href="https://lunomi.io">Lunomi</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/inferencenet.svg" width="50" height="50" alt="Inference.net Icon"><br/>
-      <a href="https://inference.net">Inference.net</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/bf16.svg" width="50" height="50" alt="bf16.ai Icon"><br/>
-      <a href="https://bf16.ai">bf16.ai</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/kunavo.svg" width="50" height="50" alt="Kunavo Icon"><br/>
-      <a href="https://kunavo.com">Kunavo</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/hopbase.svg" width="50" height="50" alt="HopBase Icon"><br/>
-      <a href="https://hop-base.com">HopBase</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/scrokroad.svg" width="50" height="50" alt="Scrokroad Icon"><br/>
-      <a href="https://scrokroad.com">Scrokroad</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/bullmodel.svg" width="50" height="50" alt="BullModel Icon"><br/>
-      <a href="https://www.bullmodel.com">BullModel</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/beatapi.svg" width="50" height="50" alt="BeatAPI Icon"><br/>
-      <a href="https://beatapi.io">BeatAPI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/gutsverse.svg" width="50" height="50" alt="Guts Verse Icon"><br/>
-      <a href="https://gutsverse.com">Guts Verse</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/ainestra.svg" width="50" height="50" alt="Ainestra Cloud Icon"><br/>
-      <a href="https://ainestracloud.com">Ainestra Cloud</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/xindu.svg" width="50" height="50" alt="Xindu Icon"><br/>
-      <a href="https://xindu.xyz">Xindu</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/scenepond.svg" width="50" height="50" alt="Scenepond Icon"><br/>
-      <a href="https://open.scenepond.ai">Scenepond</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/droprouter.svg" width="50" height="50" alt="DropRouter Icon"><br/>
-      <a href="https://droprouter.com">DropRouter</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/voight.svg" width="50" height="50" alt="Voight Icon"><br/>
-      <a href="https://voight.xyz">Voight</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/haryai.svg" width="50" height="50" alt="HaryAI Icon"><br/>
-      <a href="https://haryai.com/en">HaryAI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/sidehop.svg" width="50" height="50" alt="Sidehop Icon"><br/>
-      <a href="https://sidehop.com">Sidehop</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/spicyapi.svg" width="50" height="50" alt="SpicyAPI Icon"><br/>
-      <a href="https://spicyapi.ai">SpicyAPI</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/oaklm.svg" width="50" height="50" alt="OakLM Icon"><br/>
-      <a href="https://oaklm.com">OakLM</a>
-    </td>
-  </tr>
-  <tr>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/llmhub.svg" width="50" height="50" alt="LLM Hub Icon"><br/>
-      <a href="https://www.llmhub.com.cn/">LLM Hub</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/nodecode.svg" width="50" height="50" alt="Nodecode Icon"><br/>
-      <a href="https://nodecode.ai/cyber">Nodecode</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/aiapi-network.svg" width="50" height="50" alt="AI API (aiapi.network) Icon"><br/>
-      <a href="https://aiapi.network">AI API (aiapi.network)</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/tokendance.svg" width="50" height="50" alt="TokenDance Icon"><br/>
-      <a href="https://tokendance.space/">TokenDance</a>
-    </td>
-    <td>
-      <img src="./apps/desktop-nsh/assets/llm-icons/quicksilverpro.svg" width="50" height="50" alt="QuickSilver Pro Icon"><br/>
-      <a href="https://quicksilverpro.io">QuickSilver Pro</a>
-    </td>
-  </tr>
-
 </table>
 
-### OpenAI/Gemini/Anthropic API形式の任意のモデルプロバイダーと互換性あり
+**その他のプロバイダー**
 
-上記の組み込みプロバイダーに加えて、OpenAI、Gemini、Anthropic API形式と互換性のある任意のサービスをカスタムプロバイダーとして追加できます。
+<details>
+<summary><strong>0–G</strong> &ensp; AWS Bedrock · Doubao · Groq</summary>
+
+<table>
+  <tr>
+    <td width="480"><img src="./apps/desktop-nsh/assets/llm-icons/302ai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="302.AI"> <a href="https://302ai.cn/">302.AI</a></td>
+    <td width="480"><img src="./apps/desktop-nsh/assets/llm-icons/aiapi-network.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="AI API (aiapi.network)"> <a href="https://aiapi.network">AI API (aiapi.network)</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/aistupidlevel.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="AI Stupid Level"> <a href="https://aistupidlevel.info/">AI Stupid Level</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/aigrow.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="AIGROW"> <a href="https://aigrow.gg/ai-api">AIGROW</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/aihubmix.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="AIHubMix"> <a href="https://aihubmix.com/">AIHubMix</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/ainestra.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Ainestra Cloud"> <a href="https://ainestracloud.com">Ainestra Cloud</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/airub.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="airub"> <a href="https://airub.ru">airub</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/amuxai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Amux AI"> <a href="https://amux.ai">Amux AI</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/apistore.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="API Store"> <a href="https://apistore.cloud/">API Store</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/assetfeed.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="AssetFeed"> <a href="https://assetfeed.com">AssetFeed</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/astraflow.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Astraflow"> <a href="https://astraflow.ucloud.cn/">Astraflow</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/atlara.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Atlara"> <a href="https://atlara.ai">Atlara</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/aws-bedrock.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="AWS Bedrock"> <a href="https://aws.amazon.com/bedrock/">AWS Bedrock</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/azure-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Azure OpenAI"> <a href="https://azure.microsoft.com/en-us/products/ai-services/openai-service">Azure OpenAI</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/beatapi.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="BeatAPI"> <a href="https://beatapi.io">BeatAPI</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/bf16.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="bf16.ai"> <a href="https://bf16.ai">bf16.ai</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/brocoding.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Brocoding"> <a href="https://brocod.ing">Brocoding</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/bullmodel.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="BullModel"> <a href="https://www.bullmodel.com">BullModel</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/burncloud-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="BurnCloud"> <a href="https://www.burncloud.com/">BurnCloud</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/cheapaimodel.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="cheapaimodel"> <a href="https://cheapaimodel.ai/?utm_source=deepchat">cheapaimodel</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/cherryin-color.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="CherryIn"> <a href="https://open.cherryin.ai/console">CherryIn</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/cloudgpu.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="CloudGPU"> <a href="https://cloudgpu.app/?utm_source=deepchat">CloudGPU</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/cysuo.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Cysuo"> <a href="https://cysuo.com">Cysuo</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/alibabacloud-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="DashScope"> <a href="https://www.aliyun.com/product/bailian">DashScope</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/dory2-metal.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="dory2-metal"> <a href="https://github.com/maralski/dory2-metal">dory2-metal</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/doubao-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Doubao"> <a href="https://console.volcengine.com/ark/">Doubao</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/droprouter.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="DropRouter"> <a href="https://droprouter.com">DropRouter</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/fireworks-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Fireworks"> <a href="https://fireworks.ai/">Fireworks</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/fluence.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Fluence"> <a href="https://inference.fluence.cloud">Fluence</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/genmagic.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="GenMagic"> <a href="https://genmagic.co">GenMagic</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/github.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="GitHub Copilot"> <a href="https://github.com/features/copilot">GitHub Copilot</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/github.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="GitHub Models"> <a href="https://github.com/marketplace/models">GitHub Models</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/groq.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Groq"> <a href="https://groq.com/">Groq</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/gutsverse.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Guts Verse"> <a href="https://gutsverse.com">Guts Verse</a></td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary><strong>H–Q</strong> &ensp; LiteLLM · OpenRouter · Poe</summary>
+
+<table>
+  <tr>
+    <td width="480"><img src="./apps/desktop-nsh/assets/llm-icons/haryai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="HaryAI"> <a href="https://haryai.com/en">HaryAI</a></td>
+    <td width="480"><img src="./apps/desktop-nsh/assets/llm-icons/heabsy.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Heabsy"> <a href="https://heabsy.com">Heabsy</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/hopbase.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="HopBase"> <a href="https://hop-base.com">HopBase</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/hopscotch.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Hopscotch"> <a href="https://hopscotchlabs.ai">Hopscotch</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/hunyuan-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Hunyuan"> <a href="https://cloud.tencent.com/product/hunyuan">Hunyuan</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/impact-relay.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Impact Relay"> <a href="https://impact-relay.com">Impact Relay</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/infer.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Infer"> <a href="https://infer.flow7.org">Infer</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/inferencenet.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Inference.net"> <a href="https://inference.net">Inference.net</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/jembatanai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="JembatanAI"> <a href="https://jembatanai.com/en/">JembatanAI</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/jiekou-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="JieKou.AI"> <a href="https://jiekou.ai?utm_source=github_deepchat">JieKou.AI</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/kunavo.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Kunavo"> <a href="https://kunavo.com">Kunavo</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/lazu.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Lazu"> <a href="https://lazu.ai">Lazu</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/litellm.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="LiteLLM"> <a href="https://www.litellm.ai/">LiteLLM</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/llmhub.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="LLM Hub"> <a href="https://www.llmhub.com.cn/">LLM Hub</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/llmtr.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="LLMTR"> <a href="https://llmtr.com/?utm_source=deepchat">LLMTR</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/lunomi.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Lunomi"> <a href="https://lunomi.io">Lunomi</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/martllm.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="MartLLM"> <a href="https://martllm.com/?ref=agent:deepchat">MartLLM</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/minimax-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="MiniMax"> <a href="https://platform.minimaxi.com/">MiniMax</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/modelscope-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="ModelScope"> <a href="https://modelscope.cn/">ModelScope</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/morse.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Morse"> <a href="https://trymorse.ai/inference">Morse</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/newapi.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="New API"> <a href="https://www.newapi.ai/">New API</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/nodecode.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Nodecode"> <a href="https://nodecode.ai/cyber">Nodecode</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/novitaai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Novita AI"> <a href="https://novita.ai/">Novita AI</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/o3-fan.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="o3.fan"> <a href="https://o3.fan">o3.fan</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/oaklm.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="OakLM"> <a href="https://oaklm.com">OakLM</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/obscurify.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Obscurify.ai"> <a href="https://obscurify.ai/?utm_source=deepchat">Obscurify.ai</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/openai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="OpenAI Responses"> <a href="https://openai.com/">OpenAI Responses</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/openllm.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="OpenLLM"> <a href="https://www.openllm.sh/">OpenLLM</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/openrouter.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="OpenRouter"> <a href="https://openrouter.ai/">OpenRouter</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/opper.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Opper"> <a href="https://opper.ai/">Opper</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/orcarouter.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="OrcaRouter"> <a href="https://www.orcarouter.ai/">OrcaRouter</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/poe-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Poe"> <a href="https://poe.com/">Poe</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/ppio-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="PPIO"> <a href="https://ppinfra.com/">PPIO</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/qiniu.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Qiniu"> <a href="https://www.qiniu.com">Qiniu</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/quicksilverpro.svg" width="20" height="20" align="absmiddle" alt="QuickSilver Pro"> <a href="https://quicksilverpro.io">QuickSilver Pro</a></td>
+    <td></td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary><strong>R–Z</strong> &ensp; SiliconFlow · Vertex AI · Zhipu</summary>
+
+<table>
+  <tr>
+    <td width="480"><img src="./apps/desktop-nsh/assets/llm-icons/requesty.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Requesty"> <a href="https://www.requesty.ai/">Requesty</a></td>
+    <td width="480"><img src="./apps/desktop-nsh/assets/llm-icons/ruapi.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="RuAPI"> <a href="https://www.ruapi.ai/?lng=en&amp;utm_source=deepchat">RuAPI</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/runcrate.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Runcrate"> <a href="https://www.runcrate.ai/?utm_source=deepchat">Runcrate</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/scenepond.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Scenepond"> <a href="https://open.scenepond.ai">Scenepond</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/scrokroad.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Scrokroad"> <a href="https://scrokroad.com">Scrokroad</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/sidehop.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Sidehop"> <a href="https://sidehop.com">Sidehop</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/siliconcloud-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="SiliconFlow"> <a href="https://www.siliconflow.cn/">SiliconFlow</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/spicyapi.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="SpicyAPI"> <a href="https://spicyapi.ai">SpicyAPI</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/standardcompute.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Standard Compute"> <a href="https://standardcompute.com/">Standard Compute</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/straitly.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Straitly"> <a href="https://straitly.ai/">Straitly</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/synap.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Synap"> <a href="https://synap402.com/">Synap</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/synthorai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Synthorai"> <a href="https://synthorai.io/">Synthorai</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/teamorouter.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TeamoRouter"> <a href="https://teamorouter.com/?utm_source=deepchat">TeamoRouter</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/together-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Together"> <a href="https://www.together.ai/">Together</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/tokendance.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TokenDance"> <a href="https://tokendance.space/">TokenDance</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/tokenflux-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TokenFlux"> <a href="https://tokenflux.ai/">TokenFlux</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/topxai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TopxAI"> <a href="https://api.topxai.xyz">TopxAI</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/trace-engine.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Trace Engine"> <a href="https://yourtraceapp.com/engine">Trace Engine</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/trustedrouter.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TrustedRouter"> <a href="https://trustedrouter.com/">TrustedRouter</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/uncensoredlabs.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="UncensoredLabs"> <a href="https://uncensoredlabs.dev">UncensoredLabs</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/vercel.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Vercel AI Gateway"> <a href="https://vercel.com/ai">Vercel AI Gateway</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/vertexai-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Vertex AI"> <a href="https://cloud.google.com/vertex-ai">Vertex AI</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/voiceai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Voice.ai"> <a href="https://voice.ai/">Voice.ai</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/voight.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Voight"> <a href="https://voight.xyz">Voight</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/wally-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Wally"> <a href="https://www.runwally.com/">Wally</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/wiro.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Wiro AI"> <a href="https://wiro.ai/">Wiro AI</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/worldrouter.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="WorldRouter"> <a href="https://www.worldrouter.ai/">WorldRouter</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/xiaomi.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Xiaomi"> <a href="https://platform.xiaomimimo.com/#/docs/quick-start/first-api-call">Xiaomi</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/xindu.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Xindu"> <a href="https://xindu.xyz">Xindu</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/xiuai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="XiuAI"> <a href="https://xiu.ai">XiuAI</a></td>
+  </tr>
+  <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/zenmux-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="ZenMux"> <a href="https://zenmux.ai/">ZenMux</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/zhipu-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Zhipu"> <a href="https://open.bigmodel.cn/">Zhipu</a></td>
+  </tr>
+</table>
+
+</details>
+
+### カスタムプロバイダー
+
+OpenAI、Gemini、Anthropic のいずれかの API 形式に対応するサービスも追加できます。
 
 ## 🔍 ユースケース
 
