@@ -1981,6 +1981,59 @@ impl McpService {
         (missing_required_config, model_callable, missing_err)
     }
 
+    async fn reconcile_updated_server(
+        &self,
+        name: &str,
+        prev_cfg: &Value,
+        saved: &Value,
+        explicit_enabled: Option<bool>,
+    ) -> bool {
+        let prev_enabled = prev_cfg
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let next_enabled = saved
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let global_enabled = self.get_mcp_enabled_sync();
+
+        if is_builtin_inmemory_server(saved) {
+            if explicit_enabled == Some(false) && prev_enabled {
+                let _ = self.stop_server(name).await;
+                return false;
+            }
+            if explicit_enabled == Some(true) && !prev_enabled {
+                if global_enabled {
+                    let _ = self.start_server(name).await;
+                }
+                return self.running.lock().await.contains_key(name);
+            }
+            return self.refresh_running_builtin_server(name, saved).await;
+        }
+
+        let was_running = self.running.lock().await.contains_key(name);
+        let runtime_changed = server_runtime_config_changed(prev_cfg, saved);
+        if prev_enabled && !next_enabled {
+            let _ = self.stop_server(name).await;
+        } else if next_enabled {
+            if !global_enabled {
+                if was_running {
+                    let _ = self.stop_server(name).await;
+                }
+            } else if !prev_enabled || was_running || runtime_changed {
+                let _ = self.start_server(name).await;
+            }
+        } else if was_running {
+            if !global_enabled {
+                let _ = self.stop_server(name).await;
+            } else if runtime_changed {
+                let _ = self.start_server(name).await;
+            }
+        }
+        self.running.lock().await.contains_key(name)
+    }
+
     async fn refresh_running_builtin_server(&self, name: &str, saved: &Value) -> bool {
         let refresh_info = {
             let mut running = self.running.lock().await;
@@ -6696,11 +6749,21 @@ impl McpService {
                 if exists {
                     return Some(Ok(json!({ "result": { "status": "duplicate" } })));
                 }
-                let res = self.save_server_config(name, cfg).map(|_| {
-                    self.emit_config_changed();
-                    json!({ "result": { "status": "added" } })
-                });
-                Some(res)
+                match self.save_server_config(name, cfg) {
+                    Ok(saved) => {
+                        if saved
+                            .get("enabled")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            && self.get_mcp_enabled_sync()
+                        {
+                            let _ = self.start_server(name).await;
+                        }
+                        self.emit_config_changed();
+                        Some(Ok(json!({ "result": { "status": "added" } })))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
             }
             "mcp.updateServer" => {
                 let name = input
@@ -6721,7 +6784,7 @@ impl McpService {
                     .ok()
                     .and_then(|mut m| m.remove(name))
                     .unwrap_or_else(|| json!({}));
-                let prev_enabled = cur.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                let prev_cfg = cur.clone();
                 if is_builtin_inmemory_server(&cur) {
                     if let Err(err) = apply_builtin_server_update(name, &mut cur, &patch) {
                         return Some(Err(err));
@@ -6733,16 +6796,10 @@ impl McpService {
                 }
                 match self.save_server_config(name, cur) {
                     Ok(saved) => {
-                        if is_builtin_inmemory_server(&saved) {
-                            let toggled = patch.get("enabled").and_then(Value::as_bool);
-                            if toggled == Some(false) && prev_enabled {
-                                let _ = self.stop_server(name).await;
-                            } else if toggled == Some(true) && !prev_enabled {
-                                let _ = self.start_server(name).await;
-                            } else {
-                                let _ = self.refresh_running_builtin_server(name, &saved).await;
-                            }
-                        }
+                        let explicit_enabled = patch.get("enabled").and_then(Value::as_bool);
+                        let _ = self
+                            .reconcile_updated_server(name, &prev_cfg, &saved, explicit_enabled)
+                            .await;
                         self.emit_config_changed();
                         Some(Ok(json!({ "updated": true })))
                     }
@@ -6909,8 +6966,17 @@ impl McpService {
                 let internal_cfg = map_public_config_to_internal(&raw_cfg);
                 match self.save_server_config(name, internal_cfg) {
                     Ok(saved) => {
+                        if saved
+                            .get("enabled")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            && self.get_mcp_enabled_sync()
+                        {
+                            let _ = self.start_server(name).await;
+                        }
                         self.emit_config_changed();
-                        let server = self.build_public_server(name, &saved, false);
+                        let is_running = self.running.lock().await.contains_key(name);
+                        let server = self.build_public_server(name, &saved, is_running);
                         Some(Ok(json!({ "server": server })))
                     }
                     Err(e) => Some(Err(e)),
@@ -6932,6 +6998,7 @@ impl McpService {
                 else {
                     return Some(Err(format!("MCP server not found: {name}")));
                 };
+                let prev_cfg = cur.clone();
                 if is_builtin_inmemory_server(&cur) {
                     let mut mapped_patch = json!({});
                     apply_public_updates_to_internal(&mut mapped_patch, &updates);
@@ -6943,7 +7010,10 @@ impl McpService {
                 }
                 match self.save_server_config(name, cur) {
                     Ok(saved) => {
-                        let is_running = self.refresh_running_builtin_server(name, &saved).await;
+                        let explicit_enabled = updates.get("enabled").and_then(Value::as_bool);
+                        let is_running = self
+                            .reconcile_updated_server(name, &prev_cfg, &saved, explicit_enabled)
+                            .await;
                         self.emit_config_changed();
                         let server = self.build_public_server(name, &saved, is_running);
                         Some(Ok(json!({ "server": server })))
@@ -7343,6 +7413,11 @@ impl McpService {
                                 "version": self.next_version(),
                             }),
                         );
+                        if cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false)
+                            && self.get_mcp_enabled_sync()
+                        {
+                            let _ = self.start_server(&sname).await;
+                        }
                         Some(Ok(json!({ "status": status })))
                     }
                     Err(e) => {
@@ -8742,6 +8817,26 @@ fn truncate_chars(s: &str, max_chars: usize) -> (String, bool) {
 fn is_builtin_inmemory_server(cfg: &Value) -> bool {
     cfg.get("type").and_then(Value::as_str) == Some("inmemory")
         || cfg.get("source").and_then(Value::as_str) == Some("builtin")
+}
+
+fn server_runtime_config_changed(prev: &Value, next: &Value) -> bool {
+    const RUNTIME_FIELDS: &[&str] = &[
+        "type",
+        "baseUrl",
+        "customHeaders",
+        "command",
+        "args",
+        "env",
+        "inheritEnv",
+        "customNpmRegistry",
+        "cwd",
+        "authorization",
+        "forceLegacyWire",
+        "protocolVersion",
+    ];
+    RUNTIME_FIELDS.iter().any(|k| {
+        prev.get(*k).filter(|val| !val.is_null()) != next.get(*k).filter(|val| !val.is_null())
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13293,5 +13388,353 @@ done"#;
         assert!(click_proj.contains("route=\"synthetic_events\""));
 
         mcp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mcp_lifecycle_auto_starts_on_add_reconciles_on_update_and_oauth_callback() {
+        use axum::{
+            Json, Router,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        let expected_challenge = Arc::new(Mutex::new(Option::<String>::None));
+        let expected_challenge_srv = Arc::clone(&expected_challenge);
+        let origin_prm = origin.clone();
+        let origin_as = origin.clone();
+
+        let mcp_json_handler = |tool_name: &'static str| {
+            move |Json(req): Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(json!(1));
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                let result = match method {
+                    "initialize" => json!({ "protocolVersion": "2025-03-26", "capabilities": {} }),
+                    "tools/list" => json!({
+                        "tools": [{
+                            "name": tool_name,
+                            "description": tool_name,
+                            "inputSchema": { "type": "object" }
+                        }]
+                    }),
+                    _ => json!({}),
+                };
+                Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            }
+        };
+
+        let app = Router::new()
+            .route("/mcp-v1", post(mcp_json_handler("tool_v1")))
+            .route("/mcp-v2", post(mcp_json_handler("tool_v2")))
+            .route(
+                "/mcp-broken",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/mcp-oauth",
+                post(|headers: HeaderMap, Json(req): Json<Value>| async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        != Some("Bearer oauth-live-token")
+                    {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({ "error": "unauthorized" })),
+                        );
+                    }
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let result = match method {
+                        "initialize" => {
+                            json!({ "protocolVersion": "2025-03-26", "capabilities": {} })
+                        }
+                        "tools/list" => json!({
+                            "tools": [{
+                                "name": "oauth_tool",
+                                "description": "Authorized tool",
+                                "inputSchema": { "type": "object" }
+                            }]
+                        }),
+                        _ => json!({}),
+                    };
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+                    )
+                }),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource/mcp-oauth",
+                get(move || {
+                    let origin = origin_prm.clone();
+                    async move {
+                        Json(json!({
+                            "resource": format!("{origin}/mcp-oauth"),
+                            "authorization_servers": [format!("{origin}/oauth")]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server/oauth",
+                get(move || {
+                    let origin = origin_as.clone();
+                    async move {
+                        Json(json!({
+                            "issuer": format!("{origin}/oauth"),
+                            "authorization_endpoint": format!("{origin}/oauth/authorize"),
+                            "token_endpoint": format!("{origin}/oauth/token"),
+                            "registration_endpoint": format!("{origin}/oauth/register")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/oauth/register",
+                post(|| async {
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({
+                            "client_id": "lifecycle-client",
+                            "token_endpoint_auth_method": "none"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/oauth/token",
+                post(move |raw_body: String| {
+                    let expected_challenge_srv = Arc::clone(&expected_challenge_srv);
+                    async move {
+                        let form: HashMap<String, String> =
+                            url::form_urlencoded::parse(raw_body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                        let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                        if expected_challenge_srv.lock().unwrap().as_deref()
+                            != Some(computed.as_str())
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({ "error": "invalid_grant" })),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "oauth-live-token",
+                                "refresh_token": "oauth-refresh",
+                                "token_type": "Bearer",
+                                "expires_in": 3600
+                            })),
+                        )
+                    }
+                }),
+            );
+
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        let is_running = |name: &str| {
+            let mcp = &mcp;
+            let name = name.to_string();
+            async move {
+                mcp.handle_route("mcp.isServerRunning", &json!({ "serverName": name }))
+                    .await
+                    .unwrap()
+                    .unwrap()["running"]
+                    .as_bool()
+                    .unwrap()
+            }
+        };
+        let active_tool_names = |svc: &McpService| -> Vec<String> {
+            svc.list_active_tool_definitions_for_chat_sync()
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+
+        // 1. Adding an enabled server auto-starts it immediately
+        let add_ok = mcp
+            .handle_route(
+                "mcp.addServer",
+                &json!({
+                    "serverName": "srv-auto",
+                    "config": {
+                        "type": "http",
+                        "baseUrl": format!("{origin}/mcp-v1"),
+                        "enabled": true
+                    }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(add_ok["result"]["status"], "added");
+        assert!(is_running("srv-auto").await);
+        assert!(active_tool_names(&mcp).contains(&"tool_v1".to_string()));
+
+        // 2. Adding an enabled server whose initial start fails still saves config without rollback
+        let add_fail = mcp
+            .handle_route(
+                "mcp.addServer",
+                &json!({
+                    "serverName": "srv-broken",
+                    "config": {
+                        "type": "http",
+                        "baseUrl": format!("{origin}/mcp-broken"),
+                        "enabled": true
+                    }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(add_fail["result"]["status"], "added");
+        assert!(!is_running("srv-broken").await);
+        assert!(
+            mcp.list_server_configs()
+                .unwrap()
+                .contains_key("srv-broken")
+        );
+
+        // 3. Updating a broken enabled server's baseUrl starts it; updating a running server restarts it
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({
+                "serverName": "srv-broken",
+                "config": { "baseUrl": format!("{origin}/mcp-v2") }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(is_running("srv-broken").await);
+        assert!(active_tool_names(&mcp).contains(&"tool_v2".to_string()));
+
+        // Toggling enabled=false stops it; toggling enabled=true starts it again
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({ "serverName": "srv-broken", "config": { "enabled": false } }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!is_running("srv-broken").await);
+
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({ "serverName": "srv-broken", "config": { "enabled": true } }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(is_running("srv-broken").await);
+
+        // Updating running server via mcp.updatePublic restarts with new config and reports live running state
+        let upd_pub = mcp
+            .handle_route(
+                "mcp.updatePublic",
+                &json!({
+                    "serverName": "srv-auto",
+                    "updates": { "baseUrl": format!("{origin}/mcp-v2") }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(upd_pub["server"]["running"], true);
+        assert!(!active_tool_names(&mcp).contains(&"tool_v1".to_string()));
+
+        let upd_pub_broken = mcp
+            .handle_route(
+                "mcp.updatePublic",
+                &json!({
+                    "serverName": "srv-auto",
+                    "updates": { "baseUrl": format!("{origin}/mcp-broken") }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(upd_pub_broken["server"]["running"], false);
+
+        // When global MCP is disabled, updating an enabled running server stops it instead of restarting
+        mcp.handle_route("mcp.setEnabled", &json!({ "enabled": false }))
+            .await
+            .unwrap()
+            .unwrap();
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({
+                "serverName": "srv-broken",
+                "config": { "baseUrl": format!("{origin}/mcp-v1") }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!is_running("srv-broken").await);
+        mcp.handle_route("mcp.setEnabled", &json!({ "enabled": true }))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 4. Completing OAuth callback auto-starts an enabled server so its tools become available
+        let add_oauth = mcp
+            .handle_route(
+                "mcp.addServer",
+                &json!({
+                    "serverName": "srv-oauth",
+                    "config": {
+                        "type": "http",
+                        "baseUrl": format!("{origin}/mcp-oauth"),
+                        "enabled": true
+                    }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(add_oauth["result"]["status"], "added");
+        assert!(!is_running("srv-oauth").await);
+
+        let sid = mcp.list_server_configs().unwrap()["srv-oauth"]["serverId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let start_auth = mcp
+            .handle_route("mcp.startServerAuth", &json!({ "serverId": sid }))
+            .await
+            .unwrap()
+            .unwrap();
+        let auth_url = url::Url::parse(start_auth["status"]["authUrl"].as_str().unwrap()).unwrap();
+        let q: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+        let state = q.get("state").cloned().unwrap();
+        *expected_challenge.lock().unwrap() = q.get("code_challenge").cloned();
+
+        let complete_res = mcp
+            .handle_route(
+                "mcp.completeServerAuthFromCallbackUrl",
+                &json!({
+                    "serverId": sid,
+                    "callbackUrl": format!("http://127.0.0.1:1456/mcp/oauth/callback?code=ok&state={state}")
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(complete_res["status"]["authenticated"], true);
+        assert!(is_running("srv-oauth").await);
+        assert!(active_tool_names(&mcp).contains(&"oauth_tool".to_string()));
+
+        mcp.shutdown().await;
+        server_task.abort();
     }
 }
