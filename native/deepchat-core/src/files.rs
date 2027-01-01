@@ -1210,6 +1210,7 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
     let mut in_text = false;
     let mut in_ppr = false;
     let mut fallbacks = 0usize;
+    let mut copied_boxes = 0usize;
     let mut para_stack: Vec<(Option<usize>, String)> = Vec::new();
 
     let extract_pstyle_level = |e: &quick_xml::events::BytesStart<'_>| -> Option<usize> {
@@ -1231,12 +1232,22 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
         buf.clear();
         let event = reader.read_event_into(&mut buf);
         // A text box is stored twice, the second time in a fallback for older versions of Word.
+        // Other fallbacks can hold the only readable text, as with emoji.
         match &event {
-            Ok(XmlEvent::Start(e)) if local_name(e.name().as_ref()) == "Fallback" => fallbacks += 1,
-            Ok(XmlEvent::End(e)) if local_name(e.name().as_ref()) == "Fallback" => fallbacks -= 1,
-            Ok(XmlEvent::Eof) | Err(_) => {}
-            _ if fallbacks > 0 => continue,
+            Ok(XmlEvent::Start(e)) => match local_name(e.name().as_ref()).as_str() {
+                "Fallback" => fallbacks += 1,
+                "txbxContent" if fallbacks > 0 => copied_boxes += 1,
+                _ => {}
+            },
+            Ok(XmlEvent::End(e)) => match local_name(e.name().as_ref()).as_str() {
+                "Fallback" => fallbacks -= 1,
+                "txbxContent" if fallbacks > 0 => copied_boxes -= 1,
+                _ => {}
+            },
             _ => {}
+        }
+        if copied_boxes > 0 && !matches!(event, Ok(XmlEvent::Eof) | Err(_)) {
+            continue;
         }
         if let Ok(e) = &event {
             tables.observe(e, &mut lines, true);
@@ -4593,6 +4604,14 @@ mod tests {
                  <mc:Fallback>{text_box}</mc:Fallback></mc:AlternateContent><w:t>Report</w:t></w:p>"
             )),
             "Draft\nReport"
+        );
+        assert_eq!(
+            text(
+                r#"<w:p><w:t>Done </w:t><mc:AlternateContent>
+                <mc:Choice Requires="w16se"><w16se:symEx w16se:char="2705"/></mc:Choice>
+                <mc:Fallback><w:t>✅</w:t></mc:Fallback></mc:AlternateContent></w:p>"#
+            ),
+            "Done ✅"
         );
     }
 
