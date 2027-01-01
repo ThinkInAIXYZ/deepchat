@@ -89,15 +89,24 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  package-macos:
-    name: nsh-package-macos(${{ matrix.arch }})
+  package:
+    name: nsh-package-${{ matrix.target }}(${{ matrix.arch }})
     needs: preflight
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
-        arch: [arm64, x64]
+        include:
+          - { target: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { target: linux, arch: x64, runner: ubuntu-24.04 }
+          - { target: macos, arch: arm64, runner: macos-15 }
+          - { target: macos, arch: x64, runner: macos-15-intel }
+          - { target: windows, arch: x64, runner: windows-2025-vs2026 }
+          - { target: windows, arch: arm64, runner: windows-11-arm }
+    env:
+      PACKAGE_DIR: dist-nsh/${{ matrix.target }}-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -105,12 +114,26 @@ jobs:
           ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 1
 
-      - name: Install NSH CLI
+      - name: Install Linux GTK4 / WebKitGTK 6 / AppImage packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config fuse libfuse2 squashfs-tools file
+          appimage_arch="${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}"
+          sudo curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${appimage_arch}.AppImage" \
+            -o /usr/local/bin/appimagetool
+          sudo chmod +x /usr/local/bin/appimagetool
+          echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
+          echo "NSH_APPIMAGETOOL=/usr/local/bin/appimagetool" >> "$GITHUB_ENV"
+
+      - name: Install NSH CLI (Unix)
+        if: runner.os != 'Windows'
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
 
       - name: Import Apple Developer ID signing certificate
+        if: runner.os == 'macOS'
         id: cert
         env:
           CSC_LINK: ${{ secrets.DEEPCHAT_CSC_LINK }}
@@ -134,6 +157,7 @@ jobs:
           echo "identity=${IDENTITY}" >> "$GITHUB_OUTPUT"
 
       - name: Build Freefall computer-use helper and plugin catalog
+        if: runner.os == 'macOS'
         env:
           CSC_KEYCHAIN: ${{ runner.temp }}/deepchat-signing.keychain-db
           DEEPCHAT_APPLE_NOTARY_TEAM_ID: ${{ secrets.DEEPCHAT_APPLE_NOTARY_TEAM_ID }}
@@ -141,6 +165,7 @@ jobs:
         run: cargo xtask plugin bundle --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose distribution
 
       - name: Package macOS NSH app, DMG, Squirrel.Mac ZIP, and NSH archive
+        if: runner.os == 'macOS'
         env:
           SIGN_IDENTITY: ${{ steps.cert.outputs.identity }}
           DEEPCHAT_APPLE_NOTARY_USERNAME: ${{ secrets.DEEPCHAT_APPLE_NOTARY_USERNAME }}
@@ -149,42 +174,17 @@ jobs:
         run: |
           : "${SIGN_IDENTITY:?Missing Developer ID}" "${DEEPCHAT_APPLE_NOTARY_USERNAME:?Missing notary account}"
           : "${DEEPCHAT_APPLE_NOTARY_TEAM_ID:?Missing team ID}" "${DEEPCHAT_APPLE_NOTARY_PASSWORD:?Missing notary password}"
-          out="dist-nsh/darwin-${{ matrix.arch }}"
           cargo xtask package \
             --target macos \
             --arch "${{ matrix.arch }}" \
             --require-helpers \
-            --out "$out" \
+            --out "$PACKAGE_DIR" \
             --sign "$SIGN_IDENTITY" --notarize
-          xcrun stapler validate "$out/DeepChat.app"
-          xcrun stapler validate "$out"/*.dmg
-
-      - name: Upload macOS NSH package
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: deepchat-nsh-darwin-${{ matrix.arch }}
-          path: dist-nsh/darwin-${{ matrix.arch }}/
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-
-  package-windows:
-    name: nsh-package-windows(${{ matrix.arch }})
-    needs: preflight
-    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2025-vs2026' }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-          ref: ${{ needs.preflight.outputs.sha }}
-          fetch-depth: 1
+          xcrun stapler validate "$PACKAGE_DIR/DeepChat.app"
+          xcrun stapler validate "$PACKAGE_DIR"/*.dmg
 
       - name: Install NSH CLI and NSIS
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           "OPENSSL_SRC_PERL=$((Get-Command perl.exe).Source)" >> $env:GITHUB_ENV
@@ -195,11 +195,13 @@ jobs:
             "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           }
 
-      - name: Build CUA computer-use helper and plugin catalog
+      - name: Build Windows CUA computer-use helper and plugin catalog
+        if: runner.os == 'Windows'
         shell: bash
         run: cargo xtask plugin bundle --name cua --platform win32 --arch "${{ matrix.arch }}"
 
       - name: Package Windows NSH zip and NSIS transition installer
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           cargo xtask package \
@@ -207,77 +209,45 @@ jobs:
             --arch "${{ matrix.arch }}" \
             --require-installer \
             --require-helpers \
-            --out "dist-nsh/win32-${{ matrix.arch }}"
+            --out "$PACKAGE_DIR"
 
-      - name: Upload Windows NSH package
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: deepchat-nsh-win32-${{ matrix.arch }}
-          path: dist-nsh/win32-${{ matrix.arch }}/
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-
-  package-linux:
-    name: nsh-package-linux(${{ matrix.arch }})
-    needs: preflight
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-          ref: ${{ needs.preflight.outputs.sha }}
-          fetch-depth: 1
-
-      - name: Install Linux GTK4 / WebKitGTK 6 / AppImage packaging dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config fuse libfuse2 squashfs-tools file
-          appimage_arch="${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}"
-          sudo curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${appimage_arch}.AppImage" \
-            -o /usr/local/bin/appimagetool
-          sudo chmod +x /usr/local/bin/appimagetool
-          echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
-          echo "NSH_APPIMAGETOOL=/usr/local/bin/appimagetool" >> "$GITHUB_ENV"
-
-      - name: Install NSH CLI
-        run: |
-          curl -fsSL https://nsh.dev/install.sh | sh
-          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-
-      - name: Build CUA computer-use helper and plugin catalog
-        if: matrix.arch == 'x64'
+      - name: Build Linux CUA computer-use helper and plugin catalog
+        if: runner.os == 'Linux' && matrix.arch == 'x64'
         run: cargo xtask plugin bundle --name cua --platform linux --arch "${{ matrix.arch }}"
 
-      - name: Package Linux NSH AppImage, deb, and tar.gz
+      - name: Package Linux NSH AppImage and tar.gz
+        if: runner.os == 'Linux'
         run: |
           cargo xtask package \
             --target linux \
             --arch "${{ matrix.arch }}" \
             --format appimage \
             --require-helpers \
-            --out "dist-nsh/linux-${{ matrix.arch }}"
+            --out "$PACKAGE_DIR"
 
-      - name: Upload Linux NSH package
+      - name: Save completed target
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: deepchat-nsh-linux-${{ matrix.arch }}
-          path: dist-nsh/linux-${{ matrix.arch }}/
+          name: deepchat-nsh-${{ needs.preflight.outputs.sha }}-${{ matrix.target }}-${{ matrix.arch }}
+          path: |
+            ${{ env.PACKAGE_DIR }}/nsh-package-meta.json
+            ${{ env.PACKAGE_DIR }}/*.AppImage
+            ${{ env.PACKAGE_DIR }}/*.deb
+            ${{ env.PACKAGE_DIR }}/*.dmg
+            ${{ env.PACKAGE_DIR }}/*.exe
+            ${{ env.PACKAGE_DIR }}/*.tar.gz
+            ${{ env.PACKAGE_DIR }}/*.zip
           if-no-files-found: error
           compression-level: 0
           overwrite: true
 
   assemble-and-publish:
     name: nsh-assemble-and-draft-release
-    needs: [preflight, package-macos, package-windows, package-linux]
+    needs: [preflight, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -293,12 +263,16 @@ jobs:
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
           name: deepchat-nsh-release-preflight
           path: release-preflight
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          pattern: deepchat-nsh-*
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          pattern: deepchat-nsh-${{ needs.preflight.outputs.sha }}-*
           path: artifacts
 
       - name: Assemble dual manifests (Electron latest*.yml + signed NSH latest.json) and SHA256SUMS
