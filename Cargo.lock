@@ -1098,7 +1098,6 @@ version = "4.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0097e28936e948e8f759478e1b5ec2e5ca70ab62cf38aaa9bd3aa660023e3fca"
 dependencies = [
- "chrono",
  "derive_builder",
  "jiff 0.2.46",
  "strum 0.27.2",
@@ -1299,6 +1298,7 @@ dependencies = [
  "futures-util",
  "hmac 0.12.1",
  "html-escape",
+ "jiff 0.2.46",
  "prost",
  "pulldown-cmark",
  "quick-xml",
