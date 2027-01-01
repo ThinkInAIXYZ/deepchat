@@ -3603,6 +3603,39 @@ fn apply_saved_model_status(models: &mut [Value], status_map: &HashMap<String, b
     }
 }
 
+fn merge_custom_models_by_id(mut base: Vec<Value>, custom_models: &[Value]) -> Vec<Value> {
+    if custom_models.is_empty() {
+        return base;
+    }
+    let mut custom_by_id: HashMap<&str, &Value> = HashMap::new();
+    let mut extra_custom = Vec::new();
+    for cm in custom_models {
+        if let Some(mid) = cm.get("id").and_then(Value::as_str) {
+            custom_by_id.insert(mid, cm);
+        } else {
+            extra_custom.push(cm.clone());
+        }
+    }
+    let mut replaced: HashSet<String> = HashSet::new();
+    for m in &mut base {
+        if let Some(mid) = m.get("id").and_then(Value::as_str).map(str::to_owned)
+            && let Some(custom) = custom_by_id.get(mid.as_str())
+        {
+            *m = (*custom).clone();
+            replaced.insert(mid);
+        }
+    }
+    for cm in custom_models {
+        if let Some(mid) = cm.get("id").and_then(Value::as_str)
+            && !replaced.contains(mid)
+        {
+            base.push(cm.clone());
+        }
+    }
+    base.extend(extra_custom);
+    base
+}
+
 impl ProviderCatalogService {
     pub fn new(
         storage: Arc<StorageRuntime>,
@@ -4222,15 +4255,28 @@ impl ProviderCatalogService {
                 caps.vision = false;
                 caps.function_call = false;
                 caps.reasoning = false;
-            } else if matches!(lower.as_str(), "gpt-6.2-sol" | "gemini-4-hydrogen") {
+            } else if lower == "gpt-6.2-sol" {
                 caps.vision = true;
                 caps.reasoning = true;
+                caps.context_length = 1_050_000;
+                caps.max_tokens = 128_000;
+                caps.derived_max_tokens = false;
+            } else if lower == "gemini-4-hydrogen" {
+                caps.vision = true;
+                caps.reasoning = true;
+                caps.enable_search = true;
+                caps.context_length = 1_048_576;
+                caps.max_tokens = 65_536;
+                caps.derived_max_tokens = false;
             } else if matches!(
                 lower.as_str(),
                 "claude-fable-5-1-kiro" | "claude-opus-5-5-kiro"
             ) {
                 caps.vision = true;
                 caps.reasoning = false;
+                caps.context_length = 1_000_000;
+                caps.max_tokens = 128_000;
+                caps.derived_max_tokens = false;
             }
         }
         if is_text_only_input_provider(provider_id) {
@@ -8613,15 +8659,24 @@ impl ProviderCatalogService {
         Ok(self.list_models_for_provider(provider_id)?.0)
     }
 
+    fn has_successful_remote_refresh(&self, provider_id: &str) -> Result<bool, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let row: Option<(Option<i64>, Option<String>)> = conn
+                .query_row(
+                    "SELECT fetched_at, source FROM provider_catalog_state WHERE provider_id = ?1",
+                    params![provider_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            Ok(matches!(
+                row,
+                Some((Some(_), Some(ref src))) if src == "remote"
+            ))
+        })
+    }
+
     fn build_catalog_snapshot(&self, provider_id: &str) -> Result<Value, String> {
-        let (pm, cm) = self.list_models_for_provider(provider_id)?;
-        let mut models = pm;
-        if models.is_empty() {
-            let status_map = self.load_model_status_map(provider_id)?;
-            models = self.db_models_for_provider(provider_id);
-            apply_saved_model_status(&mut models, &status_map);
-        }
-        models.extend(cm);
         let (revision, fetched_at, source, last_error_code) = with_main_db(
             &self.storage,
             &self.main_db_handle,
@@ -8638,6 +8693,21 @@ impl ProviderCatalogService {
                 Ok(row.unwrap_or((1, None, Some("provider-db".into()), None)))
             },
         )?;
+        let has_remote_refresh = fetched_at.is_some() && source.as_deref() == Some("remote");
+        let (pm, cm) = self.list_models_for_provider(provider_id)?;
+        let mut models = pm;
+        if models.is_empty() && !(provider_id.eq_ignore_ascii_case("lxmone") && has_remote_refresh)
+        {
+            let status_map = self.load_model_status_map(provider_id)?;
+            models = self.db_models_for_provider(provider_id);
+            apply_saved_model_status(&mut models, &status_map);
+        }
+        let models = if provider_id.eq_ignore_ascii_case("lxmone") {
+            merge_custom_models_by_id(models, &cm)
+        } else {
+            models.extend(cm);
+            models
+        };
         let status = if last_error_code.is_some() {
             "error"
         } else if fetched_at.is_some() {
@@ -9292,15 +9362,15 @@ impl ProviderCatalogService {
                     let (pm, cm) = self.list_models_for_provider(pid)?;
                     let status_map = self.load_model_status_map(pid)?;
                     let db_models = if pid.eq_ignore_ascii_case("lxmone") {
-                        let mut resolved = if !pm.is_empty() {
+                        let has_remote_refresh = self.has_successful_remote_refresh(pid)?;
+                        let base = if !pm.is_empty() || has_remote_refresh {
                             pm.clone()
                         } else {
                             let mut bundled = self.db_models_for_provider(pid);
                             apply_saved_model_status(&mut bundled, &status_map);
                             bundled
                         };
-                        resolved.extend(cm.iter().cloned());
-                        resolved
+                        merge_custom_models_by_id(base, &cm)
                     } else {
                         self.db_models_for_provider(pid)
                     };
@@ -9318,7 +9388,9 @@ impl ProviderCatalogService {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 Some((|| {
                     let (mut pm, cm) = self.list_models_for_provider(pid)?;
-                    if pm.is_empty() {
+                    let skip_bundled_fallback = pid.eq_ignore_ascii_case("lxmone")
+                        && self.has_successful_remote_refresh(pid)?;
+                    if pm.is_empty() && !skip_bundled_fallback {
                         let status_map = self.load_model_status_map(pid)?;
                         for mut m in self.db_models_for_provider(pid) {
                             let mid = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -9328,8 +9400,13 @@ impl ProviderCatalogService {
                             }
                         }
                     }
-                    pm.extend(cm);
-                    let enabled: Vec<Value> = pm
+                    let combined = if pid.eq_ignore_ascii_case("lxmone") {
+                        merge_custom_models_by_id(pm, &cm)
+                    } else {
+                        pm.extend(cm);
+                        pm
+                    };
+                    let enabled: Vec<Value> = combined
                         .into_iter()
                         .filter(|m| m.get("enabled").and_then(Value::as_bool).unwrap_or(false))
                         .collect();
@@ -15220,6 +15297,255 @@ mod tests {
         assert_eq!(models[0]["vision"], true);
         assert_eq!(models[1]["name"], "b");
         assert_eq!(models[1]["vision"], false);
+    }
+
+    #[tokio::test]
+    async fn lxmone_presets_saved_status_refresh_and_custom_override() {
+        let payload = Arc::new(std::sync::Mutex::new(json!({"data": []})));
+        let payload_state = Arc::clone(&payload);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/v1/models",
+            get(move |headers: HeaderMap| {
+                let payload_state = Arc::clone(&payload_state);
+                async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        == Some("Bearer test-key")
+                    {
+                        let body = payload_state.lock().unwrap().to_string();
+                        (StatusCode::OK, body)
+                    } else {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            r#"{"error":{"message":"invalid key"}}"#.to_string(),
+                        )
+                    }
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+        svc.handle_route(
+            "providers.update",
+            &json!({
+                "providerId": "lxmone",
+                "updates": {
+                    "baseUrl": format!("http://{addr}/v1"),
+                    "apiKey": "test-key",
+                    "enable": true
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        // (a) Before the first refresh, enabling a bundled model applies saved status across
+        // providers.catalog.list, models.getProviderCatalog.dbProviderModels, and models.listRuntime.
+        svc.handle_route(
+            "models.setStatus",
+            &json!({"providerId": "lxmone", "modelId": "gpt-6.2-sol", "enabled": true}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let pre_list = svc
+            .handle_route(
+                "providers.catalog.list",
+                &json!({"providerIds": ["lxmone"]}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_snap = &pre_list["catalogs"][0];
+        assert_eq!(pre_snap["source"], "provider-db");
+        assert_eq!(pre_snap["status"], "unknown");
+        let pre_snap_models = pre_snap["models"].as_array().unwrap();
+        assert_eq!(pre_snap_models.len(), 7);
+        assert_eq!(pre_snap_models[0]["id"], "gpt-6.2-sol");
+        assert_eq!(pre_snap_models[0]["enabled"], true);
+        assert!(pre_snap_models[1..].iter().all(|m| m["enabled"] == false));
+
+        let pre_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_db_models = pre_cat["catalog"]["dbProviderModels"].as_array().unwrap();
+        assert_eq!(pre_db_models.len(), 7);
+        assert_eq!(pre_db_models[0]["id"], "gpt-6.2-sol");
+        assert_eq!(pre_db_models[0]["enabled"], true);
+        assert!(pre_db_models[1..].iter().all(|m| m["enabled"] == false));
+
+        let pre_runtime = svc
+            .handle_route("models.listRuntime", &json!({"providerId": "lxmone"}))
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_runtime_ids: Vec<_> = pre_runtime["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(pre_runtime_ids, ["gpt-6.2-sol"]);
+
+        // (b) Successful refresh returning 1 disabled model replaces the 7 presets in settings.
+        *payload.lock().unwrap() = json!({"data": [{"id": "new-chat"}]});
+        let refreshed = svc.refresh_remote_models("lxmone").await.unwrap();
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0]["id"], "new-chat");
+        assert_eq!(refreshed[0]["enabled"], false);
+
+        let after_one_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let after_one_db = after_one_cat["catalog"]["dbProviderModels"]
+            .as_array()
+            .unwrap();
+        assert_eq!(after_one_db.len(), 1);
+        assert_eq!(after_one_db[0]["id"], "new-chat");
+        assert_eq!(after_one_db[0]["enabled"], false);
+
+        // (c) Successful refresh returning only an explicitly unavailable model reports remote/fresh
+        // with empty provider rows (no stale presets) and excludes the previously enabled model.
+        *payload.lock().unwrap() = json!({"data": [{"id": "gpt-6.2-sol", "available": false}]});
+        let empty_refreshed = svc.refresh_remote_models("lxmone").await.unwrap();
+        assert!(empty_refreshed.is_empty());
+
+        let empty_list = svc
+            .handle_route(
+                "providers.catalog.list",
+                &json!({"providerIds": ["lxmone"]}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let empty_snap = &empty_list["catalogs"][0];
+        assert_eq!(empty_snap["source"], "remote");
+        assert_eq!(empty_snap["status"], "fresh");
+        assert!(empty_snap["models"].as_array().unwrap().is_empty());
+
+        let empty_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            empty_cat["catalog"]["dbProviderModels"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let empty_runtime = svc
+            .handle_route("models.listRuntime", &json!({"providerId": "lxmone"}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(empty_runtime["models"].as_array().unwrap().is_empty());
+
+        // (d) Custom model sharing an ID overrides bundled/remote rows without duplicating IDs,
+        // while distinct custom models remain preserved across both pre-refresh and empty refreshes.
+        let tmp2 = tempfile::tempdir().unwrap();
+        let svc2 = make_test_provider_service(tmp2.path());
+        svc2.handle_route(
+            "models.saveCustom",
+            &json!({
+                "providerId": "lxmone",
+                "model": {"id": "gpt-6.2-sol", "name": "Custom GPT-6.2 Sol"}
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        svc2.handle_route(
+            "models.saveCustom",
+            &json!({
+                "providerId": "lxmone",
+                "model": {"id": "custom-extra", "name": "Custom Extra"}
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let pre_custom_cat = svc2
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_custom_db = pre_custom_cat["catalog"]["dbProviderModels"]
+            .as_array()
+            .unwrap();
+        assert_eq!(pre_custom_db.len(), 8);
+        let gpt_rows: Vec<_> = pre_custom_db
+            .iter()
+            .filter(|m| m["id"] == "gpt-6.2-sol")
+            .collect();
+        assert_eq!(gpt_rows.len(), 1);
+        assert_eq!(gpt_rows[0]["isCustom"], true);
+        assert_eq!(gpt_rows[0]["name"], "Custom GPT-6.2 Sol");
+        assert!(pre_custom_db.iter().any(|m| m["id"] == "custom-extra"));
+
+        // Post-refresh custom override and preservation after empty refresh.
+        svc.handle_route(
+            "models.saveCustom",
+            &json!({
+                "providerId": "lxmone",
+                "model": {"id": "gpt-6.2-sol", "name": "Custom Post Refresh"}
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        *payload.lock().unwrap() =
+            json!({"data": [{"id": "gpt-6.2-sol"}, {"id": "claude-fable-5-1-kiro"}]});
+        svc.refresh_remote_models("lxmone").await.unwrap();
+        let post_custom_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let post_custom_db = post_custom_cat["catalog"]["dbProviderModels"]
+            .as_array()
+            .unwrap();
+        assert_eq!(post_custom_db.len(), 2);
+        let post_gpt_rows: Vec<_> = post_custom_db
+            .iter()
+            .filter(|m| m["id"] == "gpt-6.2-sol")
+            .collect();
+        assert_eq!(post_gpt_rows.len(), 1);
+        assert_eq!(post_gpt_rows[0]["isCustom"], true);
+        assert_eq!(post_gpt_rows[0]["name"], "Custom Post Refresh");
+        let fable_row = post_custom_db
+            .iter()
+            .find(|m| m["id"] == "claude-fable-5-1-kiro")
+            .unwrap();
+        assert_eq!(fable_row["contextLength"], 1_000_000);
+
+        srv.abort();
     }
 
     #[tokio::test]
