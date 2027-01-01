@@ -84,11 +84,24 @@ impl Fragments {
 static MENTION: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"@_user_\d+").unwrap());
 
+// The name behind a placeholder, or nothing for the bot itself.
+fn mention_name(key: &str, mentions: &[Value], bot: &str) -> Option<String> {
+    let mention = mentions.iter().find(|mention| mention["key"] == key)?;
+    if mention["id"]["open_id"] == bot {
+        return Some(String::new());
+    }
+    let name = field(mention, "name");
+    (!name.is_empty()).then(|| format!("@{name}"))
+}
+
 // Reads a rich text ("post") message: a title and rows of elements.
-fn post_text(content: &Value) -> String {
+fn post_text(content: &Value, mentions: &[Value], bot: &str) -> String {
     let rows = content["content"].as_array().into_iter().flatten();
     let rows = rows.filter_map(Value::as_array).map(|row| {
-        let text: String = row.iter().map(post_element).collect();
+        let text: String = row
+            .iter()
+            .map(|element| post_element(element, mentions, bot))
+            .collect();
         text.trim_matches('\n').to_owned()
     });
     std::iter::once(field(content, "title").to_owned())
@@ -98,7 +111,7 @@ fn post_text(content: &Value) -> String {
         .join("\n")
 }
 
-fn post_element(element: &Value) -> String {
+fn post_element(element: &Value, mentions: &[Value], bot: &str) -> String {
     // Spaces at the ends separate the text from the next element.
     let text = element["text"].as_str().unwrap_or("");
     match field(element, "tag") {
@@ -107,10 +120,13 @@ fn post_element(element: &Value) -> String {
             href if text.is_empty() || text == href => href.into(),
             href => format!("[{text}]({href})"),
         },
-        "at" => match (field(element, "user_id"), field(element, "user_name")) {
-            (id, name) if name.is_empty() || MENTION.is_match(id) => id.into(),
-            (_, name) => format!("@{name}"),
-        },
+        "at" => {
+            let id = field(element, "user_id");
+            mention_name(id, mentions, bot).unwrap_or_else(|| match field(element, "user_name") {
+                "" => id.into(),
+                name => format!("@{name}"),
+            })
+        }
         "code_block" => {
             let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
             let fence = "`".repeat(longest.max(2) + 1);
@@ -135,11 +151,6 @@ fn parse(payload: &Value, bot: &str) -> Option<Inbound> {
     let m = &event["message"];
     let group = m["chat_type"] != "p2p";
     let content: Value = serde_json::from_str(field(m, "content")).ok()?;
-    let text = match field(m, "message_type") {
-        "text" => field(&content, "text").to_owned(),
-        "post" => post_text(&content),
-        _ => return None,
-    };
     let mentions = m["mentions"].as_array().map_or(&[][..], Vec::as_slice);
     if group
         && !mentions
@@ -148,18 +159,15 @@ fn parse(payload: &Value, bot: &str) -> Option<Inbound> {
     {
         return None;
     }
-    let text = MENTION
-        .replace_all(&text, |found: &regex::Captures| {
-            let key = &found[0];
-            match mentions.iter().find(|mention| mention["key"] == key) {
-                Some(mention) if mention["id"]["open_id"] == bot => String::new(),
-                Some(mention) if !field(mention, "name").is_empty() => {
-                    format!("@{}", field(mention, "name"))
-                }
-                _ => key.into(),
-            }
-        })
-        .into_owned();
+    let text = match field(m, "message_type") {
+        "text" => MENTION
+            .replace_all(field(&content, "text"), |found: &regex::Captures| {
+                mention_name(&found[0], mentions, bot).unwrap_or_else(|| found[0].into())
+            })
+            .into_owned(),
+        "post" => post_text(&content, mentions, bot),
+        _ => return None,
+    };
     Some(Inbound {
         id: field(m, "message_id").into(),
         principal: field(&event["sender"]["sender_id"], "open_id").into(),
@@ -387,6 +395,11 @@ mod tests {
             {"tag":"text","text":" /status"}
         ]]});
         assert_eq!(parsed("post", command), "/status");
+        let question = json!({"content":[[
+            {"tag":"at","user_id":"@_user_1","user_name":"Bot"},
+            {"tag":"text","text":"2+2=?"}
+        ]]});
+        assert_eq!(parsed("post", question), "2+2=?");
     }
 
     #[tokio::test]
