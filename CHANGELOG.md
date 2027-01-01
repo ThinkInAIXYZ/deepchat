@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.3.0-beta.1 (2027-01-01)
+- This is the first public beta of the NSH desktop app. Chat, ACP agents, browser tools and scheduled tasks now run on a native Rust core. Back up your DeepChat data before upgrading from Electron 1.2.x. Mac users need macOS 14 or later.
+- Scheduled tasks can send summaries or full results to paired Telegram, Feishu/Lark, Discord and Weixin iLink chats. If iLink has no saved login token, scan the QR code again.
+- Added QuickSilver Pro for chat and a VDClip MCP preset for turning long videos into captioned clips. Both are off by default. Creating clips uses VDClip credits.
+- Fixed a timing issue that could drop an answer or dismissal just as an agent's question appeared.
+- Fixed document extraction so Word and Excel preserve `&`, `<` and `>`, Excel cells stay in the right columns and bold HTML text no longer starts a new line.
+- Telegram now preserves `C#` in headings and renders tables with a trailing pipe even when the opening pipe is omitted.
+
+- 首次公开发布 NSH 桌面测试版。对话、ACP 智能体、浏览器工具和定时任务现由 Rust 原生核心驱动。从 Electron 1.2.x 升级前，请先备份 DeepChat 数据。Mac 需要 macOS 14 或更高版本。
+- 定时任务可向已配对的 Telegram、飞书/Lark、Discord 和微信 iLink 会话发送摘要或全文。iLink 账户如未保存登录凭据，请重新扫码登录。
+- 新增 QuickSilver Pro 聊天服务商和 VDClip MCP 预设，均默认关闭。VDClip 可将长视频剪成带字幕的短片，生成短片会消耗账户额度。
+- 修复智能体提问刚出现时，立即回答或关闭问题偶尔不生效的问题。
+- 修复文档提取问题。Word 和 Excel 会保留 `&`、`<` 和 `>`，Excel 单元格不再错列，HTML 加粗文本不再意外换行。
+- 修复 Telegram 消息排版，标题中的 `C#` 会完整保留，表格行只有结尾竖线时也能正确显示。
+
 ## v1.3.0-beta.0 (2026-12-28)
 - Moved the desktop app to NSH and the native Rust runtime. This beta includes chat, ACP agents, browser tools and scheduled tasks.
 - Added native messaging for Feishu/Lark, Discord, QQ Bot and Weixin iLink. Sign in again if an existing iLink account has no saved login token.
