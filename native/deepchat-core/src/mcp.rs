@@ -11208,6 +11208,44 @@ mod tests {
         }
     }
 
+    struct NoopBrowserBridge;
+
+    impl crate::runtime_ctx::NativeHostBridge for NoopBrowserBridge {
+        fn show_open_dialog(&self, _params: &Value) -> Result<Value, String> {
+            Ok(json!({ "canceled": true, "filePaths": [] }))
+        }
+        fn show_save_dialog(&self, _params: &Value) -> Result<Value, String> {
+            Ok(json!({ "canceled": true }))
+        }
+        fn open_external(&self, _url: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn open_path(&self, _path: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn reveal_in_folder(&self, _path: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn copy_image(&self, _path_or_data_url: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn register_sandbox_view(
+            &self,
+            _view_id: &str,
+            _mode: &str,
+            _content_or_dir: &str,
+            _csp: Option<&str>,
+        ) -> Result<Value, String> {
+            Err("unused".into())
+        }
+        fn unregister_sandbox_view(&self, _view_id: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn request_host_ui(&self, _method: &str, _params: &Value) -> Result<Value, String> {
+            Err("unused".into())
+        }
+    }
+
     fn build_test_mcp(dir: &std::path::Path) -> (Arc<StorageRuntime>, String, McpService) {
         let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
         let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
@@ -11219,7 +11257,7 @@ mod tests {
             "1.2.1-test".into(),
             Some([9u8; 32]),
             Arc::clone(&events),
-            Arc::new(crate::runtime_ctx::StandaloneHostBridge),
+            Arc::new(NoopBrowserBridge),
         ));
         let oauth = Arc::new(crate::oauth::OAuthManager::new(
             Arc::clone(&storage),
@@ -11283,7 +11321,7 @@ mod tests {
             "1.2.1-test".into(),
             Some([9u8; 32]),
             Arc::clone(&events),
-            Arc::new(crate::runtime_ctx::StandaloneHostBridge),
+            Arc::new(NoopBrowserBridge),
         ));
         let oauth = Arc::new(crate::oauth::OAuthManager::new(
             Arc::clone(&storage),
