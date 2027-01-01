@@ -1361,33 +1361,43 @@ pub fn extract_xlsx(path: &Path) -> Result<String, String> {
     }
     sheet_names.sort_by_key(|s| extract_trailing_number(s));
 
+    // Bounds the empty cells an untrusted workbook can ask for. Text this long is cut off anyway.
+    let mut padding_left = 1_000_000usize;
     let mut sections = Vec::new();
     for (idx, sheet_name) in sheet_names.iter().enumerate() {
         let mut xml = String::new();
         if let Ok(mut entry) = zip.by_name(sheet_name) {
             let _ = entry.read_to_string(&mut xml);
         }
-        let rows = parse_xlsx_sheet(&xml, &shared_strings);
+        let rows = parse_xlsx_sheet(&xml, &shared_strings, &mut padding_left);
         if rows.is_empty() {
             continue;
         }
         let mut section = format!("## Sheet {}\n", idx + 1);
+        let width = rows.iter().map(Vec::len).max().unwrap_or_default();
         for (r_idx, row) in rows.iter().enumerate() {
-            let escaped: Vec<String> = row
+            let mut escaped: Vec<String> = row
                 .iter()
                 .map(|c| escape_markdown_table_pipes(&normalize_table_cell(c)))
                 .collect();
+            // Markdown drops cells beyond the header width.
+            if r_idx == 0 {
+                escaped.resize(width, String::new());
+            }
             section.push_str("| ");
             section.push_str(&escaped.join(" | "));
             section.push_str(" |\n");
             if r_idx == 0 {
-                let sep: Vec<&str> = row.iter().map(|_| "---").collect();
+                let sep = vec!["---"; width];
                 section.push_str("| ");
                 section.push_str(&sep.join(" | "));
                 section.push_str(" |\n");
             }
         }
         sections.push(section);
+        if padding_left == 0 {
+            break;
+        }
     }
     Ok(sections.join("\n").trim().to_string())
 }
@@ -1433,11 +1443,39 @@ fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
     out
 }
 
-fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
+/// Zero-based column of a cell reference such as `C12`.
+fn xlsx_column(reference: &str) -> Option<usize> {
+    const MAX_COLUMNS: usize = 16_384;
+    let mut column = 0usize;
+    for b in reference.bytes().take_while(u8::is_ascii_alphabetic) {
+        column = column * 26 + usize::from(b.to_ascii_uppercase() - b'A') + 1;
+        if column > MAX_COLUMNS {
+            return None;
+        }
+    }
+    column.checked_sub(1)
+}
+
+/// Column in the optional reference of a cell.
+fn xlsx_cell_column(cell: &quick_xml::events::BytesStart<'_>) -> Option<usize> {
+    cell.attributes()
+        .flatten()
+        .find(|attr| attr.key.as_ref() == "r")
+        .and_then(|attr| xlsx_column(attr.value.as_ref()))
+}
+
+/// Reads the rows of a sheet. Stops when `padding_left` cannot keep a cell in its column.
+fn parse_xlsx_sheet(
+    xml: &str,
+    shared_strings: &[String],
+    padding_left: &mut usize,
+) -> Vec<Vec<String>> {
     let mut reader = XmlReader::from_str(xml);
     let mut buf = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut cur_row: Vec<String> = Vec::new();
+    // Column after the last cell read, blank or not.
+    let mut next_column = 0usize;
     let mut cell_type = String::new();
     let mut cell_val = String::new();
     let mut in_v = false;
@@ -1445,10 +1483,14 @@ fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
 
     loop {
         match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Empty(e)) if local_name(e.name().as_ref()) == "c" => {
+                next_column = xlsx_cell_column(&e).unwrap_or(0).max(next_column) + 1;
+            }
             Ok(XmlEvent::Start(e)) => {
                 let local = local_name(e.name().as_ref());
                 if local == "row" {
                     cur_row.clear();
+                    next_column = 0;
                 } else if local == "c" {
                     cell_type.clear();
                     cell_val.clear();
@@ -1457,6 +1499,7 @@ fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
                             cell_type = attr.value.to_string();
                         }
                     }
+                    next_column = xlsx_cell_column(&e).unwrap_or(0).max(next_column) + 1;
                 } else if local == "v" {
                     in_v = true;
                 } else if local == "t" {
@@ -1487,7 +1530,17 @@ fn parse_xlsx_sheet(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
                     } else {
                         cell_val.clone()
                     };
-                    cur_row.push(resolved);
+                    // Blank cells are only added once a value follows them in the row.
+                    if !resolved.is_empty() {
+                        let missing = (next_column - 1).saturating_sub(cur_row.len());
+                        if missing > *padding_left {
+                            *padding_left = 0;
+                            return rows;
+                        }
+                        *padding_left -= missing;
+                        cur_row.resize(cur_row.len() + missing, String::new());
+                        cur_row.push(resolved);
+                    }
                 } else if local == "row" && !cur_row.is_empty() {
                     rows.push(cur_row.clone());
                 }
@@ -4464,10 +4517,53 @@ mod tests {
         assert_eq!(
             parse_xlsx_sheet(
                 r#"<row><c t="s"><v>0</v></c><c t="str"><v>x &lt; y</v></c><c t="inlineStr"><is><t>A&amp;B</t></is></c></row>"#,
-                &shared
+                &shared,
+                &mut 1_000,
             ),
             [["Q&A", "x < y", "A&B"]]
         );
+    }
+
+    #[test]
+    fn excel_cells_stay_in_their_column() {
+        let sheet = |xml: &str| parse_xlsx_sheet(xml, &[], &mut 1_000);
+        assert_eq!(
+            sheet(
+                r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c></row>
+                <row r="2"><c r="A2"><v>4</v></c><c r="C2"><v>5</v></c></row>
+                <row r="3"><c r="A3" s="1"/><c r="B3" s="1"/><c r="C3"><v>6</v></c><c r="D3" s="1"/></row>"#
+            ),
+            [vec!["1", "2", "3"], vec!["4", "", "5"], vec!["", "", "6"]]
+        );
+        // The reference is optional.
+        assert_eq!(sheet("<row><c/><c><v>7</v></c></row>"), [["", "7"]]);
+        // Blank cells count with and without a reference, in both notations.
+        for blank in [r#"<c r="B2"/>"#, r#"<c r="B2"></c>"#, "<c/>", "<c></c>"] {
+            assert_eq!(
+                sheet(&format!(
+                    r#"<row r="2"><c r="A2"><v>8</v></c>{blank}<c><v>9</v></c><c/></row>"#
+                )),
+                [["8", "", "9"]],
+                "{blank}"
+            );
+        }
+        // A row without a value is left out, so it does not become the header.
+        assert_eq!(
+            sheet("<row><c/></row><row><c></c></row><row><c><v>1</v></c></row>"),
+            [["1"]]
+        );
+        assert_eq!(xlsx_column("XFD1"), Some(16_383));
+        assert_eq!(xlsx_column("XFE1"), None);
+
+        // The budget is shared by all sheets, and no cell ends up in a wrong column without it.
+        let mut left = 5;
+        let far = r#"<row><c r="C1"><v>8</v></c></row>"#.repeat(9);
+        assert_eq!(
+            parse_xlsx_sheet(&far, &[], &mut left),
+            [["", "", "8"], ["", "", "8"]]
+        );
+        assert_eq!(left, 0);
+        assert!(parse_xlsx_sheet(&far, &[], &mut left).is_empty());
     }
 
     #[test]
@@ -4631,12 +4727,18 @@ mod tests {
             )
             .unwrap();
             z.write_all(
-                b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row><row><c t=\"s\"><v>2</v></c><c t=\"s\"><v>3</v></c></row></sheetData></worksheet>",
+                b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row><row><c t=\"s\"><v>2</v></c><c t=\"s\"><v>3</v></c></row><row><c r=\"C3\"><v>7</v></c></row></sheetData></worksheet>",
             )
             .unwrap();
             z.finish().unwrap();
         }
         let xlsx_doc = extract_document(&xlsx_path).unwrap();
+        assert!(
+            xlsx_doc
+                .text
+                .contains("| Name | Notes |  |\n| --- | --- | --- |")
+        );
+        assert!(xlsx_doc.text.contains("|  |  | 7 |"));
         assert!(xlsx_doc.text.contains(r"| Ada | Line1 Line2 Col\\\|Pipe |"));
 
         // DOCX with intro paragraph + Heading1 + Heading2
