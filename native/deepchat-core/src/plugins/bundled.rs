@@ -1557,14 +1557,11 @@ impl PluginSupervisor {
                     .complete_managed_server_auth(MEMCODE_PLUGIN_ID, "memcode-connection", cb)
                     .await
                 {
-                    Ok(auth) => {
-                        let _ = mcp.refresh_managed_server_tools("memcode-connection").await;
-                        json!({
-                            "ok": true,
-                            "data": { "serverId": "memcode-connection", "baseUrl": self.load_memcode_base_url(), "auth": auth },
-                            "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
-                        })
-                    }
+                    Ok(auth) => json!({
+                        "ok": true,
+                        "data": { "serverId": "memcode-connection", "baseUrl": self.load_memcode_base_url(), "auth": auth },
+                        "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
+                    }),
                     Err(e) => json!({
                         "ok": false,
                         "error": e,
