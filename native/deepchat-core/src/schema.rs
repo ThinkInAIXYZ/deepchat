@@ -67,11 +67,8 @@ fn is_legacy_electron_blob(raw: &[u8]) -> bool {
 }
 
 fn strip_ascii_ci_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
-    if input.len() >= prefix.len() && input[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&input[prefix.len()..])
-    } else {
-        None
-    }
+    let (head, rest) = input.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
 /// Strictly decrypts a `dcn1:` prefixed secret OR a `secret_store.rs` binary
@@ -1803,6 +1800,25 @@ mod tests {
         .optional()
         .unwrap()
         .unwrap_or(false)
+    }
+
+    #[test]
+    fn legacy_import_preserves_unicode_across_secret_prefix_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_core_schema(&conn).unwrap();
+
+        // The byte lengths of "enc:" and "safeStorage:" fall inside 任 in these values.
+        let prompts = json!([{"name": "新任务", "content": "Summarize 任务"}]);
+        fs::write(
+            dir.path().join("app-settings.json"),
+            json!({"customPrompts": prompts}).to_string(),
+        )
+        .unwrap();
+
+        migrate_legacy_electron_json_configs(dir.path(), &conn, None).unwrap();
+        assert_eq!(get_app_setting(&conn, "customPrompts"), Some(prompts));
+        assert!(has_migration_marker(&conn, "nsh_legacy_json_v1"));
     }
 
     #[test]
