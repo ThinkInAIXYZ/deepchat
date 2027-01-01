@@ -1201,6 +1201,14 @@ pub fn extract_docx(path: &Path) -> Result<String, String> {
     docx_text(&xml, &style_headings)
 }
 
+/// An `mc:AlternateContent` block of a Word file.
+#[derive(Default)]
+struct Alternate {
+    /// The preferred content had text.
+    has_text: bool,
+    in_fallback: bool,
+}
+
 fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<String, String> {
     let mut tables = tables::Tables::default();
     let mut lines = Vec::new();
@@ -1209,7 +1217,7 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
     let mut out = String::new();
     let mut in_text = false;
     let mut in_ppr = false;
-    let mut fallbacks = 0usize;
+    let mut alternates: Vec<Alternate> = Vec::new();
     let mut copied_boxes = 0usize;
     let mut para_stack: Vec<(Option<usize>, String)> = Vec::new();
 
@@ -1232,18 +1240,32 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
         buf.clear();
         let event = reader.read_event_into(&mut buf);
         // A text box is stored twice, the second time in a fallback for older versions of Word.
-        // Other fallbacks can hold the only readable text, as with emoji.
+        // The fallback can also hold the only readable text, as with emoji and diagrams.
         match &event {
             Ok(XmlEvent::Start(e)) => match local_name(e.name().as_ref()).as_str() {
-                "Fallback" => fallbacks += 1,
-                "txbxContent" if fallbacks > 0 => copied_boxes += 1,
+                "AlternateContent" => alternates.push(Alternate::default()),
+                "Fallback" => {
+                    if let Some(alternate) = alternates.last_mut() {
+                        alternate.in_fallback = true;
+                    }
+                }
+                "txbxContent" if alternates.iter().any(|a| a.in_fallback && a.has_text) => {
+                    copied_boxes += 1;
+                }
                 _ => {}
             },
             Ok(XmlEvent::End(e)) => match local_name(e.name().as_ref()).as_str() {
-                "Fallback" => fallbacks -= 1,
-                "txbxContent" if fallbacks > 0 => copied_boxes -= 1,
+                "AlternateContent" => {
+                    alternates.pop();
+                }
+                "txbxContent" if copied_boxes > 0 => copied_boxes -= 1,
                 _ => {}
             },
+            Ok(XmlEvent::Text(_) | XmlEvent::GeneralRef(_)) if in_text => {
+                for alternate in alternates.iter_mut().filter(|a| !a.in_fallback) {
+                    alternate.has_text = true;
+                }
+            }
             _ => {}
         }
         if copied_boxes > 0 && !matches!(event, Ok(XmlEvent::Eof) | Err(_)) {
@@ -4612,6 +4634,13 @@ mod tests {
                 <mc:Fallback><w:t>✅</w:t></mc:Fallback></mc:AlternateContent></w:p>"#
             ),
             "Done ✅"
+        );
+        assert_eq!(
+            text(&format!(
+                "<w:p><mc:AlternateContent><mc:Choice><dgm:relIds r:dm=\"rId1\"/></mc:Choice>\
+                 <mc:Fallback>{text_box}{text_box}</mc:Fallback></mc:AlternateContent></w:p>"
+            )),
+            "Draft\nDraft"
         );
     }
 
