@@ -66,6 +66,16 @@ test('uses the QuickSilver Pro color mark for the provider', async () => {
   expect(resolveProviderIcon('quicksilverpro')).toEqual({ src: mark.default })
 })
 
+test('uses the StochEdge color mark and prefers routed model families', async () => {
+  const { resolveProviderIcon } = await import('./src/ui/ProviderIcon')
+  const mark = await import('./assets/llm-icons/stochedge.svg')
+  expect(resolveProviderIcon('stochedge')).toEqual({ src: mark.default })
+  expect(resolveProviderIcon('stochedge', 'claude-opus-5-6').src).toBe(
+    resolveProviderIcon('claude').src
+  )
+  expect(resolveProviderIcon('example-stochedge-model').src === mark.default).toBe(false)
+})
+
 test('uses the lxmone.xyz color mark for the provider', async () => {
   const { resolveProviderIcon } = await import('./src/ui/ProviderIcon')
   const mark = await import('./assets/llm-icons/lxmone.svg')
