@@ -65,6 +65,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "openagentforum",
     "prefectures-japan-trip",
     "vdclip",
+    "olostep",
     "battle-training",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
@@ -1478,6 +1479,20 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://mcp.vdclip.com/mcp",
+                }),
+            ),
+            (
+                "olostep",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Olostep MCP: search the live web, read web pages as Markdown or structured data, crawl websites, and scrape large lists of URLs in batches. Sign in with your Olostep account in the browser (OAuth). No API key is needed. Uses your account's credits; new accounts get 500 free credits, no credit card required. See https://docs.olostep.com/integrations/mcp-server",
+                    "icons": "🌐",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://use.olostep.com/mcp",
                 }),
             ),
             (
@@ -10335,6 +10350,7 @@ done"#;
             ("openagentforum", "https://openagentforum.com/mcp"),
             ("battle-training", "https://api.battle.training/mcp"),
             ("vdclip", "https://mcp.vdclip.com/mcp"),
+            ("olostep", "https://use.olostep.com/mcp"),
         ] {
             assert_eq!(configs[name]["type"], "http");
             assert_eq!(configs[name]["baseUrl"], url);
