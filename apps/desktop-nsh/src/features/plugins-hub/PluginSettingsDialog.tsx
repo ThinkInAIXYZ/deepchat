@@ -1,4 +1,4 @@
-import { effect, openUrl, platform, Scroll, signal, Text, token, View } from 'nsh'
+import { cleanup, effect, openUrl, platform, Scroll, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import {
   countGrantedFreefallPermissions,
@@ -21,6 +21,7 @@ import {
 } from '@shared/types/plugin'
 import {
   coreStatus,
+  createMcpClient,
   createNowledgeMemClient,
   createPluginClient,
   offlinePreviewMode
@@ -498,7 +499,9 @@ export function PluginDetailView(props: PluginDetailViewProps) {
       })
       if (!res.ok) throw new Error(res.error || tr('settings.mcp.authFailed'))
       await loadMemcodeAuth()
-      memcodeCallbackOpen.set(true)
+      if (!memcodeState().auth.authenticated) {
+        memcodeCallbackOpen.set(true)
+      }
     } catch (err) {
       errorMessage.set(err instanceof Error ? err.message : tr('settings.mcp.authFailed'))
     } finally {
@@ -582,6 +585,7 @@ export function PluginDetailView(props: PluginDetailViewProps) {
       techDetailsOpen.set(false)
       nowledgeMsg.set(null)
       memcodeCallbackOpen.set(false)
+      memcodeCallbackUrl.set('')
       void loadPluginDetail(id).then(() => {
         if (id === FREEFALL_PLUGIN_ID && platform.os === 'macos') {
           void checkFreefallPermissions(false)
@@ -595,6 +599,40 @@ export function PluginDetailView(props: PluginDetailViewProps) {
       })
     })
   })
+
+  try {
+    const unsubAuth = createMcpClient().onServerAuthChanged((ev) => {
+      if (!isMemcode()) return
+      const serverName = ev.serverName || ev.status?.serverName
+      const status = ev.status
+      if (!serverName || !status || serverName !== memcodeState().serverId) return
+      if (memcodeBusy()) return
+      const wasPending = memcodeCallbackOpen()
+      memcodeState.update((cur) => ({
+        ...cur,
+        auth: {
+          state: status.state,
+          authenticated: Boolean(status.authenticated),
+          error: status.error
+        }
+      }))
+      if (status.authenticated || status.state === 'authenticated') {
+        memcodeCallbackUrl.set('')
+        memcodeCallbackOpen.set(false)
+        errorMessage.set(null)
+        if (wasPending) {
+          pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
+          props.onChanged?.()
+        }
+        void loadMemcodeAuth()
+      } else if (status.state === 'error' || status.error) {
+        errorMessage.set(status.error || tr('settings.mcp.authFailed'))
+      }
+    })
+    cleanup(unsubAuth)
+  } catch {
+    // Bridge not installed in standalone offline preview
+  }
 
   const togglePluginEnabled = async (nextEnabled: boolean) => {
     const cur = detail()

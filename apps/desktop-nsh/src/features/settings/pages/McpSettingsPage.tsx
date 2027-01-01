@@ -257,6 +257,18 @@ export function McpSettingsPage() {
   const diagError = signal<string | null>(null)
   const authCallbackOpen = signal(false)
   const authCallbackUrl = signal('')
+  const authCallbackServer = signal<string | null>(null)
+  const authCallbackError = signal<string | null>(null)
+  let authCallbackGeneration = 0
+  let submittingAuthCallback = false
+
+  const closeAuthCallbackDialog = () => {
+    authCallbackGeneration += 1
+    authCallbackOpen.set(false)
+    authCallbackServer.set(null)
+    authCallbackUrl.set('')
+    authCallbackError.set(null)
+  }
 
   // Delete confirm dialog
   const deleteConfirmOpen = signal(false)
@@ -446,7 +458,8 @@ export function McpSettingsPage() {
   })
 
   try {
-    const unsubStatus = createMcpClient().onServerStatusChanged((ev) => {
+    const mcpClient = createMcpClient()
+    const unsubStatus = mcpClient.onServerStatusChanged((ev) => {
       const name = ev.serverName || ev.name
       if (!name) return
       const phase = ev.lifecycleStatus
@@ -484,7 +497,34 @@ export function McpSettingsPage() {
         )
       )
     })
-    cleanup(unsubStatus)
+    const unsubAuth = mcpClient.onServerAuthChanged((ev) => {
+      const serverName = ev.serverName || ev.status?.serverName
+      const status = ev.status
+      if (!serverName || !status) return
+      const activeServer = authCallbackServer()
+      if (!authCallbackOpen() || !activeServer || activeServer !== serverName) {
+        return
+      }
+      if (submittingAuthCallback) return
+      if (status.authenticated || status.state === 'authenticated') {
+        closeAuthCallbackDialog()
+        void refreshMcp(selectedName() ?? serverName)
+        pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
+      } else if (status.state === 'error' || status.error) {
+        const msg = status.error || tr('settings.mcp.authFailed')
+        if (authCallbackError() === msg) return
+        authCallbackError.set(msg)
+        pushToast({
+          title: tr('settings.mcp.authFailed'),
+          description: msg,
+          tone: 'error'
+        })
+      }
+    })
+    cleanup(() => {
+      unsubStatus()
+      unsubAuth()
+    })
   } catch {
     // Bridge not installed in standalone offline preview
   }
@@ -1117,6 +1157,9 @@ export function McpSettingsPage() {
   const handleStartOAuth = async () => {
     const item = selectedItem()
     if (!item || coreStatus().state !== 'ready') return
+    const generation = ++authCallbackGeneration
+    authCallbackError.set(null)
+    authCallbackUrl.set('')
     try {
       const status = (await createMcpClient().startServerAuth(item.name)) as
         | (Awaited<ReturnType<ReturnType<typeof createMcpClient>['startServerAuth']>> & {
@@ -1125,6 +1168,13 @@ export function McpSettingsPage() {
           })
         | null
         | undefined
+      if (generation !== authCallbackGeneration) return
+      if (status?.authenticated || status?.state === 'authenticated') {
+        closeAuthCallbackDialog()
+        void refreshMcp(selectedName() ?? item.name)
+        pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
+        return
+      }
       const authStarted =
         Boolean(status) &&
         status?.state === 'authenticating' &&
@@ -1133,7 +1183,7 @@ export function McpSettingsPage() {
         (status?.authUrl === undefined ||
           (typeof status.authUrl === 'string' && status.authUrl.trim().length > 0))
       if (!authStarted) {
-        authCallbackOpen.set(false)
+        closeAuthCallbackDialog()
         pushToast({
           title: tr('settings.mcp.authFailed'),
           description: status?.error || tr('settings.mcp.authFailed'),
@@ -1141,9 +1191,11 @@ export function McpSettingsPage() {
         })
         return
       }
+      authCallbackServer.set(item.name)
       authCallbackOpen.set(true)
     } catch (error) {
-      authCallbackOpen.set(false)
+      if (generation !== authCallbackGeneration) return
+      closeAuthCallbackDialog()
       pushToast({
         title: tr('settings.mcp.authFailed'),
         description: error instanceof Error ? error.message : String(error),
@@ -1153,29 +1205,39 @@ export function McpSettingsPage() {
   }
 
   const handleSubmitOAuthCallback = async () => {
-    const item = selectedItem()
+    const serverName = authCallbackServer() ?? selectedItem()?.name
     const url = authCallbackUrl().trim()
-    if (!item || !url || coreStatus().state !== 'ready') return
+    if (!serverName || !url || coreStatus().state !== 'ready') return
+    const generation = authCallbackGeneration
+    submittingAuthCallback = true
+    authCallbackError.set(null)
     try {
-      const status = await createMcpClient().completeServerAuthFromCallbackUrl(item.name, url)
+      const status = await createMcpClient().completeServerAuthFromCallbackUrl(serverName, url)
+      if (generation !== authCallbackGeneration) return
       if (!status?.authenticated || status.state === 'error' || status.error) {
+        const msg = status?.error || tr('settings.mcp.authFailed')
+        authCallbackError.set(msg)
         pushToast({
           title: tr('settings.mcp.authFailed'),
-          description: status?.error || tr('settings.mcp.authFailed'),
+          description: msg,
           tone: 'error'
         })
         return
       }
-      authCallbackUrl.set('')
-      authCallbackOpen.set(false)
-      void refreshMcp(item.name)
+      closeAuthCallbackDialog()
+      void refreshMcp(selectedName() ?? serverName)
       pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
     } catch (error) {
+      if (generation !== authCallbackGeneration) return
+      const msg = error instanceof Error ? error.message : String(error)
+      authCallbackError.set(msg)
       pushToast({
         title: tr('settings.mcp.authFailed'),
-        description: error instanceof Error ? error.message : String(error),
+        description: msg,
         tone: 'error'
       })
+    } finally {
+      submittingAuthCallback = false
     }
   }
 
@@ -2743,13 +2805,13 @@ export function McpSettingsPage() {
             width={460}
             title={tr('settings.mcp.authCallbackTitle')}
             description={tr('settings.mcp.authCallbackDescription')}
-            onClose={() => authCallbackOpen.set(false)}
+            onClose={closeAuthCallbackDialog}
             footer={
               <>
                 <Button
                   variant="outline"
                   label={tr('common.cancel')}
-                  onPress={() => authCallbackOpen.set(false)}
+                  onPress={closeAuthCallbackDialog}
                 />
                 <Button
                   variant="primary"
@@ -2759,11 +2821,17 @@ export function McpSettingsPage() {
               </>
             }
           >
-            <Input
-              value={authCallbackUrl()}
-              placeholder={tr('settings.mcp.authCallbackPlaceholder')}
-              onChange={(v) => authCallbackUrl.set(v)}
-            />
+            <View class="gap-2">
+              <If when={authCallbackError()}>{(err) => <InlineError message={err()} />}</If>
+              <Input
+                value={authCallbackUrl()}
+                placeholder={tr('settings.mcp.authCallbackPlaceholder')}
+                onChange={(v) => {
+                  authCallbackUrl.set(v)
+                  if (authCallbackError()) authCallbackError.set(null)
+                }}
+              />
+            </View>
           </Dialog>
 
           <ConfirmDialog
