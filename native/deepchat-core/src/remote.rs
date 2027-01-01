@@ -2327,8 +2327,11 @@ fn render_telegram_line(line: &str) -> (String, bool) {
     }
 
     let heading_re = Regex::new(r"^(\s*)#{1,6}\s+(.+?)(?:[ \t]+#+)?\s*$").unwrap();
-    if let Some(cap) = heading_re.captures(&working) {
-        working = format!("{}**{}**", &cap[1], &cap[2]);
+    let heading = heading_re
+        .captures(&working)
+        .map(|cap| (cap[1].to_string(), cap[2].to_string()));
+    if let Some((_, title)) = &heading {
+        working.clone_from(title);
     }
 
     let list_re = Regex::new(r"^(\s*)[-*+]\s+").unwrap();
@@ -2350,6 +2353,12 @@ fn render_telegram_line(line: &str) -> (String, bool) {
 
     let strike_re = Regex::new(r"~~([^~\n]+)~~").unwrap();
     formatted = strike_re.replace_all(&formatted, "<s>$1</s>").into_owned();
+
+    // A heading is bold as a whole, so bold parts inside it need no tags of their own.
+    if let Some((indent, _)) = heading {
+        let title = formatted.replace("<b>", "").replace("</b>", "");
+        formatted = format!("{indent}<b>{title}</b>");
+    }
 
     // Restore protected link hrefs.
     for (idx, url) in link_urls.iter().enumerate() {
@@ -2973,6 +2982,14 @@ mod tests {
         assert_eq!(
             render_telegram_html("## C#\n### Examples ###\n## C#\t##  "),
             "<b>C#</b>\n<b>Examples</b>\n<b>C#</b>"
+        );
+    }
+
+    #[test]
+    fn telegram_headings_show_no_stars_for_bold_text() {
+        assert_eq!(
+            render_telegram_html("### **Summary**\n## 1. **Setup** and *use*\n# 2 * 3 = 6"),
+            "<b>Summary</b>\n<b>1. Setup and <i>use</i></b>\n<b>2 * 3 = 6</b>"
         );
     }
 
