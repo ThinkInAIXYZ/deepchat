@@ -1601,19 +1601,27 @@ fn code_mode_question() -> Response {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn early_code_mode_answers_resume_the_same_question_once() {
+async fn early_answers_resume_the_same_question_once() {
+    check_early_answer("agent").await;
+    check_early_answer("code").await;
+}
+
+async fn check_early_answer(mode: &'static str) {
     let tmp = tempfile::tempdir().unwrap();
     let (core, _) = make_test_core(tmp.path());
-    provider(&core, |body, _| {
+    provider(&core, move |body, _| {
         let messages = body["messages"].as_array().unwrap();
         if messages.iter().any(|m| m["role"] == "tool") {
             reply(json!({"content":"Done"}), 14, 2)
-        } else {
+        } else if mode == "code" {
             code_mode_question()
+        } else {
+            let args = json!({"questions":[{"question":"Continue?","options":[{"label":"Yes"},{"label":"No"}]}]});
+            reply(json!({"tool_calls":[call(0,"choice","ask_user",args)]}), 10, 3)
         }
     })
     .await;
-    // Hold admission after the nested call is published but before Dim can register it.
+    // Hold admission after the call is published but before Dim can register it.
     let (admit, gate) = std::sync::mpsc::channel();
     let gate = Mutex::new(gate);
     core.chat.set_tool_policy_checker(Arc::new(move |name| {
@@ -1628,7 +1636,7 @@ async fn early_code_mode_answers_resume_the_same_question_once() {
     let sid = session(&core, "Early answer");
     core.handle_route(
         "sessions.setToolMode",
-        &json!({"sessionId":sid,"override":"code"}),
+        &json!({"sessionId":sid,"override":mode}),
         1,
     )
     .await

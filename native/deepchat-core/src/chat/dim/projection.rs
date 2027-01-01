@@ -527,8 +527,7 @@ impl SessionBinding {
         Ok(())
     }
 
-    // Dim claims top-level questions before publishing the batch. Code Mode
-    // publishes nested calls first and signals attention when the waiter exists.
+    // Both direct and nested calls can reach the UI before Dim registers the waiter.
     fn question(
         self: &Arc<Self>,
         live: &Arc<LiveTurn>,
@@ -558,7 +557,7 @@ impl SessionBinding {
         let question = Question {
             batch: questions,
             methods: methods.clone(),
-            attention: self.code_mode.then(|| live.attention.subscribe()),
+            attention: live.attention.subscribe(),
             // Remote deliveries must end with this question, even on a desktop answer.
             cancel: live.turn.cancel.child_token().drop_guard(),
             params: json!({
@@ -854,7 +853,7 @@ impl SessionBinding {
 pub(crate) struct Question {
     pub(in crate::chat) batch: Vec<Value>,
     methods: Arc<SessionMethods>,
-    attention: Option<tokio::sync::watch::Receiver<()>>,
+    attention: tokio::sync::watch::Receiver<()>,
     pub(in crate::chat) cancel: tokio_util::sync::DropGuard,
     params: Value,
 }
@@ -911,9 +910,7 @@ impl Question {
         let mut attention = self.attention.clone();
         loop {
             // Observe changes even if Dim registers during the method call.
-            if let Some(rx) = &mut attention {
-                rx.mark_unchanged();
-            }
+            attention.mark_unchanged();
             if self.cancel.token().is_cancelled() || !current(&pending.lock().unwrap()) {
                 return Ok(false);
             }
@@ -931,12 +928,9 @@ impl Question {
                         .as_ref()
                         .is_some_and(|d| d.app_error == "question_not_pending") =>
                 {
-                    let Some(rx) = &mut attention else {
-                        return Ok(false);
-                    };
                     tokio::select! {
                         _ = self.cancel.token().cancelled() => return Ok(false),
-                        changed = rx.changed() => if changed.is_err() { return Ok(false) },
+                        changed = attention.changed() => if changed.is_err() { return Ok(false) },
                     }
                 }
                 // Invalid answers leave the Dim waiter and desktop action intact.
