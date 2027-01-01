@@ -394,11 +394,7 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
 <summary><strong>R–Z</strong> &ensp; SiliconFlow · Vertex AI · Zhipu</summary>
 
 <table>
-  <tr>
-    <td width="480"><img src="./apps/desktop-nsh/assets/llm-icons/requesty.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Requesty"> <a href="https://www.requesty.ai/">Requesty</a></td>
-    <td width="480"><img src="./apps/desktop-nsh/assets/llm-icons/ruapi.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="RuAPI"> <a href="https://www.ruapi.ai/?lng=en&amp;utm_source=deepchat">RuAPI</a></td>
-  </tr>
-  <tr>
+    <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/runcrate.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Runcrate"> <a href="https://www.runcrate.ai/?utm_source=deepchat">Runcrate</a></td>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/scenepond.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Scenepond"> <a href="https://open.scenepond.ai">Scenepond</a></td>
   </tr>
@@ -412,51 +408,55 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
   </tr>
   <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/standardcompute.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Standard Compute"> <a href="https://standardcompute.com/">Standard Compute</a></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/stochedge.svg" width="20" height="20" align="absmiddle" alt="StochEdge"> <a href="https://www.stochedge.com">StochEdge</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/straitly.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Straitly"> <a href="https://straitly.ai/">Straitly</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/synap.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Synap"> <a href="https://synap402.com/">Synap</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/synthorai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Synthorai"> <a href="https://synthorai.io/">Synthorai</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/teamorouter.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TeamoRouter"> <a href="https://teamorouter.com/?utm_source=deepchat">TeamoRouter</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/together-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Together"> <a href="https://www.together.ai/">Together</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/tokendance.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TokenDance"> <a href="https://tokendance.space/">TokenDance</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/tokenflux-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TokenFlux"> <a href="https://tokenflux.ai/">TokenFlux</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/topxai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TopxAI"> <a href="https://api.topxai.xyz">TopxAI</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/trace-engine.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Trace Engine"> <a href="https://yourtraceapp.com/engine">Trace Engine</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/trustedrouter.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="TrustedRouter"> <a href="https://trustedrouter.com/">TrustedRouter</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/uncensoredlabs.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="UncensoredLabs"> <a href="https://uncensoredlabs.dev">UncensoredLabs</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/vercel.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Vercel AI Gateway"> <a href="https://vercel.com/ai">Vercel AI Gateway</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/vertexai-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Vertex AI"> <a href="https://cloud.google.com/vertex-ai">Vertex AI</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/voiceai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Voice.ai"> <a href="https://voice.ai/">Voice.ai</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/voight.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Voight"> <a href="https://voight.xyz">Voight</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/wally-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Wally"> <a href="https://www.runwally.com/">Wally</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/wiro.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Wiro AI"> <a href="https://wiro.ai/">Wiro AI</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/worldrouter.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="WorldRouter"> <a href="https://www.worldrouter.ai/">WorldRouter</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/xiaomi.png#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Xiaomi"> <a href="https://platform.xiaomimimo.com/#/docs/quick-start/first-api-call">Xiaomi</a></td>
-  </tr>
-  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/xindu.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Xindu"> <a href="https://xindu.xyz">Xindu</a></td>
-    <td><img src="./apps/desktop-nsh/assets/llm-icons/xiuai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="XiuAI"> <a href="https://xiu.ai">XiuAI</a></td>
   </tr>
   <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/xiuai.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="XiuAI"> <a href="https://xiu.ai">XiuAI</a></td>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/zenmux-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="ZenMux"> <a href="https://zenmux.ai/">ZenMux</a></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/zhipu-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Zhipu"> <a href="https://open.bigmodel.cn/">Zhipu</a></td>
+    <td></td>
   </tr>
 </table>
 
