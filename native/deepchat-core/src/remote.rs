@@ -2332,10 +2332,10 @@ fn render_telegram_line(line: &str) -> (String, bool) {
         .map(|cap| (cap[1].to_string(), cap[2].to_string()));
     if let Some((_, title)) = &heading {
         working.clone_from(title);
+    } else {
+        let list_re = Regex::new(r"^(\s*)[-*+]\s+").unwrap();
+        working = list_re.replace(&working, "$1• ").into_owned();
     }
-
-    let list_re = Regex::new(r"^(\s*)[-*+]\s+").unwrap();
-    working = list_re.replace(&working, "$1• ").into_owned();
 
     let escaped = escape_telegram_html(&working);
 
@@ -2990,6 +2990,10 @@ mod tests {
         assert_eq!(
             render_telegram_html("### **Summary**\n## 1. **Setup** and *use*\n# 2 * 3 = 6"),
             "<b>Summary</b>\n<b>1. Setup and <i>use</i></b>\n<b>2 * 3 = 6</b>"
+        );
+        assert_eq!(
+            render_telegram_html("# + Release notes\n+ item"),
+            "<b>+ Release notes</b>\n• item"
         );
     }
 
