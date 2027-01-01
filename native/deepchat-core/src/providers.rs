@@ -3593,6 +3593,16 @@ pub struct ProviderCatalogService {
     mcp: OnceLock<Weak<crate::mcp::McpService>>,
 }
 
+fn apply_saved_model_status(models: &mut [Value], status_map: &HashMap<String, bool>) {
+    for m in models {
+        if let Some(mid) = m.get("id").and_then(Value::as_str)
+            && let Some(&enabled) = status_map.get(mid)
+        {
+            m["enabled"] = json!(enabled);
+        }
+    }
+}
+
 impl ProviderCatalogService {
     pub fn new(
         storage: Arc<StorageRuntime>,
@@ -8607,7 +8617,9 @@ impl ProviderCatalogService {
         let (pm, cm) = self.list_models_for_provider(provider_id)?;
         let mut models = pm;
         if models.is_empty() {
+            let status_map = self.load_model_status_map(provider_id)?;
             models = self.db_models_for_provider(provider_id);
+            apply_saved_model_status(&mut models, &status_map);
         }
         models.extend(cm);
         let (revision, fetched_at, source, last_error_code) = with_main_db(
@@ -9278,8 +9290,20 @@ impl ProviderCatalogService {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 Some((|| {
                     let (pm, cm) = self.list_models_for_provider(pid)?;
-                    let db_models = self.db_models_for_provider(pid);
                     let status_map = self.load_model_status_map(pid)?;
+                    let db_models = if pid.eq_ignore_ascii_case("lxmone") {
+                        let mut resolved = if !pm.is_empty() {
+                            pm.clone()
+                        } else {
+                            let mut bundled = self.db_models_for_provider(pid);
+                            apply_saved_model_status(&mut bundled, &status_map);
+                            bundled
+                        };
+                        resolved.extend(cm.iter().cloned());
+                        resolved
+                    } else {
+                        self.db_models_for_provider(pid)
+                    };
                     Ok(json!({
                         "catalog": {
                             "providerModels": pm,
@@ -15089,6 +15113,83 @@ mod tests {
         assert_eq!(lxmone_discovered[4]["type"], "imageGeneration");
         assert_eq!(lxmone_discovered[5]["type"], "imageGeneration");
         assert_eq!(lxmone_discovered[6]["type"], "imageGeneration");
+
+        // Pre-refresh: enabling a bundled lxmone model applies saved model_status
+        // in both build_catalog_snapshot and models.getProviderCatalog.
+        svc.handle_route(
+            "models.setStatus",
+            &json!({"providerId": "lxmone", "modelId": "gpt-6.2-sol", "enabled": true}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let pre_snap = svc
+            .handle_route("providers.catalog.get", &json!({"providerId": "lxmone"}))
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_snap_models = pre_snap["catalog"]["models"].as_array().unwrap();
+        assert_eq!(pre_snap_models.len(), 7);
+        assert_eq!(pre_snap_models[0]["id"], "gpt-6.2-sol");
+        assert_eq!(pre_snap_models[0]["enabled"], true);
+        assert!(pre_snap_models[1..].iter().all(|m| m["enabled"] == false));
+
+        let pre_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_db_models = pre_cat["catalog"]["dbProviderModels"].as_array().unwrap();
+        assert_eq!(pre_db_models.len(), 7);
+        assert_eq!(pre_db_models[0]["id"], "gpt-6.2-sol");
+        assert_eq!(pre_db_models[0]["enabled"], true);
+        assert!(pre_db_models[1..].iter().all(|m| m["enabled"] == false));
+
+        // Post-refresh: persisted remote catalog replaces the static bundle in settings
+        // while preserving saved model_status.
+        let remote_subset = svc
+            .discover_models_from_payload(
+                &lxmone,
+                &json!({"data":[
+                    {"id":"gpt-6.2-sol"},
+                    {"id":"gpt-6.3-astra"}
+                ]}),
+            )
+            .unwrap();
+        svc.persist_discovered_models("lxmone", &remote_subset, "remote")
+            .unwrap();
+        let post_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let post_db_models = post_cat["catalog"]["dbProviderModels"].as_array().unwrap();
+        let post_ids: Vec<_> = post_db_models
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(post_ids, ["gpt-6.2-sol", "gpt-6.3-astra"]);
+        assert_eq!(post_db_models[0]["enabled"], true);
+        assert_eq!(post_db_models[1]["enabled"], false);
+
+        let post_snap = svc
+            .handle_route("providers.catalog.get", &json!({"providerId": "lxmone"}))
+            .await
+            .unwrap()
+            .unwrap();
+        let post_snap_ids: Vec<_> = post_snap["catalog"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(post_snap_ids, ["gpt-6.2-sol", "gpt-6.3-astra"]);
 
         let models = svc
             .discover_models_from_payload(
