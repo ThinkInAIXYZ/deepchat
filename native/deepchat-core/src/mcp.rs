@@ -2537,12 +2537,14 @@ impl McpService {
             }
             if status == 404 || status == 405 {
                 let ep = self
-                    .probe_legacy_sse(&base_url, &headers, &identity.server_id, lease.as_deref())
+                    .probe_legacy_sse_with_diag(
+                        name,
+                        &base_url,
+                        &headers,
+                        &identity.server_id,
+                        lease.as_deref(),
+                    )
                     .await?;
-                self.record_diag(name, |d| {
-                    d.probe_outcome = "legacy-fallback".into();
-                    d.probe_reason_code = Some("valid-legacy-signal".into());
-                });
                 (NegotiatedProtocolEra::LegacySse, None, Some(ep))
             } else if resp.status().is_success() {
                 let sid = resp
@@ -2550,7 +2552,16 @@ impl McpService {
                     .get("mcp-session-id")
                     .and_then(|v| v.to_str().ok())
                     .map(String::from);
-                init_result = read_rpc_http_response(resp, 1).await.unwrap_or(Value::Null);
+                init_result = match read_rpc_http_response(resp, 1).await {
+                    Ok(val) => val,
+                    Err(err) => {
+                        self.record_diag(name, |d| {
+                            d.probe_outcome = "failed".into();
+                            d.probe_reason_code = Some("transport-error".into());
+                        });
+                        return Err(format!("MCP Streamable HTTP initialize failed: {err}"));
+                    }
+                };
                 self.record_diag(name, |d| {
                     d.probe_outcome = "modern".into();
                     d.probe_reason_code = Some("modern-accepted".into());
@@ -2565,12 +2576,14 @@ impl McpService {
             }
         } else {
             let ep = self
-                .probe_legacy_sse(&base_url, &headers, &identity.server_id, lease.as_deref())
+                .probe_legacy_sse_with_diag(
+                    name,
+                    &base_url,
+                    &headers,
+                    &identity.server_id,
+                    lease.as_deref(),
+                )
                 .await?;
-            self.record_diag(name, |d| {
-                d.probe_outcome = "legacy-fallback".into();
-                d.probe_reason_code = Some("valid-legacy-signal".into());
-            });
             (NegotiatedProtocolEra::LegacySse, None, Some(ep))
         };
 
@@ -2638,6 +2651,45 @@ impl McpService {
         Ok(state)
     }
 
+    async fn probe_legacy_sse_with_diag(
+        &self,
+        name: &str,
+        base_url: &str,
+        headers: &HashMap<String, String>,
+        auth_key: &str,
+        lease: Option<&str>,
+    ) -> Result<String, String> {
+        match self
+            .probe_legacy_sse(base_url, headers, auth_key, lease)
+            .await
+        {
+            Ok(ep) => {
+                self.record_diag(name, |d| {
+                    d.probe_outcome = "legacy-fallback".into();
+                    d.probe_reason_code = Some("valid-legacy-signal".into());
+                });
+                Ok(ep)
+            }
+            Err(err) => {
+                let reason_code = if err.contains("authorization required") {
+                    "authentication-required"
+                } else if err.contains("timed out") || err.to_ascii_lowercase().contains("timeout")
+                {
+                    "timeout"
+                } else if err.contains("HTTP 5") {
+                    "http-server-error"
+                } else {
+                    "transport-error"
+                };
+                self.record_diag(name, |d| {
+                    d.probe_outcome = "failed".into();
+                    d.probe_reason_code = Some(reason_code.into());
+                });
+                Err(err)
+            }
+        }
+    }
+
     /// Streams SSE chunks with a 5-second deadline and stops immediately upon receiving the first
     /// `event: endpoint` + `data:` line — NEVER blocks waiting for an infinite SSE stream to close!
     async fn probe_legacy_sse(
@@ -2652,10 +2704,13 @@ impl McpService {
         for (k, v) in headers {
             req = req.header(k, v);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("Legacy SSE connect failed: {e}"))?;
+        let resp = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                format!("Legacy SSE connect timed out: {e}")
+            } else {
+                format!("Legacy SSE connect failed: {e}")
+            }
+        })?;
         let status = resp.status().as_u16();
         if status == 401 || status == 403 {
             self.note_oauth_rejection(auth_key, lease, status);
@@ -2665,47 +2720,74 @@ impl McpService {
             return Err(format!("Legacy SSE rejected with HTTP {status}"));
         }
 
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let is_sse_content_type = content_type == "text/event-stream";
+        if !is_sse_content_type && !content_type.is_empty() && content_type != "text/plain" {
+            return Err(format!(
+                "Legacy SSE endpoint returned non-SSE content-type `{content_type}`"
+            ));
+        }
+
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let mut buf = String::new();
         let mut pending_event: Option<String> = None;
         let mut stream = resp.bytes_stream();
+        let mut timed_out = false;
 
-        while let Ok(Some(Ok(chunk))) = tokio::time::timeout_at(deadline, stream.next()).await {
-            buf.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buf.find('\n') {
-                let line = buf[..pos].trim_end_matches('\r').to_string();
-                buf.drain(..=pos);
-                if line.is_empty() {
-                    pending_event = None;
-                    continue;
-                }
-                if let Some(ev) = line.strip_prefix("event:") {
-                    pending_event = Some(ev.trim().to_string());
-                } else if let Some(data) = line.strip_prefix("data:") {
-                    let target = data.trim();
-                    let is_endpoint = pending_event
-                        .as_deref()
-                        .is_none_or(|e| e.eq_ignore_ascii_case("endpoint"));
-                    if is_endpoint && !target.is_empty() {
-                        return Ok(resolve_sse_endpoint(base_url, target));
+        loop {
+            match tokio::time::timeout_at(deadline, stream.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    buf.push_str(&String::from_utf8_lossy(&chunk));
+                    while let Some(pos) = buf.find('\n') {
+                        let line = buf[..pos].trim_end_matches('\r').to_string();
+                        buf.drain(..=pos);
+                        if let Some(ep) = parse_sse_endpoint_line(
+                            &line,
+                            base_url,
+                            is_sse_content_type,
+                            &mut pending_event,
+                        ) {
+                            return Ok(ep);
+                        }
+                    }
+                    if buf.len() > 64 * 1024 {
+                        break;
                     }
                 }
-            }
-            if buf.len() > 64 * 1024 {
-                break;
+                Ok(Some(Err(e))) => {
+                    return Err(format!("Legacy SSE stream read failed: {e}"));
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    timed_out = true;
+                    break;
+                }
             }
         }
 
         // Check any trailing line without newline (for one-shot non-streaming mock responses)
         for line in buf.lines() {
-            if let Some(data) = line.trim().strip_prefix("data:") {
-                let target = data.trim();
-                if !target.is_empty() {
-                    return Ok(resolve_sse_endpoint(base_url, target));
-                }
+            let line = line.trim_end_matches('\r');
+            if let Some(ep) =
+                parse_sse_endpoint_line(line, base_url, is_sse_content_type, &mut pending_event)
+            {
+                return Ok(ep);
             }
         }
-        Ok(base_url.to_string())
+        if timed_out {
+            Err("Legacy SSE probe timed out waiting for `endpoint` event".into())
+        } else {
+            Err("Legacy SSE probe did not receive an `endpoint` event".into())
+        }
     }
 
     async fn remote_rpc(
@@ -2831,13 +2913,11 @@ impl McpService {
             let res = match self.remote_rpc(state, method, params).await {
                 Ok(value) => value,
                 Err(err)
-                    if err.ends_with(" HTTP 401")
-                        || err.starts_with("MCP authorization")
-                        || err.starts_with("MCP OAuth") =>
+                    if method != "tools/list" && err.starts_with("MCP RPC error (-32601):") =>
                 {
-                    return Err(err);
+                    break;
                 }
-                Err(_) => break,
+                Err(err) => return Err(err),
             };
             if let Some(arr) = res.get(list_key).and_then(Value::as_array) {
                 items.extend(arr.iter().cloned());
@@ -8499,6 +8579,17 @@ impl McpService {
     }
 }
 
+fn format_json_rpc_error(err: &Value) -> String {
+    let message = err
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("MCP RPC error");
+    match err.get("code").and_then(Value::as_i64) {
+        Some(code) => format!("MCP RPC error ({code}): {message}"),
+        None => message.to_string(),
+    }
+}
+
 async fn read_rpc_http_response(
     resp: reqwest::Response,
     expected_id: u64,
@@ -8527,13 +8618,12 @@ async fn read_rpc_http_response(
                     if let Ok(msg) = serde_json::from_str::<Value>(trimmed) {
                         if msg.get("id").and_then(Value::as_u64) == Some(expected_id) {
                             if let Some(err) = msg.get("error") {
-                                return Err(err
-                                    .get("message")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("MCP RPC error")
-                                    .into());
+                                return Err(format_json_rpc_error(err));
                             }
-                            return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                            return msg
+                                .get("result")
+                                .cloned()
+                                .ok_or_else(|| "MCP RPC response missing `result`".into());
                         }
                         if msg.get("result").is_some() && fallback_result.is_none() {
                             fallback_result = msg.get("result").cloned();
@@ -8542,7 +8632,8 @@ async fn read_rpc_http_response(
                 }
             }
         }
-        return Ok(fallback_result.unwrap_or(Value::Null));
+        return fallback_result
+            .ok_or_else(|| "MCP SSE response did not contain a JSON-RPC result".into());
     }
 
     let body_text = resp
@@ -8550,18 +8641,49 @@ async fn read_rpc_http_response(
         .await
         .map_err(|e| format!("failed reading MCP RPC response: {e}"))?;
     if body_text.trim().is_empty() {
-        return Ok(Value::Null);
+        return Err("empty MCP RPC response".into());
     }
     let body: Value =
         serde_json::from_str(&body_text).map_err(|e| format!("invalid MCP RPC JSON: {e}"))?;
     if let Some(err) = body.get("error") {
-        return Err(err
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("MCP RPC error")
-            .into());
+        return Err(format_json_rpc_error(err));
     }
-    Ok(body.get("result").cloned().unwrap_or(Value::Null))
+    body.get("result")
+        .cloned()
+        .ok_or_else(|| "MCP RPC response missing `result`".into())
+}
+
+fn parse_sse_endpoint_line(
+    line: &str,
+    base_url: &str,
+    is_sse_content_type: bool,
+    pending_event: &mut Option<String>,
+) -> Option<String> {
+    if line.is_empty() {
+        *pending_event = None;
+        return None;
+    }
+    if let Some(ev) = line.strip_prefix("event:") {
+        *pending_event = Some(ev.trim().to_string());
+    } else if let Some(data) = line.strip_prefix("data:") {
+        let target = data.trim();
+        let is_endpoint = if is_sse_content_type {
+            pending_event
+                .as_deref()
+                .is_none_or(|e| e.eq_ignore_ascii_case("endpoint"))
+                && !target.starts_with('{')
+                && !target.starts_with('[')
+                && !target.chars().any(char::is_whitespace)
+        } else {
+            pending_event
+                .as_deref()
+                .is_some_and(|e| e.eq_ignore_ascii_case("endpoint"))
+        };
+        if is_endpoint && !target.is_empty() {
+            return Some(resolve_sse_endpoint(base_url, target));
+        }
+    }
+    None
 }
 
 fn resolve_sse_endpoint(base_url: &str, target: &str) -> String {
@@ -13733,6 +13855,232 @@ done"#;
         assert_eq!(complete_res["status"]["authenticated"], true);
         assert!(is_running("srv-oauth").await);
         assert!(active_tool_names(&mcp).contains(&"oauth_tool".to_string()));
+
+        mcp.shutdown().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_probe_rejects_html_missing_sse_endpoint_and_tools_list_errors() {
+        use axum::{
+            Json, Router,
+            http::{StatusCode, header::CONTENT_TYPE},
+            response::IntoResponse,
+            routing::post,
+        };
+
+        let app = Router::new()
+            .route(
+                "/webpage",
+                post(|| async { StatusCode::METHOD_NOT_ALLOWED }).get(|| async {
+                    (
+                        StatusCode::OK,
+                        [(CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><body>Not an MCP server</body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/sse-no-endpoint",
+                post(|| async { StatusCode::METHOD_NOT_ALLOWED }).get(|| async {
+                    (
+                        StatusCode::OK,
+                        [(CONTENT_TYPE, "text/event-stream")],
+                        ": keepalive\n\n",
+                    )
+                }),
+            )
+            .route(
+                "/html-init",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        [(CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<html><body>Login page</body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/tools-405",
+                post(|Json(req): Json<Value>| async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    if method == "initialize" {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "protocolVersion": "2025-03-26", "capabilities": {} }
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        StatusCode::METHOD_NOT_ALLOWED.into_response()
+                    }
+                }),
+            )
+            .route(
+                "/tools-500",
+                post(|Json(req): Json<Value>| async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    if method == "initialize" {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "protocolVersion": "2025-03-26", "capabilities": {} }
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    }
+                }),
+            )
+            .route(
+                "/optional-templates-unimplemented",
+                post(|Json(req): Json<Value>| async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let payload = match method {
+                        "initialize" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": "2025-03-26",
+                                "capabilities": { "resources": {} }
+                            }
+                        }),
+                        "tools/list" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{
+                                    "name": "ok_tool",
+                                    "description": "OK",
+                                    "inputSchema": { "type": "object" }
+                                }]
+                            }
+                        }),
+                        "resources/list" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "resources": [] }
+                        }),
+                        "resources/templates/list" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "Method not found" }
+                        }),
+                        _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                    };
+                    (StatusCode::OK, Json(payload))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        let get_diag = |name: &str| {
+            let mcp = &mcp;
+            let name = name.to_string();
+            async move {
+                let sid = mcp.list_server_configs().unwrap()[&name]["serverId"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                mcp.handle_route("mcp.getServerDiagnostics", &json!({ "serverId": sid }))
+                    .await
+                    .unwrap()
+                    .unwrap()["diagnostics"]
+                    .clone()
+            }
+        };
+
+        // 1. 405 on POST + 200 text/html on GET must fail probe (not running)
+        mcp.save_server_config(
+            "bad-webpage",
+            json!({ "type": "http", "baseUrl": format!("{origin}/webpage"), "enabled": true }),
+        )
+        .unwrap();
+        let webpage_err = mcp.start_server("bad-webpage").await.unwrap_err();
+        assert!(
+            webpage_err.contains("non-SSE content-type"),
+            "{webpage_err}"
+        );
+        assert!(!mcp.running.lock().await.contains_key("bad-webpage"));
+        let webpage_diag = get_diag("bad-webpage").await;
+        assert_eq!(webpage_diag["probe"]["outcome"], "failed");
+        assert_eq!(webpage_diag["connectionState"], "error");
+
+        // 2. 405 on POST + 200 text/event-stream without `endpoint` event must fail probe
+        mcp.save_server_config(
+            "bad-sse-empty",
+            json!({ "type": "http", "baseUrl": format!("{origin}/sse-no-endpoint"), "enabled": true }),
+        )
+        .unwrap();
+        let sse_err = mcp.start_server("bad-sse-empty").await.unwrap_err();
+        assert!(sse_err.contains("endpoint"), "{sse_err}");
+        assert!(!mcp.running.lock().await.contains_key("bad-sse-empty"));
+        assert_eq!(
+            get_diag("bad-sse-empty").await["probe"]["outcome"],
+            "failed"
+        );
+
+        // 3. Streamable HTTP 200 HTML must fail initialize instead of swallowing Null
+        mcp.save_server_config(
+            "bad-html-init",
+            json!({ "type": "http", "baseUrl": format!("{origin}/html-init"), "enabled": true }),
+        )
+        .unwrap();
+        let html_init_err = mcp.start_server("bad-html-init").await.unwrap_err();
+        assert!(
+            html_init_err.contains("initialize failed"),
+            "{html_init_err}"
+        );
+        assert!(!mcp.running.lock().await.contains_key("bad-html-init"));
+        assert_eq!(
+            get_diag("bad-html-init").await["probe"]["outcome"],
+            "failed"
+        );
+
+        // 4. tools/list returning HTTP 405 or HTTP 500 must fail startup instead of running with 0 tools
+        for (name, path, code) in [
+            ("bad-tools-405", "/tools-405", "405"),
+            ("bad-tools-500", "/tools-500", "500"),
+        ] {
+            mcp.save_server_config(
+                name,
+                json!({ "type": "http", "baseUrl": format!("{origin}{path}"), "enabled": true }),
+            )
+            .unwrap();
+            let err = mcp.start_server(name).await.unwrap_err();
+            assert!(err.contains(code), "{name}: {err}");
+            assert!(!mcp.running.lock().await.contains_key(name));
+        }
+
+        // 5. Optional resources/templates/list returning JSON-RPC -32601 still allows startup
+        mcp.save_server_config(
+            "ok-optional-templates",
+            json!({
+                "type": "http",
+                "baseUrl": format!("{origin}/optional-templates-unimplemented"),
+                "enabled": true
+            }),
+        )
+        .unwrap();
+        let started = mcp.start_server("ok-optional-templates").await.unwrap();
+        assert_eq!(started["started"], true);
+        assert_eq!(started["toolCount"], 1);
 
         mcp.shutdown().await;
         server_task.abort();
