@@ -4084,13 +4084,17 @@ impl ProviderCatalogService {
             caps.vision = true;
         }
         // Fallback when bundled model-db is absent or has not yet added a new StochEdge model.
-        if provider_id.eq_ignore_ascii_case("stochedge")
-            && (lower.starts_with("claude-")
-                || lower.starts_with("gpt-6")
-                || lower.starts_with("gemini-"))
-        {
-            caps.vision = true;
-            caps.reasoning = true;
+        if provider_id.eq_ignore_ascii_case("stochedge") {
+            let is_claude_5 = lower.starts_with("claude-opus-5")
+                || lower.starts_with("claude-sonnet-5")
+                || lower.starts_with("claude-haiku-5")
+                || lower.starts_with("claude-fable-5");
+            if is_claude_5 || lower.starts_with("gpt-6") {
+                caps.vision = true;
+            }
+            if is_claude_5 || lower.starts_with("gpt-6") || lower.starts_with("gemini-4") {
+                caps.reasoning = true;
+            }
         }
         if is_text_only_input_provider(provider_id) {
             caps.vision = false;
@@ -7366,6 +7370,13 @@ impl ProviderCatalogService {
                 continue;
             }
             if pid_lower == "nodecode" && model_id != "nodecode-cyber-v1" {
+                continue;
+            }
+            if pid_lower == "stochedge"
+                && !item["supported_endpoint_types"]
+                    .as_array()
+                    .is_some_and(|types| types.iter().any(|t| t == "openai"))
+            {
                 continue;
             }
             if pid_lower == "llmhub" {
@@ -14859,27 +14870,40 @@ mod tests {
                     {"id":"claude-opus-5-6","owned_by":"claude","supported_endpoint_types":["anthropic","openai"]},
                     {"id":"gpt-6.3-astra","owned_by":"openai","supported_endpoint_types":["openai"]},
                     {"id":"gemini-4-neon","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]},
+                    {"id":"gemini-2.0-flash-lite","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]},
                     {"id":"responses-only","owned_by":"openai","supported_endpoint_types":["openai-response"]},
-                    {"id":"text-embedding-3-small","owned_by":"openai","supported_endpoint_types":["embeddings"]}
+                    {"id":"text-embedding-3-small","owned_by":"openai","supported_endpoint_types":["embeddings"]},
+                    {"id":"untagged","owned_by":"openai"}
                 ]}),
             )
             .unwrap();
         let ids: Vec<_> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"]);
+        assert_eq!(
+            ids,
+            [
+                "claude-opus-5-6",
+                "gpt-6.3-astra",
+                "gemini-4-neon",
+                "gemini-2.0-flash-lite"
+            ]
+        );
         for refreshed in [false, true] {
             if refreshed {
                 svc.persist_discovered_models("stochedge", &models, "remote")
                     .unwrap();
             }
-            for model in &models {
+            for (model, expected_reasoning) in models.iter().zip([true, true, true, false]) {
                 let id = model["id"].as_str().unwrap();
                 assert_eq!(model["providerId"], "stochedge", "{id}");
                 assert_eq!(model["vision"], true, "{id}");
-                assert_eq!(model["reasoning"], true, "{id}");
+                assert_eq!(model["reasoning"], expected_reasoning, "{id}");
                 assert_eq!(model["functionCall"], true, "{id}");
                 let (caps, _) = svc.generation_profile("stochedge", id, &json!({}));
                 assert!(caps.vision, "{id} refreshed={refreshed}");
-                assert!(caps.reasoning, "{id} refreshed={refreshed}");
+                assert_eq!(
+                    caps.reasoning, expected_reasoning,
+                    "{id} refreshed={refreshed}"
+                );
             }
         }
 
