@@ -2327,7 +2327,7 @@ fn render_telegram_line(line: &str) -> (String, bool) {
         return (escape_telegram_html("———"), is_blockquote);
     }
 
-    let heading_re = Regex::new(r"^(\s*)#{1,6}\s+(.+?)\s*#*\s*$").unwrap();
+    let heading_re = Regex::new(r"^(\s*)#{1,6}\s+(.+?)(?:[ \t]+#+)?\s*$").unwrap();
     if let Some(cap) = heading_re.captures(&working) {
         working = format!("{}**{}**", &cap[1], &cap[2]);
     }
@@ -2954,6 +2954,14 @@ mod tests {
         assert_eq!(
             parse_markdown_table_row(r"| a\\| b |").unwrap(),
             [r"a\\", "b"]
+        );
+    }
+
+    #[test]
+    fn telegram_headings_strip_only_separated_closing_hashes() {
+        assert_eq!(
+            render_telegram_html("## C#\n### Examples ###\n## C#\t##  "),
+            "<b>C#</b>\n<b>Examples</b>\n<b>C#</b>"
         );
     }
 
