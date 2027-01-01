@@ -473,6 +473,172 @@ impl StdioProcessHandle {
     }
 }
 
+#[derive(Default)]
+struct LegacySseWaiterState {
+    waiters: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
+    closed_reason: Option<String>,
+}
+
+struct LegacySseSession {
+    state: Arc<Mutex<LegacySseWaiterState>>,
+    reader_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl LegacySseSession {
+    fn closed(reason: &str) -> Arc<Self> {
+        Arc::new(Self {
+            state: Arc::new(Mutex::new(LegacySseWaiterState {
+                waiters: HashMap::new(),
+                closed_reason: Some(reason.to_string()),
+            })),
+            reader_task: Mutex::new(None),
+        })
+    }
+
+    fn spawn<S, B, E>(initial_buf: String, mut stream: S) -> Arc<Self>
+    where
+        S: futures_util::Stream<Item = Result<B, E>> + Unpin + Send + 'static,
+        B: AsRef<[u8]>,
+        E: std::fmt::Display,
+    {
+        let state = Arc::new(Mutex::new(LegacySseWaiterState::default()));
+        let state_task = Arc::clone(&state);
+        let handle = tokio::spawn(async move {
+            let mut buf = initial_buf;
+            let mut data_lines: Vec<String> = Vec::new();
+            let dispatch_event =
+                |data_lines: &mut Vec<String>, state: &Mutex<LegacySseWaiterState>| {
+                    if data_lines.is_empty() {
+                        return;
+                    }
+                    let payload = data_lines.join("\n");
+                    data_lines.clear();
+                    let trimmed = payload.trim();
+                    if trimmed.is_empty() || trimmed == "[DONE]" {
+                        return;
+                    }
+                    let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                        return;
+                    };
+                    let Some(id) = msg.get("id").and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    }) else {
+                        return;
+                    };
+                    let outcome = if let Some(err) = msg.get("error") {
+                        Err(format_json_rpc_error(err))
+                    } else if let Some(result) = msg.get("result") {
+                        Ok(result.clone())
+                    } else {
+                        Err("MCP RPC response missing `result`".into())
+                    };
+                    if let Ok(mut guard) = state.lock()
+                        && let Some(tx) = guard.waiters.remove(&id)
+                    {
+                        let _ = tx.send(outcome);
+                    }
+                };
+            let process_lines =
+                |buf: &mut String,
+                 data_lines: &mut Vec<String>,
+                 state: &Mutex<LegacySseWaiterState>| {
+                    while let Some(pos) = buf.find('\n') {
+                        let line = buf[..pos].trim_end_matches('\r').to_string();
+                        buf.drain(..=pos);
+                        if line.is_empty() {
+                            dispatch_event(data_lines, state);
+                        } else if let Some(data) = line.strip_prefix("data:") {
+                            data_lines.push(data.trim_start().to_string());
+                        }
+                    }
+                };
+
+            process_lines(&mut buf, &mut data_lines, &state_task);
+
+            let close_reason = loop {
+                match stream.next().await {
+                    Some(Ok(chunk)) => {
+                        buf.push_str(&String::from_utf8_lossy(chunk.as_ref()));
+                        process_lines(&mut buf, &mut data_lines, &state_task);
+                        if buf.len() > 4 * 1024 * 1024 {
+                            break "Legacy SSE event stream exceeded line buffer limit".to_string();
+                        }
+                    }
+                    Some(Err(e)) => {
+                        break format!("Legacy SSE event stream read failed: {e}");
+                    }
+                    None => {
+                        if !buf.is_empty() {
+                            let line = buf.trim_end_matches('\r');
+                            if let Some(data) = line.strip_prefix("data:") {
+                                data_lines.push(data.trim_start().to_string());
+                            }
+                            buf.clear();
+                        }
+                        dispatch_event(&mut data_lines, &state_task);
+                        break "Legacy SSE event stream closed".to_string();
+                    }
+                }
+            };
+
+            if let Ok(mut guard) = state_task.lock() {
+                if guard.closed_reason.is_none() {
+                    guard.closed_reason = Some(close_reason.clone());
+                }
+                for (_, tx) in guard.waiters.drain() {
+                    let _ = tx.send(Err(close_reason.clone()));
+                }
+            }
+        });
+        Arc::new(Self {
+            state,
+            reader_task: Mutex::new(Some(handle)),
+        })
+    }
+
+    fn register_waiter(&self, id: u64) -> Result<oneshot::Receiver<Result<Value, String>>, String> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "Legacy SSE waiter lock poisoned".to_string())?;
+        if let Some(reason) = guard.closed_reason.as_ref() {
+            return Err(reason.clone());
+        }
+        let (tx, rx) = oneshot::channel();
+        guard.waiters.insert(id, tx);
+        Ok(rx)
+    }
+
+    fn cancel_waiter(&self, id: u64) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.waiters.remove(&id);
+        }
+    }
+
+    fn close(&self, reason: &str) {
+        if let Ok(mut task) = self.reader_task.lock()
+            && let Some(handle) = task.take()
+        {
+            handle.abort();
+        }
+        if let Ok(mut guard) = self.state.lock() {
+            if guard.closed_reason.is_none() {
+                guard.closed_reason = Some(reason.to_string());
+            }
+            for (_, tx) in guard.waiters.drain() {
+                let _ = tx.send(Err(reason.to_string()));
+            }
+        }
+    }
+}
+
+impl Drop for LegacySseSession {
+    fn drop(&mut self) {
+        self.close("Legacy SSE session closed");
+    }
+}
+
 struct RunningServerState {
     name: String,
     identity: McpServerIdentity,
@@ -481,6 +647,7 @@ struct RunningServerState {
     server_impl: Option<(String, String)>,
     session_id: Option<String>,
     sse_endpoint: Option<String>,
+    sse_session: Option<Arc<LegacySseSession>>,
     base_url: Option<String>,
     headers: HashMap<String, String>,
     env: Value,
@@ -777,6 +944,29 @@ enum ServerStartMode {
     Auto,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct ServerRevisionEntry {
+    revision: u64,
+    pending_start: Option<(u64, bool)>,
+}
+
+impl ServerRevisionEntry {
+    fn bump(&mut self) -> u64 {
+        self.revision += 1;
+        self.pending_start = None;
+        self.revision
+    }
+
+    fn pending_manual_while_disabled(&self) -> bool {
+        self.pending_start == Some((self.revision, true))
+    }
+
+    fn has_pending_start(&self) -> bool {
+        self.pending_start
+            .is_some_and(|(rev, _)| rev == self.revision)
+    }
+}
+
 /// Unified Rust MCP Client & App Host (Phase 4 Wave 5 + Electron 1.2.x Full Parity).
 type OAuthRefreshMap = Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Result<(), String>>>>>;
 
@@ -791,7 +981,7 @@ pub struct McpService {
     sandbox_registrar: Mutex<Option<SandboxRegistrar>>,
     http: reqwest::Client,
     running: AsyncMutex<HashMap<String, RunningServerState>>,
-    server_revisions: Mutex<HashMap<String, u64>>,
+    server_revisions: Mutex<HashMap<String, ServerRevisionEntry>>,
     running_tools_cache: RwLock<HashMap<String, CachedRunningServerTools>>,
     mcp_enabled_cache: AtomicBool,
     tool_catalog: RwLock<Arc<McpToolCatalogSnapshot>>,
@@ -907,6 +1097,17 @@ impl McpService {
             Some(ctx) => ctx.http_client_builder(timeout_secs),
             None => Ok(reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs))),
         }
+    }
+
+    fn streaming_http_client(&self) -> Result<reqwest::Client, String> {
+        let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15));
+        let builder = match self.ctx.get() {
+            Some(ctx) => ctx.proxy_settings().apply_to(builder)?,
+            None => builder,
+        };
+        builder
+            .build()
+            .map_err(|e| format!("Failed building MCP streaming HTTP client: {e}"))
     }
 
     fn next_version(&self) -> u64 {
@@ -1726,11 +1927,9 @@ impl McpService {
                     || server_runtime_config_changed(p, &cfg)
             });
             let saved_rev = if should_bump {
-                let entry = revisions.entry(name.to_string()).or_insert(0);
-                *entry += 1;
-                *entry
+                revisions.entry(name.to_string()).or_default().bump()
             } else {
-                revisions.get(name).copied().unwrap_or(0)
+                revisions.get(name).map(|e| e.revision).unwrap_or(0)
             };
             let invalidated_sid = if invalidated {
                 cfg.get("serverId")
@@ -1769,11 +1968,11 @@ impl McpService {
         &self,
         name: &str,
         mutate: impl FnOnce(&mut Value) -> Result<(), String>,
-    ) -> Result<(Value, Value, u64), String> {
+    ) -> Result<(Value, Value, u64, bool), String> {
         if name.trim().is_empty() {
             return Err("MCP server name cannot be empty".into());
         }
-        let (prev_cfg, saved, saved_rev, invalidated_sid) = {
+        let (prev_cfg, saved, saved_rev, was_pending_manual_while_disabled, invalidated_sid) = {
             let mut revisions = self
                 .server_revisions
                 .lock()
@@ -1804,12 +2003,13 @@ impl McpService {
                     .unwrap_or(false)
                 || prev.get("serverId") != next.get("serverId")
                 || server_runtime_config_changed(&prev, &next);
+            let was_pending_manual_while_disabled = revisions
+                .get(name)
+                .is_some_and(ServerRevisionEntry::pending_manual_while_disabled);
             let saved_rev = if should_bump {
-                let entry = revisions.entry(name.to_string()).or_insert(0);
-                *entry += 1;
-                *entry
+                revisions.entry(name.to_string()).or_default().bump()
             } else {
-                revisions.get(name).copied().unwrap_or(0)
+                revisions.get(name).map(|e| e.revision).unwrap_or(0)
             };
             let invalidated_sid = if invalidated {
                 next.get("serverId")
@@ -1818,7 +2018,13 @@ impl McpService {
             } else {
                 None
             };
-            (prev, next, saved_rev, invalidated_sid)
+            (
+                prev,
+                next,
+                saved_rev,
+                was_pending_manual_while_disabled,
+                invalidated_sid,
+            )
         };
         if let Some(sid) = invalidated_sid {
             self.invalidate_bindings_for_server(&sid);
@@ -1841,7 +2047,12 @@ impl McpService {
                 self.publish_tool_catalog_snapshot();
             }
         }
-        Ok((prev_cfg, saved, saved_rev))
+        Ok((
+            prev_cfg,
+            saved,
+            saved_rev,
+            was_pending_manual_while_disabled,
+        ))
     }
 
     /// Renames a server while strictly preserving its immutable `serverId`.
@@ -1868,8 +2079,8 @@ impl McpService {
                 tx.commit().map_err(|e| e.to_string())?;
                 Ok(())
             })?;
-            *revisions.entry(old_name.to_string()).or_insert(0) += 1;
-            *revisions.entry(new_name.to_string()).or_insert(0) += 1;
+            revisions.entry(old_name.to_string()).or_default().bump();
+            revisions.entry(new_name.to_string()).or_default().bump();
             cfg
         };
         self.publish_tool_catalog_snapshot();
@@ -1904,7 +2115,7 @@ impl McpService {
             let Ok(revisions) = self.server_revisions.lock() else {
                 return;
             };
-            if revisions.get(server_name).copied().unwrap_or(0) != rev {
+            if revisions.get(server_name).map(|e| e.revision).unwrap_or(0) != rev {
                 return;
             }
             self.record_diag(server_name, update);
@@ -1914,6 +2125,9 @@ impl McpService {
     }
 
     async fn discard_unpublished_server_state(state: RunningServerState) {
+        if let Some(sse_session) = state.sse_session {
+            sse_session.close("MCP server stopped");
+        }
         if let Some(stdio_arc) = state.stdio {
             let mut handle = stdio_arc.lock().await;
             handle.terminate().await;
@@ -1984,7 +2198,10 @@ impl McpService {
             } else {
                 return Err(format!("MCP server not configured: {name}"));
             };
-            let current_rev = revisions.get(&effective_name).copied().unwrap_or(0);
+            let current_rev = revisions
+                .get(&effective_name)
+                .map(|e| e.revision)
+                .unwrap_or(0);
             if let Some(expected_rev) = expected_saved_rev
                 && current_rev != expected_rev
             {
@@ -1992,15 +2209,16 @@ impl McpService {
                     "MCP server `{effective_name}` changed before startup"
                 ));
             }
+            let cfg_enabled = cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false);
             if mode == ServerStartMode::Auto
-                && (!cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false)
-                    || !self.mcp_enabled_cache.load(Ordering::Acquire))
+                && (!cfg_enabled || !self.mcp_enabled_cache.load(Ordering::Acquire))
             {
                 return Err(format!("MCP server `{effective_name}` is disabled"));
             }
-            let entry = revisions.entry(effective_name.clone()).or_insert(0);
-            *entry += 1;
-            let start_rev = *entry;
+            let entry = revisions.entry(effective_name.clone()).or_default();
+            let start_rev = entry.bump();
+            entry.pending_start =
+                Some((start_rev, mode == ServerStartMode::Manual && !cfg_enabled));
             (effective_name, cfg, start_rev)
         };
 
@@ -2041,17 +2259,34 @@ impl McpService {
             running = self.running.lock().await;
         }
         {
-            let revisions = self
+            let mut revisions = self
                 .server_revisions
                 .lock()
                 .map_err(|_| "MCP revision lock poisoned".to_string())?;
-            check_identity()?;
-            if revisions.get(&effective_name).copied().unwrap_or(0) != start_rev {
+            if let Err(err) = check_identity() {
+                if let Some(entry) = revisions.get_mut(&effective_name)
+                    && entry.revision == start_rev
+                {
+                    entry.pending_start = None;
+                }
+                return Err(err);
+            }
+            if revisions
+                .get(&effective_name)
+                .map(|e| e.revision)
+                .unwrap_or(0)
+                != start_rev
+            {
                 return Err(format!(
                     "MCP server `{effective_name}` changed during startup"
                 ));
             }
             if mode == ServerStartMode::Auto && !self.mcp_enabled_cache.load(Ordering::Acquire) {
+                if let Some(entry) = revisions.get_mut(&effective_name)
+                    && entry.revision == start_rev
+                {
+                    entry.pending_start = None;
+                }
                 return Err(format!(
                     "MCP server `{effective_name}` disabled during startup"
                 ));
@@ -2111,17 +2346,25 @@ impl McpService {
         }
         let mut stale_state: Option<RunningServerState> = None;
         let outcome = {
-            let revisions = self
+            let mut revisions = self
                 .server_revisions
                 .lock()
                 .map_err(|_| "MCP revision lock poisoned".to_string())?;
+            let owns_revision = revisions
+                .get(&effective_name)
+                .map(|e| e.revision)
+                .unwrap_or(0)
+                == start_rev;
+            if owns_revision && let Some(entry) = revisions.get_mut(&effective_name) {
+                entry.pending_start = None;
+            }
             if let Err(err) = check_identity() {
                 stale_state = start_res.ok();
                 PublishOutcome::Stale {
                     err,
                     emit_stopped: false,
                 }
-            } else if revisions.get(&effective_name).copied().unwrap_or(0) != start_rev {
+            } else if !owns_revision {
                 stale_state = start_res.ok();
                 PublishOutcome::Stale {
                     err: format!("MCP server `{effective_name}` changed during startup"),
@@ -2303,6 +2546,7 @@ impl McpService {
         saved: &Value,
         explicit_enabled: Option<bool>,
         saved_rev: u64,
+        was_pending_manual_while_disabled: bool,
     ) -> bool {
         let prev_enabled = prev_cfg
             .get("enabled")
@@ -2328,20 +2572,36 @@ impl McpService {
             return self.refresh_running_builtin_server(name, saved).await;
         }
 
-        let running_info = self
-            .running
-            .lock()
-            .await
-            .get(name)
-            .map(|s| s.started_manually_while_disabled);
-        let was_running = running_info.is_some();
-        let was_manual_while_disabled = running_info == Some(true);
+        let (
+            was_running,
+            running_manual_while_disabled,
+            pending_manual_while_disabled,
+            has_pending,
+        ) = {
+            let running = self.running.lock().await;
+            let running_info = running.get(name).map(|s| s.started_manually_while_disabled);
+            let rev_entry = self
+                .server_revisions
+                .lock()
+                .ok()
+                .and_then(|g| g.get(name).copied())
+                .unwrap_or_default();
+            (
+                running_info.is_some(),
+                running_info == Some(true),
+                rev_entry.pending_manual_while_disabled(),
+                rev_entry.has_pending_start(),
+            )
+        };
+        let was_manual_while_disabled = running_manual_while_disabled
+            || pending_manual_while_disabled
+            || was_pending_manual_while_disabled;
         let runtime_changed = server_runtime_config_changed(prev_cfg, saved);
         if prev_enabled && !next_enabled {
             let _ = self.stop_server_for_revision(name, saved_rev).await;
         } else if next_enabled {
             if !global_enabled {
-                if was_running {
+                if was_running || has_pending {
                     let _ = self.stop_server_for_revision(name, saved_rev).await;
                 }
             } else if !prev_enabled || runtime_changed {
@@ -2349,6 +2609,7 @@ impl McpService {
             }
         } else if !was_manual_while_disabled || !global_enabled {
             let needs_stop = was_running
+                || has_pending
                 || self
                     .diagnostics
                     .lock()
@@ -2569,6 +2830,7 @@ impl McpService {
             server_impl: Some((name.into(), "1.2.1".into())),
             session_id: None,
             sse_endpoint: None,
+            sse_session: None,
             base_url: None,
             headers: HashMap::new(),
             env,
@@ -2763,6 +3025,7 @@ impl McpService {
             server_impl,
             session_id: None,
             sse_endpoint: None,
+            sse_session: None,
             base_url: None,
             headers: HashMap::new(),
             env: cfg.get("env").cloned().unwrap_or_else(|| json!({})),
@@ -2831,7 +3094,7 @@ impl McpService {
 
         let client = self.http_client(30)?;
         let mut init_result = Value::Null;
-        let (era, session_id, sse_endpoint) = if !force_legacy {
+        let (era, session_id, sse_endpoint, sse_session) = if !force_legacy {
             let mut req = client
                 .post(&base_url)
                 .header("Accept", "application/json, text/event-stream")
@@ -2875,7 +3138,7 @@ impl McpService {
                 return Err(format!("MCP remote server error (HTTP {status})"));
             }
             if status == 404 || status == 405 {
-                let ep = self
+                let (ep, sse_session) = self
                     .probe_legacy_sse_with_diag(
                         name,
                         &base_url,
@@ -2885,7 +3148,12 @@ impl McpService {
                         expected_rev,
                     )
                     .await?;
-                (NegotiatedProtocolEra::LegacySse, None, Some(ep))
+                (
+                    NegotiatedProtocolEra::LegacySse,
+                    None,
+                    Some(ep),
+                    Some(sse_session),
+                )
             } else if resp.status().is_success() {
                 let sid = resp
                     .headers()
@@ -2906,7 +3174,7 @@ impl McpService {
                     d.probe_outcome = "modern".into();
                     d.probe_reason_code = Some("modern-accepted".into());
                 });
-                (NegotiatedProtocolEra::StreamableHttp, sid, None)
+                (NegotiatedProtocolEra::StreamableHttp, sid, None, None)
             } else {
                 self.record_diag_if_current(name, expected_rev, |d| {
                     d.probe_outcome = "failed".into();
@@ -2915,7 +3183,7 @@ impl McpService {
                 return Err(format!("MCP Streamable HTTP unexpected HTTP {status}"));
             }
         } else {
-            let ep = self
+            let (ep, sse_session) = self
                 .probe_legacy_sse_with_diag(
                     name,
                     &base_url,
@@ -2925,7 +3193,12 @@ impl McpService {
                     expected_rev,
                 )
                 .await?;
-            (NegotiatedProtocolEra::LegacySse, None, Some(ep))
+            (
+                NegotiatedProtocolEra::LegacySse,
+                None,
+                Some(ep),
+                Some(sse_session),
+            )
         };
 
         let protocol_version = init_result
@@ -2946,6 +3219,7 @@ impl McpService {
             server_impl,
             session_id,
             sse_endpoint,
+            sse_session,
             base_url: Some(base_url),
             headers: static_headers,
             env: cfg.get("env").cloned().unwrap_or_else(|| json!({})),
@@ -3013,17 +3287,17 @@ impl McpService {
         auth_key: &str,
         lease: Option<&str>,
         expected_rev: Option<u64>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Arc<LegacySseSession>), String> {
         match self
             .probe_legacy_sse(base_url, headers, auth_key, lease)
             .await
         {
-            Ok(ep) => {
+            Ok(res) => {
                 self.record_diag_if_current(name, expected_rev, |d| {
                     d.probe_outcome = "legacy-fallback".into();
                     d.probe_reason_code = Some("valid-legacy-signal".into());
                 });
-                Ok(ep)
+                Ok(res)
             }
             Err(err) => {
                 let reason_code = if err.contains("authorization required") {
@@ -3045,27 +3319,32 @@ impl McpService {
         }
     }
 
-    /// Streams SSE chunks with a 5-second deadline and stops immediately upon receiving the first
-    /// `event: endpoint` + `data:` line — NEVER blocks waiting for an infinite SSE stream to close!
+    /// Streams SSE chunks with a 5-second deadline, returns immediately upon receiving the first
+    /// `event: endpoint` + `data:` line, and keeps the open GET stream alive in a background
+    /// `LegacySseSession` so HTTP 202-acknowledged RPC responses delivered on the stream resolve.
     async fn probe_legacy_sse(
         &self,
         base_url: &str,
         headers: &HashMap<String, String>,
         auth_key: &str,
         lease: Option<&str>,
-    ) -> Result<String, String> {
-        let client = self.http_client(15)?;
+    ) -> Result<(String, Arc<LegacySseSession>), String> {
+        let client = self.streaming_http_client()?;
         let mut req = client.get(base_url).header("Accept", "text/event-stream");
         for (k, v) in headers {
             req = req.header(k, v);
         }
-        let resp = req.send().await.map_err(|e| {
-            if e.is_timeout() {
-                format!("Legacy SSE connect timed out: {e}")
-            } else {
-                format!("Legacy SSE connect failed: {e}")
+        let resp = match tokio::time::timeout(Duration::from_secs(15), req.send()).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                return Err(if e.is_timeout() {
+                    format!("Legacy SSE connect timed out: {e}")
+                } else {
+                    format!("Legacy SSE connect failed: {e}")
+                });
             }
-        })?;
+            Err(_) => return Err("Legacy SSE connect timed out".into()),
+        };
         let status = resp.status().as_u16();
         if status == 401 || status == 403 {
             self.note_oauth_rejection(auth_key, lease, status);
@@ -3111,7 +3390,7 @@ impl McpService {
                             is_sse_content_type,
                             &mut pending_event,
                         ) {
-                            return Ok(ep);
+                            return Ok((ep, LegacySseSession::spawn(buf, stream)));
                         }
                     }
                     if buf.len() > 64 * 1024 {
@@ -3135,7 +3414,10 @@ impl McpService {
             if let Some(ep) =
                 parse_sse_endpoint_line(line, base_url, is_sse_content_type, &mut pending_event)
             {
-                return Ok(ep);
+                return Ok((
+                    ep,
+                    LegacySseSession::closed("Legacy SSE event stream closed"),
+                ));
             }
         }
         if timed_out {
@@ -3155,6 +3437,7 @@ impl McpService {
             &state.identity.server_id,
             state.base_url.as_deref(),
             state.sse_endpoint.as_deref(),
+            state.sse_session.as_deref(),
             state.session_id.as_deref(),
             &state.headers,
             method,
@@ -3169,6 +3452,7 @@ impl McpService {
         key: &str,
         base: Option<&str>,
         sse: Option<&str>,
+        sse_session: Option<&LegacySseSession>,
         session: Option<&str>,
         headers: &HashMap<String, String>,
         method: &str,
@@ -3200,15 +3484,48 @@ impl McpService {
         for (k, v) in &headers {
             req = req.header(k, v);
         }
-        let resp = req
+        let sse_waiter = sse_session.map(|session| session.register_waiter(id));
+        let resp = match req
             .json(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
             .send()
             .await
-            .map_err(|e| format!("MCP remote RPC `{method}` failed: {e}"))?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(session) = sse_session {
+                    session.cancel_waiter(id);
+                }
+                return Err(format!("MCP remote RPC `{method}` failed: {e}"));
+            }
+        };
         let status = resp.status();
         self.note_oauth_rejection(key, lease.as_deref(), status.as_u16());
-        if status.as_u16() == 202 && method != "tools/call" {
-            return Ok(Value::Null);
+        if status.as_u16() == 202 {
+            return match sse_waiter {
+                Some(Ok(rx)) => match tokio::time::timeout(Duration::from_secs(30), rx).await {
+                    Ok(Ok(res)) => res,
+                    Ok(Err(_)) => Err(format!(
+                        "MCP legacy SSE stream closed before response for `{method}`"
+                    )),
+                    Err(_) => {
+                        if let Some(session) = sse_session {
+                            session.cancel_waiter(id);
+                        }
+                        Err(format!(
+                            "MCP legacy SSE timed out waiting for `{method}` response"
+                        ))
+                    }
+                },
+                Some(Err(reason)) => Err(format!(
+                    "MCP remote RPC `{method}` accepted (HTTP 202) but {reason}"
+                )),
+                None => Err(format!(
+                    "MCP remote RPC `{method}` returned HTTP 202 without a response"
+                )),
+            };
+        }
+        if let Some(session) = sse_session {
+            session.cancel_waiter(id);
         }
         if !status.is_success() {
             return Err(format!(
@@ -3649,7 +3966,7 @@ impl McpService {
             let retired = persist()?;
             let mut stopped = Vec::new();
             for (name, id) in retired {
-                *revisions.entry(name.clone()).or_insert(0) += 1;
+                revisions.entry(name.clone()).or_default().bump();
                 // Clear name-keyed state at rotation, never on a late handshake return.
                 if let Ok(mut diagnostics) = self.diagnostics.lock() {
                     diagnostics.remove(&name);
@@ -3702,9 +4019,7 @@ impl McpService {
             if require_existing && deleted == 0 {
                 return Err(format!("MCP server not found: {name}"));
             }
-            let entry = revisions.entry(name.to_string()).or_insert(0);
-            *entry += 1;
-            let stop_rev = *entry;
+            let stop_rev = revisions.entry(name.to_string()).or_default().bump();
             let action = if let Some(state) = running.remove(name) {
                 self.remove_running_tools_cache_entry(name);
                 self.record_diag(name, |d| {
@@ -3758,7 +4073,7 @@ impl McpService {
                     .server_revisions
                     .lock()
                     .ok()
-                    .is_some_and(|g| g.get(name).copied().unwrap_or(0) == stop_rev);
+                    .is_some_and(|g| g.get(name).map(|e| e.revision).unwrap_or(0) == stop_rev);
                 if still_owns {
                     self.emit_stopped_events(name);
                 }
@@ -3802,15 +4117,13 @@ impl McpService {
                 Ok(g) => g,
                 Err(_) => return false,
             };
-            let current_rev = revisions.get(name).copied().unwrap_or(0);
+            let current_rev = revisions.get(name).map(|e| e.revision).unwrap_or(0);
             if let Some(expected) = expected_rev
                 && current_rev != expected
             {
                 StopAction::Stale
             } else {
-                let entry = revisions.entry(name.to_string()).or_insert(0);
-                *entry += 1;
-                let stop_rev = *entry;
+                let stop_rev = revisions.entry(name.to_string()).or_default().bump();
                 if let Some(state) = running.remove(name) {
                     self.remove_running_tools_cache_entry(name);
                     self.record_diag(name, |d| {
@@ -3854,7 +4167,7 @@ impl McpService {
                     .server_revisions
                     .lock()
                     .ok()
-                    .is_some_and(|g| g.get(name).copied().unwrap_or(0) == stop_rev);
+                    .is_some_and(|g| g.get(name).map(|e| e.revision).unwrap_or(0) == stop_rev);
                 if still_owns {
                     self.emit_stopped_events(name);
                 }
@@ -3889,6 +4202,9 @@ impl McpService {
     async fn finish_server_stop(&self, name: &str, state: RunningServerState) {
         self.remove_running_tools_cache_entry(name);
         self.publish_tool_catalog_snapshot();
+        if let Some(sse_session) = state.sse_session {
+            sse_session.close("MCP server stopped");
+        }
         if let Some(stdio_arc) = state.stdio {
             let mut handle = stdio_arc.lock().await;
             handle.terminate().await;
@@ -5769,6 +6085,7 @@ impl McpService {
                 Some((
                     state.identity.server_id.clone(),
                     state.sse_endpoint.clone(),
+                    state.sse_session.as_ref().map(Arc::clone),
                     state.base_url.clone(),
                     state.session_id.clone(),
                     state.headers.clone(),
@@ -5798,12 +6115,13 @@ impl McpService {
                     .await
             }
             NegotiatedProtocolEra::StreamableHttp | NegotiatedProtocolEra::LegacySse => {
-                let (key, sse_ep, base_url, sid, headers) =
+                let (key, sse_ep, sse_session, base_url, sid, headers) =
                     remote_clone.ok_or_else(|| "remote MCP endpoint missing".to_string())?;
                 self.send_remote_rpc(
                     &key,
                     base_url.as_deref(),
                     sse_ep.as_deref(),
+                    sse_session.as_deref(),
                     sid.as_deref(),
                     &headers,
                     "tools/call",
@@ -7428,7 +7746,7 @@ impl McpService {
                     }
                     Ok(())
                 }) {
-                    Ok((prev_cfg, saved, saved_rev)) => {
+                    Ok((prev_cfg, saved, saved_rev, was_pending_manual_while_disabled)) => {
                         let explicit_enabled = patch.get("enabled").and_then(Value::as_bool);
                         let _ = self
                             .reconcile_updated_server(
@@ -7437,6 +7755,7 @@ impl McpService {
                                 &saved,
                                 explicit_enabled,
                                 saved_rev,
+                                was_pending_manual_while_disabled,
                             )
                             .await;
                         self.emit_config_changed();
@@ -7478,7 +7797,7 @@ impl McpService {
                         Ok(())
                     })
                     .ok()
-                    .map(|(_, _, rev)| rev);
+                    .map(|(_, _, rev, _)| rev);
                 if enabled {
                     let _ = self
                         .start_server_with_mode(name, ServerStartMode::Manual, saved_rev)
@@ -7619,7 +7938,7 @@ impl McpService {
                     }
                     Ok(())
                 }) {
-                    Ok((prev_cfg, saved, saved_rev)) => {
+                    Ok((prev_cfg, saved, saved_rev, was_pending_manual_while_disabled)) => {
                         let explicit_enabled = updates.get("enabled").and_then(Value::as_bool);
                         let is_running = self
                             .reconcile_updated_server(
@@ -7628,6 +7947,7 @@ impl McpService {
                                 &saved,
                                 explicit_enabled,
                                 saved_rev,
+                                was_pending_manual_while_disabled,
                             )
                             .await;
                         self.emit_config_changed();
@@ -7649,14 +7969,14 @@ impl McpService {
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let (_, saved, saved_rev) =
-                    match self.update_existing_server_config_with_revision(name, |cfg| {
+                let (_, saved, saved_rev, _) = match self
+                    .update_existing_server_config_with_revision(name, |cfg| {
                         cfg["enabled"] = json!(enabled);
                         Ok(())
                     }) {
-                        Ok(v) => v,
-                        Err(e) => return Some(Err(e)),
-                    };
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
                 if enabled {
                     let _ = self
                         .start_server_with_mode(name, ServerStartMode::Manual, Some(saved_rev))
@@ -11523,6 +11843,7 @@ done"#;
                 Some(&base),
                 None,
                 None,
+                None,
                 &headers,
                 "tools/call",
                 json!({}),
@@ -11544,6 +11865,7 @@ done"#;
             mcp.send_remote_rpc(
                 "a",
                 Some(&base),
+                None,
                 None,
                 None,
                 &static_headers,
@@ -15259,6 +15581,7 @@ done"#;
                     &disabled_cfg,
                     Some(false),
                     disable_rev,
+                    false,
                 )
                 .await;
             assert!(!stale_reconcile_running);
@@ -15296,6 +15619,7 @@ done"#;
                 &disabled_cfg_a,
                 Some(false),
                 disable_rev_a,
+                false,
             )
             .await;
         assert!(!stale_a_running);
@@ -15804,6 +16128,288 @@ done"#,
         assert_eq!(empty_started["started"], true);
         assert_eq!(empty_started["toolCount"], 0);
         assert!(mcp.running.lock().await.contains_key("empty-tools"));
+
+        mcp.shutdown().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_metadata_edit_preserves_pending_manual_start_while_disable_cancels_enabled_start()
+    {
+        use axum::{Json, Router, routing::post};
+        use tokio::sync::Notify;
+
+        let init_entered = Arc::new(Notify::new());
+        let release_init = Arc::new(Notify::new());
+        let init_entered_srv = Arc::clone(&init_entered);
+        let release_init_srv = Arc::clone(&release_init);
+
+        let app = Router::new().route(
+            "/mcp-slow",
+            post(move |Json(req): Json<Value>| {
+                let init_entered = Arc::clone(&init_entered_srv);
+                let release_init = Arc::clone(&release_init_srv);
+                async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let result = match method {
+                        "initialize" => {
+                            init_entered.notify_one();
+                            release_init.notified().await;
+                            json!({ "protocolVersion": "2025-03-26", "capabilities": {} })
+                        }
+                        "tools/list" => json!({
+                            "tools": [{
+                                "name": "manual_tool",
+                                "description": "Manual tool",
+                                "inputSchema": { "type": "object" }
+                            }]
+                        }),
+                        _ => json!({}),
+                    };
+                    Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        // 1. Manually starting a disabled server: a metadata-only edit during `initialize` must preserve it
+        mcp.handle_route(
+            "mcp.addServer",
+            &json!({
+                "serverName": "manual-pending",
+                "config": {
+                    "type": "http",
+                    "baseUrl": format!("{origin}/mcp-slow"),
+                    "descriptions": "Initial",
+                    "enabled": false
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let manual_start_payload = json!({ "serverName": "manual-pending" });
+        let manual_start_fut = mcp.handle_route("mcp.startServer", &manual_start_payload);
+        let metadata_edit_during_manual = async {
+            init_entered.notified().await;
+            mcp.handle_route(
+                "mcp.updateServer",
+                &json!({
+                    "serverName": "manual-pending",
+                    "config": { "descriptions": "Edited while manually starting" }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            release_init.notify_one();
+        };
+        let (manual_res, ()) = tokio::join!(manual_start_fut, metadata_edit_during_manual);
+        assert_eq!(manual_res.unwrap().unwrap()["started"], true);
+        assert!(mcp.running.lock().await.contains_key("manual-pending"));
+        assert_eq!(
+            mcp.list_server_configs().unwrap()["manual-pending"]["descriptions"],
+            "Edited while manually starting"
+        );
+
+        // 2. Stale enabled startup after a paused disable + metadata edit must still be cancelled and stopped
+        let enabled_add_payload = json!({
+            "serverName": "enabled-pending",
+            "config": {
+                "type": "http",
+                "baseUrl": format!("{origin}/mcp-slow"),
+                "descriptions": "Initial",
+                "enabled": true
+            }
+        });
+        let enabled_add_fut = mcp.handle_route("mcp.addServer", &enabled_add_payload);
+        let disable_then_metadata_edit = async {
+            init_entered.notified().await;
+            let mut disabled_cfg = mcp.list_server_configs().unwrap()["enabled-pending"].clone();
+            disabled_cfg["enabled"] = json!(false);
+            // Simulate update A saving enabled=false and pausing before reconciling stop
+            let _ = mcp
+                .save_server_config_with_revision("enabled-pending", disabled_cfg)
+                .unwrap();
+            // Update B edits description while keeping enabled=false -> must settle the stale enabled startup to stopped
+            mcp.handle_route(
+                "mcp.updateServer",
+                &json!({
+                    "serverName": "enabled-pending",
+                    "config": { "descriptions": "Disabled metadata edit" }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            release_init.notify_one();
+        };
+        let (enabled_add_res, ()) = tokio::join!(enabled_add_fut, disable_then_metadata_edit);
+        assert_eq!(
+            enabled_add_res.unwrap().unwrap()["result"]["status"],
+            "added"
+        );
+        assert!(!mcp.running.lock().await.contains_key("enabled-pending"));
+        let enabled_sid = mcp.list_server_configs().unwrap()["enabled-pending"]["serverId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let enabled_diag = mcp
+            .handle_route(
+                "mcp.getServerDiagnostics",
+                &json!({ "serverId": enabled_sid }),
+            )
+            .await
+            .unwrap()
+            .unwrap()["diagnostics"]
+            .clone();
+        assert_eq!(enabled_diag["connectionState"], "stopped");
+        assert_eq!(enabled_diag["lifecycleStatus"], "stopped");
+
+        mcp.shutdown().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_legacy_sse_delivers_202_acknowledged_rpc_responses_over_event_stream() {
+        use axum::{
+            Json, Router,
+            body::Body,
+            http::{StatusCode, header::CONTENT_TYPE},
+            response::IntoResponse,
+            routing::post,
+        };
+        use tokio::sync::mpsc;
+
+        let ok_tx_slot: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>> =
+            Arc::new(Mutex::new(None));
+        let ok_tx_get = Arc::clone(&ok_tx_slot);
+        let ok_tx_post = Arc::clone(&ok_tx_slot);
+
+        let bad_tx_slot: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>> =
+            Arc::new(Mutex::new(None));
+        let bad_tx_get = Arc::clone(&bad_tx_slot);
+        let bad_tx_post = Arc::clone(&bad_tx_slot);
+
+        let make_sse_response = |slot: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>,
+                                 endpoint: &'static str| {
+            let (tx, rx) = mpsc::unbounded_channel::<String>();
+            let _ = tx.send(format!("event: endpoint\ndata: {endpoint}\n\n"));
+            *slot.lock().unwrap() = Some(tx);
+            let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                rx.recv()
+                    .await
+                    .map(|chunk| (Ok::<_, std::io::Error>(chunk), rx))
+            });
+            (
+                StatusCode::OK,
+                [(CONTENT_TYPE, "text/event-stream")],
+                Body::from_stream(stream),
+            )
+                .into_response()
+        };
+
+        let app = Router::new()
+            .route(
+                "/sse",
+                post(|| async { StatusCode::METHOD_NOT_ALLOWED }).get(move || {
+                    let slot = Arc::clone(&ok_tx_get);
+                    async move { make_sse_response(slot, "/messages") }
+                }),
+            )
+            .route(
+                "/messages",
+                post(move |Json(req): Json<Value>| {
+                    let slot = Arc::clone(&ok_tx_post);
+                    async move {
+                        let id = req.get("id").cloned().unwrap_or(json!(1));
+                        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                        let result = match method {
+                            "tools/list" => json!({
+                                "tools": [{
+                                    "name": "sse_echo",
+                                    "description": "Echo over legacy SSE stream",
+                                    "inputSchema": { "type": "object" }
+                                }]
+                            }),
+                            "tools/call" => json!({
+                                "content": [{ "type": "text", "text": "sse-202-ok" }]
+                            }),
+                            _ => json!({}),
+                        };
+                        let msg = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                        if let Some(tx) = slot.lock().unwrap().as_ref() {
+                            let _ = tx.send(format!("event: message\ndata: {msg}\n\n"));
+                        }
+                        StatusCode::ACCEPTED
+                    }
+                }),
+            )
+            .route(
+                "/sse-bad",
+                post(|| async { StatusCode::METHOD_NOT_ALLOWED }).get(move || {
+                    let slot = Arc::clone(&bad_tx_get);
+                    async move { make_sse_response(slot, "/messages-bad") }
+                }),
+            )
+            .route(
+                "/messages-bad",
+                post(move |Json(req): Json<Value>| {
+                    let slot = Arc::clone(&bad_tx_post);
+                    async move {
+                        let id = req.get("id").cloned().unwrap_or(json!(1));
+                        let msg = json!({ "jsonrpc": "2.0", "id": id, "result": {} });
+                        if let Some(tx) = slot.lock().unwrap().as_ref() {
+                            let _ = tx.send(format!("event: message\ndata: {msg}\n\n"));
+                        }
+                        StatusCode::ACCEPTED
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        // 1. Legacy SSE server: POST returns 202 and pushes tools/list + tools/call responses on GET stream
+        mcp.save_server_config(
+            "legacy-202",
+            json!({ "type": "http", "baseUrl": format!("{origin}/sse"), "enabled": true }),
+        )
+        .unwrap();
+        let started = mcp.start_server("legacy-202").await.unwrap();
+        assert_eq!(started["protocolEra"], "legacy-sse");
+        assert_eq!(started["toolCount"], 1);
+        let call_res = mcp
+            .call_tool("legacy-202", "sse_echo", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(call_res["content"][0]["text"], "sse-202-ok");
+
+        // 2. Legacy SSE server pushing malformed `result: {}` (missing `tools` array) on GET stream must fail
+        mcp.save_server_config(
+            "legacy-202-bad",
+            json!({ "type": "http", "baseUrl": format!("{origin}/sse-bad"), "enabled": true }),
+        )
+        .unwrap();
+        let bad_err = mcp.start_server("legacy-202-bad").await.unwrap_err();
+        assert!(bad_err.contains("missing `tools` array"), "{bad_err}");
+        assert!(!mcp.running.lock().await.contains_key("legacy-202-bad"));
 
         mcp.shutdown().await;
         server_task.abort();
