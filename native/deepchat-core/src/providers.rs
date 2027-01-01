@@ -7600,11 +7600,14 @@ impl ProviderCatalogService {
                 }
             }
 
-            seen.insert(model_id.to_string());
             let caps = self.resolve_model_capabilities(provider_id, model_id);
             let model_type = endpoint_outcome
                 .model_type
                 .unwrap_or(caps.model_type.as_str());
+            if pid_lower == "stochedge" && model_type != "chat" {
+                continue;
+            }
+            seen.insert(model_id.to_string());
             let group = if pid_lower == "zenmux" {
                 "ZenMux"
             } else {
@@ -14872,7 +14875,10 @@ mod tests {
                     {"id":"gemini-4-neon","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]},
                     {"id":"gemini-2.0-flash-lite","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]},
                     {"id":"responses-only","owned_by":"openai","supported_endpoint_types":["openai-response"]},
-                    {"id":"text-embedding-3-small","owned_by":"openai","supported_endpoint_types":["embeddings"]},
+                    {"id":"text-embedding-ada-002","owned_by":"openai","supported_endpoint_types":["embeddings"]},
+                    {"id":"text-embedding-3-small","owned_by":"openai","supported_endpoint_types":["openai","embeddings"]},
+                    {"id":"text-embedding-3-large","owned_by":"openai"},
+                    {"id":"gpt-image-1","owned_by":"openai","supported_endpoint_types":["openai"]},
                     {"id":"untagged","owned_by":"openai"}
                 ]}),
             )
