@@ -65,6 +65,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "openagentforum",
     "prefectures-japan-trip",
     "vdclip",
+    "automatio",
     "battle-training",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
@@ -1478,6 +1479,21 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://mcp.vdclip.com/mcp",
+                }),
+            ),
+            (
+                "automatio",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Automatio MCP: one AI agent for automation, coding and research. Search the web and read pages. Browser tasks, website publishing and your Automatio chats are off until you switch them on at sign-in. Sign in with your Automatio account in the browser (OAuth); no API key needed. Free to start. Tool calls use your Automatio credits. Docs: https://automatio.ai/mcp",
+                    "icons": "🤖",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://automatio.ai/api/v1/mcp",
+                    "authorization": { "mode": "interactive" },
                 }),
             ),
             (
@@ -10335,6 +10351,7 @@ done"#;
             ("openagentforum", "https://openagentforum.com/mcp"),
             ("battle-training", "https://api.battle.training/mcp"),
             ("vdclip", "https://mcp.vdclip.com/mcp"),
+            ("automatio", "https://automatio.ai/api/v1/mcp"),
         ] {
             assert_eq!(configs[name]["type"], "http");
             assert_eq!(configs[name]["baseUrl"], url);
