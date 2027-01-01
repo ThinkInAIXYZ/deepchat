@@ -473,6 +473,9 @@ impl StdioProcessHandle {
     }
 }
 
+const MAX_LEGACY_SSE_EVENT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LEGACY_SSE_EVENT_LINES: usize = 65_536;
+
 #[derive(Default)]
 struct LegacySseWaiterState {
     waiters: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
@@ -495,24 +498,53 @@ impl LegacySseSession {
         })
     }
 
-    fn spawn<S, B, E>(initial_buf: String, mut stream: S) -> Arc<Self>
+    fn spawn<S, B, E>(initial_buf: Vec<u8>, mut stream: S) -> Arc<Self>
     where
         S: futures_util::Stream<Item = Result<B, E>> + Unpin + Send + 'static,
         B: AsRef<[u8]>,
         E: std::fmt::Display,
     {
+        fn append_data_line(
+            line_bytes: &[u8],
+            data_lines: &mut Vec<String>,
+            pending_event_bytes: &mut usize,
+        ) -> Result<(), String> {
+            let Some(rest) = line_bytes.strip_prefix(b"data:") else {
+                return Ok(());
+            };
+            let line = String::from_utf8_lossy(rest);
+            let data = line.trim_start();
+            let sep = usize::from(!data_lines.is_empty());
+            let next_bytes = pending_event_bytes
+                .saturating_add(sep)
+                .saturating_add(data.len());
+            if data_lines.len() >= MAX_LEGACY_SSE_EVENT_LINES
+                || next_bytes > MAX_LEGACY_SSE_EVENT_BYTES
+            {
+                return Err("Legacy SSE event stream exceeded event size limit".to_string());
+            }
+            *pending_event_bytes = next_bytes;
+            data_lines.push(data.to_string());
+            Ok(())
+        }
+
         let state = Arc::new(Mutex::new(LegacySseWaiterState::default()));
         let state_task = Arc::clone(&state);
         let handle = tokio::spawn(async move {
             let mut buf = initial_buf;
             let mut data_lines: Vec<String> = Vec::new();
+            let mut pending_event_bytes: usize = 0;
             let dispatch_event =
-                |data_lines: &mut Vec<String>, state: &Mutex<LegacySseWaiterState>| {
+                |data_lines: &mut Vec<String>,
+                 pending_event_bytes: &mut usize,
+                 state: &Mutex<LegacySseWaiterState>| {
                     if data_lines.is_empty() {
+                        *pending_event_bytes = 0;
                         return;
                     }
                     let payload = data_lines.join("\n");
                     data_lines.clear();
+                    *pending_event_bytes = 0;
                     let trimmed = payload.trim();
                     if trimmed.is_empty() || trimmed == "[DONE]" {
                         return;
@@ -539,47 +571,75 @@ impl LegacySseSession {
                         let _ = tx.send(outcome);
                     }
                 };
-            let process_lines =
-                |buf: &mut String,
-                 data_lines: &mut Vec<String>,
-                 state: &Mutex<LegacySseWaiterState>| {
-                    while let Some(pos) = buf.find('\n') {
-                        let line = buf[..pos].trim_end_matches('\r').to_string();
-                        buf.drain(..=pos);
-                        if line.is_empty() {
-                            dispatch_event(data_lines, state);
-                        } else if let Some(data) = line.strip_prefix("data:") {
-                            data_lines.push(data.trim_start().to_string());
-                        }
-                    }
-                };
-
-            process_lines(&mut buf, &mut data_lines, &state_task);
-
-            let close_reason = loop {
-                match stream.next().await {
-                    Some(Ok(chunk)) => {
-                        buf.push_str(&String::from_utf8_lossy(chunk.as_ref()));
-                        process_lines(&mut buf, &mut data_lines, &state_task);
-                        if buf.len() > 4 * 1024 * 1024 {
-                            break "Legacy SSE event stream exceeded line buffer limit".to_string();
-                        }
-                    }
-                    Some(Err(e)) => {
-                        break format!("Legacy SSE event stream read failed: {e}");
-                    }
-                    None => {
-                        if !buf.is_empty() {
-                            let line = buf.trim_end_matches('\r');
-                            if let Some(data) = line.strip_prefix("data:") {
-                                data_lines.push(data.trim_start().to_string());
-                            }
-                            buf.clear();
-                        }
-                        dispatch_event(&mut data_lines, &state_task);
-                        break "Legacy SSE event stream closed".to_string();
+            let process_lines = |buf: &mut Vec<u8>,
+                                 data_lines: &mut Vec<String>,
+                                 pending_event_bytes: &mut usize,
+                                 state: &Mutex<LegacySseWaiterState>|
+             -> Result<(), String> {
+                let mut start = 0;
+                while let Some(rel_pos) = buf[start..].iter().position(|&b| b == b'\n') {
+                    let end = start + rel_pos;
+                    let line_bytes = buf[start..end]
+                        .strip_suffix(b"\r")
+                        .unwrap_or(&buf[start..end]);
+                    start = end + 1;
+                    if line_bytes.is_empty() {
+                        dispatch_event(data_lines, pending_event_bytes, state);
+                    } else {
+                        append_data_line(line_bytes, data_lines, pending_event_bytes)?;
                     }
                 }
+                if start > 0 {
+                    buf.drain(..start);
+                }
+                if pending_event_bytes.saturating_add(buf.len()) > MAX_LEGACY_SSE_EVENT_BYTES {
+                    return Err("Legacy SSE event stream exceeded event size limit".to_string());
+                }
+                Ok(())
+            };
+
+            let close_reason = match process_lines(
+                &mut buf,
+                &mut data_lines,
+                &mut pending_event_bytes,
+                &state_task,
+            ) {
+                Err(reason) => reason,
+                Ok(()) => 'stream: loop {
+                    match stream.next().await {
+                        Some(Ok(chunk)) => {
+                            for piece in chunk.as_ref().chunks(64 * 1024) {
+                                buf.extend_from_slice(piece);
+                                if let Err(reason) = process_lines(
+                                    &mut buf,
+                                    &mut data_lines,
+                                    &mut pending_event_bytes,
+                                    &state_task,
+                                ) {
+                                    break 'stream reason;
+                                }
+                            }
+                        }
+                        Some(Err(e)) => {
+                            break 'stream format!("Legacy SSE event stream read failed: {e}");
+                        }
+                        None => {
+                            if !buf.is_empty() {
+                                let line_bytes = buf.strip_suffix(b"\r").unwrap_or(&buf);
+                                if let Err(reason) = append_data_line(
+                                    line_bytes,
+                                    &mut data_lines,
+                                    &mut pending_event_bytes,
+                                ) {
+                                    break 'stream reason;
+                                }
+                                buf.clear();
+                            }
+                            dispatch_event(&mut data_lines, &mut pending_event_bytes, &state_task);
+                            break 'stream "Legacy SSE event stream closed".to_string();
+                        }
+                    }
+                },
             };
 
             if let Ok(mut guard) = state_task.lock() {
@@ -2254,8 +2314,10 @@ impl McpService {
             Ok(())
         };
         if let Some(previous) = running.remove(&effective_name) {
+            self.remove_running_tools_cache_entry(&effective_name);
             drop(running);
-            self.finish_server_stop(&effective_name, previous).await;
+            self.publish_tool_catalog_snapshot();
+            Self::discard_unpublished_server_state(previous).await;
             running = self.running.lock().await;
         }
         {
@@ -2287,6 +2349,11 @@ impl McpService {
                 {
                     entry.pending_start = None;
                 }
+                self.record_diag(&effective_name, |d| {
+                    d.connection_state = "stopped".into();
+                    d.lifecycle_status = "stopped".into();
+                    d.last_error = None;
+                });
                 return Err(format!(
                     "MCP server `{effective_name}` disabled during startup"
                 ));
@@ -3372,7 +3439,7 @@ impl McpService {
         }
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let mut buf = String::new();
+        let mut buf: Vec<u8> = Vec::new();
         let mut pending_event: Option<String> = None;
         let mut stream = resp.bytes_stream();
         let mut timed_out = false;
@@ -3380,9 +3447,10 @@ impl McpService {
         loop {
             match tokio::time::timeout_at(deadline, stream.next()).await {
                 Ok(Some(Ok(chunk))) => {
-                    buf.push_str(&String::from_utf8_lossy(&chunk));
-                    while let Some(pos) = buf.find('\n') {
-                        let line = buf[..pos].trim_end_matches('\r').to_string();
+                    buf.extend_from_slice(&chunk);
+                    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                        let line_bytes = buf[..pos].strip_suffix(b"\r").unwrap_or(&buf[..pos]);
+                        let line = String::from_utf8_lossy(line_bytes).into_owned();
                         buf.drain(..=pos);
                         if let Some(ep) = parse_sse_endpoint_line(
                             &line,
@@ -3409,7 +3477,8 @@ impl McpService {
         }
 
         // Check any trailing line without newline (for one-shot non-streaming mock responses)
-        for line in buf.lines() {
+        let trailing = String::from_utf8_lossy(&buf);
+        for line in trailing.lines() {
             let line = line.trim_end_matches('\r');
             if let Some(ep) =
                 parse_sse_endpoint_line(line, base_url, is_sse_content_type, &mut pending_event)
@@ -16291,20 +16360,20 @@ done"#,
         };
         use tokio::sync::mpsc;
 
-        let ok_tx_slot: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>> =
+        let ok_tx_slot: Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>> =
             Arc::new(Mutex::new(None));
         let ok_tx_get = Arc::clone(&ok_tx_slot);
         let ok_tx_post = Arc::clone(&ok_tx_slot);
 
-        let bad_tx_slot: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>> =
+        let bad_tx_slot: Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>> =
             Arc::new(Mutex::new(None));
         let bad_tx_get = Arc::clone(&bad_tx_slot);
         let bad_tx_post = Arc::clone(&bad_tx_slot);
 
-        let make_sse_response = |slot: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>,
+        let make_sse_response = |slot: Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>,
                                  endpoint: &'static str| {
-            let (tx, rx) = mpsc::unbounded_channel::<String>();
-            let _ = tx.send(format!("event: endpoint\ndata: {endpoint}\n\n"));
+            let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+            let _ = tx.send(format!("event: endpoint\ndata: {endpoint}\n\n").into_bytes());
             *slot.lock().unwrap() = Some(tx);
             let stream = futures_util::stream::unfold(rx, |mut rx| async move {
                 rx.recv()
@@ -16343,13 +16412,24 @@ done"#,
                                 }]
                             }),
                             "tools/call" => json!({
-                                "content": [{ "type": "text", "text": "sse-202-ok" }]
+                                "content": [{ "type": "text", "text": "café-中文-ok" }]
                             }),
                             _ => json!({}),
                         };
                         let msg = json!({ "jsonrpc": "2.0", "id": id, "result": result });
                         if let Some(tx) = slot.lock().unwrap().as_ref() {
-                            let _ = tx.send(format!("event: message\ndata: {msg}\n\n"));
+                            let frame = format!("event: message\ndata: {msg}\n\n").into_bytes();
+                            if method == "tools/call" {
+                                let split_at = frame
+                                    .windows(2)
+                                    .position(|w| w == "é".as_bytes())
+                                    .map(|pos| pos + 1)
+                                    .unwrap();
+                                let _ = tx.send(frame[..split_at].to_vec());
+                                let _ = tx.send(frame[split_at..].to_vec());
+                            } else {
+                                let _ = tx.send(frame);
+                            }
                         }
                         StatusCode::ACCEPTED
                     }
@@ -16370,7 +16450,8 @@ done"#,
                         let id = req.get("id").cloned().unwrap_or(json!(1));
                         let msg = json!({ "jsonrpc": "2.0", "id": id, "result": {} });
                         if let Some(tx) = slot.lock().unwrap().as_ref() {
-                            let _ = tx.send(format!("event: message\ndata: {msg}\n\n"));
+                            let _ =
+                                tx.send(format!("event: message\ndata: {msg}\n\n").into_bytes());
                         }
                         StatusCode::ACCEPTED
                     }
@@ -16399,7 +16480,7 @@ done"#,
             .call_tool("legacy-202", "sse_echo", json!({}))
             .await
             .unwrap();
-        assert_eq!(call_res["content"][0]["text"], "sse-202-ok");
+        assert_eq!(call_res["content"][0]["text"], "café-中文-ok");
 
         // 2. Legacy SSE server pushing malformed `result: {}` (missing `tools` array) on GET stream must fail
         mcp.save_server_config(
