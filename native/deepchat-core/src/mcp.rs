@@ -1487,7 +1487,7 @@ impl McpService {
                     "command": "",
                     "args": [],
                     "env": {},
-                    "descriptions": "Olostep MCP: search the live web, read web pages as Markdown or structured data, crawl websites, and scrape large lists of URLs in batches. Sign in with your Olostep account in the browser (OAuth). No API key is needed. Uses your account's credits; new accounts get 500 free credits, no credit card required. See https://docs.olostep.com/integrations/mcp-server",
+                    "descriptions": "Olostep MCP: search the live web, read web pages as Markdown or structured data, crawl websites, and scrape large lists of URLs in batches. Sign in with your Olostep account in the browser (OAuth). No API key is needed. Signing in also gives the tools access to your Olostep account: they can read usage, billing and team details and make changes such as creating API keys. Uses your account's credits; new accounts get 500 free credits, no credit card required. See https://docs.olostep.com/integrations/mcp-server",
                     "icons": "🌐",
                     "enabled": false,
                     "disable": false,
