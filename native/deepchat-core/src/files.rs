@@ -1209,6 +1209,16 @@ struct Alternate {
     in_fallback: bool,
 }
 
+/// Notes `text` in the preferred content of the blocks it is in. Spaces alone are no text: a paragraph
+/// of them is left out.
+fn mark_text(alternates: &mut [Alternate], text: &str) {
+    if !text.trim().is_empty() {
+        for alternate in alternates.iter_mut().filter(|a| !a.in_fallback) {
+            alternate.has_text = true;
+        }
+    }
+}
+
 fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<String, String> {
     let mut tables = tables::Tables::default();
     let mut lines = Vec::new();
@@ -1261,10 +1271,9 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
                 "txbxContent" if copied_boxes > 0 => copied_boxes -= 1,
                 _ => {}
             },
-            Ok(XmlEvent::Text(_) | XmlEvent::GeneralRef(_)) if in_text => {
-                for alternate in alternates.iter_mut().filter(|a| !a.in_fallback) {
-                    alternate.has_text = true;
-                }
+            Ok(XmlEvent::Text(e)) if in_text => mark_text(&mut alternates, e.as_ref()),
+            Ok(XmlEvent::GeneralRef(e)) if in_text => {
+                mark_text(&mut alternates, &decode_xml_ref(e.as_ref()));
             }
             _ => {}
         }
@@ -4635,13 +4644,20 @@ mod tests {
             ),
             "Done ✅"
         );
-        assert_eq!(
-            text(&format!(
-                "<w:p><mc:AlternateContent><mc:Choice><dgm:relIds r:dm=\"rId1\"/></mc:Choice>\
-                 <mc:Fallback>{text_box}{text_box}</mc:Fallback></mc:AlternateContent></w:p>"
-            )),
-            "Draft\nDraft"
-        );
+        for unread in [
+            r#"<dgm:relIds r:dm="rId1"/>"#,
+            r#"<w:t xml:space="preserve"> </w:t>"#,
+            "<w:t>&#160;</w:t>",
+        ] {
+            assert_eq!(
+                text(&format!(
+                    "<w:p><mc:AlternateContent><mc:Choice>{unread}</mc:Choice>\
+                     <mc:Fallback>{text_box}{text_box}</mc:Fallback></mc:AlternateContent></w:p>"
+                )),
+                "Draft\nDraft",
+                "{unread}"
+            );
+        }
     }
 
     #[test]
