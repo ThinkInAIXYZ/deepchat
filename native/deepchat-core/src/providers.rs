@@ -47,6 +47,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "aiapi-network",
     "tokendance",
     "quicksilverpro",
+    "lxmone",
     "anonrouter",
     "cheaper-inference",
     "api-route",
@@ -142,6 +143,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
 
 const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
     "tokendance",
+    "lxmone",
     "cheaper-inference",
     "api-route",
     "atlascloud",
@@ -1332,6 +1334,17 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
         "https://api.quicksilverpro.io/v1",
     ),
     preset(
+        "lxmone",
+        "lxmone.xyz",
+        "openai-completions",
+        "https://lxmone.xyz/v1",
+        "https://lxmone.xyz",
+        "https://lxmone.xyz/keys",
+        "https://lxmone.xyz/docs/",
+        "https://lxmone.xyz/model-plaza",
+        "https://lxmone.xyz/v1",
+    ),
+    preset(
         "beatapi",
         "BeatAPI",
         "openai-completions",
@@ -2361,6 +2374,47 @@ fn is_non_chat_catalog_model_id(model_id: &str) -> bool {
         .any(|pattern| lower.contains(pattern))
 }
 
+fn is_lxmone_image_model_id(lower: &str) -> bool {
+    lower.contains("gpt-image")
+        || lower.contains("seedream")
+        || lower.contains("nano-banana")
+        || lower.contains("imagen")
+        || lower.contains("dall-e")
+        || lower.starts_with("flux")
+}
+
+fn is_lxmone_unsupported_media_model_id(lower: &str) -> bool {
+    lower.ends_with("-edit")
+        || lower.contains("embed")
+        || lower.contains("rerank")
+        || lower.contains("audio")
+        || lower.contains("speech")
+        || lower.contains("tts")
+        || lower.contains("whisper")
+        || lower.contains("-asr")
+        || lower.contains("transcri")
+        || lower.contains("music")
+        || lower.contains("suno")
+        || lower.contains("video")
+        || lower.contains("seedance")
+        || lower.contains("happywan")
+        || lower.starts_with("wan2")
+        || lower.starts_with("wan3")
+        || lower.starts_with("sd-2.")
+        || lower.starts_with("sd2.")
+        || lower.contains("omni-flash")
+        || lower.contains("gemini-omni-")
+        || lower.contains("veo")
+        || lower.contains("kling")
+        || lower.contains("vidu")
+        || lower.contains("sora")
+        || lower.contains("runway")
+        || lower.contains("luma")
+        || lower.contains("pixverse")
+        || lower.contains("hailuo")
+        || lower.contains("minimax-h")
+}
+
 fn provider_db_backed_config(provider_id: &str) -> Option<(&'static str, &'static str)> {
     let lower = provider_id.trim().to_ascii_lowercase();
     PROVIDER_DB_BACKED_PROVIDERS
@@ -2421,6 +2475,113 @@ fn bundled_preset_models_for_provider(provider_id: &str) -> Vec<Value> {
             "maxTokens": 16000,
             "description": "TypeSafe's System One decision model, served through Workers AI.",
         })],
+        "lxmone" => vec![
+            json!({
+                "id": "gpt-6.2-sol",
+                "name": "GPT-6.2 Sol",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": true,
+                "functionCall": true,
+                "reasoning": true,
+                "enableSearch": false,
+                "type": "chat",
+                "contextLength": 1_050_000,
+                "maxTokens": 128_000,
+            }),
+            json!({
+                "id": "gemini-4-hydrogen",
+                "name": "Gemini 4 Hydrogen",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": true,
+                "functionCall": true,
+                "reasoning": true,
+                "enableSearch": true,
+                "type": "chat",
+                "contextLength": 1_048_576,
+                "maxTokens": 65_536,
+            }),
+            json!({
+                "id": "claude-fable-5-1-kiro",
+                "name": "Claude Fable 5.1",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": true,
+                "functionCall": true,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "chat",
+                "contextLength": 1_000_000,
+                "maxTokens": 128_000,
+            }),
+            json!({
+                "id": "claude-opus-5-5-kiro",
+                "name": "Claude Opus 5.5",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": true,
+                "functionCall": true,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "chat",
+                "contextLength": 1_000_000,
+                "maxTokens": 128_000,
+            }),
+            json!({
+                "id": "seedream-5.5",
+                "name": "Seedream 5.5",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": false,
+                "functionCall": false,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "imageGeneration",
+                "contextLength": 32_000,
+                "maxTokens": 4_096,
+            }),
+            json!({
+                "id": "gpt-image-2.6",
+                "name": "GPT Image 2.6",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": false,
+                "functionCall": false,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "imageGeneration",
+                "contextLength": 32_000,
+                "maxTokens": 4_096,
+            }),
+            json!({
+                "id": "nano-banana-3",
+                "name": "Nano Banana 3",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": false,
+                "functionCall": false,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "imageGeneration",
+                "contextLength": 32_000,
+                "maxTokens": 4_096,
+            }),
+        ],
         _ => Vec::new(),
     }
 }
@@ -4044,6 +4205,23 @@ impl ProviderCatalogService {
         if provider_id.eq_ignore_ascii_case("quicksilverpro") && lower == "deepseek-v4.1-flash-1214"
         {
             caps.vision = true;
+        }
+        if provider_id.eq_ignore_ascii_case("lxmone") {
+            if is_lxmone_image_model_id(&lower) {
+                caps.model_type = "imageGeneration".into();
+                caps.vision = false;
+                caps.function_call = false;
+                caps.reasoning = false;
+            } else if matches!(lower.as_str(), "gpt-6.2-sol" | "gemini-4-hydrogen") {
+                caps.vision = true;
+                caps.reasoning = true;
+            } else if matches!(
+                lower.as_str(),
+                "claude-fable-5-1-kiro" | "claude-opus-5-5-kiro"
+            ) {
+                caps.vision = true;
+                caps.reasoning = false;
+            }
         }
         if is_text_only_input_provider(provider_id) {
             caps.vision = false;
@@ -7280,6 +7458,71 @@ impl ProviderCatalogService {
             models.retain(|model| model["type"] == "chat");
             return Ok(models);
         }
+        if pid_lower == "lxmone" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if model_id.is_empty()
+                    || item.get("available").and_then(Value::as_bool) == Some(false)
+                    || seen.contains(model_id)
+                {
+                    continue;
+                }
+                let lower = model_id.to_ascii_lowercase();
+                if lower.ends_with("-edit") {
+                    continue;
+                }
+                let declared_kind = item
+                    .get("purpose")
+                    .or_else(|| item.get("type"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let kind = match declared_kind.as_deref() {
+                    Some("video" | "audio" | "embedding" | "embeddings" | "rerank") => continue,
+                    Some("image") => "imageGeneration",
+                    Some("language" | "text" | "chat") => "chat",
+                    _ if is_lxmone_image_model_id(&lower) => "imageGeneration",
+                    _ if is_lxmone_unsupported_media_model_id(&lower) => continue,
+                    _ => "chat",
+                };
+                seen.insert(model_id.to_owned());
+                let caps = self.resolve_model_capabilities(provider_id, model_id);
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model_id);
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": name,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": kind,
+                    "isCustom": false,
+                    "vision": kind == "chat" && caps.vision,
+                    "functionCall": kind == "chat" && caps.function_call,
+                    "reasoning": kind == "chat" && caps.reasoning,
+                    "enableSearch": kind == "chat" && caps.enable_search,
+                    "contextLength": caps.context_length,
+                });
+                if let Some(ctx) = positive_u64(item.get("context_length")) {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(max) = positive_u64(item.get("max_output_tokens"))
+                    .or_else(|| positive_u64(item.get("max_tokens")))
+                {
+                    entry["maxTokens"] = json!(max);
+                } else if !caps.derived_max_tokens {
+                    entry["maxTokens"] = json!(caps.max_tokens);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
         if pid_lower == "oaklm" {
             return Ok(self.discover_openai_derived_models(provider_id, "openrouter", &records));
         }
@@ -8101,7 +8344,7 @@ impl ProviderCatalogService {
 
         if matches!(
             pid_lower.as_str(),
-            "nodecode" | "llmhub" | "trace-engine" | "aiapi-network" | "quicksilverpro"
+            "nodecode" | "llmhub" | "trace-engine" | "aiapi-network" | "quicksilverpro" | "lxmone"
         ) && self.resolve_provider_secret(&p).trim().is_empty()
         {
             return Err("API key is required".into());
@@ -14212,7 +14455,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 149);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 150);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -14325,8 +14568,8 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 95);
-        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 72);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 96);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 73);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
         assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 28);
@@ -14687,6 +14930,19 @@ mod tests {
                 .unwrap_err()
                 .contains("API key")
         );
+        {
+            let mut lxmone_live = preset("lxmone").clone();
+            assert_eq!(lxmone_live.base_url, "https://lxmone.xyz/v1");
+            lxmone_live.base_url = format!("http://{addr}/v1/");
+            for (key, ok) in [("test-key", true), ("invalid", false)] {
+                lxmone_live.api_key = key.into();
+                let check = svc
+                    .test_connection_for_provider(&lxmone_live)
+                    .await
+                    .unwrap();
+                assert_eq!(check["isOk"], ok, "lxmone");
+            }
+        }
         srv.abort();
 
         let models = svc
@@ -14741,6 +14997,98 @@ mod tests {
                 assert_eq!(caps.vision, vision, "{id} refreshed={refreshed}");
             }
         }
+
+        let lxmone = preset("lxmone").clone();
+        assert_eq!(lxmone.name, "lxmone.xyz");
+        assert!(!lxmone.enable);
+        assert!(lxmone.api_key.is_empty());
+        assert_eq!(lxmone.api_type, "openai-completions");
+        assert_eq!(lxmone.base_url, "https://lxmone.xyz/v1");
+        assert_eq!(
+            lxmone
+                .extra
+                .pointer("/websites/docs")
+                .and_then(Value::as_str),
+            Some("https://lxmone.xyz/docs/")
+        );
+        assert_eq!(
+            lxmone
+                .extra
+                .pointer("/websites/apiKey")
+                .and_then(Value::as_str),
+            Some("https://lxmone.xyz/keys")
+        );
+        assert!(
+            svc.refresh_remote_models("lxmone")
+                .await
+                .unwrap_err()
+                .contains("API key")
+        );
+        let lxmone_empty = svc.test_connection_for_provider(&lxmone).await.unwrap();
+        assert_eq!(lxmone_empty["isOk"], false);
+
+        let bundled = svc.db_models_for_provider("lxmone");
+        let bundled_ids: Vec<_> = bundled.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            bundled_ids,
+            [
+                "gpt-6.2-sol",
+                "gemini-4-hydrogen",
+                "claude-fable-5-1-kiro",
+                "claude-opus-5-5-kiro",
+                "seedream-5.5",
+                "gpt-image-2.6",
+                "nano-banana-3",
+            ]
+        );
+        assert!(bundled.iter().all(|m| m["enabled"] == false));
+
+        let lxmone_discovered = svc
+            .discover_models_from_payload(
+                &lxmone,
+                &json!({"data":[
+                    {"id":"gpt-6.2-sol"},
+                    {"id":"gemini-4-hydrogen"},
+                    {"id":"claude-fable-5-1-kiro"},
+                    {"id":"claude-opus-5-5-kiro"},
+                    {"id":"seedream-5.5"},
+                    {"id":"gpt-image-2.6"},
+                    {"id":"nano-banana-3"},
+                    {"id":"gpt-image-2.6-edit"},
+                    {"id":"seedance-2.6-flash"},
+                    {"id":"happywan"},
+                    {"id":"wan3.0-video"},
+                    {"id":"veo-3-video","purpose":"video"},
+                    {"id":"whisper-1","purpose":"audio"},
+                    {"id":"text-embedding-3-small"},
+                    {"id":"unavailable-model","available":false}
+                ]}),
+            )
+            .unwrap();
+        let discovered_ids: Vec<_> = lxmone_discovered
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            discovered_ids,
+            [
+                "gpt-6.2-sol",
+                "gemini-4-hydrogen",
+                "claude-fable-5-1-kiro",
+                "claude-opus-5-5-kiro",
+                "seedream-5.5",
+                "gpt-image-2.6",
+                "nano-banana-3",
+            ]
+        );
+        assert_eq!(lxmone_discovered[0]["type"], "chat");
+        assert_eq!(lxmone_discovered[0]["vision"], true);
+        assert_eq!(lxmone_discovered[2]["type"], "chat");
+        assert_eq!(lxmone_discovered[2]["vision"], true);
+        assert_eq!(lxmone_discovered[2]["reasoning"], false);
+        assert_eq!(lxmone_discovered[4]["type"], "imageGeneration");
+        assert_eq!(lxmone_discovered[5]["type"], "imageGeneration");
+        assert_eq!(lxmone_discovered[6]["type"], "imageGeneration");
 
         let models = svc
             .discover_models_from_payload(

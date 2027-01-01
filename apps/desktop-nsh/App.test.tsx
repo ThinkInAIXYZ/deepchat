@@ -66,6 +66,12 @@ test('uses the QuickSilver Pro color mark for the provider', async () => {
   expect(resolveProviderIcon('quicksilverpro')).toEqual({ src: mark.default })
 })
 
+test('uses the lxmone.xyz color mark for the provider', async () => {
+  const { resolveProviderIcon } = await import('./src/ui/ProviderIcon')
+  const mark = await import('./assets/llm-icons/lxmone.svg')
+  expect(resolveProviderIcon('lxmone')).toEqual({ src: mark.default })
+})
+
 test('uses monochrome provider marks and prefers the routed model family', async () => {
   const { resolveProviderIcon: icon } = await import('./src/ui/ProviderIcon')
   for (const id of ['haryai', 'spicyapi']) {
