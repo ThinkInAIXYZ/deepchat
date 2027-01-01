@@ -263,15 +263,19 @@ export function ProvidersPage() {
     }
     detailLoading.set(true)
     try {
-      const dbModels = await createModelClient().getDbProviderModels(provider.id)
+      const catalog = await createModelClient().getProviderCatalog(provider.id)
       if (seq !== modelRequestSeq || activeProvider()?.id !== provider.id) return
-      if (dbModels.length > 0) {
+      const baseModels =
+        catalog.providerModels.length > 0 ? catalog.providerModels : catalog.dbProviderModels
+      const customIds = new Set(catalog.customModels.map((m) => m.id))
+      const models = [...baseModels.filter((m) => !customIds.has(m.id)), ...catalog.customModels]
+      if (models.length > 0) {
         providerModels.set(
-          dbModels.map((m) => ({
+          models.map((m) => ({
             id: m.id,
             name: m.name || m.id,
             enabled: m.enabled !== false,
-            isCustom: Boolean(m.isCustom),
+            isCustom: Boolean(m.isCustom) || customIds.has(m.id),
             reasoning: Boolean(m.reasoning),
             vision: Boolean(m.vision),
             functionCall: Boolean(m.functionCall),
