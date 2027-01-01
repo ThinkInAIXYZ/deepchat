@@ -1367,16 +1367,21 @@ pub fn extract_xlsx(path: &Path) -> Result<String, String> {
             continue;
         }
         let mut section = format!("## Sheet {}\n", idx + 1);
+        let width = rows.iter().map(Vec::len).max().unwrap_or_default();
         for (r_idx, row) in rows.iter().enumerate() {
-            let escaped: Vec<String> = row
+            let mut escaped: Vec<String> = row
                 .iter()
                 .map(|c| escape_markdown_table_pipes(&normalize_table_cell(c)))
                 .collect();
+            // Markdown drops cells beyond the header width.
+            if r_idx == 0 {
+                escaped.resize(width, String::new());
+            }
             section.push_str("| ");
             section.push_str(&escaped.join(" | "));
             section.push_str(" |\n");
             if r_idx == 0 {
-                let sep: Vec<&str> = row.iter().map(|_| "---").collect();
+                let sep = vec!["---"; width];
                 section.push_str("| ");
                 section.push_str(&sep.join(" | "));
                 section.push_str(" |\n");
@@ -4660,12 +4665,18 @@ mod tests {
             )
             .unwrap();
             z.write_all(
-                b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row><row><c t=\"s\"><v>2</v></c><c t=\"s\"><v>3</v></c></row></sheetData></worksheet>",
+                b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row><row><c t=\"s\"><v>2</v></c><c t=\"s\"><v>3</v></c></row><row><c r=\"C3\"><v>7</v></c></row></sheetData></worksheet>",
             )
             .unwrap();
             z.finish().unwrap();
         }
         let xlsx_doc = extract_document(&xlsx_path).unwrap();
+        assert!(
+            xlsx_doc
+                .text
+                .contains("| Name | Notes |  |\n| --- | --- | --- |")
+        );
+        assert!(xlsx_doc.text.contains("|  |  | 7 |"));
         assert!(xlsx_doc.text.contains(r"| Ada | Line1 Line2 Col\\\|Pipe |"));
 
         // DOCX with intro paragraph + Heading1 + Heading2
