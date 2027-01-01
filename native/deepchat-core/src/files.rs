@@ -2604,17 +2604,21 @@ pub fn extract_pdf_text(path: &Path) -> Result<(String, usize), String> {
 /// Pure-Rust HTML-to-Markdown converter replacing `turndown`.
 pub fn html_to_markdown(html: &str) -> String {
     let strip_script =
-        Regex::new(r"(?is)<(script|style|noscript)\b[^>]*>.*?</(script|style|noscript)>").unwrap();
+        Regex::new(r"(?is)<(script|style|noscript)(?:[\s/][^>]*)?>.*?</(script|style|noscript)>")
+            .unwrap();
     let cleaned = strip_script.replace_all(html, "");
     let mut text = cleaned.into_owned();
     let replacements = [
-        (r"(?is)<h1\b[^>]*>(.*?)</h1>", "\n# $1\n"),
-        (r"(?is)<h2\b[^>]*>(.*?)</h2>", "\n## $1\n"),
-        (r"(?is)<h3\b[^>]*>(.*?)</h3>", "\n### $1\n"),
-        (r"(?is)<(strong|b)\b[^>]*>(.*?)</(strong|b)>", "**$2**"),
-        (r"(?is)<(em|i)\b[^>]*>(.*?)</(em|i)>", "*$2*"),
-        (r"(?is)<code\b[^>]*>(.*?)</code>", "`$1`"),
-        (r"(?is)<li\b[^>]*>(.*?)</li>", "\n- $1"),
+        (r"(?is)<h1(?:[\s/][^>]*)?>(.*?)</h1>", "\n# $1\n"),
+        (r"(?is)<h2(?:[\s/][^>]*)?>(.*?)</h2>", "\n## $1\n"),
+        (r"(?is)<h3(?:[\s/][^>]*)?>(.*?)</h3>", "\n### $1\n"),
+        (
+            r"(?is)<(strong|b)(?:[\s/][^>]*)?>(.*?)</(strong|b)>",
+            "**$2**",
+        ),
+        (r"(?is)<(em|i)(?:[\s/][^>]*)?>(.*?)</(em|i)>", "*$2*"),
+        (r"(?is)<code(?:[\s/][^>]*)?>(.*?)</code>", "`$1`"),
+        (r"(?is)<li(?:[\s/][^>]*)?>(.*?)</li>", "\n- $1"),
         (r"(?is)<br\s*/?>", "\n"),
         (r"(?is)</p>", "\n\n"),
         (r"(?is)<[^>]+>", ""),
@@ -4381,6 +4385,26 @@ mod tests {
     }
 
     #[test]
+    fn html_tags_with_a_shared_prefix_are_not_mixed_up() {
+        assert_eq!(
+            html_to_markdown("<body><p>One<br>two <b>bold</b></p></body>"),
+            "One\ntwo **bold**"
+        );
+        assert_eq!(
+            html_to_markdown(r#"<p><img src="a.png">Text <i class="x">slanted</i></p>"#),
+            "Text *slanted*"
+        );
+        assert_eq!(
+            html_to_markdown(r#"<link rel="icon"><p>Intro</p><ul><li>First</li></ul>"#),
+            "Intro\n\n- First"
+        );
+        assert_eq!(
+            html_to_markdown("<b-note>plain <b>bold</b></b-note>"),
+            "plain **bold**"
+        );
+    }
+
+    #[test]
     fn office_tables_preserve_columns_and_limit_untrusted_repeats() {
         let word = r#"<w:tbl><w:tr><w:tc><w:gridSpan w:val="2"/><w:p><w:t>Title</w:t></w:p></w:tc><w:tc><w:p><w:t>Note</w:t></w:p></w:tc></w:tr>
             <w:tr><w:tc><w:p><w:t>a|b</w:t></w:p></w:tc><w:tc/><w:tc><w:p><w:t>x</w:t></w:p><w:p><w:t>y</w:t></w:p></w:tc></w:tr></w:tbl>"#;
@@ -4406,22 +4430,6 @@ mod tests {
         assert_eq!(
             odt_text(&odf.replace("2", "999999999999999999999")),
             "Title\nTea\n4"
-        );
-    }
-
-    #[test]
-    fn html_tags_with_a_shared_prefix_are_not_mixed_up() {
-        assert_eq!(
-            html_to_markdown("<body><p>One<br>two <b>bold</b></p></body>"),
-            "One\ntwo **bold**"
-        );
-        assert_eq!(
-            html_to_markdown(r#"<p><img src="a.png">Text <i class="x">slanted</i></p>"#),
-            "Text *slanted*"
-        );
-        assert_eq!(
-            html_to_markdown(r#"<link rel="icon"><p>Intro</p><ul><li>First</li></ul>"#),
-            "Intro\n\n- First"
         );
     }
 
