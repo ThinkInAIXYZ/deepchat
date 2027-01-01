@@ -47,6 +47,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "aiapi-network",
     "tokendance",
     "quicksilverpro",
+    "stochedge",
     "anonrouter",
     "cheaper-inference",
     "api-route",
@@ -200,6 +201,7 @@ const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
     "trace-engine",
     "oaklm",
     "haryai",
+    "stochedge",
     "sidehop",
     "cysuo",
     "genmagic",
@@ -1330,6 +1332,17 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
         "https://quicksilverpro.io/docs/",
         "https://quicksilverpro.io/models/",
         "https://api.quicksilverpro.io/v1",
+    ),
+    preset(
+        "stochedge",
+        "StochEdge",
+        "openai-completions",
+        "https://api.stochedge.com/v1",
+        "https://www.stochedge.com",
+        "https://www.stochedge.com/tokens",
+        "https://docs.stochedge.com",
+        "https://www.stochedge.com/models",
+        "https://api.stochedge.com/v1",
     ),
     preset(
         "beatapi",
@@ -3816,6 +3829,31 @@ impl ProviderCatalogService {
                 return Some((up_id.to_string(), found.clone()));
             }
         }
+        // StochEdge exposes unprefixed official vendor model IDs (claude-*, gpt-*, gemini-*).
+        if provider_id.eq_ignore_ascii_case("stochedge") {
+            let lower = model_id.to_ascii_lowercase();
+            let up_id = if lower.starts_with("claude-") {
+                Some("anthropic")
+            } else if lower.starts_with("gpt-") {
+                Some("openai")
+            } else if lower.starts_with("gemini-") {
+                Some("google")
+            } else {
+                None
+            };
+            if let Some(up_id) = up_id
+                && let Some(models) = db
+                    .providers
+                    .get(up_id)
+                    .and_then(|e| e.get("models"))
+                    .and_then(Value::as_array)
+                && let Some(found) = models
+                    .iter()
+                    .find(|m| m.get("id").and_then(Value::as_str) == Some(model_id))
+            {
+                return Some((up_id.to_string(), found.clone()));
+            }
+        }
         None
     }
 
@@ -4044,6 +4082,19 @@ impl ProviderCatalogService {
         if provider_id.eq_ignore_ascii_case("quicksilverpro") && lower == "deepseek-v4.1-flash-1214"
         {
             caps.vision = true;
+        }
+        // Fallback when bundled model-db is absent or has not yet added a new StochEdge model.
+        if provider_id.eq_ignore_ascii_case("stochedge") {
+            let is_claude_5 = lower.starts_with("claude-opus-5")
+                || lower.starts_with("claude-sonnet-5")
+                || lower.starts_with("claude-haiku-5")
+                || lower.starts_with("claude-fable-5");
+            if is_claude_5 || lower.starts_with("gpt-6") {
+                caps.vision = true;
+            }
+            if is_claude_5 || lower.starts_with("gpt-6") || lower.starts_with("gemini-4") {
+                caps.reasoning = true;
+            }
         }
         if is_text_only_input_provider(provider_id) {
             caps.vision = false;
@@ -7321,6 +7372,13 @@ impl ProviderCatalogService {
             if pid_lower == "nodecode" && model_id != "nodecode-cyber-v1" {
                 continue;
             }
+            if pid_lower == "stochedge"
+                && !item["supported_endpoint_types"]
+                    .as_array()
+                    .is_some_and(|types| types.iter().any(|t| t == "openai"))
+            {
+                continue;
+            }
             if pid_lower == "llmhub" {
                 static IMAGE_ROUTES: OnceLock<Regex> = OnceLock::new();
                 let image = IMAGE_ROUTES.get_or_init(|| {
@@ -7542,11 +7600,14 @@ impl ProviderCatalogService {
                 }
             }
 
-            seen.insert(model_id.to_string());
             let caps = self.resolve_model_capabilities(provider_id, model_id);
             let model_type = endpoint_outcome
                 .model_type
                 .unwrap_or(caps.model_type.as_str());
+            if pid_lower == "stochedge" && model_type != "chat" {
+                continue;
+            }
+            seen.insert(model_id.to_string());
             let group = if pid_lower == "zenmux" {
                 "ZenMux"
             } else {
@@ -8101,7 +8162,12 @@ impl ProviderCatalogService {
 
         if matches!(
             pid_lower.as_str(),
-            "nodecode" | "llmhub" | "trace-engine" | "aiapi-network" | "quicksilverpro"
+            "nodecode"
+                | "llmhub"
+                | "trace-engine"
+                | "aiapi-network"
+                | "quicksilverpro"
+                | "stochedge"
         ) && self.resolve_provider_secret(&p).trim().is_empty()
         {
             return Err("API key is required".into());
@@ -14212,7 +14278,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 149);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 150);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -14325,11 +14391,68 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 95);
-        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 72);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 96);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 73);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
         assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 28);
+    }
+
+    #[test]
+    fn stochedge_resolves_bundled_vendor_model_capabilities() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+        let storage = Arc::new(StorageRuntime::start(tmp.path().to_path_buf()).unwrap());
+        let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            tmp.path().to_path_buf(),
+            tmp.path().to_path_buf(),
+            repo_resources,
+            "1.2.1-test".into(),
+            Some([9u8; 32]),
+            Arc::new(|_, _| {}),
+            Arc::new(StandaloneHostBridge),
+        ));
+        let oauth = Arc::new(OAuthManager::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+        ));
+        let svc = ProviderCatalogService::new(storage, handle, ctx, oauth);
+        let providers = svc.list_providers_raw().unwrap();
+        let stochedge = providers.iter().find(|p| p.id == "stochedge").unwrap();
+
+        let models = svc
+            .discover_models_from_payload(
+                stochedge,
+                &json!({"data":[
+                    {"id":"claude-opus-5-6","owned_by":"claude","supported_endpoint_types":["anthropic","openai"]},
+                    {"id":"gpt-6.3-astra","owned_by":"openai","supported_endpoint_types":["openai"]},
+                    {"id":"gemini-4-neon","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(models.len(), 3);
+        for refreshed in [false, true] {
+            if refreshed {
+                svc.persist_discovered_models("stochedge", &models, "remote")
+                    .unwrap();
+            }
+            for (model, expected_ctx) in models.iter().zip([1_000_000u64, 1_050_000, 1_048_576]) {
+                let id = model["id"].as_str().unwrap();
+                assert_eq!(model["vision"], true, "{id}");
+                assert_eq!(model["reasoning"], true, "{id}");
+                assert_eq!(model["functionCall"], true, "{id}");
+                assert_eq!(model["contextLength"], expected_ctx, "{id}");
+                let (caps, _) = svc.generation_profile("stochedge", id, &json!({}));
+                assert!(caps.vision, "{id} refreshed={refreshed}");
+                assert!(caps.reasoning, "{id} refreshed={refreshed}");
+                assert_eq!(
+                    caps.context_length, expected_ctx,
+                    "{id} refreshed={refreshed}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -14635,6 +14758,7 @@ mod tests {
             ("llmhub", "llmhub.com.cn"),
             ("aiapi-network", "aiapi.network"),
             ("quicksilverpro", "quicksilverpro.io"),
+            ("stochedge", "stochedge.com"),
             ("nodecode", "nodecode.ai"),
             ("haryai", "haryai.com"),
             ("oaklm", "oaklm.com"),
@@ -14739,6 +14863,53 @@ mod tests {
                 assert_eq!(model["vision"], vision, "{id}");
                 let (caps, _) = svc.generation_profile("quicksilverpro", id, &json!({}));
                 assert_eq!(caps.vision, vision, "{id} refreshed={refreshed}");
+            }
+        }
+
+        let models = svc
+            .discover_models_from_payload(
+                preset("stochedge"),
+                &json!({"data":[
+                    {"id":"claude-opus-5-6","owned_by":"claude","supported_endpoint_types":["anthropic","openai"]},
+                    {"id":"gpt-6.3-astra","owned_by":"openai","supported_endpoint_types":["openai"]},
+                    {"id":"gemini-4-neon","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]},
+                    {"id":"gemini-2.0-flash-lite","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]},
+                    {"id":"responses-only","owned_by":"openai","supported_endpoint_types":["openai-response"]},
+                    {"id":"text-embedding-ada-002","owned_by":"openai","supported_endpoint_types":["embeddings"]},
+                    {"id":"text-embedding-3-small","owned_by":"openai","supported_endpoint_types":["openai","embeddings"]},
+                    {"id":"text-embedding-3-large","owned_by":"openai"},
+                    {"id":"gpt-image-1","owned_by":"openai","supported_endpoint_types":["openai"]},
+                    {"id":"untagged","owned_by":"openai"}
+                ]}),
+            )
+            .unwrap();
+        let ids: Vec<_> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            [
+                "claude-opus-5-6",
+                "gpt-6.3-astra",
+                "gemini-4-neon",
+                "gemini-2.0-flash-lite"
+            ]
+        );
+        for refreshed in [false, true] {
+            if refreshed {
+                svc.persist_discovered_models("stochedge", &models, "remote")
+                    .unwrap();
+            }
+            for (model, expected_reasoning) in models.iter().zip([true, true, true, false]) {
+                let id = model["id"].as_str().unwrap();
+                assert_eq!(model["providerId"], "stochedge", "{id}");
+                assert_eq!(model["vision"], true, "{id}");
+                assert_eq!(model["reasoning"], expected_reasoning, "{id}");
+                assert_eq!(model["functionCall"], true, "{id}");
+                let (caps, _) = svc.generation_profile("stochedge", id, &json!({}));
+                assert!(caps.vision, "{id} refreshed={refreshed}");
+                assert_eq!(
+                    caps.reasoning, expected_reasoning,
+                    "{id} refreshed={refreshed}"
+                );
             }
         }
 
