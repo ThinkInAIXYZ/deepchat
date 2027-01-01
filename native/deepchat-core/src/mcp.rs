@@ -215,6 +215,23 @@ fn is_allowed_oauth_url(raw: &str) -> bool {
     }
 }
 
+fn oauth_issuer_matches(expected: &str, actual: &str) -> bool {
+    let Ok(expected_url) = url::Url::parse(expected.trim()) else {
+        return false;
+    };
+    let Ok(actual_url) = url::Url::parse(actual.trim()) else {
+        return false;
+    };
+    if expected_url.query().is_some()
+        || expected_url.fragment().is_some()
+        || actual_url.query().is_some()
+        || actual_url.fragment().is_some()
+    {
+        return false;
+    }
+    expected_url == actual_url
+}
+
 fn mcp_oauth_redirect_uri() -> String {
     let port = std::env::var("DEEPCHAT_MCP_OAUTH_REDIRECT_PORT")
         .ok()
@@ -3579,10 +3596,11 @@ impl McpService {
             let Some(doc) = self.fetch_json_if_ok(cand, 8).await else {
                 continue;
             };
-            if discovered_issuer
-                .as_deref()
-                .is_some_and(|expected| doc.get("issuer").and_then(Value::as_str) != Some(expected))
-            {
+            if discovered_issuer.as_deref().is_some_and(|expected| {
+                !doc.get("issuer")
+                    .and_then(Value::as_str)
+                    .is_some_and(|actual| oauth_issuer_matches(expected, actual))
+            }) {
                 continue;
             }
             let Some(auth_ep) = doc
@@ -11219,6 +11237,88 @@ done"#;
         assert!(mcp.pending_oauth_flows.lock().unwrap().get(&sid).is_none());
 
         empty_srv.abort();
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn legacy_root_oauth_issuer_trailing_slash_matches_without_relaxing_path_issuers() {
+        use axum::{Router, routing::get};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+
+        let origin_root = origin.clone();
+        let origin_oauth = origin.clone();
+        let app = Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || {
+                    let origin = origin_root.clone();
+                    async move {
+                        axum::Json(json!({
+                            "issuer": origin,
+                            "authorization_endpoint": format!("{origin}/authorize"),
+                            "token_endpoint": format!("{origin}/token")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server/oauth",
+                get(move || {
+                    let origin = origin_oauth.clone();
+                    async move {
+                        axum::Json(json!({
+                            "issuer": format!("{origin}/oauth"),
+                            "authorization_endpoint": format!("{origin}/oauth/authorize"),
+                            "token_endpoint": format!("{origin}/oauth/token")
+                        }))
+                    }
+                }),
+            );
+
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        let root_cfg = json!({
+            "authorization": {
+                "authorizationServerIssuer": format!("{origin}/")
+            }
+        });
+        let discovered = mcp
+            .discover_mcp_oauth_metadata(&format!("{origin}/mcp"), &root_cfg)
+            .await
+            .expect("legacy root issuer with trailing slash must match bare origin issuer");
+        assert_eq!(discovered.issuer.as_deref(), Some(origin.as_str()));
+        assert_eq!(
+            discovered.authorization_endpoint,
+            format!("{origin}/authorize")
+        );
+        assert_eq!(discovered.token_endpoint, format!("{origin}/token"));
+
+        for invalid_issuer in [
+            format!("{origin}/oauth/"),
+            format!("{origin}/?extra=1"),
+            format!("{origin}/#frag"),
+        ] {
+            let cfg = json!({
+                "authorization": {
+                    "authorizationServerIssuer": invalid_issuer
+                }
+            });
+            assert!(
+                mcp.discover_mcp_oauth_metadata(&format!("{origin}/mcp"), &cfg)
+                    .await
+                    .is_err(),
+                "issuer `{invalid_issuer}` must be rejected"
+            );
+        }
+
         server_task.abort();
     }
 
