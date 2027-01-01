@@ -1008,6 +1008,7 @@ enum ServerStartMode {
 struct ServerRevisionEntry {
     revision: u64,
     pending_start: Option<(u64, bool)>,
+    last_start_rev: u64,
 }
 
 impl ServerRevisionEntry {
@@ -1015,6 +1016,13 @@ impl ServerRevisionEntry {
         self.revision += 1;
         self.pending_start = None;
         self.revision
+    }
+
+    fn begin_pending_start(&mut self, manual_while_disabled: bool) -> u64 {
+        let start_rev = self.bump();
+        self.last_start_rev = start_rev;
+        self.pending_start = Some((start_rev, manual_while_disabled));
+        start_rev
     }
 
     fn pending_manual_while_disabled(&self) -> bool {
@@ -2276,9 +2284,8 @@ impl McpService {
                 return Err(format!("MCP server `{effective_name}` is disabled"));
             }
             let entry = revisions.entry(effective_name.clone()).or_default();
-            let start_rev = entry.bump();
-            entry.pending_start =
-                Some((start_rev, mode == ServerStartMode::Manual && !cfg_enabled));
+            let start_rev =
+                entry.begin_pending_start(mode == ServerStartMode::Manual && !cfg_enabled);
             (effective_name, cfg, start_rev)
         };
 
@@ -2313,7 +2320,9 @@ impl McpService {
             }
             Ok(())
         };
+        let mut detached_previous = false;
         if let Some(previous) = running.remove(&effective_name) {
+            detached_previous = true;
             self.remove_running_tools_cache_entry(&effective_name);
             drop(running);
             self.publish_tool_catalog_snapshot();
@@ -2354,6 +2363,11 @@ impl McpService {
                     d.lifecycle_status = "stopped".into();
                     d.last_error = None;
                 });
+                drop(revisions);
+                drop(running);
+                if detached_previous && self.still_owns_stop(&effective_name, start_rev) {
+                    self.emit_stopped_events(&effective_name);
+                }
                 return Err(format!(
                     "MCP server `{effective_name}` disabled during startup"
                 ));
@@ -2668,26 +2682,14 @@ impl McpService {
             let _ = self.stop_server_for_revision(name, saved_rev).await;
         } else if next_enabled {
             if !global_enabled {
-                if was_running || has_pending {
+                if was_running || has_pending || self.has_active_diag(name) {
                     let _ = self.stop_server_for_revision(name, saved_rev).await;
                 }
             } else if !prev_enabled || runtime_changed {
                 let _ = self.start_server_auto(name, Some(saved_rev)).await;
             }
         } else if !was_manual_while_disabled || !global_enabled {
-            let needs_stop = was_running
-                || has_pending
-                || self
-                    .diagnostics
-                    .lock()
-                    .ok()
-                    .and_then(|g| {
-                        g.get(name).map(|d| {
-                            d.connection_state == "starting" || d.lifecycle_status == "connecting"
-                        })
-                    })
-                    .unwrap_or(false);
-            if needs_stop {
+            if was_running || has_pending || self.has_active_diag(name) {
                 let _ = self.stop_server_for_revision(name, saved_rev).await;
             }
         } else if runtime_changed {
@@ -4056,6 +4058,28 @@ impl McpService {
         Ok(())
     }
 
+    fn has_active_diag(&self, name: &str) -> bool {
+        self.diagnostics
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.get(name).map(|d| {
+                    d.connection_state == "starting"
+                        || d.lifecycle_status == "connecting"
+                        || d.connection_state == "running"
+                        || d.lifecycle_status == "connected"
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    fn still_owns_stop(&self, name: &str, stop_rev: u64) -> bool {
+        self.server_revisions
+            .lock()
+            .ok()
+            .is_some_and(|g| g.get(name).map(|e| e.last_start_rev).unwrap_or(0) <= stop_rev)
+    }
+
     async fn remove_server_config_and_stop(
         &self,
         name: &str,
@@ -4066,7 +4090,9 @@ impl McpService {
                 state: Box<RunningServerState>,
                 stop_rev: u64,
             },
-            CancelledPending,
+            CancelledPending {
+                stop_rev: u64,
+            },
             Noop,
         }
         let (was_builtin, action) = {
@@ -4088,6 +4114,9 @@ impl McpService {
             if require_existing && deleted == 0 {
                 return Err(format!("MCP server not found: {name}"));
             }
+            let had_pending_start = revisions
+                .get(name)
+                .is_some_and(ServerRevisionEntry::has_pending_start);
             let stop_rev = revisions.entry(name.to_string()).or_default().bump();
             let action = if let Some(state) = running.remove(name) {
                 self.remove_running_tools_cache_entry(name);
@@ -4100,27 +4129,16 @@ impl McpService {
                     state: Box::new(state),
                     stop_rev,
                 }
+            } else if had_pending_start || self.has_active_diag(name) {
+                self.remove_running_tools_cache_entry(name);
+                self.record_diag(name, |d| {
+                    d.connection_state = "stopped".into();
+                    d.lifecycle_status = "stopped".into();
+                    d.last_error = None;
+                });
+                RemoveAction::CancelledPending { stop_rev }
             } else {
-                let was_connecting = self
-                    .diagnostics
-                    .lock()
-                    .ok()
-                    .and_then(|g| {
-                        g.get(name).map(|d| {
-                            d.connection_state == "starting" || d.lifecycle_status == "connecting"
-                        })
-                    })
-                    .unwrap_or(false);
-                if was_connecting {
-                    self.record_diag(name, |d| {
-                        d.connection_state = "stopped".into();
-                        d.lifecycle_status = "stopped".into();
-                        d.last_error = None;
-                    });
-                    RemoveAction::CancelledPending
-                } else {
-                    RemoveAction::Noop
-                }
+                RemoveAction::Noop
             };
             (was_builtin, action)
         };
@@ -4138,17 +4156,14 @@ impl McpService {
             RemoveAction::RemovedRunning { state, stop_rev } => {
                 self.publish_tool_catalog_snapshot();
                 Self::discard_unpublished_server_state(*state).await;
-                let still_owns = self
-                    .server_revisions
-                    .lock()
-                    .ok()
-                    .is_some_and(|g| g.get(name).map(|e| e.revision).unwrap_or(0) == stop_rev);
-                if still_owns {
+                if self.still_owns_stop(name, stop_rev) {
                     self.emit_stopped_events(name);
                 }
             }
-            RemoveAction::CancelledPending => {
-                self.emit_stopped_events(name);
+            RemoveAction::CancelledPending { stop_rev } => {
+                if self.still_owns_stop(name, stop_rev) {
+                    self.emit_stopped_events(name);
+                }
             }
             RemoveAction::Noop => {}
         }
@@ -4177,7 +4192,9 @@ impl McpService {
                 state: Box<RunningServerState>,
                 stop_rev: u64,
             },
-            CancelledPending,
+            CancelledPending {
+                stop_rev: u64,
+            },
             Noop,
         }
         let action = {
@@ -4192,6 +4209,9 @@ impl McpService {
             {
                 StopAction::Stale
             } else {
+                let had_pending_start = revisions
+                    .get(name)
+                    .is_some_and(ServerRevisionEntry::has_pending_start);
                 let stop_rev = revisions.entry(name.to_string()).or_default().bump();
                 if let Some(state) = running.remove(name) {
                     self.remove_running_tools_cache_entry(name);
@@ -4203,28 +4223,16 @@ impl McpService {
                         state: Box::new(state),
                         stop_rev,
                     }
+                } else if had_pending_start || self.has_active_diag(name) {
+                    self.remove_running_tools_cache_entry(name);
+                    self.record_diag(name, |d| {
+                        d.connection_state = "stopped".into();
+                        d.lifecycle_status = "stopped".into();
+                        d.last_error = None;
+                    });
+                    StopAction::CancelledPending { stop_rev }
                 } else {
-                    let was_connecting = self
-                        .diagnostics
-                        .lock()
-                        .ok()
-                        .and_then(|g| {
-                            g.get(name).map(|d| {
-                                d.connection_state == "starting"
-                                    || d.lifecycle_status == "connecting"
-                            })
-                        })
-                        .unwrap_or(false);
-                    if was_connecting {
-                        self.record_diag(name, |d| {
-                            d.connection_state = "stopped".into();
-                            d.lifecycle_status = "stopped".into();
-                            d.last_error = None;
-                        });
-                        StopAction::CancelledPending
-                    } else {
-                        StopAction::Noop
-                    }
+                    StopAction::Noop
                 }
             }
         };
@@ -4232,18 +4240,15 @@ impl McpService {
             StopAction::Removed { state, stop_rev } => {
                 self.publish_tool_catalog_snapshot();
                 Self::discard_unpublished_server_state(*state).await;
-                let still_owns = self
-                    .server_revisions
-                    .lock()
-                    .ok()
-                    .is_some_and(|g| g.get(name).map(|e| e.revision).unwrap_or(0) == stop_rev);
-                if still_owns {
+                if self.still_owns_stop(name, stop_rev) {
                     self.emit_stopped_events(name);
                 }
                 true
             }
-            StopAction::CancelledPending => {
-                self.emit_stopped_events(name);
+            StopAction::CancelledPending { stop_rev } => {
+                if self.still_owns_stop(name, stop_rev) {
+                    self.emit_stopped_events(name);
+                }
                 false
             }
             StopAction::Stale | StopAction::Noop => false,
@@ -16494,5 +16499,258 @@ done"#,
 
         mcp.shutdown().await;
         server_task.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_stop_during_stdio_replacement_records_stopped_and_emits_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp, events) = build_test_mcp_with_events(tmp.path());
+
+        let make_slow_exit_script = |term: &std::path::Path, release: &std::path::Path| {
+            format!(
+                r#"trap 'printf ok > "{term}"; while [ ! -f "{release}" ]; do sleep 0.02; done; exit 0' TERM
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":"2025-03-26","capabilities":{{}}}}}}'
+      ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"tools":[]}}}}'
+      ;;
+  esac
+done"#,
+                term = term.display(),
+                release = release.display()
+            )
+        };
+
+        // 1. Stop during stdio command replacement: must cancel pending start,
+        //    record stopped diagnostics, and emit exactly one stopped event.
+        let term_1 = tmp.path().join("term-1");
+        let release_1 = tmp.path().join("release-1");
+        let stale_marker_1 = tmp.path().join("stale-1");
+        let stale_script_1 = format!(
+            r#"printf ran > "{}"
+exit 0"#,
+            stale_marker_1.display()
+        );
+
+        mcp.handle_route(
+            "mcp.addServer",
+            &json!({
+                "serverName": "slow-replace",
+                "config": {
+                    "type": "stdio",
+                    "command": "/bin/sh",
+                    "args": ["-c", make_slow_exit_script(&term_1, &release_1)],
+                    "enabled": true
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(mcp.running.lock().await.contains_key("slow-replace"));
+        let server_id_1 = mcp.list_server_configs().unwrap()["slow-replace"]["serverId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        events.lock().unwrap().clear();
+
+        let update_payload_1 = json!({
+            "serverName": "slow-replace",
+            "config": {
+                "args": ["-c", stale_script_1]
+            }
+        });
+        let replace_fut_1 = mcp.handle_route("mcp.updateServer", &update_payload_1);
+        let stop_and_release_1 = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !term_1.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("old stdio child did not receive SIGTERM during replacement");
+
+            let stop_res = mcp
+                .handle_route("mcp.stopServer", &json!({ "serverName": "slow-replace" }))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stop_res["stopped"], true);
+
+            std::fs::write(&release_1, "go").unwrap();
+        };
+
+        let (upd_res_1, ()) = tokio::join!(replace_fut_1, stop_and_release_1);
+        assert_eq!(upd_res_1.unwrap().unwrap()["updated"], true);
+
+        assert!(!mcp.running.lock().await.contains_key("slow-replace"));
+        assert_eq!(mcp.active_stdio_process_count().await, 0);
+        assert!(
+            !stale_marker_1.exists(),
+            "cancelled replacement must not spawn the updated command"
+        );
+        let diag_1 = mcp.get_contract_diagnostics(&server_id_1).await.unwrap();
+        assert_eq!(diag_1["connectionState"], "stopped");
+        assert_eq!(diag_1["lifecycleStatus"], "stopped");
+
+        {
+            let evs = events.lock().unwrap();
+            let stopped_status_count = evs
+                .iter()
+                .filter(|(n, p)| {
+                    n == "mcp.server.status.changed"
+                        && p["serverName"] == "slow-replace"
+                        && p["status"] == "stopped"
+                        && p["lifecycleStatus"] == "stopped"
+                })
+                .count();
+            let stopped_event_count = evs
+                .iter()
+                .filter(|(n, p)| n == "mcp.server.stopped" && p["serverName"] == "slow-replace")
+                .count();
+            let active_status_count = evs
+                .iter()
+                .filter(|(n, p)| {
+                    n == "mcp.server.status.changed"
+                        && p["serverName"] == "slow-replace"
+                        && (p["status"] == "running" || p["lifecycleStatus"] == "connecting")
+                })
+                .count();
+            assert_eq!(
+                stopped_status_count, 1,
+                "expected exactly one stopped status event, got: {evs:?}"
+            );
+            assert_eq!(
+                stopped_event_count, 1,
+                "expected exactly one mcp.server.stopped event, got: {evs:?}"
+            );
+            assert_eq!(
+                active_status_count, 0,
+                "stale replacement must not emit connecting/running status: {evs:?}"
+            );
+        }
+
+        // 2. Stale replacement exiting after a stop + newer start must never overwrite
+        //    the newer running instance or its diagnostics.
+        let term_2 = tmp.path().join("term-2");
+        let release_2 = tmp.path().join("release-2");
+        let stale_marker_2 = tmp.path().join("stale-2");
+        let stale_script_2 = format!(
+            r#"printf ran > "{}"
+exit 0"#,
+            stale_marker_2.display()
+        );
+        let fresh_script = r#"while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}}}}'
+      ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"fresh_tool","description":"Fresh replacement","inputSchema":{"type":"object"}}]}}'
+      ;;
+  esac
+done"#;
+
+        mcp.handle_route(
+            "mcp.addServer",
+            &json!({
+                "serverName": "slow-replace-restart",
+                "config": {
+                    "type": "stdio",
+                    "command": "/bin/sh",
+                    "args": ["-c", make_slow_exit_script(&term_2, &release_2)],
+                    "enabled": true
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let server_id_2 = mcp.list_server_configs().unwrap()["slow-replace-restart"]["serverId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        events.lock().unwrap().clear();
+
+        let update_payload_2 = json!({
+            "serverName": "slow-replace-restart",
+            "config": {
+                "args": ["-c", stale_script_2]
+            }
+        });
+        let replace_fut_2 = mcp.handle_route("mcp.updateServer", &update_payload_2);
+        let stop_restart_release = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !term_2.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("second old stdio child did not receive SIGTERM");
+
+            mcp.handle_route(
+                "mcp.stopServer",
+                &json!({ "serverName": "slow-replace-restart" }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+            mcp.handle_route(
+                "mcp.updateServer",
+                &json!({
+                    "serverName": "slow-replace-restart",
+                    "config": {
+                        "args": ["-c", fresh_script]
+                    }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(
+                mcp.running
+                    .lock()
+                    .await
+                    .contains_key("slow-replace-restart")
+            );
+
+            std::fs::write(&release_2, "go").unwrap();
+        };
+
+        let (upd_res_2, ()) = tokio::join!(replace_fut_2, stop_restart_release);
+        assert_eq!(upd_res_2.unwrap().unwrap()["updated"], true);
+
+        assert!(!stale_marker_2.exists());
+        {
+            let running = mcp.running.lock().await;
+            let state = running
+                .get("slow-replace-restart")
+                .expect("newer instance must remain running after stale replacement exits");
+            assert_eq!(state.tools.len(), 1);
+            assert_eq!(state.tools[0]["name"], "fresh_tool");
+        }
+        let diag_2 = mcp.get_contract_diagnostics(&server_id_2).await.unwrap();
+        assert_eq!(diag_2["connectionState"], "running");
+        assert_eq!(diag_2["lifecycleStatus"], "connected");
+        {
+            let evs = events.lock().unwrap();
+            let last_status = evs
+                .iter()
+                .rev()
+                .find(|(n, p)| {
+                    n == "mcp.server.status.changed" && p["serverName"] == "slow-replace-restart"
+                })
+                .map(|(_, p)| p["status"].as_str().unwrap_or(""));
+            assert_eq!(last_status, Some("running"));
+        }
+
+        mcp.shutdown().await;
     }
 }
