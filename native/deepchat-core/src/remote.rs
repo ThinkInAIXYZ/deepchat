@@ -1979,7 +1979,6 @@ fn parse_markdown_table_row(line: &str) -> Option<Vec<String>> {
     if !trimmed.contains('|') {
         return None;
     }
-    let opening = trimmed.starts_with('|');
     let mut chars = trimmed
         .strip_prefix('|')
         .unwrap_or(trimmed)
@@ -1998,7 +1997,7 @@ fn parse_markdown_table_row(line: &str) -> Option<Vec<String>> {
             _ => cell.push(ch),
         }
     }
-    if !opening || !cell.is_empty() {
+    if !cell.is_empty() {
         cells.push(cell.trim().to_owned());
     }
     (!cells.is_empty()).then_some(cells)
@@ -2937,6 +2936,18 @@ mod tests {
         codes.insert("telegram".into(), pair);
         assert!(consume_pair_code("telegram", &mut codes, "ab3456"));
         assert!(!consume_pair_code("telegram", &mut codes, "AB3456"));
+    }
+
+    #[test]
+    fn telegram_tables_accept_a_closing_pipe_without_an_opening_pipe() {
+        assert_eq!(
+            render_telegram_html("Item | Qty |\n--- | --- |\nTea | 3 |"),
+            "<pre>Item | Qty\n-----|----\nTea  | 3</pre>"
+        );
+        assert_eq!(
+            parse_markdown_table_row(r"Tea | 3\|").unwrap(),
+            ["Tea", "3|"]
+        );
     }
 
     #[test]
