@@ -22,6 +22,17 @@ function applyModelStatusMap(
   )
 }
 
+export function resolveCatalogModels(catalog: ProviderModelCatalog): ProviderModelSummary[] {
+  const baseModels =
+    catalog.providerModels.length > 0 ? catalog.providerModels : catalog.dbProviderModels
+  if (catalog.customModels.length === 0) return baseModels
+  const customIds = new Set(catalog.customModels.map((m) => m.id))
+  return [
+    ...baseModels.filter((m) => !customIds.has(m.id)),
+    ...catalog.customModels.map((m) => (m.isCustom ? m : { ...m, isCustom: true }))
+  ]
+}
+
 export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function fetchCapabilities(query: CapabilitySnapshotQuery) {
     return await bridge.invoke(routes.modelsGetCapabilitiesRoute.name, query)

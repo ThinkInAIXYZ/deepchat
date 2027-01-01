@@ -1,6 +1,6 @@
-import { expect, test } from 'nsh/test'
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import { createModelClient } from './ModelClient'
+import { expect, test } from 'nsh/test'
+import { createModelClient, resolveCatalogModels } from './ModelClient'
 
 function createMockBridge(catalog: unknown): DeepchatBridge {
   return {
@@ -74,4 +74,41 @@ test('getProviderCatalog applies modelStatusMap across all model lists', async (
   expect(catalog.customModels[0]?.enabled).toBe(false)
   expect(catalog.dbProviderModels[0]?.enabled).toBe(true)
   expect(catalog.modelStatusMap).toEqual({ 'remote-1': true, 'custom-1': false, 'db-1': true })
+})
+
+test('resolveCatalogModels prefers providerModels over dbProviderModels and deduplicates customModels', () => {
+  const remoteResolved = resolveCatalogModels({
+    providerModels: [
+      { id: 'remote-b', name: 'Remote B', group: 'default', providerId: 'openai', enabled: false },
+      { id: 'shared', name: 'Base Shared', group: 'default', providerId: 'openai', enabled: false }
+    ],
+    customModels: [
+      { id: 'shared', name: 'Custom Shared', group: 'custom', providerId: 'openai', enabled: true }
+    ],
+    dbProviderModels: [
+      { id: 'bundled-a', name: 'Bundled A', group: 'default', providerId: 'openai', enabled: true }
+    ],
+    modelStatusMap: { 'bundled-a': true }
+  })
+
+  expect(remoteResolved.map((m) => [m.id, m.name, m.enabled, Boolean(m.isCustom)])).toEqual([
+    ['remote-b', 'Remote B', false, false],
+    ['shared', 'Custom Shared', true, true]
+  ])
+
+  const dbResolved = resolveCatalogModels({
+    providerModels: [],
+    customModels: [
+      { id: 'custom-c', name: 'Custom C', group: 'custom', providerId: 'openai', enabled: true }
+    ],
+    dbProviderModels: [
+      { id: 'bundled-a', name: 'Bundled A', group: 'default', providerId: 'openai', enabled: true }
+    ],
+    modelStatusMap: { 'bundled-a': true }
+  })
+
+  expect(dbResolved.map((m) => [m.id, m.enabled, Boolean(m.isCustom)])).toEqual([
+    ['bundled-a', true, false],
+    ['custom-c', true, true]
+  ])
 })
