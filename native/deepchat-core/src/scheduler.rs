@@ -2307,7 +2307,7 @@ fn normalize_delivery_settings(raw: Option<&Value>) -> Value {
     })
 }
 
-/// Resolves an IANA timezone name, `"UTC"`, `"local"`, or fixed offset (`+08:00`, `UTC-5`).
+/// Resolves an IANA timezone name, `"UTC"`, `"local"`, or fixed offset (`+08:00`, `UTC-5`, `Etc/GMT-08`).
 /// Named zones keep their daylight saving rules.
 fn resolve_timezone(tz: &str) -> Result<TimeZone, String> {
     let trimmed = tz.trim();
@@ -2323,6 +2323,17 @@ fn resolve_timezone(tz: &str) -> Result<TimeZone, String> {
     // Explicit offsets like +08:00, -05:00, +0800, UTC+8, UTC-04:30, GMT+5
     if let Some(offset) = parse_explicit_offset(trimmed) {
         return Ok(TimeZone::fixed(offset));
+    }
+    // Saved jobs can hold spellings that are not in the time zone database, such as
+    // Etc/GMT-08 or Etc/GMT+14. The sign is inverted: Etc/GMT-8 is UTC+8.
+    if let Some(rest) = trimmed.strip_prefix("Etc/GMT")
+        && let Some(sign @ ('+' | '-')) = rest.chars().next()
+        && let Ok(hours) = rest[1..].parse::<u8>()
+        && hours <= 14
+    {
+        let hours = hours as i8;
+        let offset = Offset::from_hours(if sign == '-' { hours } else { -hours });
+        return Ok(TimeZone::fixed(offset.map_err(|e| e.to_string())?));
     }
     TimeZone::get(trimmed).map_err(|_| format!("Invalid timezone: {trimmed}"))
 }
@@ -2573,8 +2584,55 @@ mod tests {
                 CronSchedulerService::compute_next_run_at_in_tz("0 9 * * *", timezone, ms(from));
             assert_eq!(next.unwrap(), runs[0], "{timezone} {from}");
         }
-        for timezone in ["", "Mars/Base", "+15:00"] {
+        for timezone in ["", "Mars/Base", "+15:00", "Etc/GMT+15"] {
             assert!(resolve_timezone(timezone).is_err(), "{timezone}");
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_jobs_with_old_gmt_spellings_keep_their_local_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, _, storage, handle) = make_temp_scheduler(dir.path());
+        let ms = |s: &str| s.parse::<Timestamp>().unwrap().as_millisecond();
+        for (timezone, due, next) in [
+            ("Etc/GMT-08", "2026-07-01T01:00:00Z", "2026-07-02T01:00:00Z"),
+            ("Etc/GMT+05", "2026-07-01T14:00:00Z", "2026-07-02T14:00:00Z"),
+            ("Etc/GMT+13", "2026-07-01T22:00:00Z", "2026-07-02T22:00:00Z"),
+            ("Etc/GMT+14", "2026-07-01T23:00:00Z", "2026-07-02T23:00:00Z"),
+        ] {
+            let created = scheduler
+                .handle_route(
+                    "cronJobs.upsert",
+                    &json!({
+                        "agentId":"deepchat", "name":timezone, "enabled":true,
+                        "cronExpr":"0 9 * * *", "timezone":"UTC", "taskPrompt":"Check"
+                    }),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let id = created["job"]["id"].as_str().unwrap();
+            let next_run_at = with_main_db(&storage, &handle, |conn| {
+                conn.execute(
+                    "UPDATE cron_jobs SET timezone=?1, next_run_at=?2 WHERE id=?3",
+                    params![timezone, ms(due), id],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .and_then(|()| scheduler.reconcile_due_jobs(ms(due)))
+            .and_then(|_| {
+                with_main_db(&storage, &handle, |conn| {
+                    Ok(conn
+                        .query_row(
+                            "SELECT next_run_at FROM cron_jobs WHERE id=?1",
+                            params![id],
+                            |r| r.get::<_, Option<i64>>(0),
+                        )
+                        .unwrap())
+                })
+            });
+            assert_eq!(next_run_at.unwrap(), Some(ms(next)), "{timezone}");
         }
     }
 
