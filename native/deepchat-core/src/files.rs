@@ -1283,7 +1283,14 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
                 }
             }
             Ok(XmlEvent::Text(e)) if in_text => {
-                let decoded = html_escape::decode_html_entities(e.as_ref());
+                if let Some(top) = para_stack.last_mut() {
+                    top.1.push_str(e.as_ref());
+                } else {
+                    out.push_str(e.as_ref());
+                }
+            }
+            Ok(XmlEvent::GeneralRef(e)) if in_text => {
+                let decoded = decode_xml_ref(e.as_ref());
                 if let Some(top) = para_stack.last_mut() {
                     top.1.push_str(&decoded);
                 } else {
@@ -1414,7 +1421,10 @@ fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
                 }
             }
             Ok(XmlEvent::Text(e)) if in_t => {
-                current.push_str(&html_escape::decode_html_entities(e.as_ref()));
+                current.push_str(e.as_ref());
+            }
+            Ok(XmlEvent::GeneralRef(e)) if in_t => {
+                current.push_str(&decode_xml_ref(e.as_ref()));
             }
             Ok(XmlEvent::End(e)) => {
                 let local = local_name(e.name().as_ref());
@@ -1497,7 +1507,10 @@ fn parse_xlsx_sheet(
                 }
             }
             Ok(XmlEvent::Text(e)) if in_v || in_t => {
-                cell_val.push_str(&html_escape::decode_html_entities(e.as_ref()));
+                cell_val.push_str(e.as_ref());
+            }
+            Ok(XmlEvent::GeneralRef(e)) if in_v || in_t => {
+                cell_val.push_str(&decode_xml_ref(e.as_ref()));
             }
             Ok(XmlEvent::End(e)) => {
                 let local = local_name(e.name().as_ref());
@@ -1660,8 +1673,7 @@ pub fn extract_odt(path: &Path) -> Result<String, String> {
             }
             Ok(XmlEvent::GeneralRef(e)) => {
                 if let Some(&index) = paragraphs.last() {
-                    let name: &str = e.as_ref();
-                    lines[index].push_str(&html_escape::decode_html_entities(&format!("&{name};")));
+                    lines[index].push_str(&decode_xml_ref(e.as_ref()));
                 }
             }
             Ok(XmlEvent::CData(e)) => {
@@ -3540,6 +3552,11 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+/// Decodes the name of an entity or character reference, which the reader reports apart from text.
+fn decode_xml_ref(name: &str) -> String {
+    html_escape::decode_html_entities(&format!("&{name};")).into_owned()
+}
+
 fn local_name(full: &str) -> String {
     full.rsplit(':').next().unwrap_or(full).to_string()
 }
@@ -3561,8 +3578,7 @@ fn slide_text(xml: &str) -> String {
             XmlEvent::Start(e) if local_name(e.name().as_ref()) == "t" => in_text = true,
             XmlEvent::Text(e) if in_text => text.push_str(e.as_ref()),
             XmlEvent::GeneralRef(e) if in_text => {
-                let name: &str = e.as_ref();
-                text.push_str(&html_escape::decode_html_entities(&format!("&{name};")));
+                text.push_str(&decode_xml_ref(e.as_ref()));
             }
             XmlEvent::Empty(e) if local_name(e.name().as_ref()) == "br" => text.push('\n'),
             XmlEvent::End(e) => match local_name(e.name().as_ref()).as_str() {
@@ -4459,6 +4475,28 @@ mod tests {
         assert_eq!(
             odt_text(&odf.replace("2", "999999999999999999999")),
             "Title\nTea\n4"
+        );
+    }
+
+    #[test]
+    fn word_and_excel_text_keeps_escaped_characters() {
+        assert_eq!(
+            docx_text(
+                "<w:p><w:t>R&amp;D: a &lt; b &gt; c&#8212;&amp;lt;</w:t></w:p>",
+                &HashMap::new()
+            )
+            .unwrap(),
+            "R&D: a < b > c\u{2014}&lt;"
+        );
+        let shared = parse_xlsx_shared_strings("<sst><si><t>Q&amp;A</t></si></sst>");
+        assert_eq!(shared, ["Q&A"]);
+        assert_eq!(
+            parse_xlsx_sheet(
+                r#"<row><c t="s"><v>0</v></c><c t="str"><v>x &lt; y</v></c><c t="inlineStr"><is><t>A&amp;B</t></is></c></row>"#,
+                &shared,
+                &mut 1_000,
+            ),
+            [["Q&A", "x < y", "A&B"]]
         );
     }
 
