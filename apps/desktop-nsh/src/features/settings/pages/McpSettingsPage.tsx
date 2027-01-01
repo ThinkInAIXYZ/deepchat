@@ -262,10 +262,12 @@ export function McpSettingsPage() {
   let authCallbackGeneration = 0
   let startingAuthFlow: { serverName: string; generation: number } | null = null
   let submittingAuthCallbackGeneration: number | null = null
+  let deferredAuthSuccess: { serverName: string; generation: number } | null = null
 
   const closeAuthCallbackDialog = () => {
     authCallbackGeneration += 1
     startingAuthFlow = null
+    deferredAuthSuccess = null
     authCallbackOpen.set(false)
     authCallbackServer.set(null)
     authCallbackUrl.set('')
@@ -510,7 +512,12 @@ export function McpSettingsPage() {
       if (!matchesOpenDialog && !matchesPendingStart) {
         return
       }
-      if (submittingAuthCallbackGeneration === authCallbackGeneration) return
+      if (submittingAuthCallbackGeneration === authCallbackGeneration) {
+        if (status.authenticated || status.state === 'authenticated') {
+          deferredAuthSuccess = { serverName, generation: authCallbackGeneration }
+        }
+        return
+      }
       if (status.authenticated || status.state === 'authenticated') {
         closeAuthCallbackDialog()
         void refreshMcp(selectedName() ?? serverName)
@@ -1164,6 +1171,7 @@ export function McpSettingsPage() {
     if (!item || coreStatus().state !== 'ready') return
     const generation = ++authCallbackGeneration
     startingAuthFlow = { serverName: item.name, generation }
+    deferredAuthSuccess = null
     authCallbackError.set(null)
     authCallbackUrl.set('')
     try {
@@ -1240,24 +1248,49 @@ export function McpSettingsPage() {
     }
   }
 
+  const reconcileManualCallbackFailure = async (
+    serverName: string,
+    generation: number,
+    msg: string
+  ) => {
+    if (generation !== authCallbackGeneration) return
+    const hadDeferredSuccess =
+      deferredAuthSuccess?.serverName === serverName &&
+      deferredAuthSuccess.generation === generation
+    const latest = hadDeferredSuccess
+      ? null
+      : await createMcpClient()
+          .getServerAuthStatus(serverName)
+          .catch(() => null)
+    if (generation !== authCallbackGeneration) return
+    if (hadDeferredSuccess || latest?.authenticated || latest?.state === 'authenticated') {
+      closeAuthCallbackDialog()
+      void refreshMcp(selectedName() ?? serverName)
+      pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
+      return
+    }
+    authCallbackError.set(msg)
+    pushToast({
+      title: tr('settings.mcp.authFailed'),
+      description: msg,
+      tone: 'error'
+    })
+  }
+
   const handleSubmitOAuthCallback = async () => {
     const serverName = authCallbackServer() ?? selectedItem()?.name
     const url = authCallbackUrl().trim()
     if (!serverName || !url || coreStatus().state !== 'ready') return
     const generation = authCallbackGeneration
     submittingAuthCallbackGeneration = generation
+    deferredAuthSuccess = null
     authCallbackError.set(null)
     try {
       const status = await createMcpClient().completeServerAuthFromCallbackUrl(serverName, url)
       if (generation !== authCallbackGeneration) return
       if (!status?.authenticated || status.state === 'error' || status.error) {
         const msg = status?.error || tr('settings.mcp.authFailed')
-        authCallbackError.set(msg)
-        pushToast({
-          title: tr('settings.mcp.authFailed'),
-          description: msg,
-          tone: 'error'
-        })
+        await reconcileManualCallbackFailure(serverName, generation, msg)
         return
       }
       closeAuthCallbackDialog()
@@ -1266,12 +1299,7 @@ export function McpSettingsPage() {
     } catch (error) {
       if (generation !== authCallbackGeneration) return
       const msg = error instanceof Error ? error.message : String(error)
-      authCallbackError.set(msg)
-      pushToast({
-        title: tr('settings.mcp.authFailed'),
-        description: msg,
-        tone: 'error'
-      })
+      await reconcileManualCallbackFailure(serverName, generation, msg)
     } finally {
       if (submittingAuthCallbackGeneration === generation) {
         submittingAuthCallbackGeneration = null

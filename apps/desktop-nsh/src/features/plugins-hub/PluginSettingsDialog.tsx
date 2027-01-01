@@ -220,6 +220,7 @@ export function PluginDetailView(props: PluginDetailViewProps) {
   let memcodeAuthGeneration = 0
   let memcodeAwaitingAuth = false
   let memcodeSubmittingManualGeneration: number | null = null
+  let memcodeDeferredAuthSuccessGeneration: number | null = null
 
   const isFreefall = () =>
     props.pluginId === FREEFALL_PLUGIN_ID || props.pluginId === 'official-freefall'
@@ -500,6 +501,7 @@ export function PluginDetailView(props: PluginDetailViewProps) {
     const generation = ++memcodeAuthGeneration
     memcodeAuthSeq += 1
     memcodeAwaitingAuth = true
+    memcodeDeferredAuthSuccessGeneration = null
     memcodeBusy.set(true)
     errorMessage.set(null)
     try {
@@ -534,6 +536,7 @@ export function PluginDetailView(props: PluginDetailViewProps) {
     if (!cb || memcodeBusy() || coreStatus().state !== 'ready') return
     const generation = memcodeAuthGeneration
     memcodeSubmittingManualGeneration = generation
+    memcodeDeferredAuthSuccessGeneration = null
     memcodeBusy.set(true)
     errorMessage.set(null)
     try {
@@ -546,15 +549,35 @@ export function PluginDetailView(props: PluginDetailViewProps) {
       if (!res.ok) throw new Error(res.error || tr('settings.mcp.authFailed'))
       memcodeAuthSeq += 1
       memcodeAwaitingAuth = false
+      memcodeDeferredAuthSuccessGeneration = null
       memcodeCallbackUrl.set('')
       memcodeCallbackOpen.set(false)
       await loadMemcodeAuth()
       pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
       props.onChanged?.()
     } catch (err) {
-      if (generation === memcodeAuthGeneration) {
-        errorMessage.set(err instanceof Error ? err.message : tr('settings.mcp.authFailed'))
+      if (generation !== memcodeAuthGeneration) return
+      if (memcodeDeferredAuthSuccessGeneration !== generation) {
+        await loadMemcodeAuth()
       }
+      if (generation !== memcodeAuthGeneration) return
+      if (
+        memcodeDeferredAuthSuccessGeneration === generation ||
+        memcodeState().auth.authenticated
+      ) {
+        memcodeDeferredAuthSuccessGeneration = null
+        memcodeAwaitingAuth = false
+        memcodeCallbackUrl.set('')
+        memcodeCallbackOpen.set(false)
+        errorMessage.set(null)
+        if (!memcodeState().auth.authenticated) {
+          await loadMemcodeAuth()
+        }
+        pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
+        props.onChanged?.()
+        return
+      }
+      errorMessage.set(err instanceof Error ? err.message : tr('settings.mcp.authFailed'))
     } finally {
       if (memcodeSubmittingManualGeneration === generation) {
         memcodeSubmittingManualGeneration = null
@@ -568,6 +591,7 @@ export function PluginDetailView(props: PluginDetailViewProps) {
     memcodeAuthGeneration += 1
     memcodeAuthSeq += 1
     memcodeAwaitingAuth = false
+    memcodeDeferredAuthSuccessGeneration = null
     memcodeCallbackOpen.set(false)
     memcodeCallbackUrl.set('')
     memcodeBusy.set(true)
@@ -644,7 +668,12 @@ export function PluginDetailView(props: PluginDetailViewProps) {
       const serverName = ev.serverName || ev.status?.serverName
       const status = ev.status
       if (!serverName || !status || serverName !== memcodeState().serverId) return
-      if (memcodeSubmittingManualGeneration === memcodeAuthGeneration) return
+      if (memcodeSubmittingManualGeneration === memcodeAuthGeneration) {
+        if (status.authenticated || status.state === 'authenticated') {
+          memcodeDeferredAuthSuccessGeneration = memcodeAuthGeneration
+        }
+        return
+      }
       memcodeAuthSeq += 1
       const shouldNotify = memcodeCallbackOpen() || memcodeAwaitingAuth
       memcodeState.update((cur) => ({
@@ -1467,6 +1496,7 @@ export function PluginDetailView(props: PluginDetailViewProps) {
                       label={tr('common.cancel')}
                       onPress={() => {
                         memcodeAwaitingAuth = false
+                        memcodeDeferredAuthSuccessGeneration = null
                         memcodeCallbackUrl.set('')
                         memcodeCallbackOpen.set(false)
                       }}

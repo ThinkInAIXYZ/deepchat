@@ -2757,6 +2757,8 @@ mod tests {
 
         let expected_challenge = Arc::new(Mutex::new(Option::<String>::None));
         let expected_challenge_srv = Arc::clone(&expected_challenge);
+        let reject_mcp_auth = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reject_mcp_auth_srv = Arc::clone(&reject_mcp_auth);
         let origin_as = origin.clone();
 
         let app = Router::new()
@@ -2816,38 +2818,47 @@ mod tests {
             .route(
                 "/mcp",
                 post(
-                    |headers: HeaderMap, axum::Json(req): axum::Json<Value>| async move {
-                        let authenticated =
-                            headers.get("authorization").and_then(|v| v.to_str().ok())
-                                == Some("Bearer memcode-loopback-token");
-                        let id = req.get("id").cloned().unwrap_or(json!(1));
-                        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-                        let result = match method {
-                            "initialize" => json!({
-                                "protocolVersion": "2025-03-26",
-                                "capabilities": { "tools": {} },
-                                "serverInfo": { "name": "memcode-mock", "version": "1.0" }
-                            }),
-                            "tools/list" => {
-                                let tool_name = if authenticated {
-                                    "memcode_recall"
-                                } else {
-                                    "memcode_public_hint"
-                                };
-                                json!({
-                                    "tools": [{
-                                        "name": tool_name,
-                                        "description": "Mock Memcode tool",
-                                        "inputSchema": { "type": "object" }
-                                    }]
-                                })
+                    move |headers: HeaderMap, axum::Json(req): axum::Json<Value>| {
+                        let reject_mcp_auth_srv = Arc::clone(&reject_mcp_auth_srv);
+                        async move {
+                            if reject_mcp_auth_srv.load(std::sync::atomic::Ordering::Acquire) {
+                                return (
+                                    StatusCode::UNAUTHORIZED,
+                                    axum::Json(json!({ "error": "unauthorized" })),
+                                );
                             }
-                            _ => json!({}),
-                        };
-                        (
-                            StatusCode::OK,
-                            axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
-                        )
+                            let authenticated =
+                                headers.get("authorization").and_then(|v| v.to_str().ok())
+                                    == Some("Bearer memcode-loopback-token");
+                            let id = req.get("id").cloned().unwrap_or(json!(1));
+                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                            let result = match method {
+                                "initialize" => json!({
+                                    "protocolVersion": "2025-03-26",
+                                    "capabilities": { "tools": {} },
+                                    "serverInfo": { "name": "memcode-mock", "version": "1.0" }
+                                }),
+                                "tools/list" => {
+                                    let tool_name = if authenticated {
+                                        "memcode_recall"
+                                    } else {
+                                        "memcode_public_hint"
+                                    };
+                                    json!({
+                                        "tools": [{
+                                            "name": tool_name,
+                                            "description": "Mock Memcode tool",
+                                            "inputSchema": { "type": "object" }
+                                        }]
+                                    })
+                                }
+                                _ => json!({}),
+                            };
+                            (
+                                StatusCode::OK,
+                                axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+                            )
+                        }
                     },
                 ),
             );
@@ -2921,6 +2932,59 @@ mod tests {
                 .any(|t| t.name == "memcode_public_hint"),
             "stale pre-login tools must be replaced after loopback OAuth"
         );
+
+        // If MCP initialization returns HTTP 401 during post-auth refresh, both loopback and
+        // manual completion must report failure instead of stale authenticated: true.
+        reject_mcp_auth.store(true, std::sync::atomic::Ordering::Release);
+        let _ = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.logout", None)
+            .await;
+
+        let start_rej = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start_rej["ok"], true);
+        let auth_url_rej =
+            url::Url::parse(start_rej["data"]["auth"]["authUrl"].as_str().unwrap()).unwrap();
+        let q_rej: HashMap<String, String> = auth_url_rej.query_pairs().into_owned().collect();
+        *expected_challenge.lock().unwrap() = q_rej.get("code_challenge").cloned();
+        let rej_resp = reqwest::Client::new()
+            .get(format!(
+                "{}?code=memcode-loopback-code&state={}",
+                q_rej["redirect_uri"], q_rej["state"]
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rej_resp.status(), StatusCode::BAD_REQUEST);
+        let rej_status =
+            mcp.get_managed_server_auth_status(MEMCODE_PLUGIN_ID, "memcode-connection");
+        assert_eq!(rej_status["authenticated"], false);
+        assert_eq!(rej_status["state"], "error");
+
+        let start_manual_rej = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start_manual_rej["ok"], true);
+        let auth_url_m = url::Url::parse(
+            start_manual_rej["data"]["auth"]["authUrl"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let q_m: HashMap<String, String> = auth_url_m.query_pairs().into_owned().collect();
+        *expected_challenge.lock().unwrap() = q_m.get("code_challenge").cloned();
+        let manual_rej = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "memcode.completeAuth",
+                Some(&json!({
+                    "callbackUrl": format!("{}?code=memcode-loopback-code&state={}", q_m["redirect_uri"], q_m["state"])
+                })),
+            )
+            .await;
+        assert_eq!(manual_rej["ok"], false);
+        assert_eq!(manual_rej["data"]["auth"]["authenticated"], false);
 
         server_task.abort();
     }
