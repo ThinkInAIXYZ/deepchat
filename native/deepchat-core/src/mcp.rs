@@ -1493,6 +1493,7 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://automatio.ai/api/v1/mcp",
+                    "authorization": { "mode": "interactive" },
                 }),
             ),
             (
