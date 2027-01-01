@@ -264,6 +264,9 @@ export function McpSettingsPage() {
   let submittingAuthCallbackGeneration: number | null = null
   let deferredAuthSuccess: { serverName: string; generation: number } | null = null
 
+  const hasDeferredAuthSuccess = (serverName: string, generation: number) =>
+    deferredAuthSuccess?.serverName === serverName && deferredAuthSuccess.generation === generation
+
   const closeAuthCallbackDialog = () => {
     authCallbackGeneration += 1
     startingAuthFlow = null
@@ -512,7 +515,7 @@ export function McpSettingsPage() {
       if (!matchesOpenDialog && !matchesPendingStart) {
         return
       }
-      if (submittingAuthCallbackGeneration === authCallbackGeneration) {
+      if (matchesPendingStart || submittingAuthCallbackGeneration === authCallbackGeneration) {
         if (status.authenticated || status.state === 'authenticated') {
           deferredAuthSuccess = { serverName, generation: authCallbackGeneration }
         }
@@ -1205,7 +1208,24 @@ export function McpSettingsPage() {
         })
         return
       }
+      // Reconcile any authenticated event deferred during startServerAuth against live status
+      // before opening the dialog so an earlier attempt finishing during server lookup cannot
+      // discard a new sign-in while a genuinely fast loopback completion still auto-closes.
+      if (hasDeferredAuthSuccess(item.name, generation)) {
+        deferredAuthSuccess = null
+        const latest = await createMcpClient()
+          .getServerAuthStatus(item.name)
+          .catch(() => null)
+        if (generation !== authCallbackGeneration) return
+        if (latest?.authenticated || latest?.state === 'authenticated') {
+          closeAuthCallbackDialog()
+          void refreshMcp(selectedName() ?? item.name)
+          pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
+          return
+        }
+      }
       startingAuthFlow = null
+      deferredAuthSuccess = null
       authCallbackServer.set(item.name)
       authCallbackOpen.set(true)
       // Reconcile status once opened in case a fast loopback callback finished while startServerAuth was in flight.
@@ -1254,16 +1274,17 @@ export function McpSettingsPage() {
     msg: string
   ) => {
     if (generation !== authCallbackGeneration) return
-    const hasDeferredSuccess = () =>
-      deferredAuthSuccess?.serverName === serverName &&
-      deferredAuthSuccess.generation === generation
-    const latest = hasDeferredSuccess()
+    const latest = hasDeferredAuthSuccess(serverName, generation)
       ? null
       : await createMcpClient()
           .getServerAuthStatus(serverName)
           .catch(() => null)
     if (generation !== authCallbackGeneration) return
-    if (hasDeferredSuccess() || latest?.authenticated || latest?.state === 'authenticated') {
+    if (
+      hasDeferredAuthSuccess(serverName, generation) ||
+      latest?.authenticated ||
+      latest?.state === 'authenticated'
+    ) {
       closeAuthCallbackDialog()
       void refreshMcp(selectedName() ?? serverName)
       pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })

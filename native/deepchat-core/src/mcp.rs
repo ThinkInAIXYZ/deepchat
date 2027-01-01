@@ -1381,16 +1381,17 @@ impl McpOAuthCallbackContext {
             stored_payload["scope"] = json!(sc);
         }
 
-        // Hold oauth_auth_generations across the generation check and credential persistence so
-        // a concurrent logout cannot be undone by an in-flight token exchange.
-        let status = {
-            let gens = self
-                .oauth_auth_generations
-                .lock()
-                .map_err(|_| OAuthCompletionError {
-                    message: "OAuth state unavailable".to_string(),
-                    state_updated: false,
-                })?;
+        // Hold oauth_auth_generations across the generation check, credential persistence, and
+        // post-grant generation bump so neither a concurrent logout nor an in-flight pre-grant
+        // discovery can overwrite the newly authenticated state.
+        let (status, post_grant_generation) = {
+            let mut gens =
+                self.oauth_auth_generations
+                    .lock()
+                    .map_err(|_| OAuthCompletionError {
+                        message: "OAuth state unavailable".to_string(),
+                        state_updated: false,
+                    })?;
             if gens.get(auth_key).copied().unwrap_or(0) != flow.auth_generation {
                 return Err(OAuthCompletionError {
                     message: "OAuth sign-in was cancelled by sign-out".to_string(),
@@ -1405,6 +1406,8 @@ impl McpOAuthCallbackContext {
                     state_updated: true,
                 });
             }
+            let next_generation = flow.auth_generation.wrapping_add(1);
+            gens.insert(auth_key.to_string(), next_generation);
             if let Ok(mut g) = self.auth_states.lock() {
                 g.remove(auth_key);
             }
@@ -1414,13 +1417,16 @@ impl McpOAuthCallbackContext {
             if let Ok(mut g) = self.completed_oauth_states.lock() {
                 g.insert(auth_key.to_string(), flow.state);
             }
-            self.build_server_auth_status(server_name, auth_key, cfg, None)
+            (
+                self.build_server_auth_status(server_name, auth_key, cfg, None),
+                next_generation,
+            )
         };
 
         Ok(CompletedOAuthFlow {
             status,
             managed_plugin_id: flow.managed_plugin_id,
-            auth_generation: flow.auth_generation,
+            auth_generation: post_grant_generation,
         })
     }
 }
@@ -4985,15 +4991,34 @@ impl McpService {
         plugin_id: &str,
         server_id: &str,
     ) -> bool {
+        let (in_mem, on_disk) = self.cached_plugin_tool_names_for_test(plugin_id, server_id);
+        !in_mem.is_empty() || !on_disk.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_plugin_tool_names_for_test(
+        &self,
+        plugin_id: &str,
+        server_id: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let extract = |tools: &[Value]| -> Vec<String> {
+            tools
+                .iter()
+                .filter_map(|t| t.get("name").and_then(Value::as_str).map(String::from))
+                .collect()
+        };
         let in_mem = self
             .discovered_plugin_tools
             .lock()
             .ok()
-            .is_some_and(|g| g.get(server_id).is_some_and(|v| !v.is_empty()));
+            .and_then(|g| g.get(server_id).map(|v| extract(v)))
+            .unwrap_or_default();
         let on_disk = self
             .get_mcp_setting(&Self::plugin_tools_cache_key(plugin_id, server_id))
-            .is_some();
-        in_mem || on_disk
+            .and_then(|v| v.get("tools").and_then(Value::as_array).cloned())
+            .map(|v| extract(&v))
+            .unwrap_or_default();
+        (in_mem, on_disk)
     }
 
     #[cfg(test)]
@@ -5613,8 +5638,7 @@ impl McpService {
             ));
         }
         if let Some(existing) = self.running.lock().await.get(server_id)
-            && (expected_auth_generation.is_none()
-                || existing.auth_generation == Some(target_auth_generation))
+            && existing.auth_generation == Some(target_auth_generation)
         {
             return Ok(existing.tools.len());
         }
@@ -5648,7 +5672,7 @@ impl McpService {
             _ => "modern",
         };
         let cached_running = CachedRunningServerTools::from_running(&state);
-        {
+        let replaced_stale = {
             let mut guard = self.running.lock().await;
             // Serialize publication and disk persistence with logout and superseding logins.
             let gens = self
@@ -5674,11 +5698,13 @@ impl McpService {
                     "Managed plugin MCP server `{server_id}` changed during startup"
                 ));
             }
-            if let Some(existing) = guard.get(&spec.server_id) {
+            if let Some(existing) = guard.get(&spec.server_id)
+                && existing.auth_generation == Some(target_auth_generation)
+            {
                 return Ok(existing.tools.len());
             }
             let fp = self.managed_discovery_fingerprint(&spec);
-            guard.insert(spec.server_id.clone(), state);
+            let replaced = guard.insert(spec.server_id.clone(), state);
             self.set_running_tools_cache_entry(&spec.server_id, cached_running);
             if !discovered.is_empty()
                 && let Ok(mut g) = self.discovered_plugin_tools.lock()
@@ -5696,6 +5722,13 @@ impl McpService {
                     &discovered,
                 );
             }
+            replaced
+        };
+        if let Some(stale) = replaced_stale
+            && let Some(stdio_arc) = stale.stdio
+        {
+            let mut handle = stdio_arc.lock().await;
+            handle.terminate().await;
         }
         if self.current_oauth_auth_generation(&auth_key) == target_auth_generation {
             self.record_diag(&spec.server_id, |d| {
