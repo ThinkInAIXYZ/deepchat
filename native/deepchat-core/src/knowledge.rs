@@ -8,15 +8,17 @@ use deepchat_storage::StorageRuntime;
 use deepchat_storage::vector_store::{
     KnowledgeChunkRecord, KnowledgeFileRecord, SqliteKnowledgeDb, VectorMetric,
 };
+use regex::Regex;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use tokio_util::sync::CancellationToken;
 
 const DEFAULT_CHUNK_SIZE: usize = 800;
 const DEFAULT_CHUNK_OVERLAP: usize = 120;
+const DEFAULT_SEPARATORS: [&str; 4] = ["\n\n", "\n", " ", ""];
 const DEFAULT_EMBED_DIMS: usize = 128;
 const DEFAULT_FRAGMENTS_NUMBER: usize = 8;
 const EMBED_BATCH_SIZE: usize = 16;
@@ -29,6 +31,7 @@ struct ResolvedKbConfig {
     normalized: bool,
     chunk_size: usize,
     chunk_overlap: usize,
+    separators: Vec<String>,
     fragments_number: usize,
 }
 
@@ -41,6 +44,7 @@ impl Default for ResolvedKbConfig {
             normalized: true,
             chunk_size: DEFAULT_CHUNK_SIZE,
             chunk_overlap: DEFAULT_CHUNK_OVERLAP,
+            separators: DEFAULT_SEPARATORS.map(String::from).to_vec(),
             fragments_number: DEFAULT_FRAGMENTS_NUMBER,
         }
     }
@@ -284,6 +288,11 @@ impl KnowledgeService {
             .and_then(Value::as_u64)
             .map(|o| (o as usize).min(chunk_size.saturating_sub(1)))
             .unwrap_or(DEFAULT_CHUNK_OVERLAP.min(chunk_size.saturating_sub(1)));
+        let separators = entry
+            .get("separators")
+            .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok())
+            .filter(|separators| !separators.is_empty())
+            .unwrap_or_else(|| DEFAULT_SEPARATORS.map(String::from).to_vec());
         let fragments_number = entry
             .get("fragmentsNumber")
             .and_then(Value::as_u64)
@@ -301,6 +310,7 @@ impl KnowledgeService {
             dimensions,
             chunk_size,
             chunk_overlap,
+            separators,
             fragments_number,
         })
     }
@@ -871,17 +881,18 @@ fn prepare_file(
         );
     }
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    let chars = doc.text.chars().count();
-    let count = 1 + chars
-        .saturating_sub(cfg.chunk_size)
-        .div_ceil(cfg.chunk_size - cfg.chunk_overlap);
-    // Bound both duplicated text and vectors before allocating overlapping chunks.
-    if count > 32_768
-        || count.saturating_mul(chars.min(cfg.chunk_size) + cfg.dimensions) > 32 * 1024 * 1024
+    let text = doc.text.replace("\r\n", "\n");
+    const TOO_MANY: &str = "Too many chunks. Increase chunk size or reduce overlap and retry";
+    let chunks = split_text_chunks(&text, cfg.chunk_size, cfg.chunk_overlap, &cfg.separators)
+        .ok_or(TOO_MANY)?;
+    // Bound both duplicated text and vectors before copying overlapping chunks.
+    let longest = text.chars().count().min(cfg.chunk_size);
+    if chunks.len() > 32_768
+        || chunks.len().saturating_mul(longest + cfg.dimensions) > 32 * 1024 * 1024
     {
-        return Err("Too many chunks. Increase chunk size or reduce overlap and retry".into());
+        return Err(TOO_MANY.into());
     }
-    let chunks = split_text_chunks(&doc.text, cfg.chunk_size, cfg.chunk_overlap);
+    let chunks: Vec<String> = chunks.into_iter().map(String::from).collect();
     let mut file = KnowledgeFileRecord {
         id: id.to_owned(),
         name: path
@@ -939,36 +950,589 @@ fn format_file_message(f: &KnowledgeFileRecord) -> Value {
     })
 }
 
-pub fn split_text_chunks(text: &str, chunk_size: usize, overlap: usize) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
-        return Vec::new();
+/// Upper bound on characters examined while trimming and filtering windows. Near-full overlap over
+/// whitespace-heavy text otherwise rescans the same long run in every window.
+const SPLIT_WORK_BUDGET: usize = 1 << 28;
+
+/// Splits before the first listed separator the text contains, trying the later ones only on pieces
+/// longer than `chunk_size`, and joins neighbouring pieces up to that size. Without a separator the
+/// text is cut between characters, keeping marks with their letter and emoji sequences whole.
+/// Returns `None` once the trimming work exceeds `SPLIT_WORK_BUDGET`.
+pub fn split_text_chunks<'a>(
+    text: &'a str,
+    chunk_size: usize,
+    overlap: usize,
+    separators: &[String],
+) -> Option<Vec<&'a str>> {
+    let mut budget = SPLIT_WORK_BUDGET;
+    split_within_budget(text, chunk_size, overlap, separators, &mut budget)
+}
+
+/// Keeps a window when it has a meaningful character; returns false once the work budget is spent.
+/// The filter drops only windows made solely of whitespace, `#`, `\` and U+FEFF.
+fn push_window<'a>(chunks: &mut Vec<&'a str>, budget: &mut usize, window: &'a str) -> bool {
+    let chunk = window.trim();
+    // Ignore markup-only chunks without stripping meaningful characters from paths and code.
+    let first_meaningful = chunk
+        .char_indices()
+        .find(|&(_, ch)| !ch.is_whitespace() && !matches!(ch, '#' | '\\' | '\u{feff}'));
+    // Trimming touched the boundary whitespace; the scan covered the prefix up to the first
+    // meaningful character, or the whole chunk when there is none. Long `#` runs are charged here.
+    let scanned = match first_meaningful {
+        Some((at, ch)) => at + ch.len_utf8(),
+        None => chunk.len(),
+    };
+    let cost = window.len() - chunk.len() + scanned;
+    if first_meaningful.is_some() {
+        chunks.push(chunk);
     }
-    let step = chunk_size.saturating_sub(overlap).max(1);
-    let mut out = Vec::new();
-    let mut start = 0;
-    while start < chars.len() {
-        let end = start.saturating_add(chunk_size).min(chars.len());
-        let slice: String = chars[start..end].iter().collect();
-        let trimmed = slice.trim();
-        // Ignore markup-only chunks without stripping meaningful characters from paths and code.
-        if trimmed
-            .chars()
-            .any(|ch| !ch.is_whitespace() && !matches!(ch, '#' | '\\' | '\u{feff}'))
-        {
-            out.push(trimmed.to_string());
+    match budget.checked_sub(cost + 1) {
+        Some(left) => {
+            *budget = left;
+            true
         }
-        if end >= chars.len() {
-            break;
-        }
-        start += step;
+        None => false,
     }
-    out
+}
+
+/// True for characters the markup filter of `push_window` ignores.
+fn is_filtered_symbol(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '#' | '\\' | '\u{feff}')
+}
+
+/// Flushes one window of a character-level split. A final window made only of filterable symbols
+/// (the `#` of `C#`, the `\` of `C:\foo\`) belongs to the word before it when nothing but
+/// non-whitespace separates them, so the window is re-cut to start at that word's nearest
+/// meaningful character while the size allows. The previous window then ends `overlap` characters
+/// after the new start, which keeps the overlap contract (`abc`, `c##` for `abc##` at size 4 and
+/// overlap 1). Whitespace is never crossed: a symbol after whitespace stays standalone markup and
+/// is filtered as before. `prev` is the previous window's range and whether it was kept.
+#[allow(clippy::too_many_arguments)]
+fn push_char_window<'a>(
+    chunks: &mut Vec<&'a str>,
+    budget: &mut usize,
+    text: &'a str,
+    starts: &[usize],
+    prev: &mut Option<(usize, usize, bool)>,
+    first: usize,
+    end: usize,
+    chunk_size: usize,
+    overlap: usize,
+) -> bool {
+    let mut first = first;
+    let window = &text[first..end];
+    if window.chars().all(is_filtered_symbol)
+        && window.chars().next().is_some_and(|ch| !ch.is_whitespace())
+        && let Some((prev_start, prev_end, true)) = *prev
+        && prev_end >= first
+        // A symbol at/after `prev_end` must continue the token without whitespace in between;
+        // a window whose only symbols are already covered by the overlap leaves the chunk whole.
+        && text[first..prev_end].chars().all(|ch| !ch.is_whitespace())
+        && text[prev_end..end].chars().next().is_some_and(|ch| !ch.is_whitespace())
+        && let Ok(mut at) = starts.binary_search(&first)
+        && let Ok(floor) = starts.binary_search(&prev_start)
+    {
+        // Trailing whitespace is trimmed from the chunk, so it does not count against the size.
+        let mut length = window.trim_end().chars().count();
+        let mut found = None;
+        while at > floor {
+            let piece = &text[starts[at - 1]..starts[at]];
+            let piece_length = piece.chars().count();
+            if piece.chars().any(char::is_whitespace) || length + piece_length > chunk_size {
+                break;
+            }
+            length += piece_length;
+            at -= 1;
+            if !piece.chars().all(is_filtered_symbol) {
+                found = Some(at);
+                break;
+            }
+        }
+        if let Some(at) = found {
+            let moved = starts[at];
+            // The previous window keeps at most `overlap` characters past the new start.
+            let keep = starts[at + 1..]
+                .iter()
+                .copied()
+                .chain([text.len()])
+                .nth(overlap.saturating_sub(1))
+                .filter(|_| overlap > 0)
+                .unwrap_or(moved)
+                .min(prev_end);
+            let rest = text[prev_start..keep].trim();
+            if rest.is_empty() {
+                // Only whitespace precedes the new start: the re-cut window replaces the previous one.
+                chunks.pop();
+                first = moved;
+            } else if !rest.is_empty() && !rest.chars().all(is_filtered_symbol) {
+                chunks.pop();
+                chunks.push(rest);
+                first = moved;
+            }
+        }
+    }
+    let before = chunks.len();
+    *prev = Some((first, end, false));
+    let ok = push_window(chunks, budget, &text[first..end]);
+    if let Some(entry) = prev {
+        entry.2 = chunks.len() > before;
+    }
+    ok
+}
+
+fn split_within_budget<'a>(
+    text: &'a str,
+    chunk_size: usize,
+    overlap: usize,
+    separators: &[String],
+    budget: &mut usize,
+) -> Option<Vec<&'a str>> {
+    static CHARACTER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)\p{RI}{2}|.(?:[\p{gcb=Extend}\p{gcb=SpacingMark}]|\x{200D}\p{ExtPict}?)*")
+            .expect("valid character pattern")
+    });
+    let (separator, rest) = separators
+        .iter()
+        .position(|separator| text.contains(separator.as_str()))
+        .map_or(("", &[][..]), |index| {
+            (separators[index].as_str(), &separators[index + 1..])
+        });
+    let starts: Vec<usize> = if separator.is_empty() {
+        CHARACTER.find_iter(text).map(|m| m.start()).collect()
+    } else {
+        let found = text.match_indices(separator).map(|(start, _)| start);
+        std::iter::once(0)
+            .chain(found.filter(|&start| start > 0))
+            .collect()
+    };
+    let ends = starts.iter().skip(1).copied().chain([text.len()]);
+
+    let mut chunks = Vec::new();
+    let mut pending = VecDeque::new();
+    let mut total = 0;
+    let mut prev = None;
+    let by_character = separator.is_empty();
+    let flush = |chunks: &mut Vec<&'a str>,
+                 budget: &mut usize,
+                 prev: &mut Option<(usize, usize, bool)>,
+                 first: usize,
+                 end: usize| {
+        if by_character {
+            push_char_window(
+                chunks, budget, text, &starts, prev, first, end, chunk_size, overlap,
+            )
+        } else {
+            push_window(chunks, budget, &text[first..end])
+        }
+    };
+    for (start, end) in starts.iter().copied().zip(ends) {
+        let piece = &text[start..end];
+        let length = piece.chars().count();
+        if total + length > chunk_size {
+            if let Some(&(first, _)) = pending.front()
+                && !flush(&mut chunks, budget, &mut prev, first, start)
+            {
+                return None;
+            }
+            while total > overlap || total + length > chunk_size {
+                let Some((_, dropped)) = pending.pop_front() else {
+                    break;
+                };
+                total -= dropped;
+            }
+        }
+        if length > chunk_size && !separator.is_empty() {
+            // The leading separator whitespace is trimmed from the chunk anyway, so a piece that
+            // fits without it stays whole instead of losing a trailing `#` to the markup filter.
+            let trimmed = piece.trim();
+            if trimmed.chars().count() <= chunk_size {
+                if !push_window(&mut chunks, budget, trimmed) {
+                    return None;
+                }
+            } else {
+                for chunk in split_within_budget(trimmed, chunk_size, overlap, rest, budget)? {
+                    if !push_window(&mut chunks, budget, chunk) {
+                        return None;
+                    }
+                }
+            }
+        } else {
+            pending.push_back((start, length));
+            total += length;
+        }
+    }
+    if let Some(&(first, _)) = pending.front()
+        && !flush(&mut chunks, budget, &mut prev, first, text.len())
+    {
+        return None;
+    }
+    Some(chunks)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunks_keep_words_and_characters_whole() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let split =
+            |text, size, overlap| split_text_chunks(text, size, overlap, &separators).unwrap();
+
+        assert_eq!(
+            split("one two three four five", 10, 5),
+            ["one two", "two three", "four five"]
+        );
+        assert_eq!(
+            split("ذهب الولد إلى المدرسة\n\nعاد مساء", 14, 0),
+            ["ذهب الولد إلى", "المدرسة", "عاد مساء"]
+        );
+        // Text without separators still respects the limit.
+        assert_eq!(
+            split("知识库文件切分", 3, 1),
+            ["知识库", "库文件", "件切分"]
+        );
+        assert_eq!(split("بِسْمِ👨‍👩‍👧🇮🇶🇮🇶", 5, 0), ["بِسْ", "مِ", "👨‍👩‍👧", "🇮🇶🇮🇶"]);
+    }
+
+    // Review of #2937: a word that fits once its leading space is trimmed must not be cut.
+    #[test]
+    fn exact_fit_word_keeps_its_trailing_hash_and_letters() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let split = |text, size| split_text_chunks(text, size, 0, &separators).unwrap();
+
+        assert_eq!(split("x C#", 2), ["x", "C#"]);
+        assert_eq!(split("abc rust", 4), ["abc", "rust"]);
+        // A word longer than the size is cut by character without its leading space, losing no text.
+        assert_eq!(split("abc rusty", 4), ["abc", "rust", "y"]);
+        // Meaningful separators stay attached to the piece they lead.
+        let pipe = ["|".to_string()];
+        assert_eq!(
+            split_text_chunks("a b|c d|e f", 4, 0, &pipe).unwrap(),
+            ["a b", "|c d", "|e f"]
+        );
+    }
+
+    // Review of #2937: near-full overlap over a whitespace run rescanned it in every window.
+    #[test]
+    fn whitespace_run_with_near_full_overlap_stops_on_the_work_budget() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let text = format!("{}a", " ".repeat(511_999));
+        let started = std::time::Instant::now();
+        assert!(split_text_chunks(&text, 256_000, 255_999, &separators).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    // Review of #2937: `.any()` scanned a long `#` run per window while only one character was charged.
+    #[test]
+    fn hash_runs_around_one_letter_are_charged_for_the_scanned_prefix() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let text = format!("{}a{}", "#".repeat(1023), "#".repeat(1023));
+        let mut budget = SPLIT_WORK_BUDGET;
+        let chunks = split_within_budget(&text, 1024, 1023, &separators, &mut budget).unwrap();
+        assert_eq!(chunks.len(), 1024);
+        // Each kept window scans its hash prefix (1,024 windows, about 524,800 checks in total).
+        assert!(SPLIT_WORK_BUDGET - budget >= 500_000);
+    }
+
+    #[test]
+    fn long_hash_runs_with_near_full_overlap_stop_on_the_work_budget() {
+        let text = format!("{}a{}", "#".repeat(255_999), "#".repeat(255_999));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let separators = DEFAULT_SEPARATORS.map(String::from);
+            let stopped = split_text_chunks(&text, 256_000, 255_999, &separators).is_none();
+            let _ = sender.send(stopped);
+        });
+        let result = receiver
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("split did not finish within the time bound");
+        assert!(result);
+    }
+
+    // Review of #2937: `x abcde#` at size 3 lost the final `#` to a window of its own.
+    #[test]
+    fn oversized_piece_is_split_without_its_leading_space() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let chunks = split_text_chunks("x abcde#", 3, 0, &separators).unwrap();
+        assert_eq!(chunks, ["x", "abc", "de#"]);
+    }
+
+    // Review of #2937 (round 3): a symbol that belongs to a word must stay attached to it when the
+    // word is cut; `x .NET/C#` lost `#` and `x C:\foo\` lost the trailing backslash.
+    #[test]
+    fn trailing_symbol_of_a_cut_word_moves_into_the_last_window() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let split = |text, size| split_text_chunks(text, size, 0, &separators).unwrap();
+
+        assert_eq!(split("x .NET/C#", 6), ["x", ".NET/", "C#"]);
+        assert_eq!(split("x C:\\foo\\", 6), ["x", "C:\\fo", "o\\"]);
+        // Standalone markup is still dropped.
+        assert_eq!(split("abc ###", 4), ["abc"]);
+    }
+
+    // Letters and symbols must survive in order in the actual chunks (zero overlap); the guards
+    // inside the loop exclude only sources where a symbol-only window cannot be avoided.
+    #[test]
+    fn short_strings_keep_every_non_whitespace_character() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let alphabet = ['a', 'b', ' ', '#', '\\'];
+        for length in 1..=6usize {
+            for code in 0..alphabet.len().pow(length as u32) {
+                let text: String = (0..length)
+                    .map(|i| alphabet[code / alphabet.len().pow(i as u32) % alphabet.len()])
+                    .collect();
+                if !text.contains(['a', 'b']) {
+                    continue;
+                }
+                // Symbols that trail a word (`C#`, `foo\\`): every token is letters then symbols.
+                // Exact preservation is asserted only for these; a symbol with letters on both sides
+                // (`aa#a#` at size 2 cuts as `aa`, `#a`, `#`) needs earlier windows re-cut, which the
+                // last-two-windows rebalance does not do, so those sources get the letters-only check.
+                let trailing_only = text.split_whitespace().all(|token| {
+                    let word = token.trim_end_matches(['#', '\\']);
+                    !word.is_empty() && !word.contains(['#', '\\'])
+                });
+                for size in 1..=5 {
+                    let chunks = split_text_chunks(&text, size, 0, &separators).unwrap();
+                    let kept: String = chunks.concat().split_whitespace().collect();
+                    let source: String = text.split_whitespace().collect();
+                    let letters =
+                        |s: &str| s.chars().filter(|c| c.is_alphabetic()).collect::<String>();
+                    assert_eq!(letters(&kept), letters(&source), "{text:?} size {size}");
+                    // A symbol run of `size` or more cannot share a window with a letter (`a##` at
+                    // size 2 has no split without a symbol-only window), so that window is filtered.
+                    let run = text
+                        .split(|c: char| c != '#' && c != '\\')
+                        .map(str::len)
+                        .max()
+                        .unwrap_or(0);
+                    if trailing_only && run < size {
+                        assert_eq!(kept, source, "{text:?} size {size}: {chunks:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    // Review of #2937 (round 4): `rust\t` and `abc\t#` were cut across the tab and a standalone
+    // `#` after whitespace was retained; dev returns `["rust"]` and `["abc"]`.
+    #[test]
+    fn whitespace_is_never_crossed_when_attaching_trailing_symbols() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let split =
+            |text, size, overlap| split_text_chunks(text, size, overlap, &separators).unwrap();
+
+        assert_eq!(split("rust\t", 4, 0), ["rust"]);
+        assert_eq!(split("abc\t#", 4, 0), ["abc"]);
+        // A word longer than the size still takes its trailing symbol along.
+        assert_eq!(split("abcd#", 4, 0), ["abc", "d#"]);
+    }
+
+    // Review of #2937 (round 4): with overlap, `x abc##` lost the final `#`; dev retains both.
+    #[test]
+    fn final_hash_survives_with_overlap() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let chunks = split_text_chunks("x abc##", 4, 1, &separators).unwrap();
+        assert_eq!(chunks, ["x", "abc", "c##"]);
+    }
+
+    // The pre-PR splitter (fixed character windows, see `upstream/dev`): every non-whitespace
+    // character it retained must still be in a chunk of the separator-aware splitter. Scope: every
+    // whitespace-separated token is letters followed by symbols (`C#`, `foo\\`) and no symbol run
+    // reaches `size`. Outside it the fixed windows keep a symbol only by packing it next to an
+    // unrelated word, which the separator-aware split cannot reproduce: a standalone `#` or a
+    // symbol led token (`# aa` at size 3, ` ##a` at size 2) is markup, and a symbol between letters
+    // (`aa#a#` at size 2) needs earlier windows re-cut. Those inputs keep their letters only.
+    #[test]
+    fn no_character_retained_by_the_fixed_window_splitter_is_lost() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let alphabet = ['a', 'b', ' ', '\t', '#', '\\'];
+        for length in 1..=6usize {
+            for code in 0..alphabet.len().pow(length as u32) {
+                let text: String = (0..length)
+                    .map(|i| alphabet[code / alphabet.len().pow(i as u32) % alphabet.len()])
+                    .collect();
+                let trailing_only = text.split_whitespace().all(|token| {
+                    let word = token.trim_end_matches(['#', '\\']);
+                    !word.is_empty() && !word.contains(['#', '\\'])
+                });
+                if !trailing_only {
+                    continue;
+                }
+                let run = text
+                    .split(|c: char| c != '#' && c != '\\')
+                    .map(str::len)
+                    .max()
+                    .unwrap_or(0);
+                let chars: Vec<(usize, char)> = text.char_indices().collect();
+                for size in (run + 1)..=5usize {
+                    for overlap in 0..=1usize.min(size - 1) {
+                        let mut retained = vec![false; text.len()];
+                        let step = size - overlap;
+                        let mut start = 0;
+                        while start < chars.len() {
+                            let end = (start + size).min(chars.len());
+                            let window = &chars[start..end];
+                            if window.iter().any(|&(_, c)| !is_filtered_symbol(c)) {
+                                for &(at, _) in window {
+                                    retained[at] = true;
+                                }
+                            }
+                            if end >= chars.len() {
+                                break;
+                            }
+                            start += step;
+                        }
+                        let chunks = split_text_chunks(&text, size, overlap, &separators).unwrap();
+                        let mut ours = vec![false; text.len()];
+                        for chunk in &chunks {
+                            let at = chunk.as_ptr() as usize - text.as_ptr() as usize;
+                            ours[at..at + chunk.len()].fill(true);
+                        }
+                        for &(at, c) in &chars {
+                            assert!(
+                                c.is_whitespace() || !retained[at] || ours[at],
+                                "{text:?} size {size} overlap {overlap}: lost {c:?} at {at}: {chunks:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Review of #2937 (round 5): when the only symbol at the start of the next window is already
+    // covered by the overlap, the complete token stays in its chunk. Dev and the previous head
+    // return `["abc#"]` for the first two inputs; the round-4 head returned `["abc", "c#"]` and
+    // `["abc", "c#\t#"]`. `C:\foo\<tab>#` is the same shape with a path.
+    #[test]
+    fn symbol_covered_by_overlap_does_not_recut_the_previous_chunk() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let split =
+            |text, size, overlap| split_text_chunks(text, size, overlap, &separators).unwrap();
+
+        assert_eq!(split("abc#\t", 4, 1), ["abc#"]);
+        assert_eq!(split("abc#\t#", 4, 1), ["abc#"]);
+        assert_eq!(split("C:\\foo\\\t#", 7, 1), ["C:\\foo\\"]);
+    }
+
+    // Fixed-window splitter of `upstream/dev`: windows of `size` characters advanced by
+    // `size - overlap`, trimmed, dropped when made only of whitespace, `#`, `\` and U+FEFF.
+    // Scope of the comparison: inputs of up to 6 characters over `a b space tab # \`, sizes 1..=5,
+    // overlap 0 and 1, except inputs with a symbol-led word (excluded below). Only inputs where dev returns exactly one chunk that is the complete only word-bearing
+    // token are compared (dev drops trailing symbols it cut off, e.g. `aa#` at size 2, which this PR
+    // keeps on purpose; with several dev chunks the word-aware split cuts at other boundaries).
+    #[test]
+    fn single_chunk_of_the_fixed_window_splitter_is_unchanged() {
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let alphabet = ['a', 'b', ' ', '\t', '#', '\\'];
+        let mut compared = 0;
+        for length in 1..=6usize {
+            for code in 0..alphabet.len().pow(length as u32) {
+                let text: String = (0..length)
+                    .map(|i| alphabet[code / alphabet.len().pow(i as u32) % alphabet.len()])
+                    .collect();
+                // Excluded class: a token that starts with a symbol and carries a letter (` #a`).
+                // Dev cuts it into `#` and `a` and keeps only `a`; the word-aware split keeps `#a`.
+                let symbol_led = text
+                    .split_whitespace()
+                    .any(|token| token.starts_with(['#', '\\']) && token.contains(['a', 'b']));
+                // Excluded class: a standalone symbol before the word (` #\taa` at size 3: the
+                // piece `#\taa` is cut by characters and splits `aa`, dev returns `aa`). Not caused
+                // by the overlap handling; known limit of the separator-aware split.
+                let leading_symbol = text.trim_start().starts_with(['#', '\\']);
+                if symbol_led || leading_symbol {
+                    continue;
+                }
+                let chars: Vec<(usize, char)> = text.char_indices().collect();
+                for size in 1..=5usize {
+                    for overlap in 0..=1usize.min(size - 1) {
+                        let step = size - overlap;
+                        let mut dev = Vec::new();
+                        let mut start = 0;
+                        while start < chars.len() {
+                            let end = (start + size).min(chars.len());
+                            let from = chars[start].0;
+                            let to = chars.get(end).map_or(text.len(), |&(at, _)| at);
+                            let window = text[from..to].trim();
+                            if window.chars().any(|c| !is_filtered_symbol(c)) {
+                                dev.push(window);
+                            }
+                            if end >= chars.len() {
+                                break;
+                            }
+                            start += step;
+                        }
+                        // Whole-token result: dev kept the one word-bearing token intact and dropped
+                        // only whitespace and standalone symbol tokens (`abc#\t#`).
+                        let words: Vec<&str> = text
+                            .split_whitespace()
+                            .filter(|token| token.contains(['a', 'b']))
+                            .collect();
+                        if dev.len() != 1 || words != dev {
+                            continue;
+                        }
+                        compared += 1;
+                        let ours = split_text_chunks(&text, size, overlap, &separators).unwrap();
+                        if !text.contains('\t') {
+                            assert_eq!(ours, dev, "{text:?} size {size} overlap {overlap}");
+                        } else {
+                            // Excluded from exact equality: inputs with a tab (not a separator, so
+                            // ` a\t#` is one piece that fits and keeps its `#`, where dev's windows
+                            // cut it off). The token must still be retained whole in one chunk.
+                            assert!(
+                                ours.iter().any(|chunk| chunk.contains(dev[0])),
+                                "{text:?} size {size} overlap {overlap}: {ours:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(compared > 1000, "only {compared} cases compared");
+    }
+
+    #[test]
+    fn files_are_split_at_the_saved_separators() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(dir.path());
+        let config = json!({"embedding":{"providerId":"p","modelId":"m"},"dimensions":2,
+            "chunkSize":21,"chunkOverlap":0});
+        let mut saved = config.clone();
+        saved["id"] = json!("saved");
+        saved["chunkSize"] = json!(4);
+        saved["separators"] = json!(["|"]);
+        let mut unset = config.clone();
+        unset["id"] = json!("unset");
+        let mut dense = config;
+        dense["id"] = json!("dense");
+        dense["chunkSize"] = json!(1000);
+        dense["chunkOverlap"] = json!(999);
+        core.knowledge
+            .save_configs(&json!({"configs":[saved, unset, dense]}))
+            .unwrap();
+        let path = dir.path().join("test.txt");
+        let chunks = |id: &str, text: &str| {
+            std::fs::write(&path, text).unwrap();
+            let config = core.knowledge.resolve_kb_config(id).unwrap();
+            prepare_file(&path, "file", &config).map(|(_, chunks)| chunks)
+        };
+
+        assert_eq!(
+            chunks("saved", "a b|c d|e f").unwrap(),
+            ["a b", "|c d", "|e f"]
+        );
+        assert_eq!(
+            chunks("unset", "alpha beta\r\n\r\ngamma delta\r\nepsilon").unwrap(),
+            ["alpha beta", "gamma delta\nepsilon"]
+        );
+        assert!(
+            chunks("dense", &"a".repeat(40_000))
+                .unwrap_err()
+                .contains("Too many chunks")
+        );
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn resume_claims_live_rows_and_releases_ownership_before_notifications() {
