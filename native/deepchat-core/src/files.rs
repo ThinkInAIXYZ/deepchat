@@ -1209,6 +1209,7 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
     let mut out = String::new();
     let mut in_text = false;
     let mut in_ppr = false;
+    let mut fallbacks = 0usize;
     let mut para_stack: Vec<(Option<usize>, String)> = Vec::new();
 
     let extract_pstyle_level = |e: &quick_xml::events::BytesStart<'_>| -> Option<usize> {
@@ -1227,7 +1228,16 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
     };
 
     loop {
+        buf.clear();
         let event = reader.read_event_into(&mut buf);
+        // A text box is stored twice, the second time in a fallback for older versions of Word.
+        match &event {
+            Ok(XmlEvent::Start(e)) if local_name(e.name().as_ref()) == "Fallback" => fallbacks += 1,
+            Ok(XmlEvent::End(e)) if local_name(e.name().as_ref()) == "Fallback" => fallbacks -= 1,
+            Ok(XmlEvent::Eof) | Err(_) => {}
+            _ if fallbacks > 0 => continue,
+            _ => {}
+        }
         if let Ok(e) = &event {
             tables.observe(e, &mut lines, true);
         }
@@ -1246,7 +1256,7 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
                     }
                 } else if local == "t" {
                     in_text = true;
-                } else if local == "tab" {
+                } else if local == "tab" && !in_ppr {
                     if let Some(top) = para_stack.last_mut() {
                         top.1.push('\t');
                     } else {
@@ -1268,7 +1278,7 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
                     {
                         top.0 = Some(lvl);
                     }
-                } else if local == "tab" {
+                } else if local == "tab" && !in_ppr {
                     if let Some(top) = para_stack.last_mut() {
                         top.1.push('\t');
                     } else {
@@ -1329,7 +1339,6 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
             Err(e) => return Err(format!("docx xml parse error: {e}")),
             _ => {}
         }
-        buf.clear();
     }
     if !out.is_empty() {
         lines.push(out);
@@ -4564,6 +4573,27 @@ mod tests {
         );
         assert_eq!(left, 0);
         assert!(parse_xlsx_sheet(&far, &[], &mut left).is_empty());
+    }
+
+    #[test]
+    fn word_tab_stops_and_text_box_fallbacks_add_no_text() {
+        let text = |xml: &str| docx_text(xml, &HashMap::new()).unwrap();
+        assert_eq!(
+            text(
+                r#"<w:p><w:t>Dear all,</w:t></w:p>
+                <w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/><w:tab w:val="right" w:pos="9360"/></w:tabs></w:pPr>
+                <w:r><w:t>Total</w:t><w:tab/><w:t>9</w:t></w:r></w:p>"#
+            ),
+            "Dear all,\nTotal\t9"
+        );
+        let text_box = "<w:txbxContent><w:p><w:t>Draft</w:t></w:p></w:txbxContent>";
+        assert_eq!(
+            text(&format!(
+                "<w:p><mc:AlternateContent><mc:Choice>{text_box}</mc:Choice>\
+                 <mc:Fallback>{text_box}</mc:Fallback></mc:AlternateContent><w:t>Report</w:t></w:p>"
+            )),
+            "Draft\nReport"
+        );
     }
 
     #[test]
