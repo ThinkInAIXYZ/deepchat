@@ -1,5 +1,14 @@
 use dim_agent_types::*;
 
+pub(crate) fn instruction_source(blocks: &[InputBlock]) -> Option<&str> {
+    let InputBlock::Raw { text, .. } = blocks.first()?;
+    matches!(
+        markup::element(text),
+        Some("dim-scheduler" | "dim-workflow")
+    )
+    .then_some(text)
+}
+
 pub fn is_state_or_rule(text: &str) -> bool {
     [
         ("<dim-state ", "</dim-state>"),

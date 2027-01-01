@@ -370,7 +370,7 @@ impl SessionBinding {
                 return Ok(());
             }
             EventKind::ApprovalRequest(request) => {
-                let types::BranchSource::Tool { call_id, .. } = &request.source else {
+                let types::ApprovalSource::Tool { call_id, .. } = &request.source else {
                     return Err("Unsupported Dim approval source".into());
                 };
                 let tc = ToolCallPayload {

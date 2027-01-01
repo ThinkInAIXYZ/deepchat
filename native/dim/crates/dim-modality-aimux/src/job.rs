@@ -291,6 +291,9 @@ pub fn transcription_options(
                 .insert(key.into(), Value::String(value.into()));
         }
     }
+    if let Some(elevenlabs) = provider.get_mut("elevenlabs") {
+        elevenlabs.entry("diarize").or_insert(Value::Bool(false));
+    }
     if !provider.is_empty() {
         options.provider_options = Some(provider);
     }
@@ -463,6 +466,11 @@ pub fn video_output(
     let mut links = Vec::new();
     for video in &result.videos {
         match video {
+            VideoData::Uploaded { .. } => {
+                return Err(AdapterError::provider_error(
+                    "The provider uploaded the video without returning a URL or file".to_owned(),
+                ));
+            }
             VideoData::Url { url, media_type } => links.push(VideoLink {
                 url: url.clone(),
                 media_type: video_media_type(media_type),
@@ -591,6 +599,7 @@ mod tests {
     fn transcription_data_names_text_segments_and_language() {
         let result = TranscriptionResult {
             text: "hello there".into(),
+            words: None,
             segments: vec![TranscriptionSegment {
                 text: "hello".into(),
                 start_second: 1.2345,

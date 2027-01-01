@@ -5,9 +5,11 @@ use dim_agent_capabilities::{
     context::preparation::ContextPreparation,
     defaults,
     defaults::adapters::{DefaultPrepareModelPlugin, EchoModel, MockTools},
-    history::HistoryRenderer,
+    history::{HistoryRenderer, project_messages},
     host::*,
     model_provider::{ModelProgress, ModelProvider, ToolProgress},
+    permission::approval::{Approval, DecideRequest},
+    tool_registry::live::ToolLive,
     workspace_tools::tool_executor::ToolExecutor,
 };
 use dim_agent_runtime::testing::MinimalHost;
@@ -433,7 +435,7 @@ impl DynPlugin for InputGate {
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn input_written_before_an_interrupt_waits_for_the_next_driving_input() {
+async fn input_released_before_an_interrupt_belongs_to_the_cancelled_turn() {
     let gate = Arc::new(Gate::default());
     let copy = gate.clone();
     let mut builder = AgentBuilder::new(AgentConfig::default());
@@ -448,7 +450,7 @@ async fn input_written_before_an_interrupt_waits_for_the_next_driving_input() {
     let session = soon(agent.create_session(SessionConfig::default(), Default::default()))
         .await
         .unwrap();
-    session
+    let delayed = session
         .submit("delayed".into(), InputMode::Queue, "main")
         .await
         .unwrap();
@@ -485,8 +487,15 @@ async fn input_written_before_an_interrupt_waits_for_the_next_driving_input() {
             .unwrap()
             .unwrap()
             .queued,
-        1
+        0
     );
+    assert!(events.iter().any(|event| matches!(&event.kind,
+        EventKind::InputConsumed(data) if data.input_id == delayed.id
+    )));
+    assert!(events.iter().any(|event| matches!(&event.kind,
+        EventKind::TurnEnd(data) if matches!(data.outcome, TurnOutcome::Cancelled { .. })
+    )));
+    let first_turn = events.len();
     let next = session
         .submit("new input".into(), InputMode::Queue, "main")
         .await
@@ -503,6 +512,26 @@ async fn input_written_before_an_interrupt_waits_for_the_next_driving_input() {
         .collect();
     assert_eq!(consumed.len(), 2);
     assert!(consumed.contains(&next.id));
+    assert!(
+        events[first_turn..]
+            .iter()
+            .any(|event| matches!(&event.kind,
+                EventKind::InputConsumed(data) if data.input_id == next.id
+            ))
+    );
+    let messages = project_messages(&events, "main").unwrap();
+    let users: Vec<_> = messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .map(|m| &m.content)
+        .collect();
+    assert_eq!(
+        users,
+        [
+            &MessageContent::Text("delayed".into()),
+            &MessageContent::Text("new input".into())
+        ]
+    );
     soon(agent.close()).await.unwrap();
 }
 
@@ -1779,6 +1808,7 @@ async fn an_interrupt_while_a_later_segment_waits_cancels_those_calls() {
     let cancelled = Arc::new(Notify::new());
     let started = Arc::new(Mutex::new(Vec::new()));
     let live = Arc::new(AtomicUsize::new(0));
+    let tool_live = Arc::new(ToolLive::default());
     let tools = Arc::new(HoldingTools {
         entered: entered.clone(),
         concurrent: vec!["c2"],
@@ -1804,12 +1834,17 @@ async fn an_interrupt_while_a_later_segment_waits_cancels_those_calls() {
         );
     dim_agent_capabilities::register_names(&mut builder);
     defaults::install(&mut builder);
+    builder
+        .feature(Feature::new("ToolLive"))
+        .exclude_part("ToolLive")
+        .session_value(tool_live.clone());
     let agent = MinimalHost::start(&builder).await.unwrap();
     let session = soon(agent.create_session(
         SessionConfig {
             tools: Some(vec!["x0".into(), "x1".into(), "c2".into()]),
             permission_policy: PermissionPolicy {
-                preset: PermissionPreset::FullAccess,
+                preset: PermissionPreset::WorkspaceWrite,
+                allowed_tools: vec!["x0".into()],
                 ..Default::default()
             },
             ..SessionConfig::default()
@@ -1823,6 +1858,30 @@ async fn an_interrupt_while_a_later_segment_waits_cancels_those_calls() {
         .await
         .unwrap();
     soon(entered.notified()).await;
+    let approval = session.line("main").unwrap().service::<Approval>().unwrap();
+    soon(async {
+        for call in ["x1", "c2"] {
+            while !tool_live.is_call_waiting_approval("main", call) {
+                tokio::task::yield_now().await;
+            }
+            let request = approval
+                .pending()
+                .into_iter()
+                .find(|request| request.call.name == call)
+                .unwrap();
+            approval
+                .decide(DecideRequest::new(
+                    request.approval_id,
+                    ApprovalDecision::Allow,
+                ))
+                .await
+                .unwrap();
+            while tool_live.is_call_waiting_approval("main", call) {
+                tokio::task::yield_now().await;
+            }
+        }
+    })
+    .await;
     assert_eq!(
         *started.lock().unwrap(),
         ["x0"],
@@ -1837,13 +1896,20 @@ async fn an_interrupt_while_a_later_segment_waits_cancels_those_calls() {
         "the held call released its resources"
     );
     let events = chain_events(&session, "main", ..).await.unwrap();
-    let results = events
-        .iter()
-        .find_map(|event| match &event.kind {
-            EventKind::ToolResult(data) => Some(data.results.clone()),
-            _ => None,
-        })
-        .expect("the batch settles once");
+    let mut batches = events.iter().filter_map(|event| match &event.kind {
+        EventKind::ToolResult(data) => Some(&data.results),
+        _ => None,
+    });
+    let results = batches.next().expect("the batch settles");
+    assert!(batches.next().is_none(), "the batch settles only once");
+    assert_eq!(
+        results
+            .iter()
+            .map(|item| item.call_id.as_str())
+            .collect::<Vec<_>>(),
+        ["x0", "x1", "c2"],
+        "every call has one result"
+    );
     let cancelled_texts: Vec<&str> = results
         .iter()
         .filter_map(|item| match &item.result.content {
@@ -1858,11 +1924,6 @@ async fn an_interrupt_while_a_later_segment_waits_cancels_those_calls() {
         ["x1", "c2"],
         "the waiting calls settle as cancelled: {results:?}"
     );
-    assert_eq!(
-        started.lock().unwrap().len(),
-        1,
-        "neither waiting call ran: {:?}",
-        started.lock().unwrap()
-    );
+    assert_eq!(*started.lock().unwrap(), ["x0"], "neither waiting call ran");
     soon(agent.close()).await.unwrap();
 }

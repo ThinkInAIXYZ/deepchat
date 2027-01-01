@@ -70,6 +70,7 @@ pub(crate) struct Output {
     active_part: Option<ActivePart>,
     text_since: Option<Instant>,
     committed: bool,
+    last_non_text_sequence: Option<u64>,
     retried: bool,
     pub started: Vec<StartedCall>,
     committed_text: String,
@@ -82,6 +83,7 @@ impl Output {
         timeline: Arc<Timeline>,
         progress: Arc<StateCell<ModelProgress>>,
         scope: ModelCallData,
+        request_start_sequence: Option<u64>,
     ) -> Self {
         progress.set(ModelProgress {
             turn_id: Some(scope.turn_id.clone()),
@@ -96,6 +98,7 @@ impl Output {
             active_part: None,
             text_since: None,
             committed: false,
+            last_non_text_sequence: request_start_sequence,
             retried: false,
             started: Vec::new(),
             committed_text: String::new(),
@@ -165,6 +168,7 @@ impl Output {
                     progress.thinking_part_id = None;
                     progress.thinking_started_at = None;
                     progress.text_part_id = part_id;
+                    progress.text_after_sequence = self.last_non_text_sequence;
                     progress.text.truncate(earlier);
                     progress.text.push_str(tail);
                 }
@@ -191,7 +195,7 @@ impl Output {
         });
     }
     fn forget_attempt(&mut self) {
-        self.committed = false;
+        debug_assert!(!self.committed, "only uncommitted output can be retried");
         self.retried = true;
         self.text.clear();
         self.active_part = None;
@@ -252,6 +256,12 @@ impl Output {
                 "Committed output changed request identity",
             ));
         }
+        if matches!(
+            event.kind,
+            EventKind::Thinking(_) | EventKind::ToolUseStart(_) | EventKind::ToolUse(_)
+        ) {
+            self.last_non_text_sequence = Some(event.sequence);
+        }
         Ok(event)
     }
     fn text(&mut self, delta: String) -> Result<(), HostError> {
@@ -266,7 +276,9 @@ impl Output {
                 Some(id)
             }
         };
+        let after_sequence = self.last_non_text_sequence;
         self.show(|progress| {
+            progress.text_after_sequence = after_sequence;
             progress.text_part_id = part_id;
             progress.thinking_part_id = None;
             progress.thinking_started_at = None;
@@ -868,7 +880,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_final_flush_is_not_replayable() {
         let progress = Arc::new(StateCell::new(ModelProgress::default()));
-        let mut output = Output::new(timeline("missing").await, progress, scope());
+        let mut output = Output::new(timeline("missing").await, progress, scope(), None);
         let chunks: Vec<std::result::Result<ModelChunk, HostError>> = vec![
             Ok(ModelChunk::MessageStart {
                 message_id: "m".into(),
@@ -901,7 +913,7 @@ mod tests {
     #[tokio::test]
     async fn thinking_deltas_stream_directly_and_commit_once_at_block_end() {
         let progress = Arc::new(StateCell::new(ModelProgress::default()));
-        let mut output = Output::new(timeline("main").await, progress.clone(), scope());
+        let mut output = Output::new(timeline("main").await, progress.clone(), scope(), None);
         let read = progress.clone();
         let stream: ModelStream = Box::pin(stream::unfold(0u8, move |step| {
             let read = read.clone();
@@ -973,7 +985,7 @@ mod tests {
         };
 
         let progress = Arc::new(StateCell::new(ModelProgress::default()));
-        let mut output = Output::new(timeline("main").await, progress.clone(), scope());
+        let mut output = Output::new(timeline("main").await, progress.clone(), scope(), None);
         let stream: ModelStream = Box::pin(stream::iter(vec![
             Ok(ModelChunk::MessageStart {
                 message_id: "m1".into(),
@@ -1003,7 +1015,7 @@ mod tests {
         );
 
         let progress = Arc::new(StateCell::new(ModelProgress::default()));
-        let mut output = Output::new(timeline("main").await, progress, scope());
+        let mut output = Output::new(timeline("main").await, progress, scope(), None);
         let stream: ModelStream = Box::pin(stream::iter(vec![
             Ok(ModelChunk::MessageStart {
                 message_id: "m2".into(),

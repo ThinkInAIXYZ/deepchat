@@ -1462,7 +1462,7 @@ fn every_call_ending_is_folded_onto_its_one_line() {
     ));
     recorded.push(EventKind::ApprovalRequest(ApprovalRequestData {
         approval_id: "a1".into(),
-        source: BranchSource::Tool {
+        source: ApprovalSource::Tool {
             turn_id: "t1".into(),
             request_id: "r1".into(),
             call_id: "c1".into(),
@@ -1698,7 +1698,7 @@ fn every_call_ending_is_folded_onto_its_one_line() {
     ));
     cancelled.push(EventKind::ApprovalRequest(ApprovalRequestData {
         approval_id: "a1".into(),
-        source: BranchSource::Tool {
+        source: ApprovalSource::Tool {
             turn_id: "t1".into(),
             request_id: "r1".into(),
             call_id: "c1".into(),
@@ -3367,7 +3367,7 @@ fn approval_denial_reason_keeps_first_authoritative_response_in_recall() {
     ));
     recorded.push(EventKind::ApprovalRequest(ApprovalRequestData {
         approval_id: "a1".into(),
-        source: BranchSource::Tool {
+        source: ApprovalSource::Tool {
             turn_id: "t1".into(),
             request_id: "r1".into(),
             call_id: "c1".into(),
@@ -3435,7 +3435,7 @@ fn recall_omits_unaccepted_denials_after_stop_or_reload_while_keeping_accepted_d
     ));
     recorded.push(EventKind::ApprovalRequest(ApprovalRequestData {
         approval_id: "a1".into(),
-        source: BranchSource::Tool {
+        source: ApprovalSource::Tool {
             turn_id: "t1".into(),
             request_id: "r1".into(),
             call_id: "c1".into(),
@@ -3488,7 +3488,7 @@ fn recall_omits_unaccepted_denials_after_stop_or_reload_while_keeping_accepted_d
     ));
     recorded.push(EventKind::ApprovalRequest(ApprovalRequestData {
         approval_id: "a2".into(),
-        source: BranchSource::Tool {
+        source: ApprovalSource::Tool {
             turn_id: "t2".into(),
             request_id: "r2".into(),
             call_id: "c2".into(),
@@ -3537,7 +3537,7 @@ fn recall_omits_unaccepted_denials_after_stop_or_reload_while_keeping_accepted_d
     ));
     recorded.push(EventKind::ApprovalRequest(ApprovalRequestData {
         approval_id: "a3".into(),
-        source: BranchSource::Tool {
+        source: ApprovalSource::Tool {
             turn_id: "t3".into(),
             request_id: "r3".into(),
             call_id: "c3".into(),
@@ -3600,4 +3600,54 @@ fn recall_omits_unaccepted_denials_after_stop_or_reload_while_keeping_accepted_d
         )),
         "{page}"
     );
+}
+
+#[test]
+fn turn_and_legacy_unmatched_approvals_do_not_invent_calls_in_recall() {
+    let mut recorded = Recorded::new();
+    recorded.at(14, 3);
+    let input = recorded.push(input_message("go"));
+    let turn = recorded.push(turn_start("t1"));
+    recorded.push(consumed(&input));
+    recorded.push(model_start("t1", "r1"));
+    for (id, source) in [
+        (
+            "legacy",
+            ApprovalSource::Tool {
+                turn_id: "t1".into(),
+                request_id: "r1".into(),
+                call_id: "invented".into(),
+            },
+        ),
+        (
+            "external",
+            ApprovalSource::Turn {
+                turn_id: "t1".into(),
+            },
+        ),
+    ] {
+        recorded.push(EventKind::ApprovalRequest(ApprovalRequestData {
+            approval_id: id.into(),
+            source,
+            call: ApprovalCallData {
+                name: "phantom".into(),
+                input: JsonObject::new(),
+            },
+            reason: "confirm".into(),
+            env: None,
+        }));
+        recorded.push(EventKind::ApprovalRespond(ApprovalRespondData {
+            approval_id: id.into(),
+            decision: ApprovalDecision::Deny,
+            reason: Some("unmatched".into()),
+        }));
+    }
+    recorded.push(text_delta("t1", "r1", "driver finished"));
+    recorded.push(model_end("t1", "r1", output_completed()));
+    recorded.push(turn_ends("t1", completed_turn()));
+    let (page, error) = recorded.answer("t9", json!({"open": turn}));
+    assert!(!error && page.contains("driver finished"), "{page}");
+    for absent in ["phantom", "invented", "unmatched", "you called"] {
+        assert!(!page.contains(absent), "{page}");
+    }
 }

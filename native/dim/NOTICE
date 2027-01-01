@@ -7,7 +7,8 @@ Third-party components retain their own copyright notices and licenses.
 Native distributions include:
 - Rust dependency licenses and copyright files:
   licenses/RUST-THIRD-PARTY-NOTICES.txt.
-- Aimux (MIT): licenses/aimux/LICENSE, the upstream license file.
+- Aimux (MIT). Copyright (c) 2026 arcships. Aimux uses the same MIT
+  license text as Dim. See the root LICENSE file.
 - Vendored xai-org/grok-build terminal libraries (Apache-2.0), including
   their Ratatui attribution: licenses/grok-build/LICENSE and NOTICE,
   licenses/grok-build/xai-ratatui-inline/NOTICE, and

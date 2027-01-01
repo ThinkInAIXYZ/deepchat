@@ -749,7 +749,11 @@ async fn a_manual_compaction_with_no_turn_writes_only_its_facts() {
         .unwrap();
     assert_eq!(*request.messages[0], summary_message("short"));
     let text = serde_json::to_string(&request.messages).unwrap();
-    assert!(!text.contains("first") && !text.contains("second") && text.contains("third"));
+    assert_eq!(*request.messages[1], Message::text(Role::User, first()));
+    assert_eq!(*request.messages[2], Message::text(Role::User, "second"));
+    assert_eq!(*request.messages[3], handoff());
+    assert!(text.contains("third"));
+    assert!(!text.contains("Echo: first") && !text.contains("Echo: second"));
     assert_paired(&events);
     agent.close().await.unwrap();
 }
@@ -845,7 +849,7 @@ async fn a_checkpointed_step_renders_its_context_once() {
     agent.close().await.unwrap();
 }
 
-struct ShortReply;
+pub(super) struct ShortReply;
 impl ModelDriver for ShortReply {
     fn invoke(
         &self,
@@ -869,7 +873,7 @@ impl ModelDriver for ShortReply {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_manual_compaction_keeps_at_most_the_latest_turn() {
+async fn a_manual_compaction_preserves_requests_before_the_latest_turn_tail() {
     for (model, latest) in [
         (
             Arc::new(EchoModel) as Arc<dyn ModelDriver>,
@@ -915,8 +919,9 @@ async fn a_manual_compaction_keeps_at_most_the_latest_turn() {
         }
         let messages = projected(&session, "main").await;
         let text = serde_json::to_string(&messages).unwrap();
-        assert!(!text.contains("first"));
-        assert!(!text.contains("yyyy"));
+        assert_eq!(text.contains("first"), !large);
+        assert_eq!(text.contains("yyyy"), large);
+        assert_eq!(text.contains("[input "), large);
         assert_eq!(text.contains("second"), !large);
         assert_paired(&events);
         agent.close().await.unwrap();
@@ -1022,7 +1027,18 @@ async fn a_manual_compaction_inside_a_turn_runs_at_the_next_step_boundary() {
         .unwrap();
     assert_eq!(*request.messages[0], summary_message("short"));
     let text = serde_json::to_string(&request.messages).unwrap();
-    assert!(text.contains("tool output") && !text.contains("first"));
+    assert!(text.contains("tool output"));
+    assert_eq!(*request.messages[1], Message::text(Role::User, first()));
+    assert_eq!(*request.messages[2], Message::text(Role::User, "second"));
+    assert_eq!(
+        *request.messages[3],
+        Message::text(Role::Assistant, "Echo: second")
+    );
+    assert_eq!(*request.messages[4], handoff());
+    assert_eq!(
+        *request.messages[5],
+        Message::text(Role::User, "use the tool")
+    );
     assert_eq!(
         events
             .iter()

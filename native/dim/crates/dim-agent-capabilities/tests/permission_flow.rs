@@ -267,7 +267,7 @@ async fn restore_cancels_only_unsettled_approvals_across_pages_without_running_t
             .append(
                 EventKind::ApprovalRequest(ApprovalRequestData {
                     approval_id: format!("approval-{index}"),
-                    source: BranchSource::Host {
+                    source: ApprovalSource::Host {
                         operation_id: format!("operation-{index}"),
                     },
                     call: ApprovalCallData {
@@ -2292,7 +2292,7 @@ fn exec_call(command: &str) -> AdmitRequest {
             name: "exec".into(),
             input,
         },
-        BranchSource::Tool {
+        ApprovalSource::Tool {
             turn_id: "turn".into(),
             request_id: "request".into(),
             call_id: "call".into(),
@@ -2374,7 +2374,7 @@ async fn advisors_are_asked_in_name_order_and_an_ask_refines_an_allow() {
         assert_eq!(request.decision, Decision::Allow);
         assert!(matches!(
             &request.source,
-            BranchSource::Tool { call_id, .. } if call_id == "call"
+            ApprovalSource::Tool { call_id, .. } if call_id == "call"
         ));
     }
     session.close().await.unwrap();
@@ -3409,7 +3409,7 @@ async fn closing_or_reloading_permission_or_approval_returns_closed() {
         .and_then(|owner| owner.service::<Permission>())
         .unwrap();
     let call = exec_call("ls").call;
-    let source = BranchSource::Tool {
+    let source = ApprovalSource::Tool {
         turn_id: "turn".into(),
         request_id: "request".into(),
         call_id: "call".into(),
@@ -4056,7 +4056,7 @@ async fn a_revoked_file_grant_turns_a_waiting_hook_into_a_question() {
             name: "read".into(),
             input,
         };
-        let source = BranchSource::Tool {
+        let source = ApprovalSource::Tool {
             turn_id: "turn".into(),
             request_id: "request".into(),
             call_id: "call".into(),
@@ -4154,7 +4154,7 @@ async fn a_revoked_resource_grant_does_not_ask_again_after_a_hook_allow() {
                                 name: REQUEST_RESOURCE_ACCESS_TOOL.into(),
                                 input,
                             },
-                            BranchSource::Tool {
+                            ApprovalSource::Tool {
                                 turn_id: "turn".into(),
                                 request_id: "request".into(),
                                 call_id: "call".into(),
@@ -4280,7 +4280,7 @@ async fn a_withdrawn_advisor_cannot_answer_after_its_removal() {
                         AdmitDecisionRequest {
                             call: exec_call("ls").call,
                             risk: Some("execute_process".into()),
-                            source: BranchSource::Tool {
+                            source: ApprovalSource::Tool {
                                 turn_id: "turn".into(),
                                 request_id: "request".into(),
                                 call_id: "call".into(),
@@ -4348,7 +4348,7 @@ async fn a_withdrawn_advisor_is_never_asked_for_allow_ask_or_deny() {
                             AdmitDecisionRequest {
                                 call: exec_call("ls").call,
                                 risk: Some("execute_process".into()),
-                                source: BranchSource::Tool {
+                                source: ApprovalSource::Tool {
                                     turn_id: "turn".into(),
                                     request_id: "request".into(),
                                     call_id: "call".into(),
@@ -4461,7 +4461,7 @@ async fn a_reply_ready_with_its_withdrawal_is_discarded() {
                             AdmitDecisionRequest {
                                 call: exec_call("ls").call,
                                 risk: Some("execute_process".into()),
-                                source: BranchSource::Tool {
+                                source: ApprovalSource::Tool {
                                     turn_id: "turn".into(),
                                     request_id: "request".into(),
                                     call_id: "call".into(),
@@ -4552,7 +4552,7 @@ async fn a_withdrawn_advisor_after_no_wait_is_judged_again() {
                         AdmitDecisionRequest {
                             call: exec_call("ls").call,
                             risk: Some("execute_process".into()),
-                            source: BranchSource::Tool {
+                            source: ApprovalSource::Tool {
                                 turn_id: "turn".into(),
                                 request_id: "request".into(),
                                 call_id: "call".into(),

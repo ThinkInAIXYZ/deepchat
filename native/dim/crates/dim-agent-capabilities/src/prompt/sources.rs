@@ -1103,6 +1103,15 @@ impl PromptSources {
     }
 }
 
+fn environment_context_off(sources: &PromptSources) -> bool {
+    match &sources.backing {
+        SourceBacking::Registry { config, .. } => {
+            config.environment_context == InstructionMode::Off
+        }
+        SourceBacking::Fixed { .. } => false,
+    }
+}
+
 pub fn provides_environments(sources: &PromptSources) -> bool {
     sources.provides_environments
 }
@@ -1241,6 +1250,10 @@ impl PromptSources {
                 let names: Vec<String> = sources
                     .all()
                     .iter()
+                    .filter(|entry| {
+                        !(entry.name == ENVIRONMENT
+                            && config.environment_context == InstructionMode::Off)
+                    })
                     .map(|entry| entry.name.clone())
                     .collect();
                 Some(ConfigureUpdate {
@@ -1715,6 +1728,9 @@ impl LoadPrompt for Sources {
                     };
                 }
                 ENVIRONMENT => {
+                    if self.config.environment_context == InstructionMode::Off {
+                        return Ok(None);
+                    }
                     let snapshot = self.environments.get().snapshot();
                     let body = render_session_environments(
                         &self.ctx,
@@ -1920,6 +1936,7 @@ impl DynPlugin for PromptSourcesBranchPlugin {
             let language = ctx.require_at(&self.language)?;
             let environments = ctx.require_at(&self.environments)?;
             let managed_environments = crate::environment::managed_parent(&environments).is_some();
+            let skip_environment = environment_context_off(&host);
             let (every, lifecycle) = (self.every, ctx.cancellation_token());
             let initial_opening = branch.phase() != BranchPhase::Active;
             let prompts = prompts.subscribe();
@@ -1936,6 +1953,7 @@ impl DynPlugin for PromptSourcesBranchPlugin {
                         return;
                     }
                     if !managed_environments
+                        && !skip_environment
                         && !reconcile_environments(
                             &lifecycle,
                             &branch,
@@ -1955,10 +1973,10 @@ impl DynPlugin for PromptSourcesBranchPlugin {
                 }
                 loop {
                     let mut changed = Vec::new();
-                    for target in targets(CHECKED)
-                        .into_iter()
-                        .filter(|target| target.source != LANGUAGE)
-                    {
+                    for target in targets(CHECKED).into_iter().filter(|target| {
+                        target.source != LANGUAGE
+                            && !(skip_environment && target.source == ENVIRONMENT)
+                    }) {
                         if has_builtin_instructions(&host)
                             && let Some(source) = InstructionSource::from_name(&target.source)
                         {
@@ -2037,6 +2055,7 @@ impl DynPlugin for PromptSourcesBranchPlugin {
                         return;
                     }
                     if !managed_environments
+                        && !skip_environment
                         && !reconcile_environments(
                             &lifecycle,
                             &branch,

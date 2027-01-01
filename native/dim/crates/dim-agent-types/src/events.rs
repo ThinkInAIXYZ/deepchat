@@ -42,11 +42,39 @@ pub struct ApprovalCallData {
     pub input: JsonObject,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ApprovalSource {
+    Tool {
+        turn_id: String,
+        request_id: String,
+        call_id: String,
+    },
+    Turn {
+        turn_id: String,
+    },
+    Host {
+        operation_id: String,
+    },
+    User {
+        operation_id: String,
+    },
+}
+
+impl ApprovalSource {
+    pub fn turn_id(&self) -> Option<&str> {
+        match self {
+            Self::Tool { turn_id, .. } | Self::Turn { turn_id } => Some(turn_id),
+            Self::Host { .. } | Self::User { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalRequestData {
     pub approval_id: String,
-    pub source: BranchSource,
+    pub source: ApprovalSource,
     pub call: ApprovalCallData,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

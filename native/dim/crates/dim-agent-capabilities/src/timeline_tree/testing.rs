@@ -1,7 +1,27 @@
 use rutis::host::PluginId;
 use std::sync::Arc;
 use std::sync::Mutex;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
+
+pub(super) type DefaultHold = (oneshot::Sender<u64>, oneshot::Receiver<()>);
+
+pub fn hold_next_default(
+    tree: &super::TimelineTree,
+) -> (oneshot::Receiver<u64>, oneshot::Sender<()>) {
+    let (published, wait) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    let mut hold = tree.default_hold.lock().unwrap();
+    assert!(hold.replace((published, resume)).is_none());
+    (wait, release)
+}
+
+pub(super) async fn default_published(tree: &super::TimelineTree, sequence: u64) {
+    let hold = tree.default_hold.lock().unwrap().take();
+    if let Some((published, resume)) = hold {
+        let _ = published.send(sequence);
+        let _ = resume.await;
+    }
+}
 
 type Hold = (String, mpsc::UnboundedSender<String>, watch::Receiver<bool>);
 static HOLDS: Mutex<Vec<Hold>> = Mutex::new(Vec::new());

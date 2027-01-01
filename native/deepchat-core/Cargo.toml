@@ -7,11 +7,11 @@ publish = false
 
 [dependencies]
 aes-gcm = "0.10"
-aimux-core = "=0.8.1"
-aimux-provider = "=0.8.1"
-aimux-provider-utils = { version = "=0.8.1", features = ["ws"] }
-aimux-providers = { version = "=0.8.1", default-features = false }
-# Match Dim's lockfile. Newer async-trait rejects Aimux 0.8.1 middleware lifetimes.
+aimux-core.workspace = true
+aimux-provider.workspace = true
+aimux-provider-utils.workspace = true
+aimux-providers.workspace = true
+# Match Dim's lockfile.
 async-trait = "=0.1.92"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"

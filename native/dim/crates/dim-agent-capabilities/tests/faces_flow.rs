@@ -208,7 +208,7 @@ async fn approval_decide_answers_the_admission_the_typed_service_started() {
                             name: "echo".into(),
                             input: Default::default(),
                         },
-                        BranchSource::Host {
+                        ApprovalSource::Host {
                             operation_id: "faces".into(),
                         },
                         None,
@@ -411,7 +411,7 @@ async fn permission_admit_decision_and_advise_match_the_typed_service() {
     let admit_request = AdmitDecisionRequest {
         call: plain_request.call,
         risk: None,
-        source: BranchSource::Host {
+        source: ApprovalSource::Host {
             operation_id: "faces".into(),
         },
     };
@@ -491,7 +491,7 @@ async fn approval_admit_matches_the_typed_service() {
             name: "echo".into(),
             input: Default::default(),
         },
-        BranchSource::Host {
+        ApprovalSource::Host {
             operation_id: "faces-wire-admit".into(),
         },
         None,

@@ -433,17 +433,41 @@ fn own_extensions(request: &ModelRequest) -> Option<&JsonObject> {
         .filter(|fields| !fields.is_empty())
 }
 
-pub(super) fn counting_extensions(
-    request: &ModelRequest,
-) -> impl Iterator<Item = (&String, &serde_json::Value)> {
+pub(crate) struct IgnoredExtensions(std::collections::BTreeSet<String>);
+
+impl IgnoredExtensions {
+    pub(crate) fn new(declared: Vec<String>, request: &ModelRequest) -> Self {
+        let existing = request
+            .metadata
+            .as_ref()
+            .map(|metadata| &metadata.extensions);
+        Self(
+            declared
+                .into_iter()
+                .filter(|name| existing.is_none_or(|fields| !fields.contains_key(name)))
+                .collect(),
+        )
+    }
+    fn contains(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+}
+
+pub(super) fn counting_extensions<'a>(
+    request: &'a ModelRequest,
+    ignored: &'a IgnoredExtensions,
+) -> impl Iterator<Item = (&'a String, &'a serde_json::Value)> + 'a {
     own_extensions(request)
         .into_iter()
         .flatten()
-        .filter(|(key, _)| key.as_str() != "requestId")
+        .filter(move |(key, _)| key.as_str() != "requestId" && !ignored.contains(key))
 }
 
-fn ordered_extensions(request: &ModelRequest) -> impl Iterator<Item = (&String, String)> {
-    counting_extensions(request).map(|(name, value)| (name, value.to_string()))
+fn ordered_extensions<'a>(
+    request: &'a ModelRequest,
+    ignored: &'a IgnoredExtensions,
+) -> impl Iterator<Item = (&'a String, String)> + 'a {
+    counting_extensions(request, ignored).map(|(name, value)| (name, value.to_string()))
 }
 
 fn control_identity(
@@ -829,12 +853,17 @@ impl ContextUsage {
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one comparison covers the request, its model, the ignored fields, and the completed compaction"
+    )]
     pub(crate) async fn reference(
         &self,
         source: &ContextPrepareData,
         through: u64,
         request_value: &Arc<ModelRequest>,
         request_model: &dyn ContextModel,
+        ignored: &IgnoredExtensions,
         compaction: Option<&str>,
         cancel: CancellationToken,
     ) -> std::result::Result<Option<UsageEvidence>, HostError> {
@@ -975,7 +1004,8 @@ impl ContextUsage {
             return Ok(None);
         };
         if active_count != request_value.messages.len() as u64
-            || ordered_extensions(request_value).ne(ordered_extensions(&source.request))
+            || ordered_extensions(request_value, ignored)
+                .ne(ordered_extensions(&source.request, ignored))
         {
             return Ok(None);
         }

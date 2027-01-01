@@ -230,6 +230,11 @@ enum Edit {
     SampledRecording,
     SameWithExtension,
     ImagesOnce,
+    HostField {
+        declared: bool,
+        changing: bool,
+        append: bool,
+    },
     Sizes {
         system: [usize; 2],
         suffix: [usize; 2],
@@ -271,6 +276,12 @@ fn appended_image() -> Message {
     }
 }
 impl PrepareContext for Editing {
+    fn bookkeeping_extensions(&self) -> Vec<String> {
+        match self.edit {
+            Edit::HostField { declared: true, .. } => vec!["hostSequence".into()],
+            _ => Vec::new(),
+        }
+    }
     fn prepare(
         &self,
         request: Arc<ModelRequest>,
@@ -281,6 +292,25 @@ impl PrepareContext for Editing {
         let mut request = (*request).clone();
         match self.edit {
             Edit::None => {}
+            Edit::HostField {
+                changing, append, ..
+            } => {
+                if append {
+                    request
+                        .messages
+                        .push(Arc::new(Message::text(Role::User, "host context")));
+                }
+                let value = if changing {
+                    format!("call-{call}")
+                } else {
+                    "call-0".into()
+                };
+                request
+                    .metadata
+                    .get_or_insert_default()
+                    .extensions
+                    .insert("hostSequence".into(), value.into());
+            }
             Edit::Sizes { system, suffix } => {
                 let i = call.min(1);
                 request.system = Some(Arc::new(SystemPrompt::Text("s".repeat(system[i]))));
@@ -934,6 +964,220 @@ async fn appended_messages_and_a_fixed_extension_are_counted_together() {
     agent.close().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_bookkeeping_field_that_changes_keeps_the_ordinary_baseline() {
+    let driver = Doubling::new();
+    let (agent, session) = session_with(
+        Edit::HostField {
+            declared: true,
+            changing: true,
+            append: false,
+        },
+        driver.clone(),
+        100_000,
+        8_000,
+    )
+    .await;
+    let mut fed = Fed::new(session);
+    for index in 0..5 {
+        fed.feed(text(index)).await;
+    }
+    let sources: Vec<_> = fed.turns.iter().map(Turn::source).collect();
+    assert_eq!(
+        sources,
+        [
+            BaselineSource::FullEstimate,
+            BaselineSource::ProviderBaseline,
+            BaselineSource::ProviderBaseline,
+            BaselineSource::ProviderBaseline,
+            BaselineSource::ProviderBaseline
+        ]
+    );
+    for index in 1..fed.turns.len() {
+        assert_provider_delta(&fed.turns, index);
+    }
+    assert_eq!(
+        fed.usage().await.baseline_source,
+        BaselineSource::ProviderBaseline
+    );
+    let events = chain_events(&fed.session, "main", ..).await.unwrap();
+    let recorded: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::ModelCall(data) => data
+                .request
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.extensions.get("hostSequence"))
+                .and_then(|value| value.as_str())
+                .map(str::to_owned),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        ["call-0", "call-1", "call-2", "call-3", "call-4"],
+        "the declared field stays in every recorded request"
+    );
+    agent.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_bookkeeping_field_that_changes_keeps_the_appended_baseline() {
+    let driver = Doubling::new();
+    let (agent, session) = session_with(
+        Edit::HostField {
+            declared: true,
+            changing: true,
+            append: true,
+        },
+        driver.clone(),
+        100_000,
+        8_000,
+    )
+    .await;
+    let mut fed = Fed::new(session);
+    for index in 0..5 {
+        fed.feed(text(index)).await;
+    }
+    let sources: Vec<_> = fed.turns.iter().map(Turn::source).collect();
+    assert_eq!(
+        sources,
+        [
+            BaselineSource::FullEstimate,
+            BaselineSource::ProviderBaseline,
+            BaselineSource::ProviderBaseline,
+            BaselineSource::ProviderBaseline,
+            BaselineSource::ProviderBaseline
+        ]
+    );
+    for index in 1..fed.turns.len() {
+        assert_provider_delta(&fed.turns, index);
+    }
+    assert_eq!(fed.turns[4].tail.as_deref(), Some("host context"));
+    assert_eq!(fed.turns[4].appended, 1);
+    fed.assert_usage_not_ready().await;
+    agent.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undeclared_bookkeeping_field_still_forces_the_local_estimate() {
+    let driver = Doubling::new();
+    let (agent, session) = session_with(
+        Edit::HostField {
+            declared: false,
+            changing: true,
+            append: false,
+        },
+        driver.clone(),
+        100_000,
+        8_000,
+    )
+    .await;
+    let mut fed = Fed::new(session);
+    for index in 0..5 {
+        fed.feed(text(index)).await;
+    }
+    for (index, turn) in fed.turns.iter().enumerate() {
+        assert_eq!(
+            turn.source(),
+            BaselineSource::FullEstimate,
+            "turn {index} counts locally: {turn:?}"
+        );
+        assert_eq!(turn.estimate(), turn.local.unwrap());
+    }
+    agent.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bookkeeping_field_present_before_preparation_is_compared_as_before() {
+    for (changing, expected) in [
+        (true, BaselineSource::FullEstimate),
+        (false, BaselineSource::ProviderBaseline),
+    ] {
+        let builder = session_builder(
+            Edit::HostField {
+                declared: true,
+                changing,
+                append: false,
+            },
+            Arc::new(ProductContextModel),
+            100_000,
+            8_000,
+            None,
+            Some(serde_json::from_str(r#"{"hostSequence":"call-0"}"#).unwrap()),
+        );
+        let (agent, session) = start(builder, Doubling::new()).await;
+        let mut fed = Fed::new(session);
+        for index in 0..4 {
+            fed.feed(text(index)).await;
+        }
+        assert_eq!(fed.turns[0].source(), BaselineSource::FullEstimate);
+        for (index, turn) in fed.turns.iter().enumerate().skip(1) {
+            assert_eq!(
+                turn.source(),
+                expected,
+                "turn {index}, changing={changing}: {turn:?}"
+            );
+        }
+        if expected == BaselineSource::ProviderBaseline {
+            for index in 1..fed.turns.len() {
+                assert_provider_delta(&fed.turns, index);
+            }
+        }
+        agent.close().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_bookkeeping_field_keeps_the_saved_usage_after_restore() {
+    let store = Arc::new(super::context_reads::CountContextReads::default());
+    let builder = || {
+        session_builder(
+            Edit::HostField {
+                declared: true,
+                changing: true,
+                append: false,
+            },
+            Arc::new(ProductContextModel),
+            100_000,
+            8_000,
+            Some(store.clone()),
+            None,
+        )
+    };
+    let (agent, session) = start(builder(), Doubling::new()).await;
+    let id = session.id().to_owned();
+    let mut fed = Fed::new(session);
+    for index in 0..3 {
+        fed.feed(text(index)).await;
+    }
+    assert_provider_delta(&fed.turns, 2);
+    let before = fed.turns[2].usage.expect("the third request reports usage");
+    assert_eq!(
+        fed.usage().await.baseline_source,
+        BaselineSource::ProviderBaseline
+    );
+    agent.close().await.unwrap();
+
+    let agent = start_agent(builder(), Doubling::new()).await;
+    let session = agent.restore_session(id, Default::default()).await.unwrap();
+    let mut fed = Fed::new(session);
+    let restored = fed.feed(text(3)).await.clone();
+    printed(std::slice::from_ref(&restored));
+    assert_eq!(restored.ended, Some("completed"), "{restored:?}");
+    assert_eq!(
+        restored.source(),
+        BaselineSource::ProviderBaseline,
+        "the saved usage still applies with a changing declared field: {restored:?}"
+    );
+    assert_eq!(
+        restored.budget.as_ref().unwrap().baseline_prompt_tokens,
+        Some(before)
+    );
+    agent.close().await.unwrap();
+}
+
 enum Images {
     TextOnly,
     Count(u32),
@@ -1230,6 +1474,243 @@ async fn appended_messages_compact_before_the_provider_window() {
         fed.turns[start].estimate()
     );
     printed(&fed.turns);
+    agent.close().await.unwrap();
+}
+
+async fn declared_bookkeeping_field_compacts_before_rejection(append: bool) {
+    let driver = super::overflow::Honest::new(WINDOW as f64);
+    let (agent, session) = session_with(
+        Edit::HostField {
+            declared: true,
+            changing: true,
+            append,
+        },
+        driver.clone(),
+        WINDOW,
+        OUTPUT,
+    )
+    .await;
+    let mut fed = Fed::new(session);
+    let mut start = None;
+    for index in 0..30 {
+        let turn = fed
+            .feed(format!(
+                "turn-{index} {}",
+                "压缩上下文".repeat(100_000 / 15)
+            ))
+            .await;
+        if turn.start.is_some() {
+            start = Some(fed.turns.len() - 1);
+            break;
+        }
+        assert_eq!(turn.ended, Some("completed"), "{turn:?}");
+    }
+    let start = start.expect("the calibrated session compacts");
+    assert_eq!(fed.turns[start].source(), BaselineSource::ProviderBaseline);
+    assert_eq!(fed.turns[start].start, Some(CompactionTrigger::Threshold));
+    assert_eq!(fed.turns[start].result, Some("completed"));
+    assert_eq!(
+        fed.turns[start].appended,
+        usize::from(append),
+        "the compacting request carries the host append"
+    );
+    assert!(
+        fed.turns[start].estimate() >= THRESHOLD,
+        "the trigger is at the shaped threshold: {start}"
+    );
+    assert!(
+        start + 1 < 20,
+        "compaction starts before the request that used to be rejected: turn {}",
+        start + 1
+    );
+    let counts = driver.counts();
+    assert!(
+        counts.iter().all(|count| *count <= WINDOW as f64),
+        "every request stayed inside the provider window: {counts:?}"
+    );
+    assert!(
+        !fed.turns.iter().any(|turn| turn.ended != Some("completed")),
+        "no request was rejected"
+    );
+    fed.feed("after compaction".into()).await;
+    fed.feed("after compaction again".into()).await;
+    assert_eq!(
+        fed.turns[start + 2].source(),
+        BaselineSource::ProviderBaseline,
+        "the calibration resumes after the compaction"
+    );
+    printed(&fed.turns);
+    agent.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_bookkeeping_field_compacts_before_rejection_without_appends() {
+    declared_bookkeeping_field_compacts_before_rejection(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_bookkeeping_field_compacts_before_rejection_with_appends() {
+    declared_bookkeeping_field_compacts_before_rejection(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overflow_recovery_keeps_a_declared_bookkeeping_field_working() {
+    const CAP: f64 = 30_000.;
+    let driver = super::overflow::Rejecting::new(CAP);
+    let (agent, session) = session_with(
+        Edit::HostField {
+            declared: true,
+            changing: true,
+            append: false,
+        },
+        driver.clone(),
+        100_000,
+        8_000,
+    )
+    .await;
+    let mut fed = Fed::new(session);
+    for _ in 0..3 {
+        assert_eq!(fed.feed("x".repeat(32_000)).await.ended, Some("completed"));
+    }
+    let accepted: Vec<_> = fed.turns.iter().map(Turn::source).collect();
+    assert_eq!(
+        accepted,
+        [
+            BaselineSource::FullEstimate,
+            BaselineSource::ProviderBaseline,
+            BaselineSource::ProviderBaseline
+        ],
+        "the accepted turns use the reported usage"
+    );
+    let before = fed.seen;
+    let recovered = fed.feed("x".repeat(32_000)).await;
+    assert_eq!(recovered.ended, Some("completed"), "{recovered:?}");
+    assert_eq!(
+        recovered.start,
+        Some(CompactionTrigger::ProviderOutputBudgetExhausted)
+    );
+    assert_eq!(recovered.result, Some("completed"));
+    let next = fed.feed("next".into()).await;
+    assert_eq!(next.start, None, "{next:?}");
+    assert_eq!(next.ended, Some("completed"), "{next:?}");
+    fed.feed("another".into()).await;
+    assert_eq!(fed.turns[3].source(), BaselineSource::ProviderBaseline);
+    assert_eq!(fed.turns[4].source(), BaselineSource::FullEstimate);
+    assert_provider_delta(&fed.turns, 5);
+    let events = chain_events(&fed.session, "main", ..).await.unwrap();
+    let calls: Vec<_> = events[before..]
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::ModelCall(data) => Some(&data.request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls.len(),
+        4,
+        "rejected attempt, its retry and two more turns"
+    );
+    let counts = driver.counts();
+    assert_eq!(
+        counts.len(),
+        7,
+        "three accepted turns, the rejection, its retry and two more turns"
+    );
+    assert!(
+        counts[3] > CAP,
+        "the fourth request outgrows the provider window: {counts:?}"
+    );
+    assert!(
+        counts[4] <= CAP,
+        "the retry fits the provider window: {counts:?}"
+    );
+    let sequence: Vec<_> = calls
+        .iter()
+        .map(|request| {
+            request
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.extensions.get("hostSequence"))
+                .and_then(|value| value.as_str())
+                .unwrap_or_else(|| panic!("a recorded request keeps its declared field"))
+                .trim_start_matches("call-")
+                .parse::<usize>()
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        sequence.windows(2).all(|pair| pair[0] < pair[1]),
+        "every re-prepared request carries its own value: {sequence:?}"
+    );
+    agent.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_bookkeeping_field_survives_a_manual_compaction() {
+    let driver = Doubling::new();
+    let (agent, session) = session_with(
+        Edit::HostField {
+            declared: true,
+            changing: true,
+            append: false,
+        },
+        driver.clone(),
+        100_000,
+        8_000,
+    )
+    .await;
+    let mut fed = Fed::new(session);
+    for index in 0..3 {
+        fed.feed_input(transcript_input(text(index))).await;
+    }
+    assert_provider_delta(&fed.turns, 2);
+    let command = fed
+        .session
+        .line("main")
+        .and_then(|owner| owner.service::<AgentLoop>())
+        .unwrap()
+        .compact()
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let events = chain_events(&fed.session, "main", ..).await.unwrap();
+            if let Some(data) = events.iter().find_map(|event| match &event.kind {
+                EventKind::ContextCompaction(data) if data.command == Some(command) => Some(data),
+                _ => None,
+            }) {
+                break data.outcome.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(outcome, ContextCompactionResult::Completed { .. }),
+        "the manual compaction completes: {outcome:?}"
+    );
+    fed.feed(text(3)).await;
+    fed.feed(text(4)).await;
+    assert_provider_delta(&fed.turns, 4);
+    let events = chain_events(&fed.session, "main", ..).await.unwrap();
+    let recorded: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::ModelCall(data) => data
+                .request
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.extensions.get("hostSequence"))
+                .and_then(|value| value.as_str())
+                .map(str::to_owned),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        ["call-0", "call-1", "call-2", "call-3", "call-4"],
+        "the requests after the manual compaction keep their declared field"
+    );
     agent.close().await.unwrap();
 }
 
@@ -1645,6 +2126,19 @@ async fn a_zero_cut_child_with_appends_restores_usage_and_continues() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_positive_cut_child_with_appends_restores_usage_and_continues() {
     restored_child(Edit::Same, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_branch_with_a_declared_bookkeeping_field_restores_usage_and_continues() {
+    restored_child(
+        Edit::HostField {
+            declared: true,
+            changing: true,
+            append: false,
+        },
+        false,
+    )
+    .await;
 }
 
 struct Metered;
@@ -2095,6 +2589,10 @@ async fn revised_estimate(edit: Edit, change: TraceChange, reports: [f64; 2], by
     assert_eq!(second.usage, Some(reports[1]));
     if matches!(change, TraceChange::UpdateThenRestore) {
         let id = fed.session.id().to_owned();
+        assert_eq!(
+            fed.usage().await.baseline_source,
+            BaselineSource::ProviderBaseline
+        );
         agent.close().await.unwrap();
         agent = start_agent(builder(), driver).await;
         fed.session = agent
@@ -2306,7 +2804,7 @@ async fn changed_settings_restart_with_a_local_count_after_restore() {
     );
     assert_eq!(turns[3].estimate(), 100_496.5);
     assert_eq!(turns[3].result, Some("completed"));
-    assert_eq!(turns[3].usage, Some(40_638.));
+    assert_eq!(turns[3].usage, Some(46_727.5));
 }
 
 struct Corrections {
@@ -2330,6 +2828,21 @@ impl ModelDriver for Corrections {
 }
 
 async fn budget_turns(edit: Edit, window: u64, amounts: [f64; 3], input: [String; 3]) -> Vec<Turn> {
+    budget_inputs(
+        edit,
+        window,
+        amounts,
+        input.map(|text| InputMessageData::text(text, Some(InputMode::Queue))),
+    )
+    .await
+}
+
+async fn budget_inputs(
+    edit: Edit,
+    window: u64,
+    amounts: [f64; 3],
+    input: [InputMessageData; 3],
+) -> Vec<Turn> {
     let driver = Arc::new(Corrections {
         next: AtomicUsize::new(0),
         amounts,
@@ -2342,8 +2855,8 @@ async fn budget_turns(edit: Edit, window: u64, amounts: [f64; 3], input: [String
     )
     .await;
     let mut fed = Fed::new(session);
-    for text in input {
-        fed.feed(text).await;
+    for message in input {
+        fed.feed_input(message).await;
     }
     printed(&fed.turns);
     agent.close().await.unwrap();
@@ -2450,14 +2963,18 @@ async fn changed_settings_do_not_block_a_first_append_with_stored_usage() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn changed_settings_leave_the_next_compaction_available() {
-    let turns = budget_turns(
+    let turns = budget_inputs(
         Edit::Sizes {
             system: [44_000, 240_000],
             suffix: [12; 2],
         },
         100_000,
         [11_000., 10_000., 23_000.],
-        ["go".into(), "a".repeat(24_000), "a".repeat(52_000)],
+        [
+            InputMessageData::text("go", Some(InputMode::Queue)),
+            transcript_input("a".repeat(24_000)),
+            InputMessageData::text("a".repeat(52_000), Some(InputMode::Queue)),
+        ],
     )
     .await;
     assert_eq!(turns[1].source(), BaselineSource::FullEstimate);
@@ -2466,7 +2983,7 @@ async fn changed_settings_leave_the_next_compaction_available() {
     assert_eq!(turns[1].start, None);
     assert_eq!(turns[2].estimate(), 89_102.);
     assert_eq!(turns[2].result, Some("completed"));
-    assert_eq!(turns[2].usage, Some(96_159.));
+    assert_eq!(turns[2].usage, Some(96_242.5));
 }
 
 struct ObservedRoutes {
@@ -2691,6 +3208,7 @@ async fn restore_counter(original: Algorithm, changed: Algorithm) {
     let id = session.id().to_owned();
     let mut fed = Fed::new_with(session, algorithm_tokens);
     assert_eq!(fed.feed("seed".into()).await.usage, Some(800.));
+    let _ = fed.preparation().usage().await;
     agent.close().await.unwrap();
 
     for (counter, report, reuse) in [
@@ -2721,6 +3239,7 @@ async fn restore_counter(original: Algorithm, changed: Algorithm) {
         } else {
             next.assert_local();
         }
+        let _ = fed.preparation().usage().await;
         agent.close().await.unwrap();
     }
 

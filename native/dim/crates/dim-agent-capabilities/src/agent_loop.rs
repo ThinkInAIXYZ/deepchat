@@ -20,7 +20,7 @@ use crate::{
     workspace_tools::tool_binding::ToolBinding,
 };
 use dim_agent_runtime::{
-    AgentError, BranchLifecycle, BranchPhase, CAPABILITY_RELOADING, Dispatcher, LoopPhase,
+    AgentError, BranchLifecycle, BranchPhase, CAPABILITY_RELOADING, Dispatcher, Line, LoopPhase,
     LoopSnapshot, Names, QueryComparison, QueryFilter, QueryOperand, QueryOutput, QueryPage,
     QueryPick, QuerySelect, QuerySpec, QueryValue, Result, StateCell, Timeline, TimelineQuery,
     TimelineQueryScope,
@@ -70,12 +70,13 @@ struct Turn {
     host_config: Option<crate::host_config::HostAdoption>,
     turn_settled: Arc<AtomicBool>,
     id: String,
+    opener: Option<String>,
     opened_at: Option<u64>,
     request: Option<Request>,
     ending: bool,
     branch_ended: bool,
     interrupted: Option<String>,
-    named_stop_sequence: Option<u64>,
+    interrupt_sequence: Option<u64>,
     failed: Option<String>,
     continued: bool,
     deferred: Option<FailureChain>,
@@ -86,6 +87,7 @@ impl Turn {
     fn opening(id: String) -> Self {
         Self {
             id,
+            opener: None,
             host_config: None,
             turn_settled: Arc::new(AtomicBool::new(false)),
             opened_at: None,
@@ -93,7 +95,7 @@ impl Turn {
             ending: false,
             branch_ended: false,
             interrupted: None,
-            named_stop_sequence: None,
+            interrupt_sequence: None,
             failed: None,
             continued: false,
             deferred: None,
@@ -168,6 +170,19 @@ impl CompactionSlot {
 }
 pub const ALREADY_IN_PROGRESS: &str = "a compaction is already in progress";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopSubmissionAction {
+    Turn { turn_id: String, interrupt: u64 },
+    Deleted { sequence: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmissionStopOutcome {
+    Withdrawn { sequence: u64 },
+    TurnStopped { sequence: u64 },
+    None,
+}
+
 pub struct AgentLoop(LoopDriver);
 
 enum LoopDriver {
@@ -176,10 +191,13 @@ enum LoopDriver {
 }
 
 type ExternalStop = dyn Fn(&str, String) -> Result<Option<u64>> + Send + Sync;
+type ExternalSubmissionStop =
+    dyn Fn(&Line, &str, String) -> Result<Option<StopSubmissionAction>> + Send + Sync;
 
 struct ExternalLoop {
     observable: Arc<StateCell<LoopSnapshot>>,
     stop_turn: Box<ExternalStop>,
+    stop_submission: Box<ExternalSubmissionStop>,
     branch: String,
     lifecycle: CancellationToken,
     branch_lifecycle: Arc<BranchLifecycle>,
@@ -196,6 +214,19 @@ impl ExternalLoop {
             return Err(LoopOperationError::Reloading {
                 message: CAPABILITY_RELOADING.into(),
             });
+        }
+        Ok(())
+    }
+
+    fn ensure_open_agent(&self) -> Result<()> {
+        if self.branch_lifecycle.phase() >= BranchPhase::Closing {
+            return Err(AgentError::Closed(format!(
+                "branch {} is closed",
+                self.branch
+            )));
+        }
+        if self.lifecycle.is_cancelled() {
+            return Err(AgentError::Reloading(CAPABILITY_RELOADING.into()));
         }
         Ok(())
     }
@@ -216,7 +247,7 @@ pub mod testing {
         (wait, release)
     }
 
-    pub(super) fn before_external_stop(turn_id: &str) {
+    pub(super) fn pause_if_held(turn_id: &str) {
         let mut holds = HOLDS.lock().unwrap();
         if let Some(index) = holds.iter().position(|(id, ..)| id == turn_id) {
             let (_, arrived, resume) = holds.swap_remove(index);
@@ -234,15 +265,111 @@ pub fn external_agent_loop(
     branch_lifecycle: Arc<BranchLifecycle>,
     lifecycle: CancellationToken,
     stop_turn: impl Fn(&str, String) -> Result<Option<u64>> + Send + Sync + 'static,
+    stop_submission: impl Fn(&Line, &str, String) -> Result<Option<StopSubmissionAction>>
+    + Send
+    + Sync
+    + 'static,
 ) -> Arc<AgentLoop> {
     let branch = branch_lifecycle.identity().branch_id;
     Arc::new(AgentLoop(LoopDriver::External(ExternalLoop {
         observable,
         stop_turn: Box::new(stop_turn),
+        stop_submission: Box::new(stop_submission),
         branch,
         lifecycle,
         branch_lifecycle,
     })))
+}
+
+pub async fn stop_submission(
+    line: &Line,
+    tree: &crate::timeline_tree::TimelineTree,
+    initial_input_id: &str,
+    initial_sequence: u64,
+    reason: Option<String>,
+) -> Result<SubmissionStopOutcome> {
+    let branch = line.id().to_owned();
+    let mut input_id = initial_input_id.to_owned();
+    let mut input_seq = initial_sequence;
+    let wait_seq = loop {
+        let queue = line.service::<input_queue::InputQueue>()?;
+        queue.wait_dispatched(input_seq).await?;
+        match input_queue::inspect_for_stop(&queue, &input_id, reason.clone(), line)? {
+            input_queue::StopInspection::Ended => return Ok(SubmissionStopOutcome::None),
+            input_queue::StopInspection::WaitWithdrawal(seq) => {
+                queue.wait_dispatched(seq).await?;
+                input_seq = input_seq.max(seq);
+            }
+            input_queue::StopInspection::AppendedWithdrawal(seq) => {
+                let (withdrawal, _) = queue.wait_withdrawal_answer(seq).await?;
+                if let input_queue::Withdrawal::Deleted { sequence } = withdrawal {
+                    return Ok(SubmissionStopOutcome::Withdrawn { sequence });
+                }
+                return Err(AgentError::PublicationUnknown(format!(
+                    "withdrawal {seq} was accepted, but the input was no longer held"
+                )));
+            }
+            input_queue::StopInspection::Released { wait_seq } => break wait_seq,
+            input_queue::StopInspection::Missing { through } => {
+                queue.wait_published(through).await?;
+                if let Some((next_id, deleted_seq)) =
+                    input_queue::latest_replacement(tree, &branch, &input_id, through).await?
+                {
+                    input_id = next_id;
+                    input_seq = deleted_seq;
+                    continue;
+                }
+                break input_seq;
+            }
+        }
+    };
+    stop_released(line, &input_id, wait_seq, reason).await
+}
+
+async fn stop_released(
+    line: &Line,
+    input_id: &str,
+    wait_seq: u64,
+    reason: Option<String>,
+) -> Result<SubmissionStopOutcome> {
+    line.reached(wait_seq).await.map_err(AgentError::from)?;
+    let owner = line.service::<AgentLoop>()?;
+    let interrupt_reason = reason.unwrap_or_else(|| "User interrupted the run.".into());
+    let action = match &owner.0 {
+        LoopDriver::Native(native) => {
+            native.ensure_open_agent()?;
+            native.stop_submission_inner(line, input_id, interrupt_reason)?
+        }
+        LoopDriver::External(external) => {
+            external.ensure_open_agent()?;
+            #[cfg(feature = "testing")]
+            testing::pause_if_held(input_id);
+            (external.stop_submission)(line, input_id, interrupt_reason)?
+        }
+    };
+    let unknown = |error: AgentError| {
+        AgentError::PublicationUnknown(format!(
+            "stop for input {input_id} was accepted, but its outcome could not be confirmed: {error}"
+        ))
+    };
+    let sequence = match action {
+        Some(StopSubmissionAction::Turn { turn_id, interrupt }) => line
+            .wait_turn_stopped(&turn_id, interrupt)
+            .await
+            .map_err(unknown)?,
+        Some(StopSubmissionAction::Deleted { sequence }) => {
+            line.context()
+                .wait_published(sequence)
+                .await
+                .map_err(unknown)?;
+            line.reached(sequence)
+                .await
+                .map_err(|error| unknown(error.into()))?;
+            sequence
+        }
+        None => return Ok(SubmissionStopOutcome::None),
+    };
+    Ok(SubmissionStopOutcome::TurnStopped { sequence })
 }
 
 struct NativeAgentLoop {
@@ -297,7 +424,7 @@ impl From<AgentError> for LoopOperationError {
 }
 
 pub async fn submit_prepared(
-    line: &dim_agent_runtime::Line,
+    line: &Line,
     through: u64,
     input: InputMessageData,
     model: ModelId,
@@ -344,7 +471,7 @@ pub async fn submit_prepared(
 }
 
 fn start_prepared(
-    line: &dim_agent_runtime::Line,
+    line: &Line,
     through: u64,
     mut input: InputMessageData,
     model: ModelId,
@@ -378,6 +505,7 @@ fn start_prepared(
     let turn_id = uuid::Uuid::new_v4().to_string();
     let request_id = uuid::Uuid::new_v4().to_string();
     let input_id = uuid::Uuid::new_v4().to_string();
+    let opener = input_id.clone();
     input.handover = Some(InputHandover {
         turn_id: turn_id.clone(),
         request_id: request_id.clone(),
@@ -420,6 +548,7 @@ fn start_prepared(
     };
     reservation.bind(turn_id.clone(), model, connection);
     let mut turn = Turn::opening(turn_id);
+    turn.opener = Some(opener);
     turn.host_config = host_config;
     turn.request = Some(Request::preparing(request_id, None, None));
     *slot = Some(turn);
@@ -461,7 +590,7 @@ impl AgentLoop {
             LoopDriver::External(external) => {
                 external.ensure_open()?;
                 #[cfg(feature = "testing")]
-                testing::before_external_stop(&turn_id);
+                testing::pause_if_held(&turn_id);
                 (external.stop_turn)(&turn_id, reason).map_err(LoopOperationError::from)
             }
         }
@@ -546,6 +675,18 @@ impl NativeAgentLoop {
         }
         Ok(())
     }
+    fn ensure_open_agent(&self) -> Result<()> {
+        if self.branch_lifecycle.phase() >= BranchPhase::Closing {
+            return Err(AgentError::Closed(format!(
+                "branch {} is closed",
+                self.branch
+            )));
+        }
+        if self.lifecycle.is_cancelled() {
+            return Err(AgentError::Reloading(CAPABILITY_RELOADING.into()));
+        }
+        Ok(())
+    }
     fn clear_projection(&self) {
         *self.projection.lock().unwrap() = None;
     }
@@ -564,17 +705,25 @@ impl NativeAgentLoop {
             self.observable.set(snapshot);
         }
     }
-    fn driven(&self) -> bool {
+    fn first_driving_input(&self) -> Option<String> {
         if self.ending.load(Ordering::Acquire) {
-            return false;
+            return None;
         }
         let interrupted_at = self.interrupted_at.load(Ordering::Acquire);
         let claimed = self.claimed.lock().unwrap();
-        self.pending.lock().unwrap().iter().any(|input| {
-            input.mode != InputMode::Append
-                && input.sequence > interrupted_at
-                && !claimed.contains(&input.id)
-        })
+        self.pending
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|input| {
+                input.mode != InputMode::Append
+                    && input.sequence > interrupted_at
+                    && !claimed.contains(&input.id)
+            })
+            .map(|input| input.id.clone())
+    }
+    fn driven(&self) -> bool {
+        self.first_driving_input().is_some()
     }
     fn compact_inner(&self) -> Result<u64> {
         let mut compaction = self.compaction.lock().unwrap();
@@ -608,8 +757,64 @@ impl NativeAgentLoop {
             return Ok(None);
         };
         turn.interrupted = Some(reason);
-        turn.named_stop_sequence = Some(sequence);
+        turn.interrupt_sequence = Some(sequence);
         Ok(Some(sequence))
+    }
+    fn stop_submission_inner(
+        &self,
+        line: &Line,
+        input_id: &str,
+        reason: String,
+    ) -> Result<Option<StopSubmissionAction>> {
+        let mut slot = self.turn.lock().unwrap();
+        self.ensure_open_agent()?;
+        if let Some(turn) = slot.as_mut() {
+            if turn.opener.as_deref() == Some(input_id) {
+                if turn.ending || turn.interrupted.is_some() {
+                    return Ok(None);
+                }
+                let Some(sequence) =
+                    dim_agent_runtime::core::try_interrupt_turn(&self.timeline, &reason)?
+                else {
+                    return Ok(None);
+                };
+                turn.interrupted = Some(reason);
+                turn.interrupt_sequence = Some(sequence);
+                return Ok(Some(StopSubmissionAction::Turn {
+                    turn_id: turn.id.clone(),
+                    interrupt: sequence,
+                }));
+            }
+            if !turn.ending && turn.interrupted.is_none() && turn.failed.is_none() {
+                return Ok(None);
+            }
+        }
+        if self.ending.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let interrupted_at = self.interrupted_at.load(Ordering::Acquire);
+        let claimed = self.claimed.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap();
+        let Some(index) = pending.iter().position(|input| {
+            input.mode != InputMode::Append
+                && input.sequence > interrupted_at
+                && !claimed.contains(&input.id)
+        }) else {
+            return Ok(None);
+        };
+        if pending[index].id != input_id {
+            return Ok(None);
+        }
+        #[cfg(feature = "testing")]
+        testing::pause_if_held(input_id);
+        let Some(sequence) = line.append_if_active(EventKind::InputDeleted(InputDeletedData {
+            input_id: input_id.to_owned(),
+        }))?
+        else {
+            return Ok(None);
+        };
+        pending.remove(index);
+        Ok(Some(StopSubmissionAction::Deleted { sequence }))
     }
     fn try_start(&self, slot: &mut Option<Turn>) -> Result<()> {
         if slot.is_some()
@@ -618,11 +823,12 @@ impl NativeAgentLoop {
         {
             return Ok(());
         }
-        if !self.driven() {
+        let Some(opener) = self.first_driving_input() else {
             return Ok(());
-        }
+        };
         let id = uuid::Uuid::new_v4().to_string();
         let mut turn = Turn::opening(id.clone());
+        turn.opener = Some(opener);
         let (_, host_config) = self.binding.start_turn(&self.prompt, &id, || {
             self.timeline.append(
                 EventKind::TurnStart(TurnStartData {
@@ -666,6 +872,13 @@ impl NativeAgentLoop {
             None => outcome,
         };
         let mut events = Vec::new();
+        if let TurnOutcome::Cancelled { .. } = &outcome
+            && !self.ending.load(Ordering::Acquire)
+            && let Some(through) = turn.interrupt_sequence
+            && let Some(opener) = &turn.opener
+        {
+            events = self.claim_inputs(through, Some(opener));
+        }
         if !calls.is_empty() {
             let request = turn
                 .request
@@ -892,35 +1105,36 @@ impl NativeAgentLoop {
             })?;
         Ok(())
     }
+    fn claim_inputs(&self, through: u64, required_opener: Option<&str>) -> Vec<EventDraft> {
+        let mut claimed = self.claimed.lock().unwrap();
+        let pending = self.pending.lock().unwrap();
+        if let Some(opener) = required_opener
+            && (claimed.contains(opener) || !pending.iter().any(|input| input.id == opener))
+        {
+            return Vec::new();
+        }
+        pending
+            .iter()
+            .filter(|input| input.sequence <= through && claimed.insert(input.id.clone()))
+            .map(|input| {
+                EventKind::InputConsumed(InputConsumedData {
+                    input_id: input.id.clone(),
+                })
+                .into()
+            })
+            .collect()
+    }
     fn start_request(
         &self,
         turn: &mut Turn,
         source: Option<ContextPrepareData>,
         chain: Option<FailureChain>,
     ) -> Result<()> {
-        let chosen: Vec<String> = match source {
+        let mut events = match source {
             Some(_) => Vec::new(),
-            None => {
-                let claimed = self.claimed.lock().unwrap();
-                self.pending
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|input| input.id.clone())
-                    .filter(|id| !claimed.contains(id))
-                    .collect()
-            }
+            None => self.claim_inputs(u64::MAX, None),
         };
         let id = uuid::Uuid::new_v4().to_string();
-        let mut events: Vec<EventDraft> = chosen
-            .iter()
-            .map(|input_id| {
-                EventKind::InputConsumed(InputConsumedData {
-                    input_id: input_id.clone(),
-                })
-                .into()
-            })
-            .collect();
         events.push(
             EventKind::ModelStart(ModelStartData {
                 turn_id: turn.id.clone(),
@@ -928,7 +1142,6 @@ impl NativeAgentLoop {
             })
             .into(),
         );
-        self.claimed.lock().unwrap().extend(chosen);
         for event in events {
             self.timeline.append(event)?;
         }
@@ -1359,6 +1572,7 @@ impl NativeAgentLoop {
                     host_config: None,
                     turn_settled: Arc::new(AtomicBool::new(true)),
                     id,
+                    opener: None,
                     opened_at: Some(
                         sequence
                             .as_u64()
@@ -1368,7 +1582,7 @@ impl NativeAgentLoop {
                     ending: false,
                     branch_ended: false,
                     interrupted: None,
-                    named_stop_sequence: None,
+                    interrupt_sequence: None,
                     failed: Some(CAPABILITY_RELOADING.into()),
                     continued: false,
                     deferred: None,
@@ -1764,12 +1978,14 @@ impl NativeAgentLoop {
                                     .prepare(&turn_id, &request_id, &history, tools)
                                     .map_err(|error| AgentError::fault("Loop", error.to_string()))
                             })?;
-                        settings.system = Some(owner.guide.compose(
-                            crate::prompt::guide::GuideComposeRequest {
-                                branch: owner.branch.clone(),
-                                base: settings.system,
-                            },
-                        ));
+                        if !crate::prompt::guide::is_off(&owner.guide) {
+                            settings.system = Some(owner.guide.compose(
+                                crate::prompt::guide::GuideComposeRequest {
+                                    branch: owner.branch.clone(),
+                                    base: settings.system,
+                                },
+                            ));
+                        }
                         settings
                     }
                 };
@@ -1793,7 +2009,9 @@ impl NativeAgentLoop {
                 });
                 let operator = match current {
                     Some(index) => Some(history.len() - entries.len() + index),
-                    None => streamed.pinned_operator(&owner.timeline, through, &turn_id).await?,
+                    None => streamed
+                        .pinned_operator(&owner.timeline, through, &turn_id, turn_start)
+                        .await?,
                 };
                 metadata.turn_input = Some(TurnInput::from(operator));
                 Ok((ContextPrepareData {
@@ -1932,6 +2150,7 @@ impl NativeAgentLoop {
                     _ => {
                         if let Some(turn) = slot.as_mut().filter(|turn| turn.opened_at.is_none()) {
                             turn.interrupted = Some("timeline closed".into());
+                            turn.interrupt_sequence = Some(event.sequence);
                         }
                     }
                 }
@@ -1943,13 +2162,14 @@ impl NativeAgentLoop {
                         self.ending.store(true, Ordering::Release);
                     }
                     InterruptScope::Turn => {
-                        self.interrupted_at.store(event.sequence, Ordering::Release);
+                        self.interrupted_at
+                            .fetch_max(event.sequence, Ordering::AcqRel);
                     }
                 }
                 self.clear_projection();
                 let named = slot
                     .as_ref()
-                    .is_some_and(|turn| turn.named_stop_sequence == Some(event.sequence));
+                    .is_some_and(|turn| turn.interrupt_sequence == Some(event.sequence));
                 if !named {
                     let mut compaction = self.compaction.lock().unwrap();
                     match compaction.command.as_ref() {
@@ -1979,7 +2199,8 @@ impl NativeAgentLoop {
                 }
                 if let Some(turn) = slot.as_mut() {
                     turn.interrupted.get_or_insert_with(|| data.reason.clone());
-                    if named && turn.request.is_none() && !turn.ending {
+                    turn.interrupt_sequence = turn.interrupt_sequence.max(Some(event.sequence));
+                    if named && turn.opened_at.is_some() && turn.request.is_none() && !turn.ending {
                         self.end(
                             turn,
                             TurnOutcome::Cancelled {
@@ -2006,7 +2227,11 @@ impl NativeAgentLoop {
                     })
                     .ok_or_else(|| AgentError::fault("Loop", "invalid turn/start"))?;
                 turn.opened_at = Some(event.sequence);
-                let result = if turn.request.is_some() {
+                let result = if turn.request.is_some()
+                    || turn
+                        .interrupt_sequence
+                        .is_some_and(|stop| stop > event.sequence)
+                {
                     Ok(())
                 } else {
                     self.next_model(turn, None, None, event.sequence)
@@ -2559,5 +2784,167 @@ fn a_new_request_can_help(failure: &ModelFailure) -> bool {
         | ModelFailureKind::InvalidRequest
         | ModelFailureKind::ContentFiltered
         | ModelFailureKind::ContextTooLong => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::defaults::{
+        self,
+        adapters::{DefaultPrepareModelPlugin, EchoModel, MockTools},
+    };
+    use crate::history::HistoryRenderer;
+    use crate::host::*;
+    use dim_agent_runtime::{
+        AgentBuilder, AgentConfig, ConfigureUpdate, Feature, SessionConfig, SessionLines,
+        testing::{MinimalHost, branch_events},
+    };
+    use rutis::host::CtxHost;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio_util::sync::CancellationToken;
+
+    #[derive(Default)]
+    struct CompactionGate {
+        hold: AtomicBool,
+        ready: tokio::sync::Notify,
+    }
+
+    impl ResolveContextModel for CompactionGate {
+        fn resolve(
+            &self,
+            request: Arc<ModelRequest>,
+            cancel: CancellationToken,
+        ) -> HostFuture<'_, Arc<dyn ContextModel>> {
+            Box::pin(async move {
+                if self.hold.swap(false, Ordering::SeqCst) {
+                    self.ready.notify_one();
+                    cancel.cancelled().await;
+                    return Err(HostError::Cancelled("stopped".into()));
+                }
+                Ok(crate::context::model::window_facts(16_000, 200., &request))
+            })
+        }
+    }
+
+    impl CompactionStrategy for CompactionGate {
+        fn name(&self) -> &str {
+            "gate"
+        }
+
+        fn replacement_size(&self, _: &dyn ContextModel, _: f64) -> f64 {
+            0.
+        }
+
+        fn compact(
+            &self,
+            _: CompactionInput,
+            _: CancellationToken,
+        ) -> HostFuture<'_, StrategyOutcome> {
+            Box::pin(async { Err(HostError::failed("unused")) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stale_native_loop_refuses_stop_submission_after_reload() {
+        let gate = Arc::new(CompactionGate::default());
+        let mut builder = AgentBuilder::new(AgentConfig::default());
+        defaults::install_with_prompt(
+            &mut builder,
+            Arc::new(EmptyPrompt),
+            Some(ConfigureUpdate {
+                sources: Vec::new(),
+                model: Some(ModelSelection {
+                    provider_id: "mock".into(),
+                    model_id: "echo".into(),
+                    capability_snapshot: None,
+                    config: None,
+                    metadata: None,
+                }),
+            }),
+        );
+        defaults::tool_host(&mut builder, Arc::new(MockTools));
+        builder
+            .session_value(Arc::new(HistoryRenderer::default()))
+            .process_value(Arc::new(ModelHost(Arc::new(EchoModel))))
+            .session_value(Arc::new(PrepareContextHost(Arc::new(IdentityContext))))
+            .session_value(Arc::new(ContextModelHost(Some(gate.clone()))))
+            .session_value(Arc::new(CompactionStrategyHost(Some(gate.clone()))))
+            .require_feature(
+                Feature::new("PrepareModelHost").session("PrepareModelHost", |names| {
+                    Ok(Box::new(DefaultPrepareModelPlugin::new(names)?))
+                }),
+            );
+        let host = MinimalHost::start(&builder).await.unwrap();
+        let session = host
+            .create_session(SessionConfig::default(), Default::default())
+            .await
+            .unwrap();
+        let line = session.line("main").unwrap();
+        for _ in 0..3 {
+            session
+                .submit("hello ".repeat(24), InputMode::Queue, "main")
+                .await
+                .unwrap();
+            session.idle("main").await.unwrap();
+        }
+        gate.hold.store(true, Ordering::SeqCst);
+        line.service::<AgentLoop>().unwrap().compact().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), gate.ready.notified())
+            .await
+            .unwrap();
+        let mut message = InputMessageData::text("PROBE_B", Some(InputMode::Steer));
+        message.submission_id = Some(uuid::Uuid::new_v4().to_string());
+        let b = session.input(message, "main").await.unwrap();
+        line.reached(b.sequence).await.unwrap();
+        line.reached(line.timeline().committed()).await.unwrap();
+        let plugin = session
+            .branch_diagnostics("main")
+            .unwrap()
+            .plugins
+            .iter()
+            .find(|part| part.name == "Loop")
+            .unwrap()
+            .id;
+        let old = line.service::<AgentLoop>().unwrap();
+        let LoopDriver::Native(native) = &old.0 else {
+            unreachable!()
+        };
+        native.ensure_open_agent().unwrap();
+        host.root().view(plugin).unwrap().restart().await.unwrap();
+        session.idle("main").await.unwrap();
+        let outcome =
+            native.stop_submission_inner(&line, &b.id, "User interrupted the run.".into());
+        if let Ok(Some(StopSubmissionAction::Deleted { sequence })) = &outcome {
+            line.context().wait_published(*sequence).await.unwrap();
+            line.reached(*sequence).await.unwrap();
+        }
+        let events = branch_events(&session, "main", b.sequence..).await.unwrap();
+        let consumed = events
+            .iter()
+            .find(|event| matches!(&event.kind, EventKind::InputConsumed(data) if data.input_id == b.id))
+            .map(|event| event.sequence);
+        let deleted = events
+            .iter()
+            .find(|event| matches!(&event.kind, EventKind::InputDeleted(data) if data.input_id == b.id))
+            .map(|event| event.sequence);
+        let prepared = events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                EventKind::ContextPrepare(data)
+                    if serde_json::to_string(&data.request).unwrap().contains("PROBE_B")
+            )
+        });
+        host.close().await.unwrap();
+        assert!(
+            matches!(outcome, Err(AgentError::Reloading(_))),
+            "stale native loop must return Reloading after reload: {outcome:?}"
+        );
+        assert!(consumed.is_some());
+        assert!(prepared);
+        assert!(deleted.is_none());
     }
 }

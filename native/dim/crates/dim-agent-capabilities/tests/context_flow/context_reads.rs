@@ -418,7 +418,7 @@ async fn prepared_requests_use_saved_boundaries_and_growth_after_compaction_and_
     use dim_agent_capabilities::{context::preparation::ContextPreparation, prompt::Prompt};
     let store = Arc::new(CountContextReads::default());
     let mut profile = builder_with_context(
-        Arc::new(EchoModel),
+        Arc::new(super::manual_compaction::ShortReply),
         HistoryRenderer::default(),
         Context {
             threshold: Some(1_000.),
@@ -457,7 +457,7 @@ async fn prepared_requests_use_saved_boundaries_and_growth_after_compaction_and_
         Err(dim_agent_capabilities::context::preparation::ContextUsageError::NotReady { .. })
     ));
     session
-        .submit("x".repeat(1_200), InputMode::Queue, "main")
+        .submit("x".repeat(2_000), InputMode::Queue, "main")
         .await
         .unwrap();
     session.idle("main").await.unwrap();
@@ -552,7 +552,7 @@ async fn prepared_requests_use_saved_boundaries_and_growth_after_compaction_and_
         "resume must reuse saved numeric boundaries and growth"
     );
     session
-        .submit("z".repeat(800), InputMode::Queue, "main")
+        .submit("z".repeat(950), InputMode::Queue, "main")
         .await
         .unwrap();
     session.idle("main").await.unwrap();
@@ -1812,7 +1812,7 @@ async fn each_model_step_reads_full_context_for_policy_and_streams_otherwise() {
         });
         let mut builder = if policy {
             builder_with_context(
-                Arc::new(EchoModel),
+                Arc::new(super::manual_compaction::ShortReply),
                 HistoryRenderer::default(),
                 Context {
                     threshold: Some(900.),
@@ -1831,7 +1831,7 @@ async fn each_model_step_reads_full_context_for_policy_and_streams_otherwise() {
             .create_session(SessionConfig::default(), Default::default())
             .await
             .unwrap();
-        for input in ["x".repeat(1_500), "next".into(), "third".into()] {
+        for input in ["x".repeat(2_000), "next".into(), "third".into()] {
             store.event_queries.lock().unwrap().clear();
             let positions = store.positions.load(Ordering::SeqCst);
             session
@@ -1949,7 +1949,7 @@ async fn each_model_step_reads_full_context_for_policy_and_streams_otherwise() {
                 assert!(
                     !request
                         .messages
-                        .contains(&Arc::new(Message::text(Role::User, "x".repeat(1_500))))
+                        .contains(&Arc::new(Message::text(Role::User, "x".repeat(2_000))))
                 );
             }
         }

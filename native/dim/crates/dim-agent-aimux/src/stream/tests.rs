@@ -315,12 +315,12 @@ async fn native_content_and_tools_convert_in_order_to_agent_chunks() {
 async fn finish_releases_transport_before_usage_and_survives_late_cancel() {
     let usage = NativeUsage {
         input_tokens: InputTokenUsage {
-            total: Some(u32::MAX),
+            total: Some(u64::from(u32::MAX)),
             cache_read: Some(0),
             ..Default::default()
         },
         output_tokens: OutputTokenUsage {
-            total: Some(u32::MAX),
+            total: Some(u64::from(u32::MAX)),
             ..Default::default()
         },
         raw: Some(json!({"ignored":"raw usage"}).as_object().cloned().unwrap()),
@@ -394,7 +394,7 @@ async fn missing_usage_is_distinct_from_zero_and_length_remains_max_tokens() {
             Ok(ModelChunk::Usage(usage)) => Some(usage.total_tokens),
             _ => None,
         });
-        assert_eq!(actual_usage, total.map(f64::from));
+        assert_eq!(actual_usage, total.map(|count| count as f64));
         assert!(matches!(
             chunks.last(),
             Some(Ok(ModelChunk::MessageStop {
@@ -1592,7 +1592,7 @@ fn xai_responses_can_report_more_reasoning_than_text_tokens() {
             .unwrap(),
         ),
     };
-    let recorded = usage_chunk(ModelProtocol::XaiResponses, usage).unwrap();
+    let recorded = usage_chunk(ModelProtocol::XaiResponses, StreamRoute::Standard, usage).unwrap();
     assert_eq!(recorded.prompt_tokens, 32.0);
     assert_eq!(recorded.completion_tokens, 119.0);
     assert_eq!(recorded.reasoning_tokens, Some(110.0));
@@ -1691,7 +1691,10 @@ async fn a_stream_silent_for_the_idle_allowance_fails_as_a_network_failure() {
     let mut waiting = Box::pin(stream.next());
     let mut context = Context::from_waker(futures_util::task::noop_waker_ref());
     assert!(waiting.as_mut().poll(&mut context).is_pending());
-    tokio::time::advance(IDLE_ALLOWANCE).await;
+    tokio::time::advance(IDLE_ALLOWANCE / 2).await;
+    feed.push(vec![Ok(StreamPart::Ping)]);
+    assert!(waiting.as_mut().poll(&mut context).is_pending());
+    tokio::time::advance(IDLE_ALLOWANCE / 2).await;
     let (message, facts) = idle_failure(waiting.as_mut().poll(&mut context));
     assert_eq!(
         facts.reason.as_deref(),

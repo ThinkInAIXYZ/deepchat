@@ -56,6 +56,33 @@ struct PutReply {
     bytes: u64,
 }
 
+#[derive(serde::Serialize)]
+struct ReadReply {
+    data: String,
+    eof: bool,
+}
+
+pub async fn read_attachment(
+    files: &SessionFiles,
+    session_id: &str,
+    value: serde_json::Value,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<serde_json::Value, RpcError> {
+    use base64::Engine;
+    let input: ReadParams = methods::params(value)?;
+    if input.session_id != session_id {
+        return Err(RpcError::invalid("Session identity mismatch"));
+    }
+    let bytes = AsRef::<dyn SessionFilesService>::as_ref(files)
+        .read(input.session_id, input.file_id, input.offset, cancel)
+        .await
+        .map_err(put_error)?;
+    methods::reply(ReadReply {
+        data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        eof: bytes.is_empty(),
+    })
+}
+
 fn put_error(error: SessionFileError) -> RpcError {
     let code = match error.code {
         SessionFileErrorCode::NotFound | SessionFileErrorCode::Disappeared => {
@@ -206,20 +233,7 @@ impl DynPlugin for AttachmentsPlugin {
                         (files.clone(), session_id.clone(), decode_budget.clone());
                     Box::pin(async move {
                         if method == "attachment.read" {
-                            use base64::Engine;
-                            let input: ReadParams = methods::params(value)?;
-                            if input.session_id != session_id {
-                                return Err(RpcError::invalid("Session identity mismatch"));
-                            }
-                            let bytes = AsRef::<dyn SessionFilesService>::as_ref(&*files)
-                                .read(session_id, input.file_id, input.offset, cancel)
-                                .await
-                                .map_err(put_error)?;
-                            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                            return methods::reply(serde_json::json!({
-                                "data": encoded,
-                                "eof": bytes.is_empty(),
-                            }));
+                            return read_attachment(&files, &session_id, value, cancel).await;
                         }
                         if method == "attachment.import" {
                             let input: ImportParams = methods::params(value)?;

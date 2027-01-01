@@ -5231,7 +5231,7 @@ async fn a_host_approval_reads_the_configuration_at_its_trigger() {
         .append(
             EventKind::ApprovalRequest(ApprovalRequestData {
                 approval_id: uuid::Uuid::new_v4().to_string(),
-                source: BranchSource::Host {
+                source: ApprovalSource::Host {
                     operation_id: "operation-1".into(),
                 },
                 call: ApprovalCallData {
@@ -7410,5 +7410,51 @@ async fn callback_hooks_stop_timeout_with_on_failure_block_queues_bounded_follow
     );
     assert!(calls.load(Ordering::SeqCst) >= 1);
 
+    env.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_approval_hooks_receive_only_the_turn_identity() {
+    let env = Env::new().await;
+    let capture = |name: &str| {
+        let path = env.path(name);
+        command(serde_json::json!({
+            "type": "command",
+            "command": format!("cat > {0}.tmp && mv {0}.tmp {0}", path.display()),
+        }))
+    };
+    env.sources.set(document(serde_json::json!({
+        "Notification": [capture("notice")],
+        "PermissionRequest": [capture("request")],
+    })));
+    let session = env.session_with(PermissionPreset::WorkspaceWrite).await;
+    let timeline = env.probe.timeline.lock().unwrap().clone().unwrap();
+    timeline
+        .append(
+            EventKind::ApprovalRequest(ApprovalRequestData {
+                approval_id: "external".into(),
+                source: ApprovalSource::Turn {
+                    turn_id: "t1".into(),
+                },
+                call: ApprovalCallData {
+                    name: "shell".into(),
+                    input: JsonObject::new(),
+                },
+                reason: "needs permission".into(),
+                env: None,
+            })
+            .into(),
+        )
+        .unwrap();
+    for (name, event) in [("notice", "Notification"), ("request", "PermissionRequest")] {
+        let path = env.path(name);
+        wait_file(&path, event).await;
+        let payload: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(payload["hook_event_name"], event);
+        assert_eq!(payload["turn_id"], "t1");
+        assert!(payload.get("tool_use_id").is_none(), "{payload}");
+    }
+    session.idle("main").await.unwrap();
     env.close().await;
 }

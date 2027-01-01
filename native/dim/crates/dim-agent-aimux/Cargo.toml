@@ -16,6 +16,7 @@ dim-agent-runtime.workspace = true
 dim-agent-types.workspace = true
 rutis.workspace = true
 aimux-core.workspace = true
+aimux-devtools.workspace = true
 aimux-provider.workspace = true
 aimux-provider-utils.workspace = true
 aimux-providers.workspace = true

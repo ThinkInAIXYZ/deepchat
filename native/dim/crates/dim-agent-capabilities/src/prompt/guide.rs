@@ -1,4 +1,4 @@
-use dim_agent_runtime::{Names, Registrations};
+use dim_agent_runtime::{InstructionMode, Names, Registrations, SessionScope};
 use dim_agent_types::{SystemPrompt, SystemPromptPart, ToolDefinition};
 use rutis::Ctx;
 use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey};
@@ -110,14 +110,16 @@ pub struct GuideEntries {
     entries: Arc<Registrations<GuideRegistration>>,
     admit: Mutex<()>,
     closed: CancellationToken,
+    mode: InstructionMode,
 }
 
 impl GuideEntries {
-    fn with_closing(closed: CancellationToken) -> Self {
+    fn with_mode(closed: CancellationToken, mode: InstructionMode) -> Self {
         Self {
             entries: Arc::new(Registrations::default()),
             admit: Mutex::new(()),
             closed,
+            mode,
         }
     }
 
@@ -255,6 +257,9 @@ impl GuideEntries {
         base: Option<SystemPrompt>,
         tools: Option<&[ToolDefinition]>,
     ) -> SystemPrompt {
+        if self.mode == InstructionMode::Off {
+            return base.unwrap_or_else(|| SystemPrompt::Text(String::new()));
+        }
         let guide = self.compose_text(branch, tools);
         match base {
             None => SystemPrompt::Text(guide),
@@ -269,6 +274,10 @@ impl GuideEntries {
             }
         }
     }
+}
+
+pub(crate) fn is_off(guide: &GuideEntries) -> bool {
+    guide.mode == InstructionMode::Off
 }
 
 #[rutis::service]
@@ -346,11 +355,13 @@ fn marker_ok(marker: &str) -> bool {
 }
 
 pub struct PromptGuidePlugin {
+    scope: Key<SessionScope>,
     table: Key<GuideEntries>,
 }
 impl PromptGuidePlugin {
     pub fn new(names: &Names<'_>) -> rutis::Result<Self> {
         Ok(Self {
+            scope: names.key()?,
             table: names.key()?,
         })
     }
@@ -360,11 +371,19 @@ impl DynPlugin for PromptGuidePlugin {
         "PromptGuide"
     }
     fn injects(&self) -> Vec<TypeKey> {
-        Vec::new()
+        vec![self.scope.erase()]
     }
     fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
         Box::pin(async move {
-            let table = Arc::new(GuideEntries::with_closing(ctx.cancellation_token()));
+            let scope = ctx.require_at(&self.scope)?;
+            let mode = scope
+                .describe()
+                .map_err(|error| {
+                    rutis::Error::msg(format!("Session description unavailable: {error}"))
+                })?
+                .config
+                .input_guide;
+            let table = Arc::new(GuideEntries::with_mode(ctx.cancellation_token(), mode));
             for (marker, order, text) in [("dim-state", 60, STATE), ("dim-rule", 70, RULE)] {
                 table.register(
                     ctx,
@@ -494,6 +513,54 @@ mod tests {
         assert!(!text.contains("elsewhere"), "{text}");
         assert!(text.starts_with(FRAME_HEAD[0]), "{text}");
         assert!(text.ends_with(FRAME_TAIL[FRAME_TAIL.len() - 1]), "{text}");
+    }
+
+    #[tokio::test]
+    async fn off_mode_omits_frame_and_entries_while_preserving_base() {
+        let root = root();
+        let table = GuideEntries::with_mode(root.cancellation_token(), InstructionMode::Off);
+        table
+            .register(&root, GuideScope::Session, entry("dim-state", STATE))
+            .unwrap();
+        table
+            .register(&root, GuideScope::Session, entry("dim-rule", RULE))
+            .unwrap();
+        table
+            .register(
+                &root,
+                GuideScope::Branch("main".into()),
+                entry("dim-custom", "custom marker"),
+            )
+            .unwrap();
+        assert!(matches!(
+            table.register(&root, GuideScope::Session, entry("dim-state", "dup")),
+            Err(GuideEntryError::DuplicateMarker { .. })
+        ));
+
+        let exact = table.compose(GuideComposeRequest {
+            branch: "main".into(),
+            base: Some(SystemPrompt::Text("Exact host system prompt.".into())),
+        });
+        assert_eq!(
+            exact,
+            SystemPrompt::Text("Exact host system prompt.".into())
+        );
+
+        let parts = vec![SystemPromptPart::Text {
+            text: "Part one.".into(),
+            cache_control: None,
+        }];
+        let composed_parts = table.compose(GuideComposeRequest {
+            branch: "main".into(),
+            base: Some(SystemPrompt::Parts(parts.clone())),
+        });
+        assert_eq!(composed_parts, SystemPrompt::Parts(parts));
+
+        let empty = table.compose(GuideComposeRequest {
+            branch: "main".into(),
+            base: None,
+        });
+        assert_eq!(empty, SystemPrompt::Text(String::new()));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

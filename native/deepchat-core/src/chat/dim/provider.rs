@@ -1587,6 +1587,8 @@ pub(crate) async fn embed_with_aimux(
 
     let mut options = EmbeddingCallOptions {
         values: texts.to_vec(),
+        // Aimux 0.9 reads dimensions from each provider's options below.
+        dimensions: None,
         abort_signal: None,
         max_retries: Some(0),
         timeout: None,

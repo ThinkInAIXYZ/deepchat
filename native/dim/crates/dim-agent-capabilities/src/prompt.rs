@@ -2009,7 +2009,7 @@ impl DynPlugin for PromptPlugin {
                                     .unwrap_or_else(|panic| {
                                         Err(AgentError::fault("Prompt", panic_message(panic)))
                                     });
-                            if result.is_ok() {
+                            if result.is_ok() && !crate::prompt::guide::is_off(&owner.guide) {
                                 owner.listen_guide(composed);
                                 result = owner.adopt_guide().await;
                             }

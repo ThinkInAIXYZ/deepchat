@@ -635,8 +635,8 @@ pub(crate) fn core_tools_body(delegated: &[ToolDefinition]) -> Option<String> {
             .find(|tool| tool.name == name && is_core_builtin(tool))
         {
             lines.push(format!(
-                "- {}({})",
-                tool.name,
+                "- tools.call({}, {})",
+                serde_json::to_string(&tool.name).expect("tool name serializes"),
                 format_schema(&tool.input_schema, 0)
             ));
         }

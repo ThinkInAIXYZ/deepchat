@@ -5,9 +5,10 @@ use crate::{
 };
 use dim_agent_capabilities::timeline_tree::TimelineTree;
 use dim_agent_runtime::{
-    AgentError, BoxFuture, QueryOutput, QueryPick, QueryValue, TimelineQuery, TimelineQueryReply,
+    AgentError, BoxFuture, QueryFilter, QueryOperand, QueryOutput, QueryPick, QueryValue,
+    TimelineQuery, TimelineQueryReply,
 };
-use dim_agent_types::{GoalRead, GoalView, GoalViewStatus};
+use dim_agent_types::{GoalRead, GoalRun, GoalView, GoalViewStatus};
 use std::num::NonZeroU64;
 use tokio_util::sync::CancellationToken;
 
@@ -36,7 +37,7 @@ pub(crate) async fn current(
     tree: &TimelineTree,
     branch_id: &str,
     cancel: &CancellationToken,
-) -> Result<GoalRead, AgentError> {
+) -> Result<(GoalRead, Option<u64>), AgentError> {
     let mut opening = recovery::request(
         branch_id,
         None,
@@ -59,7 +60,7 @@ pub(crate) async fn current(
     let query_fn = |query| -> BoxFuture<'_, _> { Box::pin(tree.read(branch_id.into(), query)) };
     let mut fold = load(branch_id, start, through, &query_fn, cancel).await?;
     pause_reloaded(&mut fold);
-    Ok(view(branch_id, through, &fold))
+    Ok((view(branch_id, through, &fold), start))
 }
 
 pub(crate) async fn load(
@@ -132,4 +133,90 @@ pub(crate) fn goal(
         },
         evaluator: judge == text::Judge::Evaluator,
     })
+}
+
+pub(crate) async fn history(
+    current: &GoalRead,
+    start: Option<u64>,
+    sequence: u64,
+    query: &ReadQuery<'_>,
+) -> Result<Option<GoalRun>, AgentError> {
+    if sequence <= start.unwrap_or(0) || sequence > current.through {
+        return Ok(None);
+    }
+    let branch = &current.branch_id;
+    let at = sequence + 1;
+    let state = recovery::request(branch, Some(at), at, &[recovery::KEY], &["data"]);
+    let data = if at <= current.through {
+        datum(query, state).await?
+    } else {
+        None
+    };
+    let Some(data) = data else {
+        let input = recovery::request(
+            branch,
+            Some(sequence),
+            sequence,
+            &["input/message"],
+            &["data"],
+        );
+        let Some(data) = datum(query, input).await? else {
+            return Ok(None);
+        };
+        let input: dim_agent_types::InputMessageData = serde_json::from_value(data)
+            .map_err(|error| AgentError::fault("Goal", error.to_string()))?;
+        return Ok((input
+            .submission_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("goal:"))
+            && matches!(
+                crate::fold::change_of(&input.blocks),
+                Some((_, "set" | "resume"))
+            ))
+        .then_some(GoalRun::Unknown));
+    };
+    let business = BusinessState::decode(data)?;
+    let Some(input_id) = business.trigger() else {
+        return Ok(None);
+    };
+    let mut stop = recovery::request(
+        branch,
+        Some(at),
+        current.through,
+        &[recovery::RUN_KEY],
+        &["data"],
+    );
+    stop.query.filter = Some(QueryFilter::And {
+        conditions: vec![
+            stop.query.filter.take().expect("run kind"),
+            QueryFilter::In {
+                value: QueryOperand::Field {
+                    path: "data.input_id".into(),
+                },
+                values: vec![input_id.into()],
+            },
+        ],
+    });
+    let Some(data) = datum(query, stop).await? else {
+        return Ok(Some(GoalRun::Unknown));
+    };
+    let recovery::RunRecord::Stopped { turn_id, .. } = recovery::RunRecord::decode(data)?;
+    Ok(Some(GoalRun::Stopped { turn_id }))
+}
+
+async fn datum(
+    query: &ReadQuery<'_>,
+    mut request: TimelineQuery,
+) -> Result<Option<serde_json::Value>, AgentError> {
+    request.page.as_mut().expect("goal page").limit = NonZeroU64::MIN;
+    let QueryOutput::Rows { mut rows } = query(request).await?.result else {
+        unreachable!("goal fields")
+    };
+    let Some(row) = rows.pop() else {
+        return Ok(None);
+    };
+    let [QueryValue::Value { value }] = <[_; 1]>::try_from(row.values).expect("goal data") else {
+        return Err(AgentError::fault("Goal", "missing goal data"));
+    };
+    Ok(Some(value))
 }

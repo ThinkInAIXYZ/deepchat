@@ -8,7 +8,7 @@ use dim_agent_capabilities::{
     methods::{Interruption, MethodCall, MethodDecl, RpcError, SessionMethods, params},
     timeline_tree::TimelineTree,
     tool_registry::{
-        ToolCallPublication, ToolClaim, ToolContribution, ToolHandler, ToolRegistry, definition,
+        ToolCallPublication, ToolContribution, ToolHandler, ToolRegistry, definition,
         live::ToolLive,
     },
 };
@@ -35,6 +35,7 @@ mod pending;
 const MAX_QUESTIONS: usize = 4;
 const OPTIONS: std::ops::RangeInclusive<usize> = 2..=6;
 const MAX_HEADER_CHARS: usize = 40;
+const MAX_DECLINE_REASON_BYTES: usize = 4 * 1024;
 
 const DECLINED: &str = "User declined to answer. Proceed without these answers.";
 const NON_INTERACTIVE: &str =
@@ -158,6 +159,10 @@ struct Answer {
 struct Answered {
     answers: Vec<Answer>,
     declined: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip)]
+    is_error: bool,
 }
 
 fn check(questions: &[Question], mut answers: Vec<Answer>) -> Result<Vec<Answer>, String> {
@@ -212,8 +217,12 @@ fn check(questions: &[Question], mut answers: Vec<Answer>) -> Result<Vec<Answer>
 }
 
 fn result(questions: &[Question], answered: Answered) -> ToolResult {
+    let is_error = answered.is_error.then_some(true);
+    let Ok(Value::Object(structured)) = serde_json::to_value(&answered) else {
+        unreachable!("Answered serializes to an object")
+    };
     let content = if answered.declined {
-        DECLINED.to_owned()
+        answered.reason.unwrap_or_else(|| DECLINED.to_owned())
     } else {
         let mut text = String::from("User answered:");
         for (index, (question, answer)) in questions.iter().zip(&answered.answers).enumerate() {
@@ -237,11 +246,9 @@ fn result(questions: &[Question], answered: Answered) -> ToolResult {
         }
         text
     };
-    let Ok(Value::Object(structured)) = serde_json::to_value(&answered) else {
-        unreachable!("Answered serializes to an object")
-    };
     ToolResult {
         structured_content: Some(structured),
+        is_error,
         ..ToolResult::text(content)
     }
 }
@@ -276,66 +283,52 @@ impl Waiters {
     }
 }
 
-struct Claim {
+struct QuestionWaiter {
     attention: AttentionSource,
     live: Option<Arc<ToolLive>>,
     publication_task: Option<tokio::task::JoinHandle<()>>,
     key: (String, String, String),
     id: u64,
     questions: Arc<[Question]>,
-    answer: Mutex<Option<oneshot::Receiver<Answered>>>,
+    answer: oneshot::Receiver<Answered>,
     waiters: Arc<Mutex<Waiters>>,
 }
 
-impl ToolClaim for Claim {
-    fn dispatch(
-        self: Box<Self>,
-        call: ToolCall,
-        _: ToolExecutionContext,
-        cancel: CancellationToken,
-    ) -> HostFuture<'static, ToolResult> {
-        Box::pin(async move {
-            let Some(mut answer) = self.answer.lock().unwrap().take() else {
-                return Ok(ToolResult::error(format!(
-                    "Invalid ask_user input: duplicate call id {}",
-                    call.id
-                )));
-            };
-            let answered = tokio::select! {
-                biased;
-                answered = &mut answer => answered,
-                _ = cancel.cancelled() => {
-                    let removed = {
-                        let mut waiters = self.waiters.lock().unwrap();
-                        waiters.remove_matching(&self.key, self.id).map(|_| {
-                            self.live.as_ref().map(|live| {
-                                live.waiting_deferred(
-                                    &self.key.0,
-                                    &self.key.1,
-                                    &self.key.2,
-                                    false,
-                                )
-                            })
+impl QuestionWaiter {
+    async fn wait(mut self, cancel: CancellationToken) -> Result<ToolResult, HostError> {
+        let answered = tokio::select! {
+            biased;
+            answered = &mut self.answer => answered,
+            _ = cancel.cancelled() => {
+                let removed = {
+                    let mut waiters = self.waiters.lock().unwrap();
+                    waiters.remove_matching(&self.key, self.id).map(|_| {
+                        self.live.as_ref().map(|live| {
+                            live.waiting_deferred(
+                                &self.key.0,
+                                &self.key.1,
+                                &self.key.2,
+                                false,
+                            )
                         })
-                    };
-                    if let Some(update) = removed {
-                        if let Some(update) = update {
-                            update.emit();
-                        }
-                        self.attention.changed();
-                        return Err(HostError::Cancelled(CANCELLED.into()));
+                    })
+                };
+                if let Some(update) = removed {
+                    if let Some(update) = update {
+                        update.emit();
                     }
-                    answer.await
+                    self.attention.changed();
+                    return Err(HostError::Cancelled(CANCELLED.into()));
                 }
-            };
-            let answered =
-                answered.map_err(|_| HostError::Cancelled(CAPABILITY_RELOADING.into()))?;
-            Ok(result(&self.questions, answered))
-        })
+                (&mut self.answer).await
+            }
+        };
+        let answered = answered.map_err(|_| HostError::Cancelled(CAPABILITY_RELOADING.into()))?;
+        Ok(result(&self.questions, answered))
     }
 }
 
-impl Drop for Claim {
+impl Drop for QuestionWaiter {
     fn drop(&mut self) {
         if let Some(task) = &self.publication_task {
             task.abort();
@@ -382,6 +375,8 @@ pub struct AskQuestionsReply {
     pub answers: Option<Vec<QuestionAnswer>>,
     #[serde(default)]
     pub declined: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
     pub result_text: String,
 }
 
@@ -521,6 +516,7 @@ impl InteractiveQuestionWaiter {
                 .collect()
         });
         let rendered = result(&self.questions, answered);
+        let is_error = rendered.is_error;
         let result_text = match rendered.content {
             dim_agent_types::ToolContent::Text(text) => text,
             dim_agent_types::ToolContent::Blocks(blocks) => blocks
@@ -535,6 +531,7 @@ impl InteractiveQuestionWaiter {
         Ok(AskQuestionsReply {
             answers: mapped_answers,
             declined,
+            is_error,
             result_text,
         })
     }
@@ -664,7 +661,7 @@ impl Questions {
         call: &ToolCall,
         context: &ToolExecutionContext,
         publication: Option<ToolCallPublication>,
-    ) -> Result<Claim, String> {
+    ) -> Result<QuestionWaiter, String> {
         let questions: Arc<[Question]> = parse(call.input.clone())
             .map_err(|reason| format!("Invalid ask_user input: {reason}"))?
             .into();
@@ -747,14 +744,14 @@ impl Questions {
                 None
             }
         };
-        Ok(Claim {
+        Ok(QuestionWaiter {
             attention: self.attention.clone(),
             live,
             publication_task,
             key,
             id,
             questions,
-            answer: Mutex::new(Some(answer)),
+            answer,
             waiters: self.waiters.clone(),
         })
     }
@@ -769,7 +766,7 @@ impl Questions {
             return Err(HostError::Cancelled(CANCELLED.into()));
         }
         match self.register(&call, &context, publication) {
-            Ok(claim) => Box::new(claim).dispatch(call, context, cancel).await,
+            Ok(waiter) => waiter.wait(cancel).await,
             Err(reason) if reason == CAPABILITY_RELOADING => {
                 Err(HostError::Cancelled(CAPABILITY_RELOADING.into()))
             }
@@ -789,6 +786,8 @@ impl Questions {
             answers: Option<Vec<Answer>>,
             #[serde(default)]
             declined: bool,
+            reason: Option<String>,
+            is_error: Option<bool>,
         }
         let p: Params = params(value)?;
         let answers = match (p.answers, p.declined) {
@@ -798,6 +797,30 @@ impl Questions {
             (None, false) => return Err(RpcError::invalid("answers or declined is required")),
             (answers, _) => answers,
         };
+        if !p.declined {
+            if p.reason.is_some() {
+                return Err(RpcError::invalid(
+                    "reason is only allowed when declined is true",
+                ));
+            }
+            if p.is_error.is_some() {
+                return Err(RpcError::invalid(
+                    "isError is only allowed when declined is true",
+                ));
+            }
+        }
+        if let Some(reason) = &p.reason {
+            if reason.trim().is_empty() {
+                return Err(RpcError::invalid("reason must not be empty"));
+            }
+            if reason.len() > MAX_DECLINE_REASON_BYTES {
+                return Err(RpcError::invalid(format!(
+                    "reason exceeds {MAX_DECLINE_REASON_BYTES} bytes"
+                )));
+            }
+        }
+        let reason = p.reason;
+        let is_error = p.is_error.unwrap_or(false);
         let (waiter, update) = {
             let mut waiters = self.waiters.lock().unwrap();
             let key = (p.branch_id, p.request_id, p.call_id);
@@ -812,10 +835,14 @@ impl Questions {
                 Some(answers) => Answered {
                     answers: check(&waiter.questions, answers).map_err(RpcError::invalid)?,
                     declined: false,
+                    reason: None,
+                    is_error: false,
                 },
                 None => Answered {
                     answers: Vec::new(),
                     declined: true,
+                    reason,
+                    is_error,
                 },
             };
             let waiter = waiters.table.remove(&key).expect("checked entry");
@@ -838,21 +865,6 @@ struct AskUser(Arc<Questions>);
 impl ToolHandler for AskUser {
     fn concurrency(&self, _: &ToolCall) -> ToolConcurrency {
         ToolConcurrency::Concurrent
-    }
-    fn claim(&self, call: &ToolCall, context: &ToolExecutionContext) -> Option<Box<dyn ToolClaim>> {
-        self.claim_in_batch(call, context, &ToolCallPublication::default())
-    }
-    fn claim_in_batch(
-        &self,
-        call: &ToolCall,
-        context: &ToolExecutionContext,
-        publication: &ToolCallPublication,
-    ) -> Option<Box<dyn ToolClaim>> {
-        Some(Box::new(
-            self.0
-                .register(call, context, Some(publication.clone()))
-                .ok()?,
-        ))
     }
     fn execute(
         &self,

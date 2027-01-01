@@ -28,7 +28,7 @@ async fn snapshot_codecs_preserve_completed_compaction_even_when_saving_fails() 
         let interpreter = renderer.checkpoint_interpreter;
         let decode = renderer.decode_checkpoint;
         let mut builder = builder_with_context(
-            Arc::new(EchoModel),
+            Arc::new(super::manual_compaction::ShortReply),
             renderer,
             Context {
                 threshold: Some(900.),
@@ -41,7 +41,7 @@ async fn snapshot_codecs_preserve_completed_compaction_even_when_saving_fails() 
             .create_session(SessionConfig::default(), Default::default())
             .await
             .unwrap();
-        let original = "x".repeat(1_500);
+        let original = "x".repeat(2_000);
         for input in [&original, "next", "third"] {
             session
                 .submit(input.into(), InputMode::Queue, "main")
@@ -63,7 +63,8 @@ async fn snapshot_codecs_preserve_completed_compaction_even_when_saving_fails() 
                     replacement_parts,
                     ..
                 },
-            ] if replacement.len() == 2
+            ] if replacement.len() == 3
+                && replacement[2] == handoff()
                 && replacement[0] == dim_agent_capabilities::history::summary_message("short")
                 && *replacement_parts == Some(ReplacementParts { strategy: 1, digest: 0 })));
         let saved = store

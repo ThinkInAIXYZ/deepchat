@@ -434,7 +434,7 @@ pub(super) fn observe(
             }
         }
         EventKind::ApprovalRequest(data) => {
-            if let types::BranchSource::Tool { call_id, .. } = &data.source {
+            if let types::ApprovalSource::Tool { call_id, .. } = &data.source {
                 emit(
                     "PermissionRequest",
                     json!({

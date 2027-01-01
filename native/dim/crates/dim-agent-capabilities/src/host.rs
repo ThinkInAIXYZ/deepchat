@@ -196,6 +196,9 @@ pub trait PrepareContext: Send + Sync + 'static {
         source: ContextSource,
         cancel: CancellationToken,
     ) -> HostFuture<'_, Arc<ModelRequest>>;
+    fn bookkeeping_extensions(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 pub struct PrepareContextHost(pub Arc<dyn PrepareContext>);
 
@@ -1008,6 +1011,7 @@ impl ToolHost {
 
 #[derive(Clone)]
 pub struct CompactionInput {
+    pub replacement_limit: f64,
     pub history: Vec<HistoryEntry>,
     pub checkpoint: Option<CompactionCheckpoint>,
     pub request: Arc<ModelRequest>,
@@ -1021,6 +1025,8 @@ pub struct CompactionInput {
     pub delta_tokens: Option<f64>,
     pub provider_budget: Option<ProviderOutputBudgetFacts>,
     pub prior: Option<StrategyDiagnostics>,
+    pub tool_effects: Vec<(usize, ToolEffect)>,
+    pub summary_prompt: Arc<std::sync::OnceLock<Option<Arc<str>>>>,
     pub replan_chunk_tokens: Arc<std::sync::OnceLock<f64>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]

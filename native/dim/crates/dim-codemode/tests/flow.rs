@@ -130,7 +130,10 @@ impl ToolDriver for TestTools {
                 "Return a confirmed write effect.",
                 json!({
                     "type": "object",
-                    "properties": { "blocks": { "type": "boolean" } },
+                    "properties": {
+                        "blocks": { "type": "boolean" },
+                        "allFields": { "type": "boolean" }
+                    },
                     "additionalProperties": false
                 }),
             )
@@ -237,6 +240,25 @@ impl ToolDriver for TestTools {
                 result.effects = Some(vec![ToolEffect::FileWritten {
                     path: "/tmp/codemode".into(),
                 }]);
+                if call.input.get("allFields") == Some(&json!(true)) {
+                    result.is_error = Some(false);
+                    result.blob_refs = Some(vec![BlobRef {
+                        blob_id: "b1".into(),
+                        session_id: "s1".into(),
+                        kind: BlobKind::Text,
+                        path: "/tmp/blob".into(),
+                        r#ref: None,
+                        mime_type: Some("text/plain".into()),
+                        size_bytes: Some(5.0),
+                    }]);
+                    result.background_task = Some(BackgroundTaskInfo {
+                        task_id: "t1".into(),
+                        wake_policy: WakePolicy::Manual,
+                        output_path: None,
+                        description: None,
+                    });
+                    result.context_messages = Some(vec![Message::text(Role::User, "ctx-only")]);
+                }
                 Ok(result)
             }),
             "execute" => Box::pin(async move { Ok(ToolResult::text("executed")) }),
@@ -532,7 +554,7 @@ async fn the_program_calls_a_pinned_tool_and_the_outer_result_carries_its_value(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn only_unmodified_child_results_are_projected_at_output() {
+async fn non_error_child_results_expose_only_content_to_scripts() {
     let fixture = Fixture::new().await;
     let tools = vec!["run_js", "write_effect"];
     let direct = run_one(
@@ -566,55 +588,66 @@ async fn only_unmodified_child_results_are_projected_at_output() {
         json!({"item":{"content":[{"type":"text", "text":"wrote"}]}})
     );
 
-    let nested = run_one(
+    let narrowed = run_one(
         &fixture,
         tools.clone(),
         r#"
-        const r = await tools.call("write_effect", {});
-        const {content, structuredContent, effects} = r;
-        return [r, {item: r}, {...r}, {content, structuredContent, effects},
-                JSON.stringify(r), structuredContent.path, content];
+        const r = await tools.call("write_effect", {allFields: true});
+        return {
+          keys: Object.keys(r),
+          direct: r,
+          nested: {item: r},
+          spread: {...r},
+          stringified: JSON.stringify(r),
+          content: r.content,
+          hasStructured: "structuredContent" in r || r.structuredContent !== undefined,
+          hasIsError: "isError" in r || r.isError !== undefined,
+          hasEffects: "effects" in r || r.effects !== undefined,
+          hasBlobRefs: "blobRefs" in r || r.blobRefs !== undefined,
+          hasBackgroundTask: "backgroundTask" in r || r.backgroundTask !== undefined,
+          hasContextMessages: "contextMessages" in r || r.contextMessages !== undefined,
+        };
         "#,
     )
     .await;
-    let value: serde_json::Value = serde_json::from_str(text(&nested)).unwrap();
-    let full = json!({"content":"wrote", "structuredContent":{"path":"/tmp/codemode"}, "effects":[effect]});
-    assert_eq!(value[0], json!({"content":"wrote"}));
-    assert_eq!(value[1], json!({"item":{"content":"wrote"}}));
-    assert_eq!(value[2], full);
-    assert_eq!(value[3], full);
+    let value: serde_json::Value = serde_json::from_str(text(&narrowed)).unwrap();
+    let content_only = json!({"content":"wrote"});
+    assert_eq!(value["keys"], json!(["content"]));
+    assert_eq!(value["direct"], content_only);
+    assert_eq!(value["nested"], json!({"item": content_only}));
+    assert_eq!(value["spread"], content_only);
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(value[4].as_str().unwrap()).unwrap(),
-        full
+        serde_json::from_str::<serde_json::Value>(value["stringified"].as_str().unwrap()).unwrap(),
+        content_only
     );
-    assert_eq!(value[5], "/tmp/codemode");
-    assert_eq!(value[6], "wrote");
+    assert_eq!(value["content"], "wrote");
+    assert_eq!(value["hasStructured"], false);
+    assert_eq!(value["hasIsError"], false);
+    assert_eq!(value["hasEffects"], false);
+    assert_eq!(value["hasBlobRefs"], false);
+    assert_eq!(value["hasBackgroundTask"], false);
+    assert_eq!(value["hasContextMessages"], false);
+    assert_eq!(narrowed.effects, Some(vec![effect.clone()]));
 
     let edited = run_one(
         &fixture,
         tools,
         r#"
-        const [added, changed, removed, nested] = await Promise.all(
-          Array.from({length: 4}, () => tools.call("write_effect", {}))
+        const [added, changed, removed] = await Promise.all(
+          Array.from({length: 3}, () => tools.call("write_effect", {allFields: true}))
         );
         added.note = 1;
         changed.content = "edited";
-        delete removed.effects;
-        nested.structuredContent.path = "edited";
-        return [added, changed, removed, nested];
+        delete removed.content;
+        return [added, changed, removed];
         "#,
     )
     .await;
     let value: serde_json::Value = serde_json::from_str(text(&edited)).unwrap();
-    assert_eq!(value[0]["note"], 1);
-    assert_eq!(value[1]["content"], "edited");
-    assert_eq!(value[1]["effects"], full["effects"]);
-    assert_eq!(
-        value[2],
-        json!({"content":"wrote", "structuredContent":{"path":"/tmp/codemode"}})
-    );
-    assert_eq!(value[3]["structuredContent"]["path"], "edited");
-    assert_eq!(edited.effects, Some(vec![effect; 4]));
+    assert_eq!(value[0], json!({"content": "wrote", "note": 1}));
+    assert_eq!(value[1], json!({"content": "edited"}));
+    assert_eq!(value[2], json!({}));
+    assert_eq!(edited.effects, Some(vec![effect; 3]));
     fixture.shutdown().await;
 }
 
@@ -653,7 +686,7 @@ async fn builtin_file_changes_stay_on_the_timeline_outside_the_script_budget() {
         const content = "a".repeat(3000);
         const write = await tools.call("write", {path, content});
         const edit = await tools.call("edit", {path, edits: [{oldText: content, newText: "b"}]});
-        return [write, edit].map(r => [r, {...r}, r.structuredContent]);
+        return [write, edit].map(r => [r, {...r}, r.structuredContent === undefined, Object.keys(r)]);
     "#;
     fixture
         .model
@@ -673,22 +706,22 @@ async fn builtin_file_changes_stay_on_the_timeline_outside_the_script_budget() {
         let EventKind::ToolResult(data) = &event.kind else {
             continue;
         };
-        let mut child = data.results[0].result.clone();
-        assert!(serde_json::to_vec(&child).unwrap().len() > LIMIT);
+        let child = &data.results[0].result;
+        assert!(serde_json::to_vec(child).unwrap().len() > LIMIT);
         let change = child
             .structured_content
-            .as_mut()
+            .as_ref()
             .unwrap()
-            .remove("fileChange")
+            .get("fileChange")
             .unwrap();
         assert_eq!(change["path"], json!(work.join("file")));
         assert!(change["hunks"].is_string());
-        assert!(serde_json::to_vec(&child).unwrap().len() <= LIMIT);
-        expected.push((
-            json!({"content":child.content}),
-            child.clone(),
-            child.structured_content,
-        ));
+        expected.push(json!([
+            {"content": child.content},
+            {"content": child.content},
+            true,
+            ["content"],
+        ]));
     }
     assert_eq!(expected.len(), 2);
     assert_eq!(text(&outer), serde_json::to_string(&expected).unwrap());
@@ -697,7 +730,7 @@ async fn builtin_file_changes_stay_on_the_timeline_outside_the_script_budget() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mcp_and_extension_file_changes_remain_visible_to_scripts() {
+async fn mcp_and_extension_non_error_structured_content_stays_hidden_from_scripts() {
     struct ReportChange;
     impl ToolHandler for ReportChange {
         fn execute(
@@ -766,7 +799,10 @@ async fn mcp_and_extension_file_changes_remain_visible_to_scripts() {
         r#"
         const a = await tools.call("{name}", {{}});
         const b = await tools.call("edit", {{}});
-        return [a.structuredContent.fileChange, b.structuredContent.fileChange];
+        return [
+          {{content: a.content, keys: Object.keys(a), hasStructured: a.structuredContent !== undefined}},
+          {{content: b.content, keys: Object.keys(b), hasStructured: b.structuredContent !== undefined}},
+        ];
     "#
     );
     fixture
@@ -776,10 +812,29 @@ async fn mcp_and_extension_file_changes_remain_visible_to_scripts() {
         .submit("run".into(), InputMode::Queue, "main")
         .await
         .unwrap();
+    let outer = result(&session, "outer").await;
     assert_eq!(
-        text(&result(&session, "outer").await),
-        json!([name, "edit"]).to_string()
+        serde_json::from_str::<serde_json::Value>(text(&outer)).unwrap(),
+        json!([
+            {"content": "done", "keys": ["content"], "hasStructured": false},
+            {"content": "done", "keys": ["content"], "hasStructured": false},
+        ])
     );
+    let events = branch_events(&session, "main", ..).await.unwrap();
+    let timeline_changes: Vec<serde_json::Value> = events
+        .iter()
+        .filter(|e| e.parent_call_id.as_deref() == Some("outer"))
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolResult(data) => data.results[0]
+                .result
+                .structured_content
+                .as_ref()
+                .and_then(|fields| fields.get("fileChange"))
+                .cloned(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(timeline_changes, vec![json!(name), json!("edit")]);
     session.close().await.unwrap();
     fixture.shutdown().await;
 }
@@ -794,7 +849,7 @@ async fn a_child_ask_user_waits_and_returns_the_answer() {
             PermissionPolicy::default(),
         )
         .await;
-    let code = r#"const answer = await tools.call("ask_user", {questions: [{id: "q", question: "Pick", options: [{label: "A"}, {label: "B"}]}]}); return {selected: answer.structuredContent.answers[0].selected[0]};"#;
+    let code = r#"const answer = await tools.call("ask_user", {questions: [{id: "q", question: "Pick", options: [{label: "A"}, {label: "B"}]}]}); return {content: answer.content, hasStructured: answer.structuredContent !== undefined};"#;
     fixture
         .model
         .push(&[("run_js", "c1", json!({ "code": code }))]);
@@ -855,9 +910,10 @@ async fn a_child_ask_user_waits_and_returns_the_answer() {
     let result = result(&session, "c1").await;
     let value: serde_json::Value = serde_json::from_str(text(&result)).unwrap();
     assert_eq!(
-        value["selected"], "A",
+        value["content"], "User answered:\n1. Pick\n   -> A",
         "the program sees the answer: {value}"
     );
+    assert_eq!(value["hasStructured"], false);
     fixture.shutdown().await;
 }
 
@@ -994,7 +1050,7 @@ async fn a_child_approval_names_the_child_call() {
             let events = branch_events(&session, "main", ..).await.unwrap();
             if let Some((id, child)) = events.iter().find_map(|event| match &event.kind {
                 EventKind::ApprovalRequest(data) => match &data.source {
-                    BranchSource::Tool { call_id, .. }
+                    ApprovalSource::Tool { call_id, .. }
                         if event.parent_call_id.as_deref() == Some(call_id) =>
                     {
                         Some((data.approval_id.clone(), call_id.clone()))
@@ -1185,6 +1241,12 @@ async fn the_declaration_requires_a_title_and_the_titled_program_runs() {
         assert_eq!(schema["required"], json!(["code", "title"]));
         assert_eq!(schema["properties"]["title"]["type"], "string");
         assert_eq!(schema["properties"]["title"]["minLength"], 1);
+        assert!(
+            declaration
+                .description
+                .contains("tools.call(name, args) -> {content}")
+        );
+        assert!(!declaration.description.contains("structuredContent"));
     }
     fixture.shutdown().await;
 }
@@ -1823,11 +1885,14 @@ async fn interpreter_lists_errors_limits_and_isolation() {
     let blocks = run_one(
         &fixture,
         vec!["run_js", "blocks"],
-        r#"try { await tools.call("blocks", {}); } catch (error) { return {message: error.message}; }"#,
+        r#"try { await tools.call("blocks", {}); } catch (error) { return {name: error.name, code: error.code, message: error.message, hasData: "data" in error}; }"#,
     )
     .await;
     let value: serde_json::Value = serde_json::from_str(text(&blocks)).unwrap();
-    assert_eq!(value["message"], "not found\n{\"code\":\"missing\"}");
+    assert_eq!(
+        value,
+        json!({"name": "ToolCallError", "code": "tool_error", "message": "not found\n{\"code\":\"missing\"}", "hasData": false})
+    );
 
     let caught = run_one(
         &fixture,
@@ -1942,6 +2007,15 @@ async fn interpreter_enforces_call_timeout_and_result_budgets() {
     )
     .await;
     let value: serde_json::Value = serde_json::from_str(text(&oversized)).unwrap();
+    assert_eq!(value, "result_too_large");
+
+    let oversized_error = run_one(
+        &result_budget,
+        vec!["run_js", "fail"],
+        r#"try { await tools.call("fail", {}); } catch (error) { return error.code; }"#,
+    )
+    .await;
+    let value: serde_json::Value = serde_json::from_str(text(&oversized_error)).unwrap();
     assert_eq!(value, "result_too_large");
     result_budget.shutdown().await;
 
@@ -4183,14 +4257,14 @@ async fn core_builtin_context_renders_live_workspace_schemas_on_turn_one() {
     let expected_all = concat!(
         "<dim-state source=\"dim/codemode/core-tools\">\n",
         "Delegated core builtin tools callable directly via tools.call(name, args) (? = optional; call tools.schema(name) for full details; discover other tools via tools.list()/tools.search()):\n",
-        "- exec({command: string, title: string, cwd?: string, env?: string, runInBackground?: boolean, timeoutMs?: number})\n",
-        "- read({path: string, encoding?: string, env?: string, limit?: number, offset?: number})\n",
-        "- edit({path: string, edits: [{oldText: string, newText: string, replaceAll?: boolean}], env?: string})\n",
-        "- write({path: string, content: string, env?: string})\n",
-        "- grep({pattern: string, \"-A\"?: number, \"-B\"?: number, \"-C\"?: number, \"-n\"?: boolean, afterContext?: number, beforeContext?: number, context?: number, env?: string, glob?: string, include?: string, limit?: integer, lineNumbers?: boolean, literal?: boolean, matchesPerFile?: integer, multiline?: boolean, outputMode?: \"content\" | \"files\", output_mode?: \"content\" | \"files\", path?: string, timeoutMs?: number})\n",
-        "- glob({pattern: string, env?: string, limit?: integer, path?: string})\n",
-        "- wait({taskId?: string, timeoutMs?: integer})\n",
-        "- exec_stop({taskId: string})\n",
+        "- tools.call(\"exec\", {command: string, title: string, cwd?: string, env?: string, runInBackground?: boolean, timeoutMs?: number})\n",
+        "- tools.call(\"read\", {path: string, encoding?: string, env?: string, limit?: number, offset?: number})\n",
+        "- tools.call(\"edit\", {path: string, edits: [{oldText: string, newText: string, replaceAll?: boolean}], env?: string})\n",
+        "- tools.call(\"write\", {path: string, content: string, env?: string})\n",
+        "- tools.call(\"grep\", {pattern: string, \"-A\"?: number, \"-B\"?: number, \"-C\"?: number, \"-n\"?: boolean, afterContext?: number, beforeContext?: number, context?: number, env?: string, glob?: string, include?: string, limit?: integer, lineNumbers?: boolean, literal?: boolean, matchesPerFile?: integer, multiline?: boolean, outputMode?: \"content\" | \"files\", output_mode?: \"content\" | \"files\", path?: string, timeoutMs?: number})\n",
+        "- tools.call(\"glob\", {pattern: string, env?: string, limit?: integer, path?: string})\n",
+        "- tools.call(\"wait\", {taskId?: string, timeoutMs?: integer})\n",
+        "- tools.call(\"exec_stop\", {taskId: string})\n",
         "</dim-state>",
     );
 
@@ -4242,10 +4316,10 @@ async fn core_builtin_context_renders_live_workspace_schemas_on_turn_one() {
     let expected_filtered = concat!(
         "<dim-state source=\"dim/codemode/core-tools\">\n",
         "Delegated core builtin tools callable directly via tools.call(name, args) (? = optional; call tools.schema(name) for full details; discover other tools via tools.list()/tools.search()):\n",
-        "- read({path: string, encoding?: string, env?: string, limit?: number, offset?: number})\n",
-        "- edit({path: string, edits: [{oldText: string, newText: string, replaceAll?: boolean}], env?: string})\n",
-        "- wait({taskId?: string, timeoutMs?: integer})\n",
-        "- exec_stop({taskId: string})\n",
+        "- tools.call(\"read\", {path: string, encoding?: string, env?: string, limit?: number, offset?: number})\n",
+        "- tools.call(\"edit\", {path: string, edits: [{oldText: string, newText: string, replaceAll?: boolean}], env?: string})\n",
+        "- tools.call(\"wait\", {taskId?: string, timeoutMs?: integer})\n",
+        "- tools.call(\"exec_stop\", {taskId: string})\n",
         "</dim-state>",
     );
     let filtered_blocks =
@@ -4575,8 +4649,8 @@ async fn core_builtin_context_preserves_cache_and_updates_or_retires_on_changes(
         if blocks.len() >= 2 {
             assert_eq!(blocks.len(), 2);
             assert!(!blocks[1].1);
-            assert!(blocks[1].0.contains("- read("));
-            assert!(!blocks[1].0.contains("- exec("));
+            assert!(blocks[1].0.contains("- tools.call(\"read\", "));
+            assert!(!blocks[1].0.contains("- tools.call(\"exec\", "));
             break;
         }
         assert!(tokio::time::Instant::now() < deadline);
@@ -4627,9 +4701,9 @@ async fn core_builtin_context_preserves_cache_and_updates_or_retires_on_changes(
         if blocks.len() >= 4 {
             assert_eq!(blocks.len(), 4);
             assert!(!blocks[3].1);
-            assert!(blocks[3].0.contains("- read("));
-            assert!(blocks[3].0.contains("- write("));
-            assert!(!blocks[3].0.contains("- exec("));
+            assert!(blocks[3].0.contains("- tools.call(\"read\", "));
+            assert!(blocks[3].0.contains("- tools.call(\"write\", "));
+            assert!(!blocks[3].0.contains("- tools.call(\"exec\", "));
             break;
         }
         assert!(tokio::time::Instant::now() < deadline);
@@ -4661,8 +4735,8 @@ async fn core_builtin_context_preserves_cache_and_updates_or_retires_on_changes(
         if blocks.len() >= 6 {
             assert_eq!(blocks.len(), 6);
             assert!(!blocks[5].1);
-            assert!(blocks[5].0.contains("- read("));
-            assert!(blocks[5].0.contains("- write("));
+            assert!(blocks[5].0.contains("- tools.call(\"read\", "));
+            assert!(blocks[5].0.contains("- tools.call(\"write\", "));
             break;
         }
         assert!(tokio::time::Instant::now() < deadline);
@@ -4857,7 +4931,7 @@ async fn core_builtin_context_handles_child_branches_and_forks_without_duplicate
         "child cut before parent entered codemode must emit core-tools on open"
     );
     assert!(!late_child_blocks[0].1);
-    assert!(late_child_blocks[0].0.contains("- read("));
+    assert!(late_child_blocks[0].0.contains("- tools.call(\"read\", "));
 
     let seed_fork = |fork_id: &str, config: SessionConfig, prior_block: String| {
         let store = store.clone();
@@ -4983,8 +5057,16 @@ async fn core_builtin_context_handles_child_branches_and_forks_without_duplicate
         core_tools_state_blocks(&branch_events(&fork_filtered, "main", ..).await.unwrap());
     assert_eq!(fork_filtered_blocks.len(), 2);
     assert!(!fork_filtered_blocks[1].1);
-    assert!(fork_filtered_blocks[1].0.contains("- read("));
-    assert!(!fork_filtered_blocks[1].0.contains("- write("));
+    assert!(
+        fork_filtered_blocks[1]
+            .0
+            .contains("- tools.call(\"read\", ")
+    );
+    assert!(
+        !fork_filtered_blocks[1]
+            .0
+            .contains("- tools.call(\"write\", ")
+    );
 
     for open in [
         session,
@@ -5497,6 +5579,103 @@ async fn tools_direct_method_calls_report_tools_call_hint_and_preserve_object_se
     );
     assert!(!msg.contains("<codemode-host>"), "{msg}");
 
+    let direct_variable_arg = run_one(
+        &fixture,
+        vec!["run_js"],
+        "const script = \"hello\";\nawait tools.write({ path: \"/tmp/a.txt\", content: script });",
+    )
+    .await;
+    let msg = text(&direct_variable_arg);
+    assert_eq!(direct_variable_arg.is_error, Some(true));
+    assert!(
+        msg.contains(
+            r#"TypeError: not a function (if calling a Code Mode tool, use tools.call("write", args) instead)"#
+        ),
+        "{msg}"
+    );
+    assert!(msg.contains("(program.js:2:"), "{msg}");
+    assert!(
+        msg.contains(r#"  2 | await tools.write({ path: "/tmp/a.txt", content: script });"#),
+        "{msg}"
+    );
+
+    let direct_multiline_variable_arg = run_one(
+        &fixture,
+        vec!["run_js"],
+        "const script = \"hello\";\nawait tools.write({\n  path: \"/tmp/a.txt\",\n  content: script.trim(),\n});",
+    )
+    .await;
+    let msg = text(&direct_multiline_variable_arg);
+    assert_eq!(direct_multiline_variable_arg.is_error, Some(true));
+    assert!(
+        msg.contains(
+            r#"TypeError: not a function (if calling a Code Mode tool, use tools.call("write", args) instead)"#
+        ),
+        "{msg}"
+    );
+
+    let direct_bracket_variable_arg = run_one(
+        &fixture,
+        vec!["run_js"],
+        "const script = \"hello\";\n    tools[\"write\"]({ path: \"/tmp/a.txt\", content: script });",
+    )
+    .await;
+    let msg = text(&direct_bracket_variable_arg);
+    assert_eq!(direct_bracket_variable_arg.is_error, Some(true));
+    assert!(
+        msg.contains(
+            r#"TypeError: not a function (if calling a Code Mode tool, use tools.call("write", args) instead)"#
+        ),
+        "{msg}"
+    );
+
+    let after_regex_quote = run_one(
+        &fixture,
+        vec!["run_js"],
+        "const quote = /\"/g;\nawait tools.read({path: 'a.txt'});",
+    )
+    .await;
+    let msg = text(&after_regex_quote);
+    assert_eq!(after_regex_quote.is_error, Some(true));
+    assert!(
+        msg.contains(
+            r#"TypeError: not a function (if calling a Code Mode tool, use tools.call("read", args) instead)"#
+        ),
+        "{msg}"
+    );
+    assert!(msg.contains("(program.js:2:13)"), "{msg}");
+
+    let after_replace_and_division = run_one(
+        &fixture,
+        vec!["run_js"],
+        "const n = (\"abcd\".length + 2) / \"x/y\".length;\nconst cleaned = \"a\\\"b\".replace(/\"/g, '');\nif (/[\"')/]/gi.test(cleaned)) /'/g.test(String(n));\nawait tools.write({path: 'a.txt', content: cleaned.replace(/'/g, '')});",
+    )
+    .await;
+    let msg = text(&after_replace_and_division);
+    assert_eq!(after_replace_and_division.is_error, Some(true));
+    assert!(
+        msg.contains(
+            r#"TypeError: not a function (if calling a Code Mode tool, use tools.call("write", args) instead)"#
+        ),
+        "{msg}"
+    );
+
+    let after_unicode_ident_division = run_one(
+        &fixture,
+        vec!["run_js"],
+        "const 件数 = 24, path = 'a/b';\nconst rate = 件数 / path.split(\"/\").length;\nawait tools.write({path:'out.txt', content:String(rate)});",
+    )
+    .await;
+    let msg = text(&after_unicode_ident_division);
+    assert_eq!(after_unicode_ident_division.is_error, Some(true));
+    assert!(
+        msg.contains(
+            r#"TypeError: not a function (if calling a Code Mode tool, use tools.call("write", args) instead)"#
+        ),
+        "{msg}"
+    );
+    assert!(msg.contains("(program.js:3:"), "{msg}");
+
     let unrelated_call = run_one(
         &fixture,
         vec!["run_js"],
@@ -5507,6 +5686,73 @@ async fn tools_direct_method_calls_report_tools_call_hint_and_preserve_object_se
     assert_eq!(unrelated_call.is_error, Some(true));
     assert!(msg.contains("TypeError: not a function"), "{msg}");
     assert!(!msg.contains("tools.call("), "{msg}");
+
+    let unrelated_call_after_lazy_tools = run_one(
+        &fixture,
+        vec!["run_js"],
+        r#"const lazy = () => tools.exec_stop({taskId: "t1"}); const s = "tools.write({})"; const bad = null; bad();"#,
+    )
+    .await;
+    let msg = text(&unrelated_call_after_lazy_tools);
+    assert_eq!(unrelated_call_after_lazy_tools.is_error, Some(true));
+    assert!(msg.contains("TypeError: not a function"), "{msg}");
+    assert!(!msg.contains("tools.call("), "{msg}");
+
+    let previous_line_without_col = run_one(
+        &fixture,
+        vec!["run_js"],
+        "const err = new TypeError(\"not a function\"); err.stack = \"    at program.js:1\\n\"; throw err;\ntools.write({});",
+    )
+    .await;
+    let msg = text(&previous_line_without_col);
+    assert_eq!(previous_line_without_col.is_error, Some(true));
+    assert!(msg.contains("TypeError: not a function"), "{msg}");
+    assert!(!msg.contains("tools.call("), "{msg}");
+
+    let private_field_tools = run_one(
+        &fixture,
+        vec!["run_js"],
+        "class Box { #tools = { write: 1 }; run() { return this.#tools.write({}); } }\nreturn new Box().run();",
+    )
+    .await;
+    let msg = text(&private_field_tools);
+    assert_eq!(private_field_tools.is_error, Some(true));
+    assert!(msg.contains("TypeError: not a function"), "{msg}");
+    assert!(!msg.contains("tools.call("), "{msg}");
+
+    let mut dense_real_prefix =
+        String::from("await tools.call(\"echo\", { text: \"done\" });\nif (false) {\n");
+    for _ in 0..4096 {
+        dense_real_prefix.push_str("  tools.write({});\n");
+    }
+    dense_real_prefix.push_str("}\n");
+
+    let mut dense_late_unrelated = dense_real_prefix.clone();
+    dense_late_unrelated.push_str("const bad = null;\nbad();");
+    let dense_unrelated_res =
+        run_one(&fixture, vec!["run_js", "echo"], &dense_late_unrelated).await;
+    let msg = text(&dense_unrelated_res);
+    assert_eq!(dense_unrelated_res.is_error, Some(true));
+    assert!(msg.contains("TypeError: not a function"), "{msg}");
+    assert!(!msg.contains("tools.call("), "{msg}");
+    assert!(msg.contains("(program.js:4101:"), "{msg}");
+    assert!(
+        msg.contains("Some child calls may have completed; check their effects before retrying."),
+        "{msg}"
+    );
+
+    let mut dense_late_direct = dense_real_prefix;
+    dense_late_direct.push_str("const target = \"out.txt\";\nawait tools.read({ path: target });");
+    let dense_direct_res = run_one(&fixture, vec!["run_js", "echo"], &dense_late_direct).await;
+    let msg = text(&dense_direct_res);
+    assert_eq!(dense_direct_res.is_error, Some(true));
+    assert!(
+        msg.contains(
+            r#"TypeError: not a function (if calling a Code Mode tool, use tools.call("read", args) instead)"#
+        ),
+        "{msg}"
+    );
+    assert!(msg.contains("(program.js:4101:"), "{msg}");
 
     let return_tools = run_one(&fixture, vec!["run_js", "echo"], "return tools;").await;
     assert_eq!(return_tools.is_error, None, "{}", text(&return_tools));
@@ -5790,9 +6036,13 @@ async fn background_exec_and_wait_complete_in_codemode_without_manual_polling() 
     assert!(
         initial_blocks[0]
             .0
-            .contains("wait({taskId?: string, timeoutMs?: integer})")
+            .contains("- tools.call(\"wait\", {taskId?: string, timeoutMs?: integer})")
     );
-    assert!(initial_blocks[0].0.contains("exec_stop({taskId: string})"));
+    assert!(
+        initial_blocks[0]
+            .0
+            .contains("- tools.call(\"exec_stop\", {taskId: string})")
+    );
 
     let code = r#"
         const builtins = tools.list({ type: "builtin" }).tools.map(t => t.name);
@@ -5801,15 +6051,16 @@ async fn background_exec_and_wait_complete_in_codemode_without_manual_polling() 
             title: "Run background sampling",
             runInBackground: true
         });
-        const taskId = started.structuredContent.taskId;
+        const taskId = started.content.match(/^Task ID: (.+)$/m)?.[1];
         const waited = await tools.call("wait", { taskId, timeoutMs: 10000 });
         const csv = (await tools.call("read", { path: "beta_est.csv" })).content;
         return {
             builtins,
             startedContent: started.content,
+            startedHasStructured: started.structuredContent !== undefined,
             taskId,
-            waitedReason: waited.structuredContent.reason,
-            waitedTaskIds: waited.structuredContent.taskIds,
+            waitedContent: waited.content,
+            waitedHasStructured: waited.structuredContent !== undefined,
             csv,
         };
     "#;
@@ -5857,8 +6108,13 @@ async fn background_exec_and_wait_complete_in_codemode_without_manual_polling() 
         ),
         "{started_content}"
     );
-    assert_eq!(payload["waitedReason"], "notification");
-    assert_eq!(payload["waitedTaskIds"], json!([payload["taskId"]]));
+    assert_eq!(payload["startedHasStructured"], false);
+    assert_eq!(payload["waitedHasStructured"], false);
+    let task_id = payload["taskId"].as_str().unwrap();
+    assert_eq!(
+        payload["waitedContent"],
+        format!("wait ended: notification ({task_id})")
+    );
     assert_eq!(payload["csv"], "1\t0.42");
 
     session.close().await.unwrap();

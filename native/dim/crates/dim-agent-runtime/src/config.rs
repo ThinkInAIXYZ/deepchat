@@ -60,7 +60,7 @@ impl TryFrom<String> for InstructionMode {
 }
 
 impl InstructionMode {
-    fn is_auto(&self) -> bool {
+    pub fn is_auto(&self) -> bool {
         *self == Self::Auto
     }
 }
@@ -79,6 +79,10 @@ pub struct InstructionSources {
 pub struct SessionConfig {
     #[serde(flatten)]
     pub instructions: InstructionSources,
+    #[serde(default, skip_serializing_if = "InstructionMode::is_auto")]
+    pub environment_context: InstructionMode,
+    #[serde(default, skip_serializing_if = "InstructionMode::is_auto")]
+    pub input_guide: InstructionMode,
     #[serde(default)]
     pub permission_policy: crate::PermissionPolicy,
     pub cwd: String,
@@ -225,6 +229,8 @@ impl Default for SessionConfig {
             on_demand_envs: BTreeSet::new(),
             environments: None,
             instructions: InstructionSources::default(),
+            environment_context: InstructionMode::Auto,
+            input_guide: InstructionMode::Auto,
         }
     }
 }
@@ -711,5 +717,47 @@ mod tests {
                 .is_some_and(|config| config.contains_key("onDemandEnvs")),
             "default config must serialize exactly as before"
         );
+    }
+
+    #[test]
+    fn default_config_omits_environment_context_and_input_guide() {
+        let stored = serde_json::to_value(SessionConfig::default()).expect("config serializes");
+        let object = stored.as_object().expect("config is an object");
+        assert!(
+            !object.contains_key("environmentContext"),
+            "default environmentContext must be omitted: {stored}"
+        );
+        assert!(
+            !object.contains_key("inputGuide"),
+            "default inputGuide must be omitted: {stored}"
+        );
+    }
+
+    #[test]
+    fn environment_context_and_input_guide_round_trip_and_default_to_auto() {
+        let legacy_json = serde_json::to_string(&SessionConfig::default()).expect("serializes");
+        let legacy_parsed: SessionConfig =
+            serde_json::from_str(&legacy_json).expect("legacy config parses");
+        assert_eq!(legacy_parsed.environment_context, InstructionMode::Auto);
+        assert_eq!(legacy_parsed.input_guide, InstructionMode::Auto);
+
+        let opt_out = SessionConfig {
+            environment_context: InstructionMode::Off,
+            input_guide: InstructionMode::Off,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&opt_out).expect("opt-out config serializes");
+        let value: serde_json::Value = serde_json::from_str(&encoded).expect("valid JSON");
+        assert_eq!(value["environmentContext"], "off");
+        assert_eq!(value["inputGuide"], "off");
+
+        let decoded: SessionConfig =
+            serde_json::from_str(&encoded).expect("opt-out config round-trips");
+        assert_eq!(decoded.environment_context, InstructionMode::Off);
+        assert_eq!(decoded.input_guide, InstructionMode::Off);
+
+        let legacy_reader: LegacySessionConfig =
+            serde_json::from_str(&encoded).expect("legacy parser ignores opt-out fields");
+        assert_eq!(legacy_reader.cwd, ".");
     }
 }

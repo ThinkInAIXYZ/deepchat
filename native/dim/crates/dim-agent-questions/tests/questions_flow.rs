@@ -1,12 +1,22 @@
 use dim_agent_capabilities::timeline_tree::SessionTreeExt;
 use dim_agent_capabilities::{
+    agent_loop::AgentLoop,
     defaults,
     defaults::adapters::{DefaultPrepareModelPlugin, MockTools},
     history::HistoryRenderer,
-    host::session_broadcast::{SessionBroadcast, SessionBroadcastEvent, session_channel},
+    hooks::{
+        CallbackHookEvent, HookCallbackDecision, HookCallbackRegistration, HookCallbackReply,
+        HookSourceId, HookSourceSnapshot, HookSourceState, HookSources, HookSourcesSnapshot,
+        OnFailure, ReadHookSources,
+    },
+    host::session_broadcast::{
+        AttentionChanged, SessionBroadcast, SessionBroadcastEvent, session_channel,
+    },
     host::*,
+    host_platform::{HostFacts, HostPlatform, ShellStatus},
     methods::{RpcError, SessionMethods},
-    tool_registry::{AdoptionId, ClaimCalls, ReleaseClaims, RunCall, ToolError, ToolRegistry},
+    permission::{AdviceReply, Permission},
+    tool_registry::{AdoptionId, ClaimCalls, RunCall, ToolError, ToolRegistry},
 };
 use dim_agent_runtime::testing::branch_events;
 use dim_agent_runtime::{testing::MinimalHost, *};
@@ -201,30 +211,20 @@ impl Default for Gate {
 }
 struct Hold {
     gate: Arc<Gate>,
-    event: &'static str,
+    agent_loop: Key<AgentLoop>,
     timeline: Key<dim_agent_runtime::Timeline>,
     dispatcher: Key<dim_agent_runtime::Dispatcher>,
-}
-impl Hold {
-    fn part(
-        names: &Names<'_>,
-        gate: Arc<Gate>,
-        event: &'static str,
-    ) -> rutis::Result<Box<dyn DynPlugin>> {
-        Ok(Box::new(Hold {
-            gate,
-            event,
-            timeline: names.key()?,
-            dispatcher: names.key()?,
-        }))
-    }
 }
 impl DynPlugin for Hold {
     fn name(&self) -> &str {
         "test.questions-hold"
     }
     fn injects(&self) -> Vec<TypeKey> {
-        vec![self.timeline.erase(), self.dispatcher.erase()]
+        vec![
+            self.timeline.erase(),
+            self.dispatcher.erase(),
+            self.agent_loop.erase(),
+        ]
     }
     fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
         Box::pin(async move {
@@ -235,7 +235,7 @@ impl DynPlugin for Hold {
             dispatcher.listen(
                 ctx,
                 "test.questions-hold".to_owned(),
-                vec![self.event.to_owned()],
+                vec!["step/model-output-end".to_owned()],
                 Arc::new(move |_| {
                     let gate = gate.clone();
                     Box::pin(async move {
@@ -261,11 +261,11 @@ impl Fixture {
     async fn new() -> Self {
         Self::build(None).await
     }
-    async fn holding(held: &'static str) -> (Self, Arc<Gate>) {
+    async fn holding_before_tool_dispatch() -> (Self, Arc<Gate>) {
         let gate = Arc::new(Gate::default());
-        (Self::build(Some((held, gate.clone()))).await, gate)
+        (Self::build(Some(gate.clone())).await, gate)
     }
-    async fn build(held: Option<(&'static str, Arc<Gate>)>) -> Self {
+    async fn build(gate: Option<Arc<Gate>>) -> Self {
         let model = Arc::new(Script::default());
         let probe = Probe::default();
         let mut builder = AgentBuilder::new(AgentConfig::default());
@@ -283,12 +283,18 @@ impl Fixture {
                     Ok(Box::new(DefaultPrepareModelPlugin::new(names)?))
                 }),
             );
-        if let Some((event, gate)) = held {
-            builder.require_feature(
-                Feature::new("test.questions-hold").branch("test.questions-hold", move |names| {
-                    Hold::part(names, gate.clone(), event)
-                }),
-            );
+        if let Some(gate) = gate {
+            builder.require_feature(Feature::new("test.questions-hold").branch(
+                "test.questions-hold",
+                move |names| {
+                    Ok(Box::new(Hold {
+                        gate: gate.clone(),
+                        agent_loop: names.key()?,
+                        timeline: names.key()?,
+                        dispatcher: names.key()?,
+                    }))
+                },
+            ));
         }
         defaults::install(&mut builder);
         defaults::tool_host(&mut builder, Arc::new(MockTools));
@@ -348,6 +354,20 @@ fn features() -> Value {
 fn today() -> Value {
     json!({"id":"ship","question":"Ship today?","allowCustom":false,
         "options":[{"label":"Yes"},{"label":"No"}]})
+}
+
+async fn pending(session: &Session, branch: &str, through: Option<u64>) -> Value {
+    let methods = session.session_service::<SessionMethods>().unwrap();
+    let accepted = SessionMethods::call(
+        &methods,
+        "session.question.pending".into(),
+        json!({"sessionId":session.id(),"branchId":branch,"through":through}),
+        None,
+        CancellationToken::new(),
+        |_| {},
+    )
+    .unwrap();
+    accepted.reply.await.unwrap().unwrap()
 }
 
 async fn respond(session: &Session, params: Value) -> Result<Value, RpcError> {
@@ -1174,15 +1194,20 @@ async fn an_answer_from_the_published_call_alone_reaches_the_next_request() {
         .await
         .unwrap();
     let asked = channel.call("c1").await;
+    let target = waiting(&session, "main", "c1").await;
+    assert_eq!(
+        target,
+        (
+            asked.branch_id.clone(),
+            asked.request_id.clone(),
+            asked.call_id.clone(),
+        )
+    );
     let reply = respond(
         &session,
         params(
             &session,
-            &(
-                asked.branch_id.clone(),
-                asked.request_id.clone(),
-                asked.call_id.clone(),
-            ),
+            &target,
             json!([{"questionId":"ship","selected":["Yes"]}]),
         ),
     )
@@ -1190,7 +1215,7 @@ async fn an_answer_from_the_published_call_alone_reaches_the_next_request() {
     assert_eq!(
         reply.unwrap(),
         json!({}),
-        "the published call accepts its answer"
+        "the admitted call accepts its answer"
     );
     let events = turn(&session, "main").await;
     let answered = result(&events, "c1");
@@ -1226,7 +1251,7 @@ async fn an_answer_from_the_published_call_alone_reaches_the_next_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_dropped_claim_unregisters_the_call() {
+async fn ask_user_does_not_claim_before_admission() {
     let fixture = Fixture::new().await;
     let session = fixture.session(true).await;
     let (registry, ctx, adoption) = fixture.probe.adopt();
@@ -1248,23 +1273,18 @@ async fn a_dropped_claim_unregisters_the_call() {
             ClaimCalls {
                 adoption,
                 calls: vec![call],
-                context: context.clone(),
+                context,
             },
         )
-        .expect("ask_user claims a call it can wait for");
-    assert_eq!(claimed.claimed, vec!["c1".to_owned()]);
-    assert!(
-        waits(&session, &asked).await,
-        "the claim registers the call before it is dispatched"
-    );
-    registry.release_claims(ReleaseClaims {
-        branch_id: context.branch_id,
-        request_id: context.request_id,
-        call_ids: vec!["c1".into()],
-    });
-    assert!(
-        !waits(&session, &asked).await,
-        "releasing the claim unregisters the call"
+        .expect("claim succeeds without claiming ask_user");
+    assert!(claimed.claimed.is_empty());
+    assert!(!waits(&session, &asked).await);
+    assert_eq!(
+        session
+            .session_service::<dim_agent_questions::Questions>()
+            .unwrap()
+            .pending_summary(),
+        PendingRequestSummary::default()
     );
     assert_eq!(
         code(
@@ -1351,46 +1371,8 @@ async fn an_execute_without_a_claim_waits_for_its_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_published_question_is_answerable_before_its_batch_is_dispatched() {
-    let fixture = Fixture::new().await;
-    let session = fixture.session(true).await;
-    let channel = Channel::attach(fixture.agent.root(), session.id());
-    fixture
-        .model
-        .push(&[("ask_user", "c1", json!({"questions":[today()]}))]);
-    session
-        .submit("ask".into(), InputMode::Queue, "main")
-        .await
-        .unwrap();
-    let asked = channel.call("c1").await;
-    let reply = respond(
-        &session,
-        params(
-            &session,
-            &(
-                asked.branch_id.clone(),
-                asked.request_id.clone(),
-                asked.call_id.clone(),
-            ),
-            json!([{"questionId":"ship","selected":["Yes"]}]),
-        ),
-    )
-    .await;
-    assert_eq!(
-        reply.unwrap(),
-        json!({}),
-        "the claim registered the call before its batch was published"
-    );
-    let events = turn(&session, "main").await;
-    let answered = result(&events, "c1");
-    assert_eq!(text(&answered), "User answered:\n1. Ship today?\n   -> Yes");
-    assert_eq!(answered.is_error, None);
-    fixture.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_interrupt_before_dispatch_releases_the_batch_claims() {
-    let (fixture, gate) = Fixture::holding("step/tool-call").await;
+async fn an_interrupt_before_dispatch_never_registers_a_waiter() {
+    let (fixture, gate) = Fixture::holding_before_tool_dispatch().await;
     let session = fixture.session(true).await;
     fixture
         .model
@@ -1401,11 +1383,23 @@ async fn an_interrupt_before_dispatch_releases_the_batch_claims() {
         .unwrap();
     tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
         .await
-        .expect("the batch reached the Dispatcher");
-    let asked = waiting(&session, "main", "c1").await;
-    assert!(
-        waits(&session, &asked).await,
-        "the claim registered the call before dispatch"
+        .expect("model output ended before tool dispatch");
+    let events = branch_events(&session, "main", ..).await.unwrap();
+    let asked = named(&events, "main", "c1").expect("tool call event is committed");
+    let seq = session.sequence("main").unwrap();
+    assert!(!waits(&session, &asked).await);
+    assert_eq!(
+        session
+            .session_service::<dim_agent_questions::Questions>()
+            .unwrap()
+            .pending_summary(),
+        PendingRequestSummary::default()
+    );
+    let pending_at_cut = pending(&session, "main", Some(seq)).await;
+    assert_eq!(
+        pending_at_cut["batches"].as_array().unwrap().len(),
+        1,
+        "fixed-cut body discovery sees the committed tool-call batch"
     );
     let timeline = gate.timeline.lock().unwrap().clone().unwrap();
     timeline
@@ -1421,6 +1415,8 @@ async fn an_interrupt_before_dispatch_releases_the_batch_claims() {
     let events = turn(&session, "main").await;
     let settled = result(&events, "c1");
     assert_eq!(settled.is_error, Some(true), "the call did not run");
+    assert_eq!(pending(&session, "main", Some(seq)).await, pending_at_cut);
+    assert_eq!(pending(&session, "main", None).await["batches"], json!([]));
     let late = respond(
         &session,
         params(
@@ -1433,4 +1429,655 @@ async fn an_interrupt_before_dispatch_releases_the_batch_claims() {
     .unwrap_err();
     assert_eq!(code(&late), "question_not_pending");
     fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn declined_with_reason_and_is_error_delivers_custom_result_and_validates_params() {
+    let fixture = Fixture::new().await;
+    let session = fixture.session(true).await;
+
+    fixture
+        .model
+        .push(&[("ask_user", "c1", json!({"questions":[today()]}))]);
+    session
+        .submit("first".into(), InputMode::Queue, "main")
+        .await
+        .unwrap();
+    let c1 = waiting(&session, "main", "c1").await;
+    let valid_answers = json!([{"questionId":"ship","selected":["Yes"]}]);
+    for invalid in [
+        json!({
+            "sessionId": session.id(),
+            "branchId": c1.0,
+            "requestId": c1.1,
+            "callId": c1.2,
+            "answers": valid_answers,
+            "reason": "cannot combine with answers"
+        }),
+        json!({
+            "sessionId": session.id(),
+            "branchId": c1.0,
+            "requestId": c1.1,
+            "callId": c1.2,
+            "answers": valid_answers,
+            "isError": true
+        }),
+        json!({
+            "sessionId": session.id(),
+            "branchId": c1.0,
+            "requestId": c1.1,
+            "callId": c1.2,
+            "answers": valid_answers,
+            "isError": false
+        }),
+        json!({
+            "sessionId": session.id(),
+            "branchId": c1.0,
+            "requestId": c1.1,
+            "callId": c1.2,
+            "declined": true,
+            "reason": ""
+        }),
+        json!({
+            "sessionId": session.id(),
+            "branchId": c1.0,
+            "requestId": c1.1,
+            "callId": c1.2,
+            "declined": true,
+            "reason": "   \n\t "
+        }),
+        json!({
+            "sessionId": session.id(),
+            "branchId": c1.0,
+            "requestId": c1.1,
+            "callId": c1.2,
+            "declined": true,
+            "reason": "x".repeat(4097)
+        }),
+    ] {
+        let err = respond(&session, invalid).await.unwrap_err();
+        assert_eq!(code(&err), "invalid_params");
+    }
+    assert!(waits(&session, &c1).await);
+
+    let custom_reason = "Host channel timed out waiting for user reply. Proceed with defaults.";
+    assert_eq!(
+        respond(
+            &session,
+            json!({
+                "sessionId": session.id(),
+                "branchId": c1.0,
+                "requestId": c1.1,
+                "callId": c1.2,
+                "declined": true,
+                "reason": custom_reason
+            }),
+        )
+        .await
+        .unwrap(),
+        json!({})
+    );
+    let events = turn(&session, "main").await;
+    let first = result(&events, "c1");
+    assert_eq!(text(&first), custom_reason);
+    assert_eq!(first.is_error, None);
+    assert_eq!(
+        Value::Object(first.structured_content.clone().unwrap()),
+        json!({"answers": [], "declined": true, "reason": custom_reason})
+    );
+    let model_result = fixture
+        .model
+        .last_request()
+        .messages
+        .iter()
+        .find_map(|message| match &message.content {
+            MessageContent::Parts(parts) => parts.iter().find_map(|part| match part {
+                MessagePart::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                    ..
+                } if tool_use_id == "c1" => Some((content.clone(), *is_error)),
+                _ => None,
+            }),
+            MessageContent::Text(_) => None,
+        });
+    assert_eq!(
+        model_result,
+        Some((ToolContent::Text(custom_reason.into()), None))
+    );
+
+    fixture
+        .model
+        .push(&[("ask_user", "c2", json!({"questions":[today()]}))]);
+    session
+        .submit("second".into(), InputMode::Queue, "main")
+        .await
+        .unwrap();
+    let c2 = waiting(&session, "main", "c2").await;
+    let error_reason = "Host could not deliver prompt to user.";
+    assert_eq!(
+        respond(
+            &session,
+            json!({
+                "sessionId": session.id(),
+                "branchId": c2.0,
+                "requestId": c2.1,
+                "callId": c2.2,
+                "declined": true,
+                "reason": error_reason,
+                "isError": true
+            }),
+        )
+        .await
+        .unwrap(),
+        json!({})
+    );
+    let events = turn(&session, "main").await;
+    let second = result(&events, "c2");
+    assert_eq!(text(&second), error_reason);
+    assert_eq!(second.is_error, Some(true));
+    assert_eq!(
+        Value::Object(second.structured_content.clone().unwrap()),
+        json!({"answers": [], "declined": true, "reason": error_reason})
+    );
+
+    fixture
+        .model
+        .push(&[("ask_user", "c3", json!({"questions":[today()]}))]);
+    session
+        .submit("third".into(), InputMode::Queue, "main")
+        .await
+        .unwrap();
+    let c3 = waiting(&session, "main", "c3").await;
+    let max_reason = "r".repeat(4096);
+    assert_eq!(
+        respond(
+            &session,
+            json!({
+                "sessionId": session.id(),
+                "branchId": c3.0,
+                "requestId": c3.1,
+                "callId": c3.2,
+                "declined": true,
+                "reason": max_reason,
+                "isError": false
+            }),
+        )
+        .await
+        .unwrap(),
+        json!({})
+    );
+    let events = turn(&session, "main").await;
+    let third = result(&events, "c3");
+    assert_eq!(text(&third), max_reason);
+    assert_eq!(third.is_error, None);
+
+    fixture
+        .model
+        .push(&[("ask_user", "c4", json!({"questions":[today()]}))]);
+    session
+        .submit("fourth".into(), InputMode::Queue, "main")
+        .await
+        .unwrap();
+    let c4 = waiting(&session, "main", "c4").await;
+    assert_eq!(
+        respond(
+            &session,
+            json!({
+                "sessionId": session.id(),
+                "branchId": c4.0,
+                "requestId": c4.1,
+                "callId": c4.2,
+                "declined": true,
+                "isError": true
+            }),
+        )
+        .await
+        .unwrap(),
+        json!({})
+    );
+    let events = turn(&session, "main").await;
+    let fourth = result(&events, "c4");
+    assert_eq!(
+        text(&fourth),
+        "User declined to answer. Proceed without these answers."
+    );
+    assert_eq!(fourth.is_error, Some(true));
+    assert_eq!(
+        Value::Object(fourth.structured_content.clone().unwrap()),
+        json!({"answers": [], "declined": true})
+    );
+
+    fixture.shutdown().await;
+}
+
+#[derive(Default)]
+struct HookCallbackSources {
+    callbacks: Mutex<Vec<HookCallbackRegistration>>,
+}
+
+impl ReadHookSources for HookCallbackSources {
+    fn sources(
+        &self,
+        _: &std::path::Path,
+        _: CancellationToken,
+    ) -> HostFuture<'_, HookSourcesSnapshot> {
+        Box::pin(async move {
+            Ok(HookSourcesSnapshot {
+                sources: vec![HookSourceSnapshot {
+                    id: HookSourceId::User,
+                    path: None,
+                    enabled: true,
+                    state: HookSourceState::Missing,
+                    document: None,
+                }],
+            })
+        })
+    }
+
+    fn home(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    fn callbacks(&self) -> Vec<HookCallbackRegistration> {
+        self.callbacks.lock().unwrap().clone()
+    }
+}
+
+struct AdvisorGate {
+    deny: std::sync::atomic::AtomicBool,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+struct AdvisorPlugin {
+    permission: Key<Permission>,
+    gate: Arc<AdvisorGate>,
+}
+
+impl DynPlugin for AdvisorPlugin {
+    fn name(&self) -> &str {
+        "test.questions-advisor"
+    }
+
+    fn injects(&self) -> Vec<TypeKey> {
+        vec![self.permission.erase()]
+    }
+
+    fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
+        Box::pin(async move {
+            let permission = ctx.require_at(&self.permission)?;
+            let gate = self.gate.clone();
+            permission.advise(ctx, "test-advisor".into(), move |request| {
+                let gate = gate.clone();
+                Box::pin(async move {
+                    if request.call.name == "ask_user"
+                        && gate.deny.load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        gate.entered.notify_one();
+                        gate.release.notified().await;
+                        return Ok(AdviceReply::Deny {
+                            reason: "denied by permission.advise".into(),
+                        });
+                    }
+                    Ok(AdviceReply::None)
+                })
+            })?;
+            Ok(Effect::Done)
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn denied_ask_user_by_pre_tool_use_and_permission_advise_never_exposes_pending_waiter() {
+    let model = Arc::new(Script::default());
+    let hook_sources = Arc::new(HookCallbackSources::default());
+    let hook_deny = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let hook_entered = Arc::new(tokio::sync::Notify::new());
+    let hook_release = Arc::new(tokio::sync::Notify::new());
+    {
+        let hook_deny = hook_deny.clone();
+        let hook_entered = hook_entered.clone();
+        let hook_release = hook_release.clone();
+        hook_sources
+            .callbacks
+            .lock()
+            .unwrap()
+            .push(HookCallbackRegistration {
+                id: 1,
+                plugin: "test-guard".into(),
+                event: CallbackHookEvent::PreToolUse,
+                matcher: Some("ask_user".into()),
+                timeout_ms: Some(10_000),
+                on_failure: OnFailure::Block,
+                lifetime: CancellationToken::new(),
+                callback: Arc::new(move |_event, _cancelled| {
+                    let hook_deny = hook_deny.clone();
+                    let hook_entered = hook_entered.clone();
+                    let hook_release = hook_release.clone();
+                    Box::pin(async move {
+                        if hook_deny.load(std::sync::atomic::Ordering::SeqCst) {
+                            hook_entered.notify_one();
+                            hook_release.notified().await;
+                            Ok(HookCallbackReply {
+                                decision: Some(HookCallbackDecision::Deny),
+                                reason: Some("blocked by PreToolUse".into()),
+                                ..HookCallbackReply::default()
+                            })
+                        } else {
+                            Ok(HookCallbackReply::default())
+                        }
+                    })
+                }),
+            });
+    }
+    let advisor_gate = Arc::new(AdvisorGate {
+        deny: std::sync::atomic::AtomicBool::new(false),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let temp_home = std::env::temp_dir().join(format!(
+        "dim-questions-test-home-{}-{}",
+        std::process::id(),
+        dim_agent_runtime::core::unix_millis()
+    ));
+    std::fs::create_dir_all(&temp_home).unwrap();
+    let platform = HostPlatform::from_facts(
+        HostFacts::from_process(ShellStatus::Unavailable {
+            code: "test",
+            reason: "test".into(),
+        })
+        .unwrap()
+        .with_home(&temp_home),
+    )
+    .unwrap();
+    let mut builder = AgentBuilder::new(AgentConfig::default());
+    builder
+        .timeline_store(dim_agent_runtime::TimelineStoreBinding::new(Arc::new(
+            MemoryTimelineStore::default(),
+        )))
+        .session_value(Arc::new(HistoryRenderer::default()))
+        .process_value(Arc::new(ModelHost(model.clone())))
+        .process_value(Arc::new(platform))
+        .session_value(Arc::new(PrepareContextHost(Arc::new(IdentityContext))))
+        .session_value(Arc::new(ContextModelHost(None)))
+        .session_value(Arc::new(CompactionStrategyHost(None)))
+        .session_value(Arc::new(HookSources::new(hook_sources.clone())))
+        .require_feature(
+            Feature::new("PrepareModelHost").session("PrepareModelHost", |names| {
+                Ok(Box::new(DefaultPrepareModelPlugin::new(names)?))
+            }),
+        );
+    defaults::install(&mut builder);
+    defaults::tool_host(&mut builder, Arc::new(MockTools));
+    dim_agent_capabilities::hooks::install(&mut builder);
+    dim_agent_questions::install(&mut builder);
+    let gate_for_plugin = advisor_gate.clone();
+    builder.require_feature(Feature::new("test.questions-advisor").branch(
+        "test.questions-advisor",
+        move |names| {
+            Ok(Box::new(AdvisorPlugin {
+                permission: names.key()?,
+                gate: gate_for_plugin.clone(),
+            }))
+        },
+    ));
+    let agent = MinimalHost::start(&builder).await.unwrap();
+    let session = agent
+        .create_session(
+            SessionConfig {
+                tools: Some(vec!["ask_user".into(), "wait".into()]),
+                interactive: true,
+                ..SessionConfig::default()
+            },
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let notices = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let attention_events = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorded_notices = notices.clone();
+    let _broadcast = agent
+        .root()
+        .listen::<SessionBroadcast>()
+        .name(session_channel(session.id()))
+        .on(move |record, _| {
+            if let SessionBroadcastEvent::Notice(notice) = &record.record {
+                recorded_notices.lock().unwrap().push((
+                    format!("{}/{}", notice.source, notice.kind),
+                    notice.data.clone(),
+                ));
+            }
+            Box::pin(async { Ok(None) })
+        })
+        .unwrap();
+    let recorded_attention = attention_events.clone();
+    let _attention = agent
+        .root()
+        .listen::<AttentionChanged>()
+        .on(move |_, _| {
+            recorded_attention.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        })
+        .unwrap();
+    let questions = session
+        .session_service::<dim_agent_questions::Questions>()
+        .unwrap();
+    let latest_live_waiting = || -> Vec<ToolLiveWaiting> {
+        notices
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(kind, _)| kind == "ToolRegistry/live")
+            .map(|(_, data)| {
+                serde_json::from_value::<ToolLiveSnapshot>(data.clone())
+                    .unwrap()
+                    .waiting
+            })
+            .unwrap_or_default()
+    };
+
+    model.push(&[
+        ("ask_user", "pre-deny", json!({"questions":[today()]})),
+        ("wait", "sibling-1", json!({"millis": 50})),
+    ]);
+    session
+        .submit("pre-tool-use deny".into(), InputMode::Queue, "main")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), hook_entered.notified())
+        .await
+        .expect("PreToolUse hook started");
+    let seq = session.sequence("main").unwrap();
+    let events_while_gated = branch_events(&session, "main", ..).await.unwrap();
+    let pre_deny_asked =
+        named(&events_while_gated, "main", "pre-deny").expect("tool call committed");
+    assert!(!waits(&session, &pre_deny_asked).await);
+    assert_eq!(
+        questions.pending_summary(),
+        PendingRequestSummary::default()
+    );
+    assert!(latest_live_waiting().is_empty());
+    let before_pre_deny = pending(&session, "main", Some(seq)).await;
+    assert_eq!(before_pre_deny["batches"].as_array().unwrap().len(), 1);
+    hook_release.notify_one();
+    let events = turn(&session, "main").await;
+    let denied = result(&events, "pre-deny");
+    assert_eq!(denied.is_error, Some(true));
+    assert!(text(&denied).contains("blocked by PreToolUse"));
+    assert_eq!(
+        questions.pending_summary(),
+        PendingRequestSummary::default()
+    );
+    assert!(latest_live_waiting().is_empty());
+    assert_eq!(
+        pending(&session, "main", Some(seq)).await,
+        before_pre_deny,
+        "fixed cut must remain identical before and after PreToolUse denial"
+    );
+    assert_eq!(pending(&session, "main", None).await["batches"], json!([]));
+    assert_eq!(
+        attention_events.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "denied ask_user must not emit attention updates"
+    );
+    assert!(
+        notices.lock().unwrap().iter().all(|(kind, data)| {
+            kind != "ToolRegistry/live"
+                || serde_json::from_value::<ToolLiveSnapshot>(data.clone())
+                    .unwrap()
+                    .waiting
+                    .is_empty()
+        }),
+        "denied ask_user must never appear in live waiting: {:?}",
+        notices.lock().unwrap()
+    );
+    notices.lock().unwrap().clear();
+
+    hook_deny.store(false, std::sync::atomic::Ordering::SeqCst);
+    advisor_gate
+        .deny
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    model.push(&[("ask_user", "advise-deny", json!({"questions":[today()]}))]);
+    session
+        .submit("permission advise deny".into(), InputMode::Queue, "main")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), advisor_gate.entered.notified())
+        .await
+        .expect("permission.advise started");
+    let seq = session.sequence("main").unwrap();
+    let events_while_gated = branch_events(&session, "main", ..).await.unwrap();
+    let advise_deny_asked =
+        named(&events_while_gated, "main", "advise-deny").expect("tool call committed");
+    assert!(!waits(&session, &advise_deny_asked).await);
+    assert_eq!(
+        questions.pending_summary(),
+        PendingRequestSummary::default()
+    );
+    assert!(latest_live_waiting().is_empty());
+    let before_advise_deny = pending(&session, "main", Some(seq)).await;
+    assert_eq!(before_advise_deny["batches"].as_array().unwrap().len(), 1);
+    advisor_gate.release.notify_one();
+    let events = turn(&session, "main").await;
+    let denied = result(&events, "advise-deny");
+    assert_eq!(denied.is_error, Some(true));
+    assert!(text(&denied).contains("denied by permission.advise"));
+    assert_eq!(
+        questions.pending_summary(),
+        PendingRequestSummary::default()
+    );
+    assert!(latest_live_waiting().is_empty());
+    assert_eq!(
+        pending(&session, "main", Some(seq)).await,
+        before_advise_deny,
+        "fixed cut must remain identical before and after permission.advise denial"
+    );
+    assert_eq!(pending(&session, "main", None).await["batches"], json!([]));
+    assert_eq!(
+        attention_events.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "denied ask_user must not emit attention updates"
+    );
+    assert!(
+        notices.lock().unwrap().is_empty(),
+        "single denied ask_user must not emit any live notices: {:?}",
+        notices.lock().unwrap()
+    );
+
+    advisor_gate
+        .deny
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    model.push(&[
+        ("ask_user", "admitted-1", json!({"questions":[today()]})),
+        ("ask_user", "admitted-2", json!({"questions":[today()]})),
+    ]);
+    session
+        .submit("admitted pair".into(), InputMode::Queue, "main")
+        .await
+        .unwrap();
+    let asked_1 = waiting(&session, "main", "admitted-1").await;
+    let asked_2 = waiting(&session, "main", "admitted-2").await;
+    assert_eq!(questions.pending_summary().count, 2);
+    for _ in 0..200 {
+        if latest_live_waiting().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(latest_live_waiting().len(), 2);
+    let pair_page = pending(&session, "main", None).await;
+    let pair_cut = pair_page["through"].as_u64().unwrap();
+    assert_eq!(
+        pair_page["batches"][0]["calls"].as_array().unwrap().len(),
+        2
+    );
+
+    respond(
+        &session,
+        params(
+            &session,
+            &asked_1,
+            json!([{"questionId":"ship","selected":["Yes"]}]),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(questions.pending_summary().count, 1);
+    for _ in 0..200 {
+        if latest_live_waiting().len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let waiting_after_first = latest_live_waiting();
+    assert_eq!(waiting_after_first.len(), 1);
+    assert_eq!(waiting_after_first[0].call_id, "admitted-2");
+    assert_eq!(
+        pending(&session, "main", Some(pair_cut)).await,
+        pair_page,
+        "answering one of two admitted questions must not mutate the fixed-cut page"
+    );
+
+    respond(
+        &session,
+        params(
+            &session,
+            &asked_2,
+            json!([{"questionId":"ship","selected":["No"]}]),
+        ),
+    )
+    .await
+    .unwrap();
+    let events = turn(&session, "main").await;
+    assert_eq!(questions.pending_summary().count, 0);
+    for _ in 0..200 {
+        if latest_live_waiting().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(latest_live_waiting().is_empty());
+    assert_eq!(
+        pending(&session, "main", Some(pair_cut)).await,
+        pair_page,
+        "batch settlement must not mutate the fixed-cut page"
+    );
+    assert_eq!(pending(&session, "main", None).await["batches"], json!([]));
+    let first_admitted = result(&events, "admitted-1");
+    assert_eq!(first_admitted.is_error, None);
+    assert_eq!(
+        text(&first_admitted),
+        "User answered:\n1. Ship today?\n   -> Yes"
+    );
+    let second_admitted = result(&events, "admitted-2");
+    assert_eq!(second_admitted.is_error, None);
+    assert_eq!(
+        text(&second_admitted),
+        "User answered:\n1. Ship today?\n   -> No"
+    );
+    agent.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&temp_home);
 }

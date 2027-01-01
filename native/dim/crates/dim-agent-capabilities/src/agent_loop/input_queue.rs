@@ -1,6 +1,6 @@
 mod pending;
 mod recovery;
-pub use recovery::input_replacements;
+pub use recovery::{history_replacements, input_replacements};
 pub(crate) use recovery::{inherit_operator_appends, settle_stored_line};
 
 use crate::{
@@ -81,8 +81,14 @@ struct Entry {
     kind: EntryKind,
 }
 enum EntryKind {
-    Input { mode: InputMode, released: bool },
-    Handover { turn_id: String },
+    Input {
+        mode: InputMode,
+        released: bool,
+        will_open: bool,
+    },
+    Handover {
+        turn_id: String,
+    },
 }
 #[derive(Default)]
 enum TurnSlot {
@@ -102,12 +108,18 @@ impl TurnSlot {
     }
 }
 
+struct InFlightWithdrawal {
+    sequence: u64,
+    by_submission_stop: bool,
+}
+
 #[derive(Default)]
 struct QueueState {
     entries: Vec<Entry>,
     queued: usize,
     turn: TurnSlot,
     compactions: HashSet<u64>,
+    withdrawing: HashMap<String, InFlightWithdrawal>,
     ending: bool,
 }
 impl QueueState {
@@ -123,9 +135,10 @@ impl QueueState {
                 entry.kind,
                 EntryKind::Input {
                     mode: InputMode::Queue,
-                    released: false
+                    released: false,
+                    ..
                 }
-            )
+            ) && !self.withdrawing.contains_key(&entry.id)
         }) else {
             return Vec::new();
         };
@@ -154,8 +167,15 @@ impl QueueState {
                 self.ending = true;
                 self.settle()
             }
-            EventKind::StopInterrupt(_) => {
-                if matches!(self.turn, TurnSlot::Starting) {
+            EventKind::StopInterrupt(data) => {
+                for entry in &mut self.entries {
+                    if (data.scope == InterruptScope::Branch || entry.sequence <= event.sequence)
+                        && let EntryKind::Input { will_open, .. } = &mut entry.kind
+                    {
+                        *will_open = false;
+                    }
+                }
+                if matches!(self.turn, TurnSlot::Starting) && !self.has_starting_driver() {
                     self.turn = TurnSlot::Idle;
                 }
                 self.settle()
@@ -192,7 +212,29 @@ impl QueueState {
                 }
                 Vec::new()
             }
-            EventKind::InputWithdraw(data) => self.withdraw(&data.input_id, data.steer.clone()),
+            EventKind::InputDeleted(data) => {
+                if let Some(index) = self
+                    .entries
+                    .iter()
+                    .position(|entry| entry.id == data.input_id)
+                {
+                    let entry = self.entries.remove(index);
+                    self.queued -= usize::from(matches!(entry.kind, EntryKind::Input { .. }));
+                    if matches!(entry.kind, EntryKind::Input { released: true, .. }) {
+                        if matches!(self.turn, TurnSlot::Starting) && !self.has_starting_driver() {
+                            self.turn = TurnSlot::Idle;
+                        }
+                        if !self.ending {
+                            return self.release_next_queue();
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            EventKind::InputWithdraw(data) => {
+                self.withdrawing.remove(&data.input_id);
+                self.withdraw(&data.input_id, data.steer.clone())
+            }
             _ => Vec::new(),
         }
     }
@@ -223,9 +265,10 @@ impl QueueState {
             kind: EntryKind::Input {
                 mode,
                 released: false,
+                will_open: false,
             },
         });
-        if self.ending {
+        if self.ending || self.withdrawing.contains_key(id) {
             return Vec::new();
         }
         let held_queue = self.entries.iter().any(|entry| {
@@ -233,9 +276,11 @@ impl QueueState {
                 entry.kind,
                 EntryKind::Input {
                     mode: InputMode::Queue,
-                    released: false
+                    released: false,
+                    ..
                 }
             ) && entry.id != id
+                && !self.withdrawing.contains_key(&entry.id)
         });
         match mode {
             InputMode::Queue if !self.can_release_queue() || held_queue => Vec::new(),
@@ -253,7 +298,11 @@ impl QueueState {
             .collect()
     }
     fn end_turn(&mut self, turn: &str) -> Vec<Decision> {
-        self.turn = TurnSlot::Idle;
+        self.turn = if self.has_starting_driver() {
+            TurnSlot::Starting
+        } else {
+            TurnSlot::Idle
+        };
         let mut decisions = Vec::new();
         self.entries.retain(|entry| {
             let ended = matches!(&entry.kind, EntryKind::Handover { turn_id } if turn_id == turn);
@@ -280,17 +329,38 @@ impl QueueState {
             None => Vec::new(),
         }
     }
+    fn has_starting_driver(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(
+                entry.kind,
+                EntryKind::Input {
+                    released: true,
+                    will_open: true,
+                    ..
+                }
+            )
+        })
+    }
     fn release(&mut self, id: &str) -> Vec<Decision> {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
             return Vec::new();
         };
-        let EntryKind::Input { mode, released } = &mut entry.kind else {
+        let EntryKind::Input {
+            mode,
+            released,
+            will_open,
+            ..
+        } = &mut entry.kind
+        else {
             return Vec::new();
         };
         *released = true;
         let mode = *mode;
-        if self.turn.is_idle() && mode != InputMode::Append {
-            self.turn = TurnSlot::Starting;
+        if mode != InputMode::Append {
+            *will_open = true;
+            if self.turn.is_idle() {
+                self.turn = TurnSlot::Starting;
+            }
         }
         vec![Decision::Apply(entry.id.clone(), mode)]
     }
@@ -305,6 +375,7 @@ impl QueueState {
                     EntryKind::Input {
                         mode: InputMode::Queue,
                         released: false,
+                        ..
                     }
                 )
         })?;
@@ -317,6 +388,7 @@ impl QueueState {
                         EntryKind::Input {
                             mode: InputMode::Queue,
                             released: false,
+                            ..
                         }
                     )
                 })
@@ -339,13 +411,23 @@ pub struct PendingReply {
     pub pending: bool,
 }
 
+type PendingWithdrawal = Option<(u64, WithdrawalAnswer)>;
+
+pub(crate) enum StopInspection {
+    Ended,
+    WaitWithdrawal(u64),
+    AppendedWithdrawal(u64),
+    Released { wait_seq: u64 },
+    Missing { through: u64 },
+}
+
 pub struct InputQueue {
     state: Mutex<QueueState>,
     observable: Arc<StateCell<InputSnapshot>>,
     pending_snapshot: Mutex<Option<(u64, usize)>>,
     timeline: Arc<Timeline>,
     dispatcher: Arc<Dispatcher>,
-    answers: Mutex<HashMap<u64, Option<(u64, WithdrawalAnswer)>>>,
+    answers: Mutex<HashMap<u64, PendingWithdrawal>>,
     answered: tokio::sync::Notify,
     update_gate: tokio::sync::Mutex<()>,
     lifecycle: CancellationToken,
@@ -372,6 +454,123 @@ impl Drop for WithdrawalWaiter<'_> {
 enum SteerOrigin {
     Client,
     Promoted,
+}
+
+pub(crate) async fn latest_replacement(
+    tree: &TimelineTree,
+    branch: &str,
+    input_id: &str,
+    through: u64,
+) -> Result<Option<(String, u64)>> {
+    let mut current = input_id.to_owned();
+    let mut deleted_at = None;
+    loop {
+        let result = tree
+            .read(
+                branch.to_owned(),
+                dim_agent_runtime::TimelineQuery {
+                    scope: dim_agent_runtime::TimelineQueryScope::Branch,
+                    from: None,
+                    through: Some(through),
+                    include_publishing: false,
+                    query: dim_agent_runtime::QuerySpec {
+                        filter: Some(dim_agent_runtime::QueryFilter::And {
+                            conditions: vec![
+                                dim_agent_runtime::QueryFilter::In {
+                                    value: dim_agent_runtime::QueryOperand::Field {
+                                        path: "kind".into(),
+                                    },
+                                    values: vec!["input/deleted".into()],
+                                },
+                                dim_agent_runtime::QueryFilter::In {
+                                    value: dim_agent_runtime::QueryOperand::Field {
+                                        path: "data.input_id".into(),
+                                    },
+                                    values: vec![current.clone().into()],
+                                },
+                            ],
+                        }),
+                        select: dim_agent_runtime::QuerySelect::Events,
+                        group_by: Vec::new(),
+                        pick: Some(dim_agent_runtime::QueryPick::First),
+                        order_by: Vec::new(),
+                    },
+                    page: Some(dim_agent_runtime::QueryPage {
+                        limit: std::num::NonZeroU64::MIN,
+                        after: None,
+                    }),
+                },
+            )
+            .await?;
+        let dim_agent_runtime::QueryOutput::Events { events } = result.result else {
+            unreachable!("input deletion selects events");
+        };
+        let Some(row) = events.first() else {
+            return Ok(deleted_at.map(|sequence| (current, sequence)));
+        };
+        let deleted = row.position.sequence;
+        let Some(next) = input_replacements(tree, branch, deleted)
+            .await?
+            .remove(&deleted)
+        else {
+            return Ok(deleted_at.map(|sequence| (current, sequence)));
+        };
+        current = next;
+        deleted_at = Some(deleted);
+    }
+}
+
+pub(crate) fn inspect_for_stop(
+    queue: &InputQueue,
+    input_id: &str,
+    reason: Option<String>,
+    line: &dim_agent_runtime::Line,
+) -> Result<StopInspection> {
+    let mut state = queue.state.lock().unwrap();
+    if queue.lifecycle.is_cancelled() {
+        return Err(AgentError::Closed("InputQueue".into()));
+    }
+    if state.ending || line.ended() {
+        return Ok(StopInspection::Ended);
+    }
+    let Some(entry) = state.entries.iter().find(|entry| entry.id == input_id) else {
+        return Ok(StopInspection::Missing {
+            through: queue.timeline.committed(),
+        });
+    };
+    match &entry.kind {
+        EntryKind::Input {
+            released: false, ..
+        } => {
+            if let Some(pending) = state.withdrawing.get(input_id) {
+                return Ok(StopInspection::WaitWithdrawal(pending.sequence));
+            }
+            let command = InputWithdrawData {
+                input_id: input_id.to_owned(),
+                reason,
+                steer: None,
+            };
+            #[cfg(feature = "testing")]
+            super::testing::pause_if_held(input_id);
+            let Some(sequence) = line.append_if_active(EventKind::InputWithdraw(command))? else {
+                return Ok(StopInspection::Ended);
+            };
+            state.withdrawing.insert(
+                input_id.to_owned(),
+                InFlightWithdrawal {
+                    sequence,
+                    by_submission_stop: true,
+                },
+            );
+            queue.answers.lock().unwrap().insert(sequence, None);
+            Ok(StopInspection::AppendedWithdrawal(sequence))
+        }
+        EntryKind::Input { released: true, .. } | EntryKind::Handover { .. } => {
+            Ok(StopInspection::Released {
+                wait_seq: entry.sequence,
+            })
+        }
+    }
 }
 
 #[rutis::service]
@@ -402,10 +601,7 @@ impl InputQueue {
         }
     }
     async fn on_event(&self, event: Arc<AgentEvent>) -> Result<()> {
-        if matches!(
-            event.kind,
-            EventKind::InputApplied(_) | EventKind::InputDeleted(_)
-        ) {
+        if matches!(event.kind, EventKind::InputApplied(_)) {
             self.publish_ready(&mut self.pending_snapshot.lock().unwrap());
             return Ok(());
         }
@@ -429,7 +625,7 @@ impl InputQueue {
         let event = restored.as_ref().unwrap_or(event.as_ref());
         let mut state = self.state.lock().unwrap();
         let decisions = state.step(event);
-        let (published, answer) = self.write(decisions, event.sequence)?;
+        let (published, answer) = self.write(&mut state, decisions, event.sequence)?;
         self.publish(published, state.queued);
         if matches!(event.kind, EventKind::InputWithdraw(_)) {
             if let Some(waiter) = self.answers.lock().unwrap().get_mut(&event.sequence) {
@@ -478,7 +674,26 @@ impl InputQueue {
         refused.map_or(Ok(true), Err)
     }
 
-    async fn wait_dispatched(&self, through: u64) -> Result<()> {
+    pub(crate) async fn wait_published(&self, through: u64) -> Result<()> {
+        let short = || {
+            self.timeline
+                .failure()
+                .map(AgentError::from)
+                .unwrap_or_else(|| AgentError::Closed("InputQueue".into()))
+        };
+        tokio::select! {
+            result = self.timeline.published(through) => match result {
+                Ok(()) => Ok(()),
+                Err(_) => Err(short()),
+            },
+            _ = self.lifecycle.cancelled() => match self.timeline.sequence() >= through {
+                true => Ok(()),
+                false => Err(short()),
+            },
+        }
+    }
+
+    pub(crate) async fn wait_dispatched(&self, through: u64) -> Result<()> {
         let short = || {
             self.dispatcher
                 .dispatch()
@@ -607,7 +822,13 @@ impl InputQueue {
             )
             .await?;
 
+        let mut withdrawal = None;
         let (new_id, new_sequence, last_sequence) = loop {
+            if let Some(sequence) = withdrawal.take() {
+                #[cfg(feature = "testing")]
+                super::testing::pause_if_held(&request.input_id);
+                self.wait_dispatched(sequence).await?;
+            }
             self.wait_dispatched(self.timeline.sequence()).await?;
             let missing: Vec<(String, u64)> = {
                 let state = self.state.lock().unwrap();
@@ -628,13 +849,21 @@ impl InputQueue {
             }
 
             let mut state = self.state.lock().unwrap();
+            if self.lifecycle.is_cancelled() {
+                return Err(AgentError::Closed("InputQueue".into()));
+            }
             let Some(suffix) = state.held_queue_suffix(&request.input_id) else {
                 return Ok(InputUpdateOutcome {
                     update: InputUpdate::NotHeld,
                     warnings: Vec::new(),
                 });
             };
-            if suffix.iter().any(|(id, _)| !loaded.contains_key(id)) {
+            withdrawal = suffix
+                .iter()
+                .filter_map(|(id, _)| state.withdrawing.get(id))
+                .find(|pending| pending.by_submission_stop)
+                .map(|pending| pending.sequence);
+            if withdrawal.is_some() || suffix.iter().any(|(id, _)| !loaded.contains_key(id)) {
                 continue;
             }
 
@@ -800,7 +1029,7 @@ impl InputQueue {
                     return Ok((Withdrawal::NotHeld, None));
                 }
             }
-            let mut answers = self.answers.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
             let drafts = vec![EventKind::InputWithdraw(command.clone()).into()];
             let Some(events) = (match through {
                 Some(through) => self.timeline.append_at(through, drafts)?,
@@ -808,9 +1037,23 @@ impl InputQueue {
             }) else {
                 continue;
             };
-            answers.insert(events[0].sequence, None);
+            state
+                .withdrawing
+                .entry(command.input_id.clone())
+                .or_insert(InFlightWithdrawal {
+                    sequence: events[0].sequence,
+                    by_submission_stop: false,
+                });
+            self.answers
+                .lock()
+                .unwrap()
+                .insert(events[0].sequence, None);
             break events[0].sequence;
         };
+        self.wait_withdrawal_answer(sequence).await
+    }
+
+    pub(crate) async fn wait_withdrawal_answer(&self, sequence: u64) -> Result<WithdrawalAnswer> {
         let _waiter = WithdrawalWaiter {
             queue: self,
             sequence,
@@ -826,14 +1069,14 @@ impl InputQueue {
             answered.as_mut().enable();
             let waiting_publish = {
                 let answers = self.answers.lock().unwrap();
-                match answers.get(&sequence) {
-                    Some(Some((published, answer)))
+                match answers.get(&sequence).and_then(Option::as_ref) {
+                    Some((published, answer))
                         if answer.1.is_some() || self.timeline.sequence() >= *published =>
                     {
                         return Ok(answer.clone());
                     }
-                    Some(Some((published, answer))) => Some((*published, answer.clone())),
-                    _ => None,
+                    Some((published, answer)) => Some((*published, answer.clone())),
+                    None => None,
                 }
             };
             if let Some((published, answer)) = waiting_publish {
@@ -1589,7 +1832,7 @@ impl DynPlugin for InputMethodsPlugin {
                         if !p.references.is_empty() && p.steer.is_none() {
                             return Err(RpcError::invalid("references require explicit steer"));
                         }
-                        let (user, web_search, references, steer_origin) = match (
+                        let (user, blocks, web_search, references, steer_origin) = match (
                             p.steer,
                             p.steer_sequence,
                         ) {
@@ -1608,6 +1851,10 @@ impl DynPlugin for InputMethodsPlugin {
                                 };
                                 (
                                     original.user,
+                                    crate::context::block::instruction_source(&original.blocks)
+                                        .map(|text| crate::context::block::raw(text.into(), None))
+                                        .into_iter()
+                                        .collect(),
                                     original.web_search,
                                     original.references,
                                     SteerOrigin::Promoted,
@@ -1622,7 +1869,7 @@ impl DynPlugin for InputMethodsPlugin {
                                         "client input must not supply runtime <dim-thread> blocks",
                                     ));
                                 }
-                                (user, None, p.references, SteerOrigin::Client)
+                                (user, Vec::new(), None, p.references, SteerOrigin::Client)
                             }
                         };
                         if let Some(user) = &user {
@@ -1636,6 +1883,7 @@ impl DynPlugin for InputMethodsPlugin {
                         }
                         let steer = user.map(|user| InputMessageData {
                             user: Some(user),
+                            blocks,
                             mode: Some(InputMode::Steer),
                             web_search,
                             references,

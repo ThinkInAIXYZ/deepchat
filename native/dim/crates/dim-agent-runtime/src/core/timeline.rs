@@ -1021,6 +1021,18 @@ impl Timeline {
             changed: self.0.changed.subscribe(),
         }
     }
+    pub(crate) fn any_undispatched_after(
+        &self,
+        after: u64,
+        predicate: fn(&AgentEvent) -> bool,
+    ) -> bool {
+        let data = self.0.data.lock().unwrap();
+        data.hot
+            .iter()
+            .rev()
+            .take_while(|record| record.event.sequence > after)
+            .any(|record| predicate(&record.event))
+    }
     pub(crate) fn dispatched(&self, sequence: u64) {
         let mut data = self.0.data.lock().unwrap();
         while data

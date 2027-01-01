@@ -23,7 +23,7 @@ fn internal_controls_use_the_common_event_envelope() {
         (
             EventKind::ApprovalRequest(ApprovalRequestData {
                 approval_id: "approval".into(),
-                source: BranchSource::Tool {
+                source: ApprovalSource::Tool {
                     turn_id: "turn".into(),
                     request_id: "request".into(),
                     call_id: "call".into(),
@@ -394,4 +394,25 @@ fn approval_respond_reason_normalization_and_backward_compatibility() {
         ApprovalRespondData::normalize_reason(ApprovalDecision::Allow, Some("   ".into())),
         Ok(None)
     );
+}
+
+#[test]
+fn turn_approval_source_is_closed_and_does_not_extend_branch_sources() {
+    let source = ApprovalSource::Turn {
+        turn_id: "t1".into(),
+    };
+    let wire = json!({"kind":"turn","turn_id":"t1"});
+    assert_eq!(serde_json::to_value(&source).unwrap(), wire);
+    assert_eq!(
+        serde_json::from_value::<ApprovalSource>(wire.clone()).unwrap(),
+        source
+    );
+    assert!(serde_json::from_value::<BranchSource>(wire).is_err());
+    for invalid in [
+        json!({"kind":"turn","turn_id":"t1","call_id":"invented"}),
+        json!({"kind":"turn","turn_id":"t1","request_id":"invented"}),
+        json!({"kind":"unknown","turn_id":"t1"}),
+    ] {
+        assert!(serde_json::from_value::<ApprovalSource>(invalid).is_err());
+    }
 }
