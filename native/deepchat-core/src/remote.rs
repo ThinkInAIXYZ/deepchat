@@ -2146,19 +2146,45 @@ fn extract_fenced_code_blocks(text: &str, store: &mut Vec<(String, String)>) -> 
     output.join("\n")
 }
 
+/// Takes the code spans out of `text`. A span ends at as many backticks as it starts with, on the
+/// same line, so that code with a backtick in it can be written with two around it.
 fn extract_inline_code(text: &str, store: &mut Vec<String>) -> String {
-    let re = Regex::new("`([^`\\n]+)`").expect("valid inline code regex");
+    let run = |s: &str| s.len() - s.trim_start_matches('`').len();
     let mut out = String::with_capacity(text.len());
-    let mut last = 0usize;
-    for cap in re.captures_iter(text) {
-        let m = cap.get(0).unwrap();
-        out.push_str(&text[last..m.start()]);
+    let mut rest = text;
+    while let Some(start) = rest.find('`') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let ticks = run(rest);
+        let line = rest[ticks..].split('\n').next().unwrap_or("");
+        let mut end = None;
+        let mut at = 0usize;
+        while let Some(next) = line[at..].find('`') {
+            let found = run(&line[at + next..]);
+            if found == ticks {
+                end = Some(at + next);
+                break;
+            }
+            at += next + found;
+        }
+        let Some(end) = end else {
+            out.push_str(&rest[..ticks]);
+            rest = &rest[ticks..];
+            continue;
+        };
+        let code = &line[..end];
+        // One space at each side keeps a backtick apart from the ones around the span.
+        let code = code
+            .strip_prefix(' ')
+            .and_then(|c| c.strip_suffix(' '))
+            .filter(|c| c.bytes().any(|b| b != b' '))
+            .unwrap_or(code);
         let idx = store.len();
-        store.push(cap[1].to_string());
+        store.push(code.to_string());
         out.push_str(&format!("{TG_CI_PREFIX}{idx}{TG_PH_SUFFIX}"));
-        last = m.end();
+        rest = &rest[ticks + end + ticks..];
     }
-    out.push_str(&text[last..]);
+    out.push_str(rest);
     out
 }
 
@@ -2946,6 +2972,26 @@ mod tests {
         codes.insert("telegram".into(), pair);
         assert!(consume_pair_code("telegram", &mut codes, "ab3456"));
         assert!(!consume_pair_code("telegram", &mut codes, "AB3456"));
+    }
+
+    #[test]
+    fn telegram_code_spans_end_at_as_many_backticks_as_they_start_with() {
+        for (markdown, html) in [
+            ("Use ``a `b` c`` here", "Use <code>a `b` c</code> here"),
+            ("`` ` `` is a backtick", "<code>`</code> is a backtick"),
+            (
+                "```x = 1``` and `y`",
+                "<code>x = 1</code> and <code>y</code>",
+            ),
+            ("`a` and ``b``", "<code>a</code> and <code>b</code>"),
+            ("An `open one and ``b``", "An `open one and <code>b</code>"),
+            ("An `open one\nand `b`", "An `open one\nand <code>b</code>"),
+            ("` a` ` `", "<code> a</code> <code> </code>"),
+            ("`` \t ``", "<code>\t</code>"),
+            ("文``x`y``文", "文<code>x`y</code>文"),
+        ] {
+            assert_eq!(render_telegram_html(markdown), html, "{markdown}");
+        }
     }
 
     #[test]
