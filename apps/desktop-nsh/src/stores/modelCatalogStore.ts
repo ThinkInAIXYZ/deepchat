@@ -26,7 +26,8 @@ import {
   createProviderCatalogClient,
   createProviderClient,
   createSessionClient,
-  createToolClient
+  createToolClient,
+  resolveCatalogModels
 } from '../api'
 import { pushToast, tr } from '../ui'
 import { selectedAgent } from './projectStore'
@@ -2529,8 +2530,9 @@ export async function loadModelCatalog(): Promise<void> {
     if (enabledIds.length > 0) {
       try {
         const snapshots = await catalogClient.listCatalogs(enabledIds)
-        for (const snap of snapshots) {
-          const models = (snap.models ?? [])
+        for (const snap of snapshots ?? []) {
+          if (!Array.isArray(snap.models)) continue
+          const models = snap.models
             .filter((m) => isEnabledCatalogModel(m))
             .map((m) => ({
               id: m.id,
@@ -2548,15 +2550,13 @@ export async function loadModelCatalog(): Promise<void> {
       }
     }
 
-    const missingEnabledIds = enabled
-      .filter((p) => !catalogByProvider.get(p.id)?.length)
-      .map((p) => p.id)
+    const missingEnabledIds = enabled.filter((p) => !catalogByProvider.has(p.id)).map((p) => p.id)
 
     if (missingEnabledIds.length > 0) {
       const fallbackEntries = await Promise.all(
         missingEnabledIds.map(async (providerId) => {
           try {
-            const raw = await modelClient.getDbProviderModels(providerId)
+            const raw = resolveCatalogModels(await modelClient.getProviderCatalog(providerId))
             const models = raw
               .filter((m) => isEnabledCatalogModel(m))
               .map((m) => ({

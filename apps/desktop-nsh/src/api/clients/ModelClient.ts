@@ -1,4 +1,6 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
+import type { ProviderModelSummary } from '@shared/contracts/common'
+import type { ModelStatusMap, ProviderModelCatalog } from '@shared/contracts/domainSchemas'
 import * as events from '@shared/contracts/events/models.events'
 import * as routes from '@shared/contracts/routes/models.routes'
 
@@ -9,6 +11,28 @@ import type {
 } from '@shared/types/model-capabilities'
 import { getDeepchatBridge } from './core'
 
+function applyModelStatusMap(
+  models: ProviderModelSummary[] | undefined,
+  statusMap: ModelStatusMap | undefined
+): ProviderModelSummary[] {
+  const list = Array.isArray(models) ? models : []
+  if (!statusMap) return list
+  return list.map((model) =>
+    Object.hasOwn(statusMap, model.id) ? { ...model, enabled: Boolean(statusMap[model.id]) } : model
+  )
+}
+
+export function resolveCatalogModels(catalog: ProviderModelCatalog): ProviderModelSummary[] {
+  const baseModels =
+    catalog.providerModels.length > 0 ? catalog.providerModels : catalog.dbProviderModels
+  if (catalog.customModels.length === 0) return baseModels
+  const customIds = new Set(catalog.customModels.map((m) => m.id))
+  return [
+    ...baseModels.filter((m) => !customIds.has(m.id)),
+    ...catalog.customModels.map((m) => (m.isCustom ? m : { ...m, isCustom: true }))
+  ]
+}
+
 export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function fetchCapabilities(query: CapabilitySnapshotQuery) {
     return await bridge.invoke(routes.modelsGetCapabilitiesRoute.name, query)
@@ -16,9 +40,20 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
 
   const capabilitiesCache = new Map<string, ReturnType<typeof fetchCapabilities>>()
 
-  async function getDbProviderModels(providerId: string) {
+  async function getProviderCatalog(providerId: string): Promise<ProviderModelCatalog> {
     const result = await bridge.invoke(routes.modelsGetProviderCatalogRoute.name, { providerId })
-    return result.catalog.dbProviderModels
+    const catalog = result?.catalog
+    const modelStatusMap = catalog?.modelStatusMap ?? {}
+    return {
+      providerModels: applyModelStatusMap(catalog?.providerModels, modelStatusMap),
+      customModels: applyModelStatusMap(catalog?.customModels, modelStatusMap),
+      dbProviderModels: applyModelStatusMap(catalog?.dbProviderModels, modelStatusMap),
+      modelStatusMap
+    }
+  }
+
+  async function getDbProviderModels(providerId: string): Promise<ProviderModelSummary[]> {
+    return (await getProviderCatalog(providerId)).dbProviderModels
   }
 
   async function updateModelStatus(providerId: string, modelId: string, enabled: boolean) {
@@ -254,6 +289,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   return {
+    getProviderCatalog,
     getDbProviderModels,
     updateModelStatus,
     setBatchModelStatus,

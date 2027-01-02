@@ -16976,4 +16976,108 @@ mod tests {
 
         srv.abort();
     }
+
+    #[tokio::test]
+    async fn catalog_snapshot_applies_saved_model_status_to_db_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_dir = tmp.path().join("resources/model-db");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::write(
+            db_dir.join("providers.json"),
+            serde_json::to_string(&json!({
+                "providers": {
+                    "openai": {
+                        "models": [
+                            { "id": "gpt-4o", "name": "GPT-4o" },
+                            { "id": "gpt-4o-mini", "name": "GPT-4o Mini" }
+                        ]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let svc = make_test_provider_service(tmp.path());
+
+        let snapshot_enabled = |snap: &Value, id: &str| -> Option<bool> {
+            snap.get("models")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|m| m.get("id").and_then(Value::as_str) == Some(id))
+                })
+                .and_then(|m| m.get("enabled"))
+                .and_then(Value::as_bool)
+        };
+
+        let initial = svc.build_catalog_snapshot("openai").unwrap();
+        assert_eq!(snapshot_enabled(&initial, "gpt-4o"), Some(false));
+        assert_eq!(snapshot_enabled(&initial, "gpt-4o-mini"), Some(false));
+
+        svc.handle_route(
+            "models.setStatus",
+            &json!({ "providerId": "openai", "modelId": "gpt-4o", "enabled": true }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let after_enable = svc.build_catalog_snapshot("openai").unwrap();
+        assert_eq!(snapshot_enabled(&after_enable, "gpt-4o"), Some(true));
+        assert_eq!(snapshot_enabled(&after_enable, "gpt-4o-mini"), Some(false));
+
+        svc.handle_route(
+            "models.setStatus",
+            &json!({ "providerId": "openai", "modelId": "gpt-4o", "enabled": false }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let after_disable = svc.build_catalog_snapshot("openai").unwrap();
+        assert_eq!(snapshot_enabled(&after_disable, "gpt-4o"), Some(false));
+        assert_eq!(snapshot_enabled(&after_disable, "gpt-4o-mini"), Some(false));
+
+        svc.handle_route(
+            "models.addCustom",
+            &json!({
+                "providerId": "openai",
+                "model": { "id": "gpt-4o", "name": "Custom GPT-4o" }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let with_custom = svc.build_catalog_snapshot("openai").unwrap();
+        let gpt4o_entries: Vec<&Value> = with_custom["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m.get("id").and_then(Value::as_str) == Some("gpt-4o"))
+            .collect();
+        assert_eq!(gpt4o_entries.len(), 1);
+        assert_eq!(gpt4o_entries[0]["name"], "Custom GPT-4o");
+        assert_eq!(gpt4o_entries[0]["isCustom"], true);
+        assert_eq!(gpt4o_entries[0]["enabled"], false);
+
+        svc.handle_route(
+            "models.setStatus",
+            &json!({ "providerId": "openai", "modelId": "gpt-4o", "enabled": true }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let enabled = svc.build_catalog_snapshot("openai").unwrap();
+        let mut matches = enabled["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["id"] == "gpt-4o");
+        let custom = matches.next().unwrap();
+        assert_eq!(custom["isCustom"], true);
+        assert_eq!(custom["enabled"], true);
+        assert!(matches.next().is_none());
+    }
 }
