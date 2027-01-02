@@ -67,11 +67,8 @@ fn is_legacy_electron_blob(raw: &[u8]) -> bool {
 }
 
 fn strip_ascii_ci_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
-    if input.len() >= prefix.len() && input[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&input[prefix.len()..])
-    } else {
-        None
-    }
+    let (head, rest) = input.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
 /// Strictly decrypts a `dcn1:` prefixed secret OR a `secret_store.rs` binary
@@ -213,6 +210,8 @@ pub fn open_main_db_handle(
     let conn = managed.conn.lock().map_err(|_| "main db lock poisoned")?;
     ensure_core_schema(&conn)?;
     ensure_schema_column_migrations(&conn)?;
+    // Derived data: a failed rebuild rolls back, must not block startup, and is retried next time.
+    let _ = rebuild_legacy_memory_fts(&conn);
     migrate_legacy_electron_json_configs(&storage.user_data_dir, &conn, master_key)?;
     cleanup_stale_plugin_mcp_rows(&conn);
     let _ =
@@ -489,6 +488,37 @@ pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> 
     // agent_memory_audit optional columns
     ensure_column(conn, "agent_memory_audit", "memory_ref_id", "TEXT");
     Ok(())
+}
+
+/// Replaces the Electron `agent_memory_fts` index, whose columns differ, with the current one and
+/// fills it from `agent_memory`. `CREATE ... IF NOT EXISTS` keeps the old table, and every query
+/// and insert on it fails.
+fn rebuild_legacy_memory_fts(conn: &Connection) -> rusqlite::Result<()> {
+    let columns = table_columns(conn, "agent_memory_fts");
+    if columns.is_empty() || columns.contains("memory_id") {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    // Electron 1.0.x kept the index in step with triggers on `agent_memory`. The meta row describes
+    // the dropped index.
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS agent_memory_fts_ai;
+         DROP TRIGGER IF EXISTS agent_memory_fts_ad;
+         DROP TRIGGER IF EXISTS agent_memory_fts_au;
+         DROP TABLE agent_memory_fts;
+         DROP TABLE IF EXISTS agent_memory_fts_meta;
+         CREATE VIRTUAL TABLE agent_memory_fts USING fts5(
+            memory_id UNINDEXED,
+            agent_scope,
+            content,
+            tokenize='unicode61'
+         );
+         INSERT INTO agent_memory_fts (memory_id, agent_scope, content)
+         SELECT id, agent_id, content FROM agent_memory
+         WHERE lifecycle_state = 'active' AND superseded_by IS NULL
+           AND kind NOT IN ('persona', 'working');",
+    )?;
+    tx.commit()
 }
 
 /// Read-only check reporting whether `app_db/agent.db` already exists, can be opened without a
@@ -1770,6 +1800,57 @@ mod tests {
         assert!(reconciled);
     }
 
+    #[test]
+    fn electron_memory_index_is_rebuilt_once_on_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageRuntime::start(tmp.path().to_path_buf()).unwrap());
+        let handle = open_main_db_handle(&storage, None, None).unwrap();
+        let sql = |sql: &str| {
+            with_main_db(&storage, &handle, |conn| {
+                conn.execute_batch(sql).map_err(|e| e.to_string())
+            })
+            .unwrap()
+        };
+        let indexed = || {
+            with_main_db(&storage, &handle, |conn| {
+                conn.query_row(
+                    "SELECT group_concat(memory_id) FROM agent_memory_fts
+                     WHERE agent_scope = 'a' AND agent_memory_fts MATCH 'tea'",
+                    [],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap()
+        };
+        sql("DROP TABLE agent_memory_fts;
+             CREATE VIRTUAL TABLE agent_memory_fts USING fts5(
+                content, agent_id, content='agent_memory', content_rowid='rowid',
+                tokenize='trigram'
+             );
+             CREATE TRIGGER agent_memory_fts_ai AFTER INSERT ON agent_memory BEGIN
+                INSERT INTO agent_memory_fts(rowid, content, agent_id)
+                VALUES (new.rowid, new.content, new.agent_id);
+             END;
+             INSERT INTO agent_memory
+                (id, agent_id, kind, content, lifecycle_state, superseded_by, created_at)
+             VALUES ('kept', 'a', 'semantic', 'likes green tea', 'active', NULL, 1),
+                    ('archived', 'a', 'semantic', 'likes tea', 'archived', NULL, 1),
+                    ('replaced', 'a', 'semantic', 'likes tea', 'active', 'kept', 1),
+                    ('persona', 'a', 'persona', 'likes tea', 'active', NULL, 1);");
+
+        open_main_db_handle(&storage, None, None).unwrap();
+        assert_eq!(indexed().as_deref(), Some("kept"));
+
+        // The old trigger is gone, and a current index is left as it is.
+        sql(
+            "INSERT INTO agent_memory (id, agent_id, content, created_at)
+             VALUES ('later', 'a', 'likes black tea', 2);",
+        );
+        open_main_db_handle(&storage, None, None).unwrap();
+        assert_eq!(indexed().as_deref(), Some("kept"));
+    }
+
     fn make_binary_dcn1(key: &[u8; 32], plaintext: &str) -> String {
         let cipher = Aes256Gcm::new_from_slice(key).unwrap();
         let nonce_bytes = [7u8; 12];
@@ -1803,6 +1884,25 @@ mod tests {
         .optional()
         .unwrap()
         .unwrap_or(false)
+    }
+
+    #[test]
+    fn legacy_import_preserves_unicode_across_secret_prefix_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_core_schema(&conn).unwrap();
+
+        // The byte lengths of "enc:" and "safeStorage:" fall inside 任 in these values.
+        let prompts = json!([{"name": "新任务", "content": "Summarize 任务"}]);
+        fs::write(
+            dir.path().join("app-settings.json"),
+            json!({"customPrompts": prompts}).to_string(),
+        )
+        .unwrap();
+
+        migrate_legacy_electron_json_configs(dir.path(), &conn, None).unwrap();
+        assert_eq!(get_app_setting(&conn, "customPrompts"), Some(prompts));
+        assert!(has_migration_marker(&conn, "nsh_legacy_json_v1"));
     }
 
     #[test]

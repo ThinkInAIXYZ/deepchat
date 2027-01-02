@@ -16,7 +16,7 @@ async-trait = "=0.1.92"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
-croner = "4"
+croner = { version = "4", default-features = false, features = ["jiff"] }
 deepchat-infra = { path = "../deepchat-infra" }
 deepchat-storage = { path = "../deepchat-storage" }
 dim-agent-aimux = { path = "../dim/crates/dim-agent-aimux" }
@@ -34,6 +34,7 @@ encoding_rs = "0.8"
 futures-util = "0.3"
 hmac = "0.12"
 html-escape = "0.2"
+jiff.workspace = true
 lopdf = { version = "0.48", default-features = false }
 prost = "0.14"
 pulldown-cmark = "0.13"

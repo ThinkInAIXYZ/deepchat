@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.3.0-beta.2 (2027-01-02)
+- Fixed a startup crash when importing legacy settings containing Chinese or other multibyte characters. Saved prompts now survive the import intact.
+- Model refreshes preserve which models you enabled. Added StochEdge and lxmone.xyz as providers.
+- Added Automatio and Olostep MCP presets. MCP now handles browser sign-in callbacks, refreshes tools after sign-in and reports invalid server endpoints.
+- Scheduled tasks keep their local time across daylight saving changes. Search can find memories saved before the upgrade.
+- Word imports no longer duplicate text boxes or read tab stops as text. Feishu messages retain names and links. Telegram renders bold headings correctly and leaves mismatched table rows as text.
+
+- 修复导入旧版设置时，中文等多字节字符可能导致应用启动崩溃的问题。已保存的提示词会完整保留。
+- 刷新模型列表时保留每个模型的启用状态。新增 StochEdge 和 lxmone.xyz 服务商。
+- 新增 Automatio 和 Olostep MCP 预设。MCP 现在可以接收浏览器登录回调，登录后刷新工具列表，并提示无效的服务地址。
+- 切换夏令时后，定时任务仍按设定的当地时间执行。修复升级前保存的记忆无法搜索的问题。
+- 导入 Word 时不再重复提取文本框内容或误读制表位。飞书消息保留人名和链接。Telegram 正确显示加粗标题，表头与分隔行列数不一致时保留原文。
+
 ## v1.3.0-beta.1 (2027-01-01)
 - This is the first public beta of the NSH desktop app. Chat, ACP agents, browser tools and scheduled tasks now run on a native Rust core. Back up your DeepChat data before upgrading from Electron 1.2.x. Mac users need macOS 14 or later.
 - Scheduled tasks can send summaries or full results to paired Telegram, Feishu/Lark, Discord and Weixin iLink chats. If iLink has no saved login token, scan the QR code again.

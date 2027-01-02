@@ -60,10 +60,63 @@ test('returning during a provider save restores the connection fields and enable
   }
 })
 
+test('reflects saved modelStatusMap and renders refreshed and custom models without duplicates', async () => {
+  await using app = await open('./src/TestProvidersPage.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 1300
+  })
+
+  await app.waitUntil(() => app.shows('id:provider-toggle-model-first-model'))
+  await app.press('id:provider-row-catalog-status')
+  await app.press('id:load-fields')
+  await app.waitUntil(() => app.shows('id:provider-toggle-model-db-enabled'))
+  await app.waitUntil(() => app.shows('text:reads:1'))
+  expect(app.shows('id:provider-toggle-model-db-disabled')).toBe(true)
+  expect(app.shows('id:provider-toggle-model-custom-one')).toBe(true)
+
+  // db-enabled starts enabled from modelStatusMap -> toggling sends false and re-hydrates
+  await app.press('id:provider-toggle-model-db-enabled')
+  await app.waitUntil(() => app.shows('text:db-enabled:false'))
+  await app.waitUntil(() => app.shows('text:reads:2'))
+
+  // db-disabled starts disabled -> first toggle sends true, re-hydration keeps it enabled, second sends false
+  await app.press('id:provider-toggle-model-db-disabled')
+  await app.waitUntil(() => app.shows('text:db-enabled:false,db-disabled:true'))
+  await app.waitUntil(() => app.shows('text:reads:3'))
+  await app.press('id:provider-toggle-model-db-disabled')
+  await app.waitUntil(() => app.shows('text:db-enabled:false,db-disabled:true,db-disabled:false'))
+  await app.waitUntil(() => app.shows('text:reads:4'))
+
+  // Refreshed providerModels take precedence over dbProviderModels and customModels override shared IDs without duplication
+  await app.press('id:provider-row-refreshed-catalog')
+  await app.waitUntil(() => app.shows('id:provider-toggle-model-remote-one'))
+  expect(app.shows('id:provider-toggle-model-stale-db')).toBe(false)
+  expect(app.shows('text:Custom Shared')).toBe(true)
+  expect(app.shows('text:Base Shared')).toBe(false)
+  expect(app.texts().filter((line) => line === 'shared-id')).toHaveLength(1)
+})
+
 test('uses the QuickSilver Pro color mark for the provider', async () => {
   const { resolveProviderIcon } = await import('./src/ui/ProviderIcon')
   const mark = await import('./assets/llm-icons/quicksilverpro.svg')
   expect(resolveProviderIcon('quicksilverpro')).toEqual({ src: mark.default })
+})
+
+test('uses the StochEdge color mark and prefers routed model families', async () => {
+  const { resolveProviderIcon } = await import('./src/ui/ProviderIcon')
+  const mark = await import('./assets/llm-icons/stochedge.svg')
+  expect(resolveProviderIcon('stochedge')).toEqual({ src: mark.default })
+  expect(resolveProviderIcon('stochedge', 'claude-opus-5-6').src).toBe(
+    resolveProviderIcon('claude').src
+  )
+  expect(resolveProviderIcon('example-stochedge-model').src === mark.default).toBe(false)
+})
+
+test('uses the lxmone.xyz color mark for the provider', async () => {
+  const { resolveProviderIcon } = await import('./src/ui/ProviderIcon')
+  const mark = await import('./assets/llm-icons/lxmone.svg')
+  expect(resolveProviderIcon('lxmone')).toEqual({ src: mark.default })
 })
 
 test('uses monochrome provider marks and prefers the routed model family', async () => {
