@@ -1243,3 +1243,184 @@ async fn acp_approvals_follow_the_bound_turn_across_app_and_chat_replies() {
     core.shutdown();
     server.abort();
 }
+
+fn split_reply(text: &str, limit: usize, fences: bool) -> Vec<String> {
+    let mut split = MessageSplit::new(fences);
+    let (mut rest, mut messages) = (text, Vec::new());
+    while !rest.is_empty() {
+        let message;
+        let before = rest.len();
+        (message, rest) = split.next(rest, limit, char::len_utf16);
+        assert!(rest.len() < before);
+        assert!(message.encode_utf16().count() <= limit, "{message:?}");
+        if !message.is_empty() {
+            messages.push(message.into_owned());
+        }
+    }
+    messages
+}
+
+#[test]
+fn long_replies_break_at_lines_and_words() {
+    assert_eq!(
+        split_reply("one two\nthree four five\nsix", 14, true),
+        ["one two\n", "three four ", "five\nsix"]
+    );
+    assert_eq!(
+        split_reply("alpha beta gamma delta", 12, true),
+        ["alpha beta ", "gamma delta"]
+    );
+    // Without a place to break, in the middle, but not in a character.
+    assert_eq!(split_reply("📝📝📝", 3, true), ["📝", "📝", "📝"]);
+    // A reply that fits is sent as it is, also with an open block.
+    assert_eq!(split_reply("```\na", 6, true), ["```\na"]);
+}
+
+#[test]
+fn a_code_block_goes_on_in_the_next_message() {
+    assert_eq!(
+        split_reply(
+            "Run:\n```rust\nlet a = 1;\nlet b = 2;\n```\nDone.",
+            30,
+            true
+        ),
+        [
+            "Run:\n```rust\nlet a = 1;\n```",
+            "```rust\nlet b = 2;\n```\nDone."
+        ]
+    );
+    // The closing line isn't left for a message of its own.
+    assert_eq!(
+        split_reply("```\naaaa\nbbbb\n```\nThe rest of it", 17, true),
+        ["```\naaaa\nbbbb\n```", "The rest of it"]
+    );
+    // Nor does a block begin at the end of a message.
+    assert_eq!(
+        split_reply("Some words here\n```sh\nls -la\n```", 24, true),
+        ["Some words here\n", "```sh\nls -la\n```"]
+    );
+    // A line of code longer than a message, and a fence inside of a longer one.
+    assert_eq!(
+        split_reply("~~~~\n```\nabcdefghijklmnopqrstuvwx\n~~~~", 26, true),
+        ["~~~~\n```\nabcdefghijkl\n~~~~", "~~~~\nmnopqrstuvwx\n~~~~"]
+    );
+    assert_eq!(
+        split_reply("```\naaaa\nbbbb\n```", 12, false),
+        ["```\naaaa\n", "bbbb\n```"]
+    );
+}
+
+#[test]
+fn split_replies_keep_their_text_and_each_closes_its_blocks() {
+    let lines = [
+        "A line of text with several words in it.",
+        "",
+        "```rust",
+        "    let value = compute(&input);",
+        "```",
+        "文字📝",
+        "~~~",
+        "averylongwordwithoutanyplacetobreakitapartinthemiddle",
+    ];
+    let mut seed = 7u64;
+    for limit in [60, 75, 120] {
+        for _ in 0..400 {
+            let text = (0..30)
+                .map(|_| {
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    lines[(seed >> 33) as usize % lines.len()]
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let messages = split_reply(&text, limit, true);
+            let last = messages.len() - 1;
+            let mut joined = String::new();
+            for (i, message) in messages.iter().enumerate() {
+                let (open, _) = MessageSplit::new(true).open_after(message);
+                assert!(i == last || open.is_none(), "{text:?}\n{message:?}");
+                joined.push_str(message);
+            }
+            // Apart from the lines of the fences, nothing is lost, doubled or moved.
+            let plain = |s: &str| {
+                s.replace("```rust", "")
+                    .replace("```", "")
+                    .replace("~~~", "")
+                    .split_whitespace()
+                    .collect::<String>()
+            };
+            assert_eq!(plain(&joined), plain(&text));
+        }
+    }
+}
+
+#[tokio::test]
+async fn long_telegram_and_discord_replies_keep_code_blocks_formatted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = crate::tests::make_test_core(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let discord = tx.clone();
+    let app = Router::new()
+        .route(
+            "/sendMessage",
+            post(move |Json(body): Json<Value>| async move {
+                tx.send(body).unwrap();
+                Json(json!({"ok":true,"result":{"message_id":1}}))
+            }),
+        )
+        .route(
+            "/channels/7/messages",
+            post(move |Json(body): Json<Value>| async move {
+                discord.send(body).unwrap();
+                Json(json!({"id":"1"}))
+            }),
+        );
+    let server = serve(app, listener).await;
+    let code = (0..300)
+        .map(|i| format!("    let value_{i} = {i};\n"))
+        .collect::<String>();
+    let answer = format!("Here it is:\n\n```rust\n{code}```\n\nThat is all.");
+    for (channel, key, open, close) in [
+        (
+            "telegram",
+            "text",
+            "<pre><code class=\"language-rust\">",
+            "</code></pre>",
+        ),
+        ("discord", "content", "```rust\n", ";\n```"),
+    ] {
+        let t = Transport::new(
+            channel,
+            base.clone(),
+            json!({}),
+            core.remote.http_client(5).unwrap(),
+        );
+        let msg = Inbound {
+            chat: "7".into(),
+            ..Default::default()
+        };
+        t.send(&core.remote, &msg, None, &answer).await.unwrap();
+        let mut count = 0;
+        let mut lines = 0;
+        while let Ok(body) = rx.try_recv() {
+            let text = field(&body, key);
+            assert_eq!(text.matches(open).count(), 1, "{channel}: {text}");
+            assert_eq!(text.matches(close).count(), 1, "{channel}: {text}");
+            for line in text.lines().filter(|l| l.contains("value_")) {
+                assert!(
+                    line.ends_with(';') || line.ends_with(";</code></pre>"),
+                    "{line}"
+                );
+                lines += 1;
+            }
+            count += 1;
+        }
+        assert!(count > 1);
+        assert_eq!(lines, 300, "{channel}");
+    }
+    core.shutdown();
+    server.abort();
+}
