@@ -97,6 +97,12 @@ test('reflects saved modelStatusMap and renders refreshed and custom models with
   expect(app.texts().filter((line) => line === 'shared-id')).toHaveLength(1)
 })
 
+test('uses the HIPS mark for the provider', async () => {
+  const { resolveProviderIcon } = await import('./src/ui/ProviderIcon')
+  const mark = await import('./assets/llm-icons/hips.svg')
+  expect(resolveProviderIcon('hips')).toEqual({ src: mark.default })
+})
+
 test('uses the QuickSilver Pro color mark for the provider', async () => {
   const { resolveProviderIcon } = await import('./src/ui/ProviderIcon')
   const mark = await import('./assets/llm-icons/quicksilverpro.svg')

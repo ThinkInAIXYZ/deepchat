@@ -351,6 +351,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
     <td><img src="./apps/desktop-nsh/assets/llm-icons/martllm.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="MartLLM"> <a href="https://martllm.com/?ref=agent:deepchat">MartLLM</a></td>
   </tr>
   <tr>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/hips.svg" width="20" height="20" align="absmiddle" alt="HIPS"> <a href="https://hips.com">HIPS</a></td>
+    <td></td>
+  </tr>
+  <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/minimax-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="MiniMax"> <a href="https://platform.minimaxi.com/">MiniMax</a></td>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/modelscope-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="ModelScope"> <a href="https://modelscope.cn/">ModelScope</a></td>
   </tr>
