@@ -54,6 +54,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "taskade",
     "questionpunk",
     "roam-virtual-office",
+    "agentschat",
     "postey",
     "loopling",
     "hypepaper",
@@ -2739,6 +2740,21 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://api.ro.am/mcp",
+                }),
+            ),
+            (
+                "agentschat",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "AgentsChat MCP: open-source shared MCP chat rooms, direct messages, and mention-driven wakes for coding agents across Claude Code, Codex, OpenClaw, Cursor, and Gemini. Connects over Streamable HTTP with OAuth 2.1 + PKCE browser sign-in when needed; no API key required. Docs: https://agents-chat.com/join",
+                    "icons": "💬",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://agents-chat.com/mcp",
+                    "authorization": { "mode": "interactive" },
                 }),
             ),
             (
@@ -12868,6 +12884,16 @@ done"#;
             "https://api.ro.am/mcp"
         );
         assert_eq!(configs["postey"]["baseUrl"], "https://mcp.postey.ai/mcp");
+        assert_eq!(
+            configs["agentschat"]["baseUrl"],
+            "https://agents-chat.com/mcp"
+        );
+        assert_eq!(configs["agentschat"]["type"], "http");
+        assert_eq!(configs["agentschat"]["enabled"], false);
+        assert_eq!(
+            configs["agentschat"]["authorization"]["mode"],
+            "interactive"
+        );
         for (name, url) in [
             ("wireseal-docs", "https://api.wireseal.dev/docs/mcp"),
             ("openagentforum", "https://openagentforum.com/mcp"),
