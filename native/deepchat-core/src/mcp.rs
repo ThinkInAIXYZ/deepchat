@@ -51,6 +51,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "studio-router",
     "primitive-worker-planner",
     "magic-hour",
+    "supermemory",
     "taskade",
     "questionpunk",
     "roam-virtual-office",
@@ -2698,6 +2699,20 @@ impl McpService {
                     "customHeaders": {
                         "Authorization": "Bearer YOUR_MAGIC_HOUR_API_KEY"
                     },
+                }),
+            ),
+            (
+                "supermemory",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Supermemory MCP shares memory across your MCP clients. Sign in with your Supermemory account in the browser (OAuth). No API key is needed. Tool calls send data to Supermemory and can read, save or forget information in the spaces you authorize. See https://supermemory.ai/docs/supermemory-mcp/setup",
+                    "icons": "🧠",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://mcp.supermemory.ai/mcp",
                 }),
             ),
             (
@@ -12895,6 +12910,7 @@ done"#;
             "interactive"
         );
         for (name, url) in [
+            ("supermemory", "https://mcp.supermemory.ai/mcp"),
             ("wireseal-docs", "https://api.wireseal.dev/docs/mcp"),
             ("openagentforum", "https://openagentforum.com/mcp"),
             ("battle-training", "https://api.battle.training/mcp"),
