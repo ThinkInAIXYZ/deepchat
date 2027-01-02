@@ -166,14 +166,15 @@ fn build_scope_matcher(path_scope: &[String]) -> Option<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     let mut added = false;
     for raw in path_scope {
-        let trimmed = raw.trim().trim_start_matches("./").replace('\\', "/");
+        let normalized = raw.trim().replace('\\', "/");
+        let trimmed = normalized.trim_start_matches("./");
         if trimmed.is_empty() || trimmed == "." {
             continue;
         }
         let pattern = if trimmed.ends_with('/') {
             format!("{trimmed}**")
         } else if trimmed.contains('*') || trimmed.contains('?') || trimmed.contains('[') {
-            trimmed
+            trimmed.to_string()
         } else {
             format!("{trimmed}/**")
         };
@@ -181,7 +182,7 @@ fn build_scope_matcher(path_scope: &[String]) -> Option<GlobSet> {
             builder.add(glob);
             added = true;
         }
-        if let Ok(exact) = Glob::new(raw.trim().trim_start_matches("./")) {
+        if let Ok(exact) = Glob::new(trimmed) {
             builder.add(exact);
             added = true;
         }
@@ -539,5 +540,48 @@ mod tests {
         let nodes = search_workspace_nodes(root, "**/*").unwrap();
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].name, "helloWorld.ts");
+    }
+
+    #[test]
+    fn path_scope_normalizes_windows_separators_before_stripping_dot_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
+        std::fs::write(
+            dir.path().join("src/helloWorld.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("other/helloWorld.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+
+        let root = dir.path().to_str().unwrap();
+
+        let dir_hits = find_files(root, "helloWorld", &[r".\src".to_string()], 20).unwrap();
+        assert_eq!(dir_hits.len(), 1);
+        assert_eq!(dir_hits[0].path, "src/helloWorld.ts");
+
+        let exact_hits = grep_files(
+            root,
+            "greetUser",
+            &[r".\src\helloWorld.ts".to_string()],
+            0,
+            20,
+            None,
+        )
+        .unwrap();
+        assert_eq!(exact_hits.len(), 1);
+        assert_eq!(exact_hits[0].path, "src/helloWorld.ts");
+
+        let rel_exact_hits =
+            find_files(root, "helloWorld", &[r"src\helloWorld.ts".to_string()], 20).unwrap();
+        assert_eq!(rel_exact_hits.len(), 1);
+        assert_eq!(rel_exact_hits[0].path, "src/helloWorld.ts");
+
+        let dot_slash_hits = find_files(root, "helloWorld", &[r".\".to_string()], 20).unwrap();
+        assert_eq!(dot_slash_hits.len(), 2);
     }
 }
