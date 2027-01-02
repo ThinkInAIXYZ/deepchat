@@ -11272,7 +11272,7 @@ fn validate_renderable_html(html: &str, is_section: bool) -> Result<(), String> 
                 || after.starts_with("//")
             {
                 return Err(
-                    "Remote external resources (http://, https://, //) are blocked in sandboxed html_render. Inline styles/scripts or use /lib/echarts.js."
+                    "Remote resources (http://, https://, //) are blocked in sandboxed html_render. Use inline styles and scripts."
                         .into(),
                 );
             }
