@@ -1704,6 +1704,20 @@ struct MessageSplit {
     within_line: bool,
 }
 
+/// A line of code that a message may end in.
+struct CodeLine {
+    start: usize,
+    fence: CodeFence,
+}
+
+impl CodeLine {
+    /// Whether the line, cut at `end`, would close its block: one that goes on after three
+    /// backticks and a space does.
+    fn closes_at(&self, text: &str, end: usize) -> bool {
+        is_closing_fence(&text[self.start..end], &self.fence)
+    }
+}
+
 impl MessageSplit {
     fn new(fences: bool) -> Self {
         Self {
@@ -1744,7 +1758,7 @@ impl MessageSplit {
         let mut reserved = 0;
         let (mut end, mut open, mut closing);
         loop {
-            end = Self::break_before(text, fitting_end(text, room - reserved, size));
+            end = self.break_before(text, fitting_end(text, room - reserved, size));
             (open, closing) = self.open_after(&text[..end]);
             let over = (units(&text[..end]) + units(&closing)).saturating_sub(room);
             if over == 0 {
@@ -1759,7 +1773,7 @@ impl MessageSplit {
         {
             end = start;
             (open, closing) = (None, String::new());
-        } else if let Some(before) = Self::break_before_mark(text, end) {
+        } else if let Some(before) = self.break_before_mark(text, end) {
             end = before;
             (open, closing) = self.open_after(&text[..end]);
         }
@@ -1788,8 +1802,10 @@ impl MessageSplit {
     /// The last end of a line before `end`, or else of a word, if that isn't too far back. What
     /// follows a word begins the next message, so it must not be a mark that means something else
     /// at the start of a line, like the `#` of a heading.
-    fn break_before(text: &str, end: usize) -> usize {
+    fn break_before(&self, text: &str, end: usize) -> usize {
         let window = &text[..end];
+        let code = self.code_line(text, end);
+        let closes = |i: usize| code.as_ref().is_some_and(|line| line.closes_at(text, i));
         let near = |i: &usize| *i * 2 >= end;
         window
             .rfind('\n')
@@ -1800,24 +1816,41 @@ impl MessageSplit {
                     .rmatch_indices(char::is_whitespace)
                     .map(|(i, s)| i + s.len())
                     .take_while(near)
-                    .find(|i| !begins_with_mark(&text[*i..]))
+                    .find(|i| !begins_with_mark(&text[*i..]) && !closes(*i))
             })
-            .unwrap_or(end)
+            .unwrap_or_else(|| match &code {
+                // Nothing but space for as long as the message: only its marks can be parted.
+                Some(line) if line.closes_at(text, end) => {
+                    let marks = text[line.start..].trim_start();
+                    text.len() - marks.len() + 1
+                }
+                _ => end,
+            })
+    }
+
+    /// The line of code that `end` is in, unless it is the one that closes the block.
+    fn code_line(&self, text: &str, end: usize) -> Option<CodeLine> {
+        let start = text[..end].rfind('\n').map_or(0, |i| i + 1);
+        let (fence, _) = self.open_after(&text[..start]).0?;
+        let line = text[start..].split('\n').next().unwrap_or("");
+        (!is_closing_fence(line, &fence)).then_some(CodeLine { start, fence })
     }
 
     /// Where to end instead of at `end`, within a line, if what is left of that line begins with a
     /// mark: before the last character in front of it that can begin a line.
-    fn break_before_mark(text: &str, end: usize) -> Option<usize> {
+    fn break_before_mark(&self, text: &str, end: usize) -> Option<usize> {
         let start = text[..end].rfind('\n').map_or(0, |i| i + 1);
         if start == end || !begins_with_mark(&text[end..]) {
             return None;
         }
+        let code = self.code_line(text, end);
+        let closes = |i: usize| code.as_ref().is_some_and(|line| line.closes_at(text, i));
         text[start..end]
             .char_indices()
             .rev()
             .map(|(i, c)| (start + i, c))
             .take_while(|(i, _)| *i * 2 >= end)
-            .find(|(i, c)| !c.is_whitespace() && !begins_with_mark(&text[*i..]))
+            .find(|(i, c)| !c.is_whitespace() && !begins_with_mark(&text[*i..]) && !closes(*i))
             .map(|(i, _)| i)
     }
 

@@ -1377,6 +1377,28 @@ fn a_mark_within_a_line_does_not_begin_a_message() {
 }
 
 #[test]
+fn a_line_of_code_cut_after_backticks_does_not_close_its_block() {
+    // Cut at a space, in the middle of the spaces, and where a mark would begin the next message.
+    for (spaces, code) in [(2500, "x"), (9000, "x"), (3980, "x# y ")] {
+        let text = format!("```\n```{}{}\n```", " ".repeat(spaces), code.repeat(3000));
+        let messages = split_reply(&text, 4000, true);
+        let mut shown = 0;
+        for message in &messages {
+            let html = render_telegram_html(message);
+            let (_, rest) = html.split_once("<pre>").unwrap();
+            let (inside, after) = rest.split_once("</pre>").unwrap();
+            assert_eq!(after.trim(), "", "{after:?}");
+            shown += inside.matches('x').count();
+        }
+        assert_eq!(shown, 3000);
+    }
+    // The line that does close the block may be cut.
+    let text = format!("```\na\n```{}\nDone.", " ".repeat(5000));
+    let messages = split_reply(&text, 4000, true);
+    assert_eq!(messages.last().unwrap().trim(), "Done.");
+}
+
+#[test]
 fn split_replies_keep_their_text_and_each_closes_its_blocks() {
     let lines = [
         "A line of text with several words in it.",
@@ -1387,6 +1409,7 @@ fn split_replies_keep_their_text_and_each_closes_its_blocks() {
         "文字📝",
         "~~~",
         "averylongwordwithoutanyplacetobreakitapartinthemiddle",
+        "```                                        `more`",
     ];
     let mut seed = 7u64;
     for limit in [60, 75, 120] {
@@ -1413,6 +1436,7 @@ fn split_replies_keep_their_text_and_each_closes_its_blocks() {
                 s.replace("```rust", "")
                     .replace("```", "")
                     .replace("~~~", "")
+                    .replace('`', "")
                     .split_whitespace()
                     .collect::<String>()
             };
