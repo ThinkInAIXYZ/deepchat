@@ -2082,6 +2082,7 @@ fn convert_markdown_tables_to_code_blocks(text: &str) -> String {
             .and_then(|l| parse_markdown_table_row(l));
         if let (Some(h), Some(s)) = (header, separator)
             && h.len() >= 2
+            && h.len() == s.len()
             && is_markdown_table_separator(&s)
         {
             let mut rows = vec![h];
@@ -2327,12 +2328,15 @@ fn render_telegram_line(line: &str) -> (String, bool) {
     }
 
     let heading_re = Regex::new(r"^(\s*)#{1,6}\s+(.+?)(?:[ \t]+#+)?\s*$").unwrap();
-    if let Some(cap) = heading_re.captures(&working) {
-        working = format!("{}**{}**", &cap[1], &cap[2]);
+    let heading = heading_re
+        .captures(&working)
+        .map(|cap| (cap[1].to_string(), cap[2].to_string()));
+    if let Some((_, title)) = &heading {
+        working.clone_from(title);
+    } else {
+        let list_re = Regex::new(r"^(\s*)[-*+]\s+").unwrap();
+        working = list_re.replace(&working, "$1• ").into_owned();
     }
-
-    let list_re = Regex::new(r"^(\s*)[-*+]\s+").unwrap();
-    working = list_re.replace(&working, "$1• ").into_owned();
 
     let escaped = escape_telegram_html(&working);
 
@@ -2350,6 +2354,12 @@ fn render_telegram_line(line: &str) -> (String, bool) {
 
     let strike_re = Regex::new(r"~~([^~\n]+)~~").unwrap();
     formatted = strike_re.replace_all(&formatted, "<s>$1</s>").into_owned();
+
+    // A heading is bold as a whole, so bold parts inside it need no tags of their own.
+    if let Some((indent, _)) = heading {
+        let title = formatted.replace("<b>", "").replace("</b>", "");
+        formatted = format!("{indent}<b>{title}</b>");
+    }
 
     // Restore protected link hrefs.
     for (idx, url) in link_urls.iter().enumerate() {
@@ -2951,6 +2961,15 @@ mod tests {
     }
 
     #[test]
+    fn telegram_tables_need_as_many_separator_cells_as_header_cells() {
+        let text = "**Name** | Status | Notes\n--- | --- |\nTea | ok | hot";
+        assert_eq!(convert_markdown_tables_to_code_blocks(text), text);
+
+        let table = "Name | Status\n--- | --- |\nTea | ok";
+        assert!(convert_markdown_tables_to_code_blocks(table).starts_with("```\n"));
+    }
+
+    #[test]
     fn telegram_tables_keep_escaped_pipes_and_short_rows() {
         let html =
             render_telegram_html("| Today | Qty |\n| --- | --- |\nCoffee \\| tea\n| Sleep | 2 |");
@@ -2973,6 +2992,18 @@ mod tests {
         assert_eq!(
             render_telegram_html("## C#\n### Examples ###\n## C#\t##  "),
             "<b>C#</b>\n<b>Examples</b>\n<b>C#</b>"
+        );
+    }
+
+    #[test]
+    fn telegram_headings_show_no_stars_for_bold_text() {
+        assert_eq!(
+            render_telegram_html("### **Summary**\n## 1. **Setup** and *use*\n# 2 * 3 = 6"),
+            "<b>Summary</b>\n<b>1. Setup and <i>use</i></b>\n<b>2 * 3 = 6</b>"
+        );
+        assert_eq!(
+            render_telegram_html("# + Release notes\n+ item"),
+            "<b>+ Release notes</b>\n• item"
         );
     }
 

@@ -47,6 +47,8 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "aiapi-network",
     "tokendance",
     "quicksilverpro",
+    "stochedge",
+    "lxmone",
     "anonrouter",
     "cheaper-inference",
     "api-route",
@@ -142,6 +144,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
 
 const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
     "tokendance",
+    "lxmone",
     "cheaper-inference",
     "api-route",
     "atlascloud",
@@ -200,6 +203,7 @@ const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
     "trace-engine",
     "oaklm",
     "haryai",
+    "stochedge",
     "sidehop",
     "cysuo",
     "genmagic",
@@ -1332,6 +1336,28 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
         "https://api.quicksilverpro.io/v1",
     ),
     preset(
+        "stochedge",
+        "StochEdge",
+        "openai-completions",
+        "https://api.stochedge.com/v1",
+        "https://www.stochedge.com",
+        "https://www.stochedge.com/tokens",
+        "https://docs.stochedge.com",
+        "https://www.stochedge.com/models",
+        "https://api.stochedge.com/v1",
+    ),
+    preset(
+        "lxmone",
+        "lxmone.xyz",
+        "openai-completions",
+        "https://lxmone.xyz/v1",
+        "https://lxmone.xyz",
+        "https://lxmone.xyz/keys",
+        "https://lxmone.xyz/docs/",
+        "https://lxmone.xyz/model-plaza",
+        "https://lxmone.xyz/v1",
+    ),
+    preset(
         "beatapi",
         "BeatAPI",
         "openai-completions",
@@ -2361,6 +2387,47 @@ fn is_non_chat_catalog_model_id(model_id: &str) -> bool {
         .any(|pattern| lower.contains(pattern))
 }
 
+fn is_lxmone_image_model_id(lower: &str) -> bool {
+    lower.contains("gpt-image")
+        || lower.contains("seedream")
+        || lower.contains("nano-banana")
+        || lower.contains("imagen")
+        || lower.contains("dall-e")
+        || lower.starts_with("flux")
+}
+
+fn is_lxmone_unsupported_media_model_id(lower: &str) -> bool {
+    lower.ends_with("-edit")
+        || lower.contains("embed")
+        || lower.contains("rerank")
+        || lower.contains("audio")
+        || lower.contains("speech")
+        || lower.contains("tts")
+        || lower.contains("whisper")
+        || lower.contains("-asr")
+        || lower.contains("transcri")
+        || lower.contains("music")
+        || lower.contains("suno")
+        || lower.contains("video")
+        || lower.contains("seedance")
+        || lower.contains("happywan")
+        || lower.starts_with("wan2")
+        || lower.starts_with("wan3")
+        || lower.starts_with("sd-2.")
+        || lower.starts_with("sd2.")
+        || lower.contains("omni-flash")
+        || lower.contains("gemini-omni-")
+        || lower.contains("veo")
+        || lower.contains("kling")
+        || lower.contains("vidu")
+        || lower.contains("sora")
+        || lower.contains("runway")
+        || lower.contains("luma")
+        || lower.contains("pixverse")
+        || lower.contains("hailuo")
+        || lower.contains("minimax-h")
+}
+
 fn provider_db_backed_config(provider_id: &str) -> Option<(&'static str, &'static str)> {
     let lower = provider_id.trim().to_ascii_lowercase();
     PROVIDER_DB_BACKED_PROVIDERS
@@ -2421,6 +2488,113 @@ fn bundled_preset_models_for_provider(provider_id: &str) -> Vec<Value> {
             "maxTokens": 16000,
             "description": "TypeSafe's System One decision model, served through Workers AI.",
         })],
+        "lxmone" => vec![
+            json!({
+                "id": "gpt-6.2-sol",
+                "name": "GPT-6.2 Sol",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": true,
+                "functionCall": true,
+                "reasoning": true,
+                "enableSearch": false,
+                "type": "chat",
+                "contextLength": 1_050_000,
+                "maxTokens": 128_000,
+            }),
+            json!({
+                "id": "gemini-4-hydrogen",
+                "name": "Gemini 4 Hydrogen",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": true,
+                "functionCall": true,
+                "reasoning": true,
+                "enableSearch": true,
+                "type": "chat",
+                "contextLength": 1_048_576,
+                "maxTokens": 65_536,
+            }),
+            json!({
+                "id": "claude-fable-5-1-kiro",
+                "name": "Claude Fable 5.1",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": true,
+                "functionCall": true,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "chat",
+                "contextLength": 1_000_000,
+                "maxTokens": 128_000,
+            }),
+            json!({
+                "id": "claude-opus-5-5-kiro",
+                "name": "Claude Opus 5.5",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": true,
+                "functionCall": true,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "chat",
+                "contextLength": 1_000_000,
+                "maxTokens": 128_000,
+            }),
+            json!({
+                "id": "seedream-5.5",
+                "name": "Seedream 5.5",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": false,
+                "functionCall": false,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "imageGeneration",
+                "contextLength": 32_000,
+                "maxTokens": 4_096,
+            }),
+            json!({
+                "id": "gpt-image-2.6",
+                "name": "GPT Image 2.6",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": false,
+                "functionCall": false,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "imageGeneration",
+                "contextLength": 32_000,
+                "maxTokens": 4_096,
+            }),
+            json!({
+                "id": "nano-banana-3",
+                "name": "Nano Banana 3",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": false,
+                "functionCall": false,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "imageGeneration",
+                "contextLength": 32_000,
+                "maxTokens": 4_096,
+            }),
+        ],
         _ => Vec::new(),
     }
 }
@@ -3432,6 +3606,34 @@ pub struct ProviderCatalogService {
     mcp: OnceLock<Weak<crate::mcp::McpService>>,
 }
 
+fn apply_saved_model_status(models: &mut [Value], status_map: &HashMap<String, bool>) {
+    for model in models {
+        let enabled = model
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|mid| status_map.get(mid).copied())
+            .unwrap_or(false);
+        model["enabled"] = json!(enabled);
+    }
+}
+
+fn merge_custom_models_by_id(mut base: Vec<Value>, custom_models: &[Value]) -> Vec<Value> {
+    if custom_models.is_empty() {
+        return base;
+    }
+    let custom_ids: HashSet<&str> = custom_models
+        .iter()
+        .filter_map(|m| m.get("id").and_then(Value::as_str))
+        .collect();
+    base.retain(|m| {
+        m.get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| !custom_ids.contains(id))
+    });
+    base.extend_from_slice(custom_models);
+    base
+}
+
 impl ProviderCatalogService {
     pub fn new(
         storage: Arc<StorageRuntime>,
@@ -3816,6 +4018,31 @@ impl ProviderCatalogService {
                 return Some((up_id.to_string(), found.clone()));
             }
         }
+        // StochEdge exposes unprefixed official vendor model IDs (claude-*, gpt-*, gemini-*).
+        if provider_id.eq_ignore_ascii_case("stochedge") {
+            let lower = model_id.to_ascii_lowercase();
+            let up_id = if lower.starts_with("claude-") {
+                Some("anthropic")
+            } else if lower.starts_with("gpt-") {
+                Some("openai")
+            } else if lower.starts_with("gemini-") {
+                Some("google")
+            } else {
+                None
+            };
+            if let Some(up_id) = up_id
+                && let Some(models) = db
+                    .providers
+                    .get(up_id)
+                    .and_then(|e| e.get("models"))
+                    .and_then(Value::as_array)
+                && let Some(found) = models
+                    .iter()
+                    .find(|m| m.get("id").and_then(Value::as_str) == Some(model_id))
+            {
+                return Some((up_id.to_string(), found.clone()));
+            }
+        }
         None
     }
 
@@ -4044,6 +4271,51 @@ impl ProviderCatalogService {
         if provider_id.eq_ignore_ascii_case("quicksilverpro") && lower == "deepseek-v4.1-flash-1214"
         {
             caps.vision = true;
+        }
+        // Fallback when bundled model-db is absent or has not yet added a new StochEdge model.
+        if provider_id.eq_ignore_ascii_case("stochedge") {
+            let is_claude_5 = lower.starts_with("claude-opus-5")
+                || lower.starts_with("claude-sonnet-5")
+                || lower.starts_with("claude-haiku-5")
+                || lower.starts_with("claude-fable-5");
+            if is_claude_5 || lower.starts_with("gpt-6") {
+                caps.vision = true;
+            }
+            if is_claude_5 || lower.starts_with("gpt-6") || lower.starts_with("gemini-4") {
+                caps.reasoning = true;
+            }
+        }
+        if provider_id.eq_ignore_ascii_case("lxmone") {
+            if is_lxmone_image_model_id(&lower) {
+                caps.model_type = "imageGeneration".into();
+                caps.vision = false;
+                caps.function_call = false;
+                caps.reasoning = false;
+            } else if lower == "gpt-6.2-sol" {
+                caps.vision = true;
+                caps.reasoning = true;
+                caps.context_length = 1_050_000;
+                caps.max_tokens = 128_000;
+                caps.derived_max_tokens = false;
+            } else if lower == "gemini-4-hydrogen" {
+                caps.vision = true;
+                caps.reasoning = true;
+                caps.enable_search = true;
+                caps.context_length = 1_048_576;
+                caps.max_tokens = 65_536;
+                caps.derived_max_tokens = false;
+            } else if matches!(
+                lower.as_str(),
+                "claude-fable-5-1-kiro" | "claude-opus-5-5-kiro"
+            ) {
+                caps.vision = true;
+                caps.reasoning = false;
+                caps.context_length = 1_000_000;
+                caps.max_tokens = 128_000;
+                caps.derived_max_tokens = false;
+            }
+            // Bundled limits are provider defaults, just like refreshed model facts.
+            caps.max_tokens = caps.max_tokens.min(DERIVED_MODEL_MAX_TOKENS_CAP);
         }
         if is_text_only_input_provider(provider_id) {
             caps.vision = false;
@@ -7280,6 +7552,71 @@ impl ProviderCatalogService {
             models.retain(|model| model["type"] == "chat");
             return Ok(models);
         }
+        if pid_lower == "lxmone" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if model_id.is_empty()
+                    || item.get("available").and_then(Value::as_bool) == Some(false)
+                    || seen.contains(model_id)
+                {
+                    continue;
+                }
+                let lower = model_id.to_ascii_lowercase();
+                if lower.ends_with("-edit") {
+                    continue;
+                }
+                let declared_kind = item
+                    .get("purpose")
+                    .or_else(|| item.get("type"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let kind = match declared_kind.as_deref() {
+                    Some("video" | "audio" | "embedding" | "embeddings" | "rerank") => continue,
+                    Some("image") => "imageGeneration",
+                    Some("language" | "text" | "chat") => "chat",
+                    _ if is_lxmone_image_model_id(&lower) => "imageGeneration",
+                    _ if is_lxmone_unsupported_media_model_id(&lower) => continue,
+                    _ => "chat",
+                };
+                seen.insert(model_id.to_owned());
+                let caps = self.resolve_model_capabilities(provider_id, model_id);
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model_id);
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": name,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": kind,
+                    "isCustom": false,
+                    "vision": kind == "chat" && caps.vision,
+                    "functionCall": kind == "chat" && caps.function_call,
+                    "reasoning": kind == "chat" && caps.reasoning,
+                    "enableSearch": kind == "chat" && caps.enable_search,
+                    "contextLength": caps.context_length,
+                });
+                if let Some(ctx) = positive_u64(item.get("context_length")) {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(max) = positive_u64(item.get("max_output_tokens"))
+                    .or_else(|| positive_u64(item.get("max_tokens")))
+                {
+                    entry["maxTokens"] = json!(max);
+                } else if !caps.derived_max_tokens {
+                    entry["maxTokens"] = json!(caps.max_tokens);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
         if pid_lower == "oaklm" {
             return Ok(self.discover_openai_derived_models(provider_id, "openrouter", &records));
         }
@@ -7319,6 +7656,13 @@ impl ProviderCatalogService {
                 continue;
             }
             if pid_lower == "nodecode" && model_id != "nodecode-cyber-v1" {
+                continue;
+            }
+            if pid_lower == "stochedge"
+                && !item["supported_endpoint_types"]
+                    .as_array()
+                    .is_some_and(|types| types.iter().any(|t| t == "openai"))
+            {
                 continue;
             }
             if pid_lower == "llmhub" {
@@ -7542,11 +7886,14 @@ impl ProviderCatalogService {
                 }
             }
 
-            seen.insert(model_id.to_string());
             let caps = self.resolve_model_capabilities(provider_id, model_id);
             let model_type = endpoint_outcome
                 .model_type
                 .unwrap_or(caps.model_type.as_str());
+            if pid_lower == "stochedge" && model_type != "chat" {
+                continue;
+            }
+            seen.insert(model_id.to_string());
             let group = if pid_lower == "zenmux" {
                 "ZenMux"
             } else {
@@ -8101,7 +8448,13 @@ impl ProviderCatalogService {
 
         if matches!(
             pid_lower.as_str(),
-            "nodecode" | "llmhub" | "trace-engine" | "aiapi-network" | "quicksilverpro"
+            "nodecode"
+                | "llmhub"
+                | "trace-engine"
+                | "aiapi-network"
+                | "quicksilverpro"
+                | "stochedge"
+                | "lxmone"
         ) && self.resolve_provider_secret(&p).trim().is_empty()
         {
             return Err("API key is required".into());
@@ -8360,13 +8713,24 @@ impl ProviderCatalogService {
         Ok(self.list_models_for_provider(provider_id)?.0)
     }
 
+    fn has_successful_remote_refresh(&self, provider_id: &str) -> Result<bool, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let row: Option<(Option<i64>, Option<String>)> = conn
+                .query_row(
+                    "SELECT fetched_at, source FROM provider_catalog_state WHERE provider_id = ?1",
+                    params![provider_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            Ok(matches!(
+                row,
+                Some((Some(_), Some(ref src))) if src == "remote"
+            ))
+        })
+    }
+
     fn build_catalog_snapshot(&self, provider_id: &str) -> Result<Value, String> {
-        let (pm, cm) = self.list_models_for_provider(provider_id)?;
-        let mut models = pm;
-        if models.is_empty() {
-            models = self.db_models_for_provider(provider_id);
-        }
-        models.extend(cm);
         let (revision, fetched_at, source, last_error_code) = with_main_db(
             &self.storage,
             &self.main_db_handle,
@@ -8383,6 +8747,16 @@ impl ProviderCatalogService {
                 Ok(row.unwrap_or((1, None, Some("provider-db".into()), None)))
             },
         )?;
+        let has_remote_refresh = fetched_at.is_some() && source.as_deref() == Some("remote");
+        let (pm, cm) = self.list_models_for_provider(provider_id)?;
+        let mut models = pm;
+        if models.is_empty() && !(provider_id.eq_ignore_ascii_case("lxmone") && has_remote_refresh)
+        {
+            let status_map = self.load_model_status_map(provider_id)?;
+            models = self.db_models_for_provider(provider_id);
+            apply_saved_model_status(&mut models, &status_map);
+        }
+        let models = merge_custom_models_by_id(models, &cm);
         let status = if last_error_code.is_some() {
             "error"
         } else if fetched_at.is_some() {
@@ -9035,8 +9409,20 @@ impl ProviderCatalogService {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 Some((|| {
                     let (pm, cm) = self.list_models_for_provider(pid)?;
-                    let db_models = self.db_models_for_provider(pid);
                     let status_map = self.load_model_status_map(pid)?;
+                    let db_models = if pid.eq_ignore_ascii_case("lxmone") {
+                        let has_remote_refresh = self.has_successful_remote_refresh(pid)?;
+                        let base = if !pm.is_empty() || has_remote_refresh {
+                            pm.clone()
+                        } else {
+                            let mut bundled = self.db_models_for_provider(pid);
+                            apply_saved_model_status(&mut bundled, &status_map);
+                            bundled
+                        };
+                        merge_custom_models_by_id(base, &cm)
+                    } else {
+                        self.db_models_for_provider(pid)
+                    };
                     Ok(json!({
                         "catalog": {
                             "providerModels": pm,
@@ -9051,7 +9437,9 @@ impl ProviderCatalogService {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 Some((|| {
                     let (mut pm, cm) = self.list_models_for_provider(pid)?;
-                    if pm.is_empty() {
+                    let skip_bundled_fallback = pid.eq_ignore_ascii_case("lxmone")
+                        && self.has_successful_remote_refresh(pid)?;
+                    if pm.is_empty() && !skip_bundled_fallback {
                         let status_map = self.load_model_status_map(pid)?;
                         for mut m in self.db_models_for_provider(pid) {
                             let mid = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -9061,8 +9449,13 @@ impl ProviderCatalogService {
                             }
                         }
                     }
-                    pm.extend(cm);
-                    let enabled: Vec<Value> = pm
+                    let combined = if pid.eq_ignore_ascii_case("lxmone") {
+                        merge_custom_models_by_id(pm, &cm)
+                    } else {
+                        pm.extend(cm);
+                        pm
+                    };
+                    let enabled: Vec<Value> = combined
                         .into_iter()
                         .filter(|m| m.get("enabled").and_then(Value::as_bool).unwrap_or(false))
                         .collect();
@@ -14212,7 +14605,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 149);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 151);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -14325,11 +14718,68 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 95);
-        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 72);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 97);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 74);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
         assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 28);
+    }
+
+    #[test]
+    fn stochedge_resolves_bundled_vendor_model_capabilities() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+        let storage = Arc::new(StorageRuntime::start(tmp.path().to_path_buf()).unwrap());
+        let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            tmp.path().to_path_buf(),
+            tmp.path().to_path_buf(),
+            repo_resources,
+            "1.2.1-test".into(),
+            Some([9u8; 32]),
+            Arc::new(|_, _| {}),
+            Arc::new(StandaloneHostBridge),
+        ));
+        let oauth = Arc::new(OAuthManager::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+        ));
+        let svc = ProviderCatalogService::new(storage, handle, ctx, oauth);
+        let providers = svc.list_providers_raw().unwrap();
+        let stochedge = providers.iter().find(|p| p.id == "stochedge").unwrap();
+
+        let models = svc
+            .discover_models_from_payload(
+                stochedge,
+                &json!({"data":[
+                    {"id":"claude-opus-5-6","owned_by":"claude","supported_endpoint_types":["anthropic","openai"]},
+                    {"id":"gpt-6.3-astra","owned_by":"openai","supported_endpoint_types":["openai"]},
+                    {"id":"gemini-4-neon","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(models.len(), 3);
+        for refreshed in [false, true] {
+            if refreshed {
+                svc.persist_discovered_models("stochedge", &models, "remote")
+                    .unwrap();
+            }
+            for (model, expected_ctx) in models.iter().zip([1_000_000u64, 1_050_000, 1_048_576]) {
+                let id = model["id"].as_str().unwrap();
+                assert_eq!(model["vision"], true, "{id}");
+                assert_eq!(model["reasoning"], true, "{id}");
+                assert_eq!(model["functionCall"], true, "{id}");
+                assert_eq!(model["contextLength"], expected_ctx, "{id}");
+                let (caps, _) = svc.generation_profile("stochedge", id, &json!({}));
+                assert!(caps.vision, "{id} refreshed={refreshed}");
+                assert!(caps.reasoning, "{id} refreshed={refreshed}");
+                assert_eq!(
+                    caps.context_length, expected_ctx,
+                    "{id} refreshed={refreshed}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -14635,6 +15085,7 @@ mod tests {
             ("llmhub", "llmhub.com.cn"),
             ("aiapi-network", "aiapi.network"),
             ("quicksilverpro", "quicksilverpro.io"),
+            ("stochedge", "stochedge.com"),
             ("nodecode", "nodecode.ai"),
             ("haryai", "haryai.com"),
             ("oaklm", "oaklm.com"),
@@ -14687,6 +15138,19 @@ mod tests {
                 .unwrap_err()
                 .contains("API key")
         );
+        {
+            let mut lxmone_live = preset("lxmone").clone();
+            assert_eq!(lxmone_live.base_url, "https://lxmone.xyz/v1");
+            lxmone_live.base_url = format!("http://{addr}/v1/");
+            for (key, ok) in [("test-key", true), ("invalid", false)] {
+                lxmone_live.api_key = key.into();
+                let check = svc
+                    .test_connection_for_provider(&lxmone_live)
+                    .await
+                    .unwrap();
+                assert_eq!(check["isOk"], ok, "lxmone");
+            }
+        }
         srv.abort();
 
         let models = svc
@@ -14742,6 +15206,235 @@ mod tests {
             }
         }
 
+        let lxmone = preset("lxmone").clone();
+        assert_eq!(lxmone.name, "lxmone.xyz");
+        assert!(!lxmone.enable);
+        assert!(lxmone.api_key.is_empty());
+        assert_eq!(lxmone.api_type, "openai-completions");
+        assert_eq!(lxmone.base_url, "https://lxmone.xyz/v1");
+        assert_eq!(
+            lxmone
+                .extra
+                .pointer("/websites/docs")
+                .and_then(Value::as_str),
+            Some("https://lxmone.xyz/docs/")
+        );
+        assert_eq!(
+            lxmone
+                .extra
+                .pointer("/websites/apiKey")
+                .and_then(Value::as_str),
+            Some("https://lxmone.xyz/keys")
+        );
+        assert!(
+            svc.refresh_remote_models("lxmone")
+                .await
+                .unwrap_err()
+                .contains("API key")
+        );
+        let lxmone_empty = svc.test_connection_for_provider(&lxmone).await.unwrap();
+        assert_eq!(lxmone_empty["isOk"], false);
+
+        let bundled = svc.db_models_for_provider("lxmone");
+        let bundled_ids: Vec<_> = bundled.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            bundled_ids,
+            [
+                "gpt-6.2-sol",
+                "gemini-4-hydrogen",
+                "claude-fable-5-1-kiro",
+                "claude-opus-5-5-kiro",
+                "seedream-5.5",
+                "gpt-image-2.6",
+                "nano-banana-3",
+            ]
+        );
+        assert!(bundled.iter().all(|m| m["enabled"] == false));
+
+        let lxmone_discovered = svc
+            .discover_models_from_payload(
+                &lxmone,
+                &json!({"data":[
+                    {"id":"gpt-6.2-sol"},
+                    {"id":"gemini-4-hydrogen"},
+                    {"id":"claude-fable-5-1-kiro"},
+                    {"id":"claude-opus-5-5-kiro"},
+                    {"id":"seedream-5.5"},
+                    {"id":"gpt-image-2.6"},
+                    {"id":"nano-banana-3"},
+                    {"id":"gpt-image-2.6-edit"},
+                    {"id":"seedance-2.6-flash"},
+                    {"id":"happywan"},
+                    {"id":"wan3.0-video"},
+                    {"id":"veo-3-video","purpose":"video"},
+                    {"id":"whisper-1","purpose":"audio"},
+                    {"id":"text-embedding-3-small"},
+                    {"id":"unavailable-model","available":false}
+                ]}),
+            )
+            .unwrap();
+        let discovered_ids: Vec<_> = lxmone_discovered
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            discovered_ids,
+            [
+                "gpt-6.2-sol",
+                "gemini-4-hydrogen",
+                "claude-fable-5-1-kiro",
+                "claude-opus-5-5-kiro",
+                "seedream-5.5",
+                "gpt-image-2.6",
+                "nano-banana-3",
+            ]
+        );
+        assert_eq!(lxmone_discovered[0]["type"], "chat");
+        assert_eq!(lxmone_discovered[0]["vision"], true);
+        assert_eq!(lxmone_discovered[2]["type"], "chat");
+        assert_eq!(lxmone_discovered[2]["vision"], true);
+        assert_eq!(lxmone_discovered[2]["reasoning"], false);
+        assert_eq!(lxmone_discovered[4]["type"], "imageGeneration");
+        assert_eq!(lxmone_discovered[5]["type"], "imageGeneration");
+        assert_eq!(lxmone_discovered[6]["type"], "imageGeneration");
+
+        // Pre-refresh: enabling a bundled lxmone model applies saved model_status
+        // in both build_catalog_snapshot and models.getProviderCatalog.
+        svc.handle_route(
+            "models.setStatus",
+            &json!({"providerId": "lxmone", "modelId": "gpt-6.2-sol", "enabled": true}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let pre_snap = svc
+            .handle_route("providers.catalog.get", &json!({"providerId": "lxmone"}))
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_snap_models = pre_snap["catalog"]["models"].as_array().unwrap();
+        assert_eq!(pre_snap_models.len(), 7);
+        assert_eq!(pre_snap_models[0]["id"], "gpt-6.2-sol");
+        assert_eq!(pre_snap_models[0]["enabled"], true);
+        assert!(pre_snap_models[1..].iter().all(|m| m["enabled"] == false));
+
+        let pre_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_db_models = pre_cat["catalog"]["dbProviderModels"].as_array().unwrap();
+        assert_eq!(pre_db_models.len(), 7);
+        assert_eq!(pre_db_models[0]["id"], "gpt-6.2-sol");
+        assert_eq!(pre_db_models[0]["enabled"], true);
+        assert!(pre_db_models[1..].iter().all(|m| m["enabled"] == false));
+
+        // Post-refresh: persisted remote catalog replaces the static bundle in settings
+        // while preserving saved model_status.
+        let config_key = json!({"providerId": "lxmone", "modelId": "gpt-6.2-sol"});
+        let before = svc
+            .handle_route("models.getConfig", &config_key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(before["config"]["maxTokens"], 32_000);
+        let remote_subset = svc
+            .discover_models_from_payload(
+                &lxmone,
+                &json!({"data":[
+                    {"id":"gpt-6.2-sol"},
+                    {"id":"gpt-6.3-astra"}
+                ]}),
+            )
+            .unwrap();
+        svc.persist_discovered_models("lxmone", &remote_subset, "remote")
+            .unwrap();
+        let after = svc
+            .handle_route("models.getConfig", &config_key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after["config"]["maxTokens"], before["config"]["maxTokens"]);
+        let post_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let post_db_models = post_cat["catalog"]["dbProviderModels"].as_array().unwrap();
+        let post_ids: Vec<_> = post_db_models
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(post_ids, ["gpt-6.2-sol", "gpt-6.3-astra"]);
+        assert_eq!(post_db_models[0]["enabled"], true);
+        assert_eq!(post_db_models[1]["enabled"], false);
+
+        let post_snap = svc
+            .handle_route("providers.catalog.get", &json!({"providerId": "lxmone"}))
+            .await
+            .unwrap()
+            .unwrap();
+        let post_snap_ids: Vec<_> = post_snap["catalog"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(post_snap_ids, ["gpt-6.2-sol", "gpt-6.3-astra"]);
+
+        let models = svc
+            .discover_models_from_payload(
+                preset("stochedge"),
+                &json!({"data":[
+                    {"id":"claude-opus-5-6","owned_by":"claude","supported_endpoint_types":["anthropic","openai"]},
+                    {"id":"gpt-6.3-astra","owned_by":"openai","supported_endpoint_types":["openai"]},
+                    {"id":"gemini-4-neon","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]},
+                    {"id":"gemini-2.0-flash-lite","owned_by":"google gemini","supported_endpoint_types":["gemini","openai"]},
+                    {"id":"responses-only","owned_by":"openai","supported_endpoint_types":["openai-response"]},
+                    {"id":"text-embedding-ada-002","owned_by":"openai","supported_endpoint_types":["embeddings"]},
+                    {"id":"text-embedding-3-small","owned_by":"openai","supported_endpoint_types":["openai","embeddings"]},
+                    {"id":"text-embedding-3-large","owned_by":"openai"},
+                    {"id":"gpt-image-1","owned_by":"openai","supported_endpoint_types":["openai"]},
+                    {"id":"untagged","owned_by":"openai"}
+                ]}),
+            )
+            .unwrap();
+        let ids: Vec<_> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            [
+                "claude-opus-5-6",
+                "gpt-6.3-astra",
+                "gemini-4-neon",
+                "gemini-2.0-flash-lite"
+            ]
+        );
+        for refreshed in [false, true] {
+            if refreshed {
+                svc.persist_discovered_models("stochedge", &models, "remote")
+                    .unwrap();
+            }
+            for (model, expected_reasoning) in models.iter().zip([true, true, true, false]) {
+                let id = model["id"].as_str().unwrap();
+                assert_eq!(model["providerId"], "stochedge", "{id}");
+                assert_eq!(model["vision"], true, "{id}");
+                assert_eq!(model["reasoning"], expected_reasoning, "{id}");
+                assert_eq!(model["functionCall"], true, "{id}");
+                let (caps, _) = svc.generation_profile("stochedge", id, &json!({}));
+                assert!(caps.vision, "{id} refreshed={refreshed}");
+                assert_eq!(
+                    caps.reasoning, expected_reasoning,
+                    "{id} refreshed={refreshed}"
+                );
+            }
+        }
+
         let models = svc
             .discover_models_from_payload(
                 preset("spicyapi"),
@@ -14771,6 +15464,255 @@ mod tests {
         assert_eq!(models[0]["vision"], true);
         assert_eq!(models[1]["name"], "b");
         assert_eq!(models[1]["vision"], false);
+    }
+
+    #[tokio::test]
+    async fn lxmone_presets_saved_status_refresh_and_custom_override() {
+        let payload = Arc::new(std::sync::Mutex::new(json!({"data": []})));
+        let payload_state = Arc::clone(&payload);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/v1/models",
+            get(move |headers: HeaderMap| {
+                let payload_state = Arc::clone(&payload_state);
+                async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        == Some("Bearer test-key")
+                    {
+                        let body = payload_state.lock().unwrap().to_string();
+                        (StatusCode::OK, body)
+                    } else {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            r#"{"error":{"message":"invalid key"}}"#.to_string(),
+                        )
+                    }
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+        svc.handle_route(
+            "providers.update",
+            &json!({
+                "providerId": "lxmone",
+                "updates": {
+                    "baseUrl": format!("http://{addr}/v1"),
+                    "apiKey": "test-key",
+                    "enable": true
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        // (a) Before the first refresh, enabling a bundled model applies saved status across
+        // providers.catalog.list, models.getProviderCatalog.dbProviderModels, and models.listRuntime.
+        svc.handle_route(
+            "models.setStatus",
+            &json!({"providerId": "lxmone", "modelId": "gpt-6.2-sol", "enabled": true}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let pre_list = svc
+            .handle_route(
+                "providers.catalog.list",
+                &json!({"providerIds": ["lxmone"]}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_snap = &pre_list["catalogs"][0];
+        assert_eq!(pre_snap["source"], "provider-db");
+        assert_eq!(pre_snap["status"], "unknown");
+        let pre_snap_models = pre_snap["models"].as_array().unwrap();
+        assert_eq!(pre_snap_models.len(), 7);
+        assert_eq!(pre_snap_models[0]["id"], "gpt-6.2-sol");
+        assert_eq!(pre_snap_models[0]["enabled"], true);
+        assert!(pre_snap_models[1..].iter().all(|m| m["enabled"] == false));
+
+        let pre_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_db_models = pre_cat["catalog"]["dbProviderModels"].as_array().unwrap();
+        assert_eq!(pre_db_models.len(), 7);
+        assert_eq!(pre_db_models[0]["id"], "gpt-6.2-sol");
+        assert_eq!(pre_db_models[0]["enabled"], true);
+        assert!(pre_db_models[1..].iter().all(|m| m["enabled"] == false));
+
+        let pre_runtime = svc
+            .handle_route("models.listRuntime", &json!({"providerId": "lxmone"}))
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_runtime_ids: Vec<_> = pre_runtime["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(pre_runtime_ids, ["gpt-6.2-sol"]);
+
+        // (b) Successful refresh returning 1 disabled model replaces the 7 presets in settings.
+        *payload.lock().unwrap() = json!({"data": [{"id": "new-chat"}]});
+        let refreshed = svc.refresh_remote_models("lxmone").await.unwrap();
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0]["id"], "new-chat");
+        assert_eq!(refreshed[0]["enabled"], false);
+
+        let after_one_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let after_one_db = after_one_cat["catalog"]["dbProviderModels"]
+            .as_array()
+            .unwrap();
+        assert_eq!(after_one_db.len(), 1);
+        assert_eq!(after_one_db[0]["id"], "new-chat");
+        assert_eq!(after_one_db[0]["enabled"], false);
+
+        // (c) Successful refresh returning only an explicitly unavailable model reports remote/fresh
+        // with empty provider rows (no stale presets) and excludes the previously enabled model.
+        *payload.lock().unwrap() = json!({"data": [{"id": "gpt-6.2-sol", "available": false}]});
+        let empty_refreshed = svc.refresh_remote_models("lxmone").await.unwrap();
+        assert!(empty_refreshed.is_empty());
+
+        let empty_list = svc
+            .handle_route(
+                "providers.catalog.list",
+                &json!({"providerIds": ["lxmone"]}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let empty_snap = &empty_list["catalogs"][0];
+        assert_eq!(empty_snap["source"], "remote");
+        assert_eq!(empty_snap["status"], "fresh");
+        assert!(empty_snap["models"].as_array().unwrap().is_empty());
+
+        let empty_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            empty_cat["catalog"]["dbProviderModels"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let empty_runtime = svc
+            .handle_route("models.listRuntime", &json!({"providerId": "lxmone"}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(empty_runtime["models"].as_array().unwrap().is_empty());
+
+        // (d) Custom model sharing an ID overrides bundled/remote rows without duplicating IDs,
+        // while distinct custom models remain preserved across both pre-refresh and empty refreshes.
+        let tmp2 = tempfile::tempdir().unwrap();
+        let svc2 = make_test_provider_service(tmp2.path());
+        svc2.handle_route(
+            "models.saveCustom",
+            &json!({
+                "providerId": "lxmone",
+                "model": {"id": "gpt-6.2-sol", "name": "Custom GPT-6.2 Sol"}
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        svc2.handle_route(
+            "models.saveCustom",
+            &json!({
+                "providerId": "lxmone",
+                "model": {"id": "custom-extra", "name": "Custom Extra"}
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let pre_custom_cat = svc2
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pre_custom_db = pre_custom_cat["catalog"]["dbProviderModels"]
+            .as_array()
+            .unwrap();
+        assert_eq!(pre_custom_db.len(), 8);
+        let gpt_rows: Vec<_> = pre_custom_db
+            .iter()
+            .filter(|m| m["id"] == "gpt-6.2-sol")
+            .collect();
+        assert_eq!(gpt_rows.len(), 1);
+        assert_eq!(gpt_rows[0]["isCustom"], true);
+        assert_eq!(gpt_rows[0]["name"], "Custom GPT-6.2 Sol");
+        assert!(pre_custom_db.iter().any(|m| m["id"] == "custom-extra"));
+
+        // Post-refresh custom override and preservation after empty refresh.
+        svc.handle_route(
+            "models.saveCustom",
+            &json!({
+                "providerId": "lxmone",
+                "model": {"id": "gpt-6.2-sol", "name": "Custom Post Refresh"}
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        *payload.lock().unwrap() =
+            json!({"data": [{"id": "gpt-6.2-sol"}, {"id": "claude-fable-5-1-kiro"}]});
+        svc.refresh_remote_models("lxmone").await.unwrap();
+        let post_custom_cat = svc
+            .handle_route(
+                "models.getProviderCatalog",
+                &json!({"providerId": "lxmone"}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let post_custom_db = post_custom_cat["catalog"]["dbProviderModels"]
+            .as_array()
+            .unwrap();
+        assert_eq!(post_custom_db.len(), 2);
+        let post_gpt_rows: Vec<_> = post_custom_db
+            .iter()
+            .filter(|m| m["id"] == "gpt-6.2-sol")
+            .collect();
+        assert_eq!(post_gpt_rows.len(), 1);
+        assert_eq!(post_gpt_rows[0]["isCustom"], true);
+        assert_eq!(post_gpt_rows[0]["name"], "Custom Post Refresh");
+        let fable_row = post_custom_db
+            .iter()
+            .find(|m| m["id"] == "claude-fable-5-1-kiro")
+            .unwrap();
+        assert_eq!(fable_row["contextLength"], 1_000_000);
+
+        srv.abort();
     }
 
     #[tokio::test]
@@ -16033,5 +16975,109 @@ mod tests {
         assert_eq!(r4["servers"], json!([]));
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn catalog_snapshot_applies_saved_model_status_to_db_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_dir = tmp.path().join("resources/model-db");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::write(
+            db_dir.join("providers.json"),
+            serde_json::to_string(&json!({
+                "providers": {
+                    "openai": {
+                        "models": [
+                            { "id": "gpt-4o", "name": "GPT-4o" },
+                            { "id": "gpt-4o-mini", "name": "GPT-4o Mini" }
+                        ]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let svc = make_test_provider_service(tmp.path());
+
+        let snapshot_enabled = |snap: &Value, id: &str| -> Option<bool> {
+            snap.get("models")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|m| m.get("id").and_then(Value::as_str) == Some(id))
+                })
+                .and_then(|m| m.get("enabled"))
+                .and_then(Value::as_bool)
+        };
+
+        let initial = svc.build_catalog_snapshot("openai").unwrap();
+        assert_eq!(snapshot_enabled(&initial, "gpt-4o"), Some(false));
+        assert_eq!(snapshot_enabled(&initial, "gpt-4o-mini"), Some(false));
+
+        svc.handle_route(
+            "models.setStatus",
+            &json!({ "providerId": "openai", "modelId": "gpt-4o", "enabled": true }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let after_enable = svc.build_catalog_snapshot("openai").unwrap();
+        assert_eq!(snapshot_enabled(&after_enable, "gpt-4o"), Some(true));
+        assert_eq!(snapshot_enabled(&after_enable, "gpt-4o-mini"), Some(false));
+
+        svc.handle_route(
+            "models.setStatus",
+            &json!({ "providerId": "openai", "modelId": "gpt-4o", "enabled": false }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let after_disable = svc.build_catalog_snapshot("openai").unwrap();
+        assert_eq!(snapshot_enabled(&after_disable, "gpt-4o"), Some(false));
+        assert_eq!(snapshot_enabled(&after_disable, "gpt-4o-mini"), Some(false));
+
+        svc.handle_route(
+            "models.addCustom",
+            &json!({
+                "providerId": "openai",
+                "model": { "id": "gpt-4o", "name": "Custom GPT-4o" }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let with_custom = svc.build_catalog_snapshot("openai").unwrap();
+        let gpt4o_entries: Vec<&Value> = with_custom["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m.get("id").and_then(Value::as_str) == Some("gpt-4o"))
+            .collect();
+        assert_eq!(gpt4o_entries.len(), 1);
+        assert_eq!(gpt4o_entries[0]["name"], "Custom GPT-4o");
+        assert_eq!(gpt4o_entries[0]["isCustom"], true);
+        assert_eq!(gpt4o_entries[0]["enabled"], false);
+
+        svc.handle_route(
+            "models.setStatus",
+            &json!({ "providerId": "openai", "modelId": "gpt-4o", "enabled": true }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let enabled = svc.build_catalog_snapshot("openai").unwrap();
+        let mut matches = enabled["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["id"] == "gpt-4o");
+        let custom = matches.next().unwrap();
+        assert_eq!(custom["isCustom"], true);
+        assert_eq!(custom["enabled"], true);
+        assert!(matches.next().is_none());
     }
 }

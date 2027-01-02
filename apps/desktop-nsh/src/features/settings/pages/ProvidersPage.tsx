@@ -20,7 +20,8 @@ import {
   coreStatus,
   createModelClient,
   createProviderClient,
-  offlinePreviewMode
+  offlinePreviewMode,
+  resolveCatalogModels
 } from '../../../api'
 import {
   availableModels,
@@ -263,11 +264,12 @@ export function ProvidersPage() {
     }
     detailLoading.set(true)
     try {
-      const dbModels = await createModelClient().getDbProviderModels(provider.id)
+      const catalog = await createModelClient().getProviderCatalog(provider.id)
       if (seq !== modelRequestSeq || activeProvider()?.id !== provider.id) return
-      if (dbModels.length > 0) {
+      const models = resolveCatalogModels(catalog)
+      if (models.length > 0) {
         providerModels.set(
-          dbModels.map((m) => ({
+          models.map((m) => ({
             id: m.id,
             name: m.name || m.id,
             enabled: m.enabled !== false,

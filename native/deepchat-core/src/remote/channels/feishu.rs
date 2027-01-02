@@ -80,6 +80,66 @@ impl Fragments {
     }
 }
 
+// Feishu writes a mention as a placeholder. The names are in a separate list.
+static MENTION: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"@_user_\d+").unwrap());
+
+// The name behind a placeholder, or nothing for the bot itself.
+fn mention_name(key: &str, mentions: &[Value], bot: &str) -> Option<String> {
+    let mention = mentions.iter().find(|mention| mention["key"] == key)?;
+    if mention["id"]["open_id"] == bot {
+        return Some(String::new());
+    }
+    let name = field(mention, "name");
+    (!name.is_empty()).then(|| format!("@{name}"))
+}
+
+// Reads a rich text ("post") message: a title and rows of elements.
+fn post_text(content: &Value, mentions: &[Value], bot: &str) -> String {
+    let rows = content["content"].as_array().into_iter().flatten();
+    let rows = rows.filter_map(Value::as_array).map(|row| {
+        let text: String = row
+            .iter()
+            .map(|element| post_element(element, mentions, bot))
+            .collect();
+        text.trim_matches('\n').to_owned()
+    });
+    std::iter::once(field(content, "title").to_owned())
+        .filter(|title| !title.is_empty())
+        .chain(rows)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn post_element(element: &Value, mentions: &[Value], bot: &str) -> String {
+    // Spaces at the ends separate the text from the next element.
+    let text = element["text"].as_str().unwrap_or("");
+    match field(element, "tag") {
+        "a" => match field(element, "href") {
+            "" => text.into(),
+            href if text.is_empty() || text == href => href.into(),
+            href => format!("[{text}]({href})"),
+        },
+        "at" => {
+            let id = field(element, "user_id");
+            mention_name(id, mentions, bot).unwrap_or_else(|| match field(element, "user_name") {
+                "" => id.into(),
+                name => format!("@{name}"),
+            })
+        }
+        "code_block" => {
+            let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            let fence = "`".repeat(longest.max(2) + 1);
+            let language = field(element, "language").to_lowercase();
+            format!(
+                "\n{fence}{language}\n{}\n{fence}\n",
+                text.trim_end_matches('\n')
+            )
+        }
+        _ => text.into(),
+    }
+}
+
 fn parse(payload: &Value, bot: &str) -> Option<Inbound> {
     if payload["header"]["event_type"] != "im.message.receive_v1" {
         return None;
@@ -91,27 +151,23 @@ fn parse(payload: &Value, bot: &str) -> Option<Inbound> {
     let m = &event["message"];
     let group = m["chat_type"] != "p2p";
     let content: Value = serde_json::from_str(field(m, "content")).ok()?;
-    let mut text = match field(m, "message_type") {
-        "text" => field(&content, "text").to_owned(),
-        "post" => content["content"]
-            .as_array()?
+    let mentions = m["mentions"].as_array().map_or(&[][..], Vec::as_slice);
+    if group
+        && !mentions
             .iter()
-            .filter_map(Value::as_array)
-            .map(|line| line.iter().map(|el| field(el, "text")).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
-    };
-    let mut mentioned = false;
-    for mention in m["mentions"].as_array().into_iter().flatten() {
-        if mention["id"]["open_id"] == bot {
-            mentioned = true;
-            text = text.replace(field(mention, "key"), "");
-        }
-    }
-    if group && !mentioned {
+            .any(|mention| mention["id"]["open_id"] == bot)
+    {
         return None;
     }
+    let text = match field(m, "message_type") {
+        "text" => MENTION
+            .replace_all(field(&content, "text"), |found: &regex::Captures| {
+                mention_name(&found[0], mentions, bot).unwrap_or_else(|| found[0].into())
+            })
+            .into_owned(),
+        "post" => post_text(&content, mentions, bot),
+        _ => return None,
+    };
     Some(Inbound {
         id: field(m, "message_id").into(),
         principal: field(&event["sender"]["sender_id"], "open_id").into(),
@@ -292,6 +348,59 @@ mod tests {
         extract::WebSocketUpgrade,
         routing::{get, patch, post},
     };
+
+    fn parsed(kind: &str, content: Value) -> String {
+        let mentions = [("bot", "Bot"), ("ou_2", "Li Lei"), ("ou_3", "")];
+        let mentions = mentions.iter().enumerate().map(|(i, (id, name))| {
+            json!({"key": format!("@_user_{}", i + 1), "id": {"open_id": id}, "name": name})
+        });
+        let payload = json!({"header":{"event_type":"im.message.receive_v1"},"event":{
+            "sender":{"sender_type":"user","sender_id":{"open_id":"owner"}},
+            "message":{"chat_type":"group","chat_id":"chat","message_id":"om_1","message_type":kind,
+                "content":content.to_string(),"mentions":mentions.collect::<Vec<_>>()}
+        }});
+        parse(&payload, "bot").unwrap().text.trim().to_owned()
+    }
+
+    #[test]
+    fn mentions_of_other_people_keep_their_names() {
+        let text = "@_user_1 write to @_user_2, @_user_3 and @_user_10";
+        assert_eq!(
+            parsed("text", json!({ "text": text })),
+            "write to @Li Lei, @_user_3 and @_user_10"
+        );
+    }
+
+    #[test]
+    fn rich_text_keeps_titles_spaces_mentions_links_and_code() {
+        let content = json!({"title":"Bug report","content":[
+            [
+                {"tag":"at","user_id":"@_user_1","user_name":"Bot"},
+                {"tag":"text","text":"please "},
+                {"tag":"text","text":"ask","style":["bold"]},
+                {"tag":"text","text":" "},
+                {"tag":"at","user_id":"@_user_2","user_name":"Li Lei"},
+                {"tag":"text","text":", see "},
+                {"tag":"a","text":"the log","href":"https://example.com/log"}
+            ],
+            [{"tag":"code_block","language":"PYTHON","text":"def run():\n    pass\n"}]
+        ]});
+        assert_eq!(
+            parsed("post", content),
+            "Bug report\nplease ask @Li Lei, see [the log](https://example.com/log)\n\
+             ```python\ndef run():\n    pass\n```"
+        );
+        let command = json!({"title":"","content":[[
+            {"tag":"at","user_id":"@_user_1","user_name":"Bot"},
+            {"tag":"text","text":" /status"}
+        ]]});
+        assert_eq!(parsed("post", command), "/status");
+        let question = json!({"content":[[
+            {"tag":"at","user_id":"@_user_1","user_name":"Bot"},
+            {"tag":"text","text":"2+2=?"}
+        ]]});
+        assert_eq!(parsed("post", question), "2+2=?");
+    }
 
     #[tokio::test]
     async fn feishu_reassembles_acknowledges_and_recovers_topic_replies() {
