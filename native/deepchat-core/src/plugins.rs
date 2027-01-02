@@ -184,6 +184,7 @@ impl PluginSupervisor {
     }
 
     pub fn set_mcp(&self, mcp: Arc<McpService>) {
+        McpService::set_self_weak(&mcp);
         let _ = self.mcp.set(mcp);
         self.sync_enabled_plugins_to_mcp();
     }
@@ -2736,6 +2737,809 @@ mod tests {
             chat_tools.iter().any(|t| t.name == "memcode_recall"),
             "Memcode tools should be discovered after OAuth completion"
         );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn memcode_loopback_oauth_restarts_server_and_refreshes_prelogin_tools() {
+        use axum::{
+            Router,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+        };
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+
+        let expected_challenge = Arc::new(Mutex::new(Option::<String>::None));
+        let expected_challenge_srv = Arc::clone(&expected_challenge);
+        let reject_mcp_auth = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reject_mcp_auth_srv = Arc::clone(&reject_mcp_auth);
+        let origin_as = origin.clone();
+
+        let app = Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || {
+                    let origin = origin_as.clone();
+                    async move {
+                        axum::Json(json!({
+                            "issuer": origin,
+                            "authorization_endpoint": format!("{origin}/authorize"),
+                            "token_endpoint": format!("{origin}/token"),
+                            "registration_endpoint": format!("{origin}/register")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/register",
+                post(|| async {
+                    (
+                        StatusCode::CREATED,
+                        axum::Json(json!({ "client_id": "memcode-loopback-client" })),
+                    )
+                }),
+            )
+            .route(
+                "/token",
+                post(move |raw_body: String| {
+                    let expected_challenge_srv = Arc::clone(&expected_challenge_srv);
+                    async move {
+                        let form: HashMap<String, String> =
+                            url::form_urlencoded::parse(raw_body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                        let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                        if expected_challenge_srv.lock().unwrap().as_deref()
+                            != Some(computed.as_str())
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({ "error": "invalid_grant" })),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "access_token": "memcode-loopback-token",
+                                "token_type": "Bearer",
+                                "expires_in": 3600
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/mcp",
+                post(
+                    move |headers: HeaderMap, axum::Json(req): axum::Json<Value>| {
+                        let reject_mcp_auth_srv = Arc::clone(&reject_mcp_auth_srv);
+                        async move {
+                            if reject_mcp_auth_srv.load(std::sync::atomic::Ordering::Acquire) {
+                                return (
+                                    StatusCode::UNAUTHORIZED,
+                                    axum::Json(json!({ "error": "unauthorized" })),
+                                );
+                            }
+                            let authenticated =
+                                headers.get("authorization").and_then(|v| v.to_str().ok())
+                                    == Some("Bearer memcode-loopback-token");
+                            let id = req.get("id").cloned().unwrap_or(json!(1));
+                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                            let result = match method {
+                                "initialize" => json!({
+                                    "protocolVersion": "2025-03-26",
+                                    "capabilities": { "tools": {} },
+                                    "serverInfo": { "name": "memcode-mock", "version": "1.0" }
+                                }),
+                                "tools/list" => {
+                                    let tool_name = if authenticated {
+                                        "memcode_recall"
+                                    } else {
+                                        "memcode_public_hint"
+                                    };
+                                    json!({
+                                        "tools": [{
+                                            "name": tool_name,
+                                            "description": "Mock Memcode tool",
+                                            "inputSchema": { "type": "object" }
+                                        }]
+                                    })
+                                }
+                                _ => json!({}),
+                            };
+                            (
+                                StatusCode::OK,
+                                axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+                            )
+                        }
+                    },
+                ),
+            );
+
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, mcp) = make_plugin_and_mcp(tmp.path());
+        mcp.set_oauth_redirect_port_for_test(Some(0));
+        if let Ok(mut mg) = sup.plugin_meta.lock()
+            && let Some(m) = mg.get_mut(MEMCODE_PLUGIN_ID)
+        {
+            m.mcp_servers = vec![json!({
+                "id": "memcode-connection",
+                "displayName": "Memcode",
+                "transport": "http"
+            })];
+        }
+        let cfg_res = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "config.set",
+                Some(&json!({ "baseUrl": format!("{origin}/mcp") })),
+            )
+            .await;
+        assert_eq!(cfg_res["ok"], true);
+        sup.enable_plugin(MEMCODE_PLUGIN_ID).unwrap();
+
+        // Populate pre-login running server + cached public tool list before sign-in.
+        let _ = mcp
+            .refresh_tool_catalog_for_scope(&crate::mcp::McpToolScope::global())
+            .await;
+        let prelogin_tools = mcp.list_active_tool_definitions_for_chat().await;
+        assert!(
+            prelogin_tools
+                .iter()
+                .any(|t| t.name == "memcode_public_hint"),
+            "expected pre-login public tool before OAuth"
+        );
+        assert!(!prelogin_tools.iter().any(|t| t.name == "memcode_recall"));
+
+        let start = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start["ok"], true, "startAuth failed: {start}");
+        let auth_url = url::Url::parse(start["data"]["auth"]["authUrl"].as_str().unwrap()).unwrap();
+        let q: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+        let redirect_uri = q["redirect_uri"].clone();
+        let state = q["state"].clone();
+        *expected_challenge.lock().unwrap() = q.get("code_challenge").cloned();
+
+        let resp = reqwest::Client::new()
+            .get(format!(
+                "{redirect_uri}?code=memcode-loopback-code&state={state}"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let postlogin_tools = mcp.list_active_tool_definitions_for_chat().await;
+        assert!(
+            postlogin_tools.iter().any(|t| t.name == "memcode_recall"),
+            "loopback OAuth must stop pre-login server and refresh authenticated Memcode tools"
+        );
+        assert!(
+            !postlogin_tools
+                .iter()
+                .any(|t| t.name == "memcode_public_hint"),
+            "stale pre-login tools must be replaced after loopback OAuth"
+        );
+
+        // If MCP initialization returns HTTP 401 during post-auth refresh, both loopback and
+        // manual completion must report failure instead of stale authenticated: true.
+        reject_mcp_auth.store(true, std::sync::atomic::Ordering::Release);
+        let _ = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.logout", None)
+            .await;
+
+        let start_rej = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start_rej["ok"], true);
+        let auth_url_rej =
+            url::Url::parse(start_rej["data"]["auth"]["authUrl"].as_str().unwrap()).unwrap();
+        let q_rej: HashMap<String, String> = auth_url_rej.query_pairs().into_owned().collect();
+        *expected_challenge.lock().unwrap() = q_rej.get("code_challenge").cloned();
+        let rej_resp = reqwest::Client::new()
+            .get(format!(
+                "{}?code=memcode-loopback-code&state={}",
+                q_rej["redirect_uri"], q_rej["state"]
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rej_resp.status(), StatusCode::BAD_REQUEST);
+        let rej_status =
+            mcp.get_managed_server_auth_status(MEMCODE_PLUGIN_ID, "memcode-connection");
+        assert_eq!(rej_status["authenticated"], false);
+        assert_eq!(rej_status["state"], "error");
+
+        let start_manual_rej = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start_manual_rej["ok"], true);
+        let auth_url_m = url::Url::parse(
+            start_manual_rej["data"]["auth"]["authUrl"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let q_m: HashMap<String, String> = auth_url_m.query_pairs().into_owned().collect();
+        *expected_challenge.lock().unwrap() = q_m.get("code_challenge").cloned();
+        let manual_rej = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "memcode.completeAuth",
+                Some(&json!({
+                    "callbackUrl": format!("{}?code=memcode-loopback-code&state={}", q_m["redirect_uri"], q_m["state"])
+                })),
+            )
+            .await;
+        assert_eq!(manual_rej["ok"], false);
+        assert_eq!(manual_rej["data"]["auth"]["authenticated"], false);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn memcode_loopback_delayed_tools_list_cannot_republish_after_logout_or_stop_newer_login()
+    {
+        use axum::{
+            Router,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+        };
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+
+        let expected_challenge = Arc::new(Mutex::new(Option::<String>::None));
+        let expected_challenge_srv = Arc::clone(&expected_challenge);
+        let list_v1_started_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
+            Arc::new(Mutex::new(None));
+        let list_v1_started_srv = Arc::clone(&list_v1_started_tx);
+        let list_v1_release_rx: Arc<
+            tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+        > = Arc::new(tokio::sync::Mutex::new(None));
+        let list_v1_release_srv = Arc::clone(&list_v1_release_rx);
+        let origin_as = origin.clone();
+
+        let app = Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || {
+                    let origin = origin_as.clone();
+                    async move {
+                        axum::Json(json!({
+                            "issuer": origin,
+                            "authorization_endpoint": format!("{origin}/authorize"),
+                            "token_endpoint": format!("{origin}/token"),
+                            "registration_endpoint": format!("{origin}/register")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/register",
+                post(|| async {
+                    (
+                        StatusCode::CREATED,
+                        axum::Json(json!({ "client_id": "memcode-delayed-client" })),
+                    )
+                }),
+            )
+            .route(
+                "/token",
+                post(move |raw_body: String| {
+                    let expected_challenge_srv = Arc::clone(&expected_challenge_srv);
+                    async move {
+                        let form: HashMap<String, String> =
+                            url::form_urlencoded::parse(raw_body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                        let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                        if expected_challenge_srv.lock().unwrap().as_deref()
+                            != Some(computed.as_str())
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({ "error": "invalid_grant" })),
+                            );
+                        }
+                        let token = match form.get("code").map(String::as_str) {
+                            Some("code-v1") => "memcode-token-v1",
+                            Some("code-v2") => "memcode-token-v2",
+                            _ => {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(json!({ "error": "invalid_grant" })),
+                                );
+                            }
+                        };
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "access_token": token,
+                                "token_type": "Bearer",
+                                "expires_in": 3600
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/mcp",
+                post(
+                    move |headers: HeaderMap, axum::Json(req): axum::Json<Value>| {
+                        let list_v1_started_srv = Arc::clone(&list_v1_started_srv);
+                        let list_v1_release_srv = Arc::clone(&list_v1_release_srv);
+                        async move {
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            let id = req.get("id").cloned().unwrap_or(json!(1));
+                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                            let result = match method {
+                                "initialize" => json!({
+                                    "protocolVersion": "2025-03-26",
+                                    "capabilities": { "tools": {} },
+                                    "serverInfo": { "name": "memcode-delayed", "version": "1.0" }
+                                }),
+                                "tools/list" => {
+                                    if auth == "Bearer memcode-token-v1" {
+                                        if let Some(tx) = list_v1_started_srv.lock().unwrap().take()
+                                        {
+                                            let _ = tx.send(());
+                                        }
+                                        let gate = list_v1_release_srv.lock().await.take();
+                                        if let Some(rx) = gate {
+                                            let _ = rx.await;
+                                        }
+                                        json!({
+                                            "tools": [{
+                                                "name": "memcode_secret_v1",
+                                                "description": "Signed-in v1 tool",
+                                                "inputSchema": { "type": "object" }
+                                            }]
+                                        })
+                                    } else if auth == "Bearer memcode-token-v2" {
+                                        json!({
+                                            "tools": [{
+                                                "name": "memcode_secret_v2",
+                                                "description": "Signed-in v2 tool",
+                                                "inputSchema": { "type": "object" }
+                                            }]
+                                        })
+                                    } else {
+                                        json!({ "tools": [] })
+                                    }
+                                }
+                                _ => json!({}),
+                            };
+                            (
+                                StatusCode::OK,
+                                axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+                            )
+                        }
+                    },
+                ),
+            );
+
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, mcp) = make_plugin_and_mcp(tmp.path());
+        mcp.set_oauth_redirect_port_for_test(Some(0));
+        if let Ok(mut mg) = sup.plugin_meta.lock()
+            && let Some(m) = mg.get_mut(MEMCODE_PLUGIN_ID)
+        {
+            m.mcp_servers = vec![json!({
+                "id": "memcode-connection",
+                "displayName": "Memcode",
+                "transport": "http"
+            })];
+        }
+        let cfg_res = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "config.set",
+                Some(&json!({ "baseUrl": format!("{origin}/mcp") })),
+            )
+            .await;
+        assert_eq!(cfg_res["ok"], true);
+        sup.enable_plugin(MEMCODE_PLUGIN_ID).unwrap();
+
+        let auth_key = format!("plugin:{MEMCODE_PLUGIN_ID}:memcode-connection");
+        let client = reqwest::Client::new();
+
+        // 1. Delay tools/list after loopback saves token, log out, then release tools/list.
+        let start1 = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start1["ok"], true);
+        let auth_url1 =
+            url::Url::parse(start1["data"]["auth"]["authUrl"].as_str().unwrap()).unwrap();
+        let q1: HashMap<String, String> = auth_url1.query_pairs().into_owned().collect();
+        *expected_challenge.lock().unwrap() = q1.get("code_challenge").cloned();
+
+        let (started1_tx, started1_rx) = tokio::sync::oneshot::channel();
+        let (release1_tx, release1_rx) = tokio::sync::oneshot::channel();
+        *list_v1_started_tx.lock().unwrap() = Some(started1_tx);
+        *list_v1_release_rx.lock().await = Some(release1_rx);
+
+        let cb1_url = format!("{}?code=code-v1&state={}", q1["redirect_uri"], q1["state"]);
+        let cb1_client = client.clone();
+        let cb1_req = tokio::spawn(async move { cb1_client.get(&cb1_url).send().await.unwrap() });
+        started1_rx.await.unwrap();
+
+        let _ = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.logout", None)
+            .await;
+        let _ = release1_tx.send(());
+
+        let cb1_resp = cb1_req.await.unwrap();
+        assert_eq!(cb1_resp.status(), StatusCode::BAD_REQUEST);
+        assert!(mcp.load_server_token(&auth_key).is_none());
+        assert!(!mcp.is_managed_server_running("memcode-connection"));
+        assert!(
+            !mcp.has_cached_plugin_tools_for_test(MEMCODE_PLUGIN_ID, "memcode-connection"),
+            "delayed tools/list must not republish signed-in tools in memory or on disk after logout"
+        );
+        assert!(
+            !mcp.list_active_tool_definitions_for_chat_sync()
+                .iter()
+                .any(|t| t.name == "memcode_secret_v1"),
+            "tool catalog must not expose signed-in tools after logout"
+        );
+
+        // 2. Delay tools/list for login v1, log out, complete login v2 (which starts a live server),
+        //    then release v1's tools/list — v1's stale cleanup must NOT stop v2's server or tools.
+        let start_v1b = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start_v1b["ok"], true);
+        let auth_url_v1b =
+            url::Url::parse(start_v1b["data"]["auth"]["authUrl"].as_str().unwrap()).unwrap();
+        let q_v1b: HashMap<String, String> = auth_url_v1b.query_pairs().into_owned().collect();
+        *expected_challenge.lock().unwrap() = q_v1b.get("code_challenge").cloned();
+
+        let (started2_tx, started2_rx) = tokio::sync::oneshot::channel();
+        let (release2_tx, release2_rx) = tokio::sync::oneshot::channel();
+        *list_v1_started_tx.lock().unwrap() = Some(started2_tx);
+        *list_v1_release_rx.lock().await = Some(release2_rx);
+
+        let cb_v1b_url = format!(
+            "{}?code=code-v1&state={}",
+            q_v1b["redirect_uri"], q_v1b["state"]
+        );
+        let cb_v1b_client = client.clone();
+        let cb_v1b_req =
+            tokio::spawn(async move { cb_v1b_client.get(&cb_v1b_url).send().await.unwrap() });
+        started2_rx.await.unwrap();
+
+        let _ = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.logout", None)
+            .await;
+
+        let start_v2 = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start_v2["ok"], true);
+        let auth_url_v2 =
+            url::Url::parse(start_v2["data"]["auth"]["authUrl"].as_str().unwrap()).unwrap();
+        let q_v2: HashMap<String, String> = auth_url_v2.query_pairs().into_owned().collect();
+        *expected_challenge.lock().unwrap() = q_v2.get("code_challenge").cloned();
+
+        // Complete v2 via manual path while the loopback listener is still busy inside v1b's delayed list.
+        let complete_v2 = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "memcode.completeAuth",
+                Some(&json!({
+                    "callbackUrl": format!("{}?code=code-v2&state={}", q_v2["redirect_uri"], q_v2["state"])
+                })),
+            )
+            .await;
+        assert_eq!(complete_v2["ok"], true);
+        assert!(mcp.is_managed_server_running("memcode-connection"));
+
+        let _ = release2_tx.send(());
+        let cb_v1b_resp = cb_v1b_req.await.unwrap();
+        assert_eq!(cb_v1b_resp.status(), StatusCode::BAD_REQUEST);
+
+        assert_eq!(
+            mcp.load_server_token(&auth_key).as_deref(),
+            Some("memcode-token-v2")
+        );
+        assert!(
+            mcp.is_managed_server_running("memcode-connection"),
+            "stale cleanup from superseded login must not stop the newer login's running server"
+        );
+        let active_tools = mcp.list_active_tool_definitions_for_chat_sync();
+        assert!(active_tools.iter().any(|t| t.name == "memcode_secret_v2"));
+        assert!(!active_tools.iter().any(|t| t.name == "memcode_secret_v1"));
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn memcode_public_discovery_cannot_win_over_signed_in_refresh() {
+        use axum::{
+            Router,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+        };
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+
+        let expected_challenge = Arc::new(Mutex::new(Option::<String>::None));
+        let expected_challenge_srv = Arc::clone(&expected_challenge);
+        let public_list_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let public_list_count_srv = Arc::clone(&public_list_count);
+        let public_list_notify = Arc::new(tokio::sync::Notify::new());
+        let public_list_notify_srv = Arc::clone(&public_list_notify);
+        let (public_release_tx, public_release_rx) = tokio::sync::watch::channel(false);
+        let signed_in_started_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
+            Arc::new(Mutex::new(None));
+        let signed_in_started_srv = Arc::clone(&signed_in_started_tx);
+        let signed_in_release_rx: Arc<
+            tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+        > = Arc::new(tokio::sync::Mutex::new(None));
+        let signed_in_release_srv = Arc::clone(&signed_in_release_rx);
+        let origin_as = origin.clone();
+
+        let app = Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || {
+                    let origin = origin_as.clone();
+                    async move {
+                        axum::Json(json!({
+                            "issuer": origin,
+                            "authorization_endpoint": format!("{origin}/authorize"),
+                            "token_endpoint": format!("{origin}/token"),
+                            "registration_endpoint": format!("{origin}/register")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/register",
+                post(|| async {
+                    (
+                        StatusCode::CREATED,
+                        axum::Json(json!({ "client_id": "memcode-public-vs-signed-in" })),
+                    )
+                }),
+            )
+            .route(
+                "/token",
+                post(move |raw_body: String| {
+                    let expected_challenge_srv = Arc::clone(&expected_challenge_srv);
+                    async move {
+                        let form: HashMap<String, String> =
+                            url::form_urlencoded::parse(raw_body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                        let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                        if expected_challenge_srv.lock().unwrap().as_deref()
+                            != Some(computed.as_str())
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({ "error": "invalid_grant" })),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "access_token": "memcode-token-signed-in",
+                                "token_type": "Bearer",
+                                "expires_in": 3600
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/mcp",
+                post(
+                    move |headers: HeaderMap, axum::Json(req): axum::Json<Value>| {
+                        let public_list_count_srv = Arc::clone(&public_list_count_srv);
+                        let public_list_notify_srv = Arc::clone(&public_list_notify_srv);
+                        let mut public_release_rx = public_release_rx.clone();
+                        let signed_in_started_srv = Arc::clone(&signed_in_started_srv);
+                        let signed_in_release_srv = Arc::clone(&signed_in_release_srv);
+                        async move {
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            let id = req.get("id").cloned().unwrap_or(json!(1));
+                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                            let result = match method {
+                                "initialize" => json!({
+                                    "protocolVersion": "2025-03-26",
+                                    "capabilities": { "tools": {} },
+                                    "serverInfo": { "name": "memcode-race", "version": "1.0" }
+                                }),
+                                "tools/list" if auth == "Bearer memcode-token-signed-in" => {
+                                    if let Some(tx) = signed_in_started_srv.lock().unwrap().take() {
+                                        let _ = tx.send(());
+                                    }
+                                    let gate = signed_in_release_srv.lock().await.take();
+                                    if let Some(rx) = gate {
+                                        let _ = rx.await;
+                                    }
+                                    json!({
+                                        "tools": [{
+                                            "name": "memcode_signed_in_tool",
+                                            "description": "Signed-in Memcode tool",
+                                            "inputSchema": { "type": "object" }
+                                        }]
+                                    })
+                                }
+                                "tools/list" => {
+                                    public_list_count_srv
+                                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                                    public_list_notify_srv.notify_waiters();
+                                    let _ = public_release_rx.wait_for(|released| *released).await;
+                                    json!({
+                                        "tools": [{
+                                            "name": "memcode_public_tool",
+                                            "description": "Public pre-login Memcode tool",
+                                            "inputSchema": { "type": "object" }
+                                        }]
+                                    })
+                                }
+                                _ => json!({}),
+                            };
+                            axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                        }
+                    },
+                ),
+            );
+
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, mcp) = make_plugin_and_mcp(tmp.path());
+        mcp.set_oauth_redirect_port_for_test(Some(0));
+        if let Ok(mut mg) = sup.plugin_meta.lock()
+            && let Some(m) = mg.get_mut(MEMCODE_PLUGIN_ID)
+        {
+            m.mcp_servers = vec![json!({
+                "id": "memcode-connection",
+                "displayName": "Memcode",
+                "transport": "http"
+            })];
+        }
+        let auth_key = format!("plugin:{MEMCODE_PLUGIN_ID}:memcode-connection");
+
+        let cfg = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "config.set",
+                Some(&json!({ "baseUrl": format!("{origin}/mcp") })),
+            )
+            .await;
+        assert_eq!(cfg["ok"], true);
+        sup.enable_plugin(MEMCODE_PLUGIN_ID).unwrap();
+        assert!(!mcp.has_cached_plugin_tools_for_test(MEMCODE_PLUGIN_ID, "memcode-connection"));
+
+        // 1. Start sign-in with a cold tool cache (advances attempt generation).
+        let start = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start["ok"], true);
+        let auth_url = url::Url::parse(start["data"]["auth"]["authUrl"].as_str().unwrap()).unwrap();
+        let q: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+        *expected_challenge.lock().unwrap() = q.get("code_challenge").cloned();
+
+        // 2. Before the callback arrives, start discovery under the sign-in attempt generation
+        // and hold its public tools/list response.
+        let prev_public_calls = public_list_count.load(std::sync::atomic::Ordering::Acquire);
+        let mcp_pub = Arc::clone(&mcp);
+        let mut pub_discovery = tokio::spawn(async move {
+            mcp_pub
+                .discover_managed_server_tools_if_needed("memcode-connection")
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let notified = public_list_notify.notified();
+                if public_list_count.load(std::sync::atomic::Ordering::Acquire) > prev_public_calls
+                {
+                    break;
+                }
+                tokio::select! {
+                    _ = notified => {}
+                    done = &mut pub_discovery => panic!(
+                        "public discovery exited before tools/list: {:?}",
+                        done
+                    ),
+                }
+            }
+        })
+        .await
+        .expect("public tools/list should arrive before timeout");
+
+        // 3. Fire the loopback callback, saving the grant and starting signed-in tools/list.
+        let (signed_started_tx, signed_started_rx) = tokio::sync::oneshot::channel();
+        let (signed_release_tx, signed_release_rx) = tokio::sync::oneshot::channel();
+        *signed_in_started_tx.lock().unwrap() = Some(signed_started_tx);
+        *signed_in_release_rx.lock().await = Some(signed_release_rx);
+
+        let cb_url = format!(
+            "{}?code=code-signed-in&state={}",
+            q["redirect_uri"], q["state"]
+        );
+        let mut cb_req =
+            tokio::spawn(async move { reqwest::Client::new().get(cb_url).send().await.unwrap() });
+        tokio::select! {
+            r = signed_started_rx => r.unwrap(),
+            done = &mut cb_req => panic!("loopback callback exited before signed-in tools/list: {:?}", done),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("signed-in tools/list timed out"),
+        }
+
+        // 4. Release the public response FIRST, then release the signed-in response.
+        let _ = public_release_tx.send(true);
+        let pub_res = pub_discovery.await.unwrap();
+        assert!(
+            pub_res.is_err(),
+            "pre-grant public discovery must be invalidated once credentials are saved"
+        );
+        assert!(
+            !mcp.has_cached_plugin_tools_for_test(MEMCODE_PLUGIN_ID, "memcode-connection"),
+            "invalidated public discovery must not populate memory or persisted cache"
+        );
+        assert!(
+            !mcp.is_managed_server_running("memcode-connection"),
+            "invalidated public discovery must not populate the running server instance"
+        );
+
+        let _ = signed_release_tx.send(());
+        let cb_resp = cb_req.await.unwrap();
+        assert_eq!(cb_resp.status(), StatusCode::OK);
+
+        assert_eq!(
+            mcp.load_server_token(&auth_key).as_deref(),
+            Some("memcode-token-signed-in")
+        );
+        assert!(mcp.is_managed_server_running("memcode-connection"));
+        let active_tools = mcp.list_active_tool_definitions_for_chat_sync();
+        assert!(
+            active_tools
+                .iter()
+                .any(|t| t.name == "memcode_signed_in_tool")
+        );
+        assert!(!active_tools.iter().any(|t| t.name == "memcode_public_tool"));
+        let (in_mem_cached, on_disk_cached) =
+            mcp.cached_plugin_tool_names_for_test(MEMCODE_PLUGIN_ID, "memcode-connection");
+        assert_eq!(in_mem_cached, vec!["memcode_signed_in_tool".to_string()]);
+        assert_eq!(on_disk_cached, vec!["memcode_signed_in_tool".to_string()]);
 
         server_task.abort();
     }
