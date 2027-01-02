@@ -1235,19 +1235,16 @@ mod tests {
         assert!(SPLIT_WORK_BUDGET - budget >= 500_000);
     }
 
+    // Review of #2937: a small explicit budget keeps the check independent of runner speed.
     #[test]
     fn long_hash_runs_with_near_full_overlap_stop_on_the_work_budget() {
-        let text = format!("{}a{}", "#".repeat(255_999), "#".repeat(255_999));
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let separators = DEFAULT_SEPARATORS.map(String::from);
-            let stopped = split_text_chunks(&text, 256_000, 255_999, &separators).is_none();
-            let _ = sender.send(stopped);
-        });
-        let result = receiver
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .expect("split did not finish within the time bound");
-        assert!(result);
+        let separators = DEFAULT_SEPARATORS.map(String::from);
+        let text = format!("{}a{}", "#".repeat(255), "#".repeat(255));
+        // The same text fits the default budget, so `None` below comes from the small budget.
+        let mut full = SPLIT_WORK_BUDGET;
+        assert!(split_within_budget(&text, 256, 255, &separators, &mut full).is_some());
+        let mut budget = 2_000;
+        assert!(split_within_budget(&text, 256, 255, &separators, &mut budget).is_none());
     }
 
     // Review of #2937: `x abcde#` at size 3 lost the final `#` to a window of its own.
