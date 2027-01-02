@@ -2177,7 +2177,7 @@ fn extract_inline_code(text: &str, store: &mut Vec<String>) -> String {
         let code = code
             .strip_prefix(' ')
             .and_then(|c| c.strip_suffix(' '))
-            .filter(|c| !c.trim().is_empty())
+            .filter(|c| c.bytes().any(|b| b != b' '))
             .unwrap_or(code);
         let idx = store.len();
         store.push(code.to_string());
@@ -2987,6 +2987,7 @@ mod tests {
             ("An `open one and ``b``", "An `open one and <code>b</code>"),
             ("An `open one\nand `b`", "An `open one\nand <code>b</code>"),
             ("` a` ` `", "<code> a</code> <code> </code>"),
+            ("`` \t ``", "<code>\t</code>"),
             ("文``x`y``文", "文<code>x`y</code>文"),
         ] {
             assert_eq!(render_telegram_html(markdown), html, "{markdown}");
