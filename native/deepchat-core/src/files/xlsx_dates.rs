@@ -11,6 +11,9 @@ struct Parts {
     time: bool,
     /// `[h]:mm` counts on past 24 hours.
     elapsed: bool,
+    seconds: bool,
+    /// Digits after the seconds, at most the three that Excel shows.
+    decimals: u32,
 }
 
 /// Which cell styles of a workbook show a date or time.
@@ -40,13 +43,15 @@ fn built_in_parts(id: u32) -> Parts {
         date,
         time,
         elapsed: id == 46,
+        seconds: matches!(id, 19 | 21 | 33 | 45..=47),
+        decimals: u32::from(id == 47),
     }
 }
 
 fn format_code_parts(code: &str) -> Parts {
     let mut parts = Parts::default();
     let mut month_or_minute = false;
-    let mut chars = code.chars();
+    let mut chars = code.chars().peekable();
     while let Some(c) = chars.next() {
         match c.to_ascii_lowercase() {
             // Only the first section, the one for positive numbers.
@@ -60,19 +65,41 @@ fn format_code_parts(code: &str) -> Parts {
             '[' => {
                 let inner: String = chars.by_ref().take_while(|&c| c != ']').collect();
                 let inner = inner.to_ascii_lowercase();
+                // `[>=1]yyyy;0.00`: the section depends on the value, so show the number.
+                if inner.starts_with(['<', '>', '=']) {
+                    return Parts::default();
+                }
                 let elapsed = ["h", "m", "s"]
                     .iter()
                     .any(|unit| !inner.is_empty() && inner.replace(unit, "").is_empty());
                 parts.elapsed |= elapsed;
                 parts.time |= elapsed;
+                parts.seconds |= elapsed && inner.starts_with('s');
             }
             'y' | 'd' => parts.date = true,
-            'h' | 's' => parts.time = true,
-            'm' => month_or_minute = true,
+            'h' => parts.time = true,
+            's' => {
+                parts.time = true;
+                parts.seconds = true;
+            }
+            'm' => {
+                let mut length = 1;
+                while chars.next_if(|c| c.eq_ignore_ascii_case(&'m')).is_some() {
+                    length += 1;
+                }
+                // Minutes have at most two letters.
+                parts.date |= length > 2;
+                month_or_minute = true;
+            }
+            '.' | ',' if parts.seconds => {
+                while parts.decimals < 3 && chars.next_if_eq(&'0').is_some() {
+                    parts.decimals += 1;
+                }
+            }
             _ => {}
         }
     }
-    // A lone `mmm` is a month.
+    // Without a time, `m` and `mm` are months too.
     parts.date |= month_or_minute && !parts.time;
     parts
 }
@@ -139,12 +166,20 @@ impl DateStyles {
         if !(0.0..MAX_DAYS).contains(&number) {
             return None;
         }
-        let total = (number * SECONDS_PER_DAY as f64).round() as i64;
+        let scale = 10_i64.pow(parts.decimals);
+        let units = (number * (SECONDS_PER_DAY * scale) as f64).round() as i64;
+        let (total, fraction) = (units / scale, units % scale);
         let (days, rest) = (total / SECONDS_PER_DAY, total % SECONDS_PER_DAY);
         let hours = if parts.elapsed { total } else { rest } / 3600;
         let mut time = format!("{hours:02}:{:02}", rest / 60 % 60);
-        if rest % 60 != 0 {
+        if parts.seconds || rest % 60 != 0 {
             time.push_str(&format!(":{:02}", rest % 60));
+        }
+        if parts.decimals > 0 {
+            time.push_str(&format!(
+                ".{fraction:0width$}",
+                width = parts.decimals as usize
+            ));
         }
         if !parts.date {
             return Some(time);
@@ -187,6 +222,7 @@ mod tests {
             assert_eq!(parts(code), (false, true, false), "{code}");
         }
         assert_eq!(parts("dd.mm.yyyy hh:mm"), (true, true, false));
+        assert_eq!(parts("mmm hh:mm"), (true, true, false));
         assert_eq!(parts("[h]:mm:ss"), (false, true, true));
         for code in [
             "General",
@@ -197,6 +233,7 @@ mod tests {
             "0\\d",
             "_-* #,##0_-;d",
             "@",
+            "[>=1]yyyy\\-mm\\-dd;0.00",
         ] {
             assert_eq!(parts(code), (false, false, false), "{code}");
         }
@@ -223,6 +260,23 @@ mod tests {
             assert_eq!(show(1, value), None, "{value}");
         }
         assert_eq!(show(9, "46024"), None);
+
+        let show = |code: &str, value| {
+            let styles = format!(
+                r#"<styleSheet><numFmts><numFmt numFmtId="164" formatCode="{code}"/></numFmts>
+                <cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>"#
+            );
+            DateStyles::parse(&styles, "").format(0, value).unwrap()
+        };
+        let five_minutes = "0.003472222222222222";
+        assert_eq!(show("mm:ss", five_minutes), "00:05:00");
+        assert_eq!(show("[mm]:ss", five_minutes), "00:05:00");
+        assert_eq!(show("hh:mm", five_minutes), "00:05");
+        assert_eq!(
+            show("hh:mm:ss.000", "0.000014467592592592592"),
+            "00:00:01.250"
+        );
+        assert_eq!(show("mmm hh:mm", "46024.5625"), "2026-01-02 13:30");
 
         let mac = DateStyles::parse(styles, r#"<workbook><workbookPr date1904="1"/></workbook>"#);
         assert_eq!(mac.format(1, "44562").unwrap(), "2026-01-02");
