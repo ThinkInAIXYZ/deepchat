@@ -159,34 +159,120 @@ fn fuzzy_score(rel_posix: &str, query: &str) -> Option<i64> {
     }
 }
 
+fn is_bracket_or_brace_meta(ch: char) -> bool {
+    matches!(ch, '[' | ']' | '{' | '}')
+}
+
+fn is_wildcard_meta(ch: char) -> bool {
+    matches!(ch, '*' | '?')
+}
+
+fn has_unescaped_glob_meta(s: &str) -> bool {
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            let _ = chars.next();
+            continue;
+        }
+        if matches!(ch, '*' | '?' | '[') {
+            return true;
+        }
+    }
+    false
+}
+
+fn normalize_scope_entry(raw: &str) -> String {
+    let mut s = raw.trim();
+    let had_posix_sep = s.contains('/');
+    while let Some(rest) = s.strip_prefix("./").or_else(|| s.strip_prefix(r".\")) {
+        s = rest;
+    }
+    // Preserve backslash glob escapes for brackets/braces whenever the scope
+    // uses POSIX separators (including a leading `./`), starts a segment with
+    // an escape, or contains an escaped closing bracket/brace. For `*`/`?`,
+    // only keep an escape at the start of a path segment (e.g. `\*foo` or
+    // `src/\*foo`) so mixed-separator wildcards like `src/lib\*.ts` and
+    // `./src\*.ts` still normalize `\` to `/`.
+    let mut preserve_bracket_escapes = had_posix_sep || s.contains(r"\]") || s.contains(r"\}");
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    let mut at_segment_start = true;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(&next) = chars.peek() {
+                let keep_escape = if is_bracket_or_brace_meta(next) {
+                    preserve_bracket_escapes || at_segment_start
+                } else if is_wildcard_meta(next) {
+                    at_segment_start
+                } else if next == '\\' {
+                    preserve_bracket_escapes && at_segment_start
+                } else {
+                    false
+                };
+                if keep_escape {
+                    if is_bracket_or_brace_meta(next) {
+                        preserve_bracket_escapes = true;
+                    }
+                    out.push('\\');
+                    out.push(chars.next().unwrap());
+                    at_segment_start = false;
+                    continue;
+                }
+            }
+            if !out.ends_with('/') {
+                out.push('/');
+            }
+            at_segment_start = false;
+        } else {
+            out.push(ch);
+            at_segment_start = ch == '/';
+        }
+    }
+    out
+}
+
+fn compile_scope_glob(pattern: &str) -> Result<Glob, globset::Error> {
+    GlobBuilder::new(pattern).backslash_escape(true).build()
+}
+
 fn build_scope_matcher(path_scope: &[String]) -> Option<GlobSet> {
     if path_scope.is_empty() {
         return None;
     }
     let mut builder = GlobSetBuilder::new();
+    let mut has_scope = false;
     let mut added = false;
     for raw in path_scope {
-        let trimmed = raw.trim().trim_start_matches("./").replace('\\', "/");
+        let trimmed = normalize_scope_entry(raw);
         if trimmed.is_empty() || trimmed == "." {
             continue;
         }
+        has_scope = true;
         let pattern = if trimmed.ends_with('/') {
             format!("{trimmed}**")
-        } else if trimmed.contains('*') || trimmed.contains('?') || trimmed.contains('[') {
-            trimmed
+        } else if has_unescaped_glob_meta(&trimmed) {
+            trimmed.clone()
         } else {
             format!("{trimmed}/**")
         };
-        if let Ok(glob) = Glob::new(&pattern) {
+        if let Ok(glob) = compile_scope_glob(&pattern) {
             builder.add(glob);
             added = true;
         }
-        if let Ok(exact) = Glob::new(raw.trim().trim_start_matches("./")) {
+        if pattern != trimmed
+            && let Ok(exact) = compile_scope_glob(&trimmed)
+        {
             builder.add(exact);
             added = true;
         }
     }
-    if added { builder.build().ok() } else { None }
+    if !has_scope {
+        return None;
+    }
+    if !added {
+        return Some(GlobSet::empty());
+    }
+    Some(builder.build().unwrap_or_else(|_| GlobSet::empty()))
 }
 
 fn walk_workspace_files(root: &Path, extra_excludes: &[String]) -> Vec<String> {
@@ -539,5 +625,228 @@ mod tests {
         let nodes = search_workspace_nodes(root, "**/*").unwrap();
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].name, "helloWorld.ts");
+    }
+
+    #[test]
+    fn path_scope_normalizes_windows_separators_before_stripping_dot_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
+        std::fs::write(
+            dir.path().join("src/helloWorld.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("other/helloWorld.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+
+        let root = dir.path().to_str().unwrap();
+
+        let dir_hits = find_files(root, "helloWorld", &[r".\src".to_string()], 20).unwrap();
+        assert_eq!(dir_hits.len(), 1);
+        assert_eq!(dir_hits[0].path, "src/helloWorld.ts");
+
+        let exact_hits = grep_files(
+            root,
+            "greetUser",
+            &[r".\src\helloWorld.ts".to_string()],
+            0,
+            20,
+            None,
+        )
+        .unwrap();
+        assert_eq!(exact_hits.len(), 1);
+        assert_eq!(exact_hits[0].path, "src/helloWorld.ts");
+
+        let rel_exact_hits =
+            find_files(root, "helloWorld", &[r"src\helloWorld.ts".to_string()], 20).unwrap();
+        assert_eq!(rel_exact_hits.len(), 1);
+        assert_eq!(rel_exact_hits[0].path, "src/helloWorld.ts");
+
+        let glob_hits = find_files(root, "helloWorld", &[r"src\*.ts".to_string()], 20).unwrap();
+        assert_eq!(glob_hits.len(), 1);
+        assert_eq!(glob_hits[0].path, "src/helloWorld.ts");
+
+        let repeated_sep_hits =
+            find_files(root, "helloWorld", &[r"src\\*.ts".to_string()], 20).unwrap();
+        assert_eq!(repeated_sep_hits.len(), 1);
+        assert_eq!(repeated_sep_hits[0].path, "src/helloWorld.ts");
+
+        let trailing_sep_hits =
+            find_files(root, "helloWorld", &[r".\src\".to_string()], 20).unwrap();
+        assert_eq!(trailing_sep_hits.len(), 1);
+        assert_eq!(trailing_sep_hits[0].path, "src/helloWorld.ts");
+
+        let dot_slash_hits = find_files(root, "helloWorld", &[r".\".to_string()], 20).unwrap();
+        assert_eq!(dot_slash_hits.len(), 2);
+
+        // Mixed POSIX/Windows separator wildcards (`./src\*.ts`, `./src\\*.ts`,
+        // `src/lib\*.ts`) still match nested files in both find_files and grep_files.
+        std::fs::create_dir_all(dir.path().join("src/lib/nested")).unwrap();
+        std::fs::write(
+            dir.path().join("src/lib/hello.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/lib/nested/foo.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+
+        for mixed_scope in [r"src/lib\*.ts", r"src/lib\\*.ts"] {
+            let mut mixed_find: Vec<String> = find_files(root, "", &[mixed_scope.to_string()], 20)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.path)
+                .collect();
+            mixed_find.sort();
+            assert_eq!(
+                mixed_find,
+                vec!["src/lib/hello.ts", "src/lib/nested/foo.ts"],
+                "unexpected find_files hits for mixed scope {mixed_scope:?}"
+            );
+
+            let mut mixed_grep: Vec<String> =
+                grep_files(root, "greetUser", &[mixed_scope.to_string()], 0, 20, None)
+                    .unwrap()
+                    .into_iter()
+                    .map(|hit| hit.path)
+                    .collect();
+            mixed_grep.sort();
+            assert_eq!(
+                mixed_grep,
+                vec!["src/lib/hello.ts", "src/lib/nested/foo.ts"],
+                "unexpected grep_files hits for mixed scope {mixed_scope:?}"
+            );
+        }
+
+        for dot_mixed_scope in [r"./src\*.ts", r"./src\\*.ts"] {
+            let mut hits: Vec<String> = find_files(root, "", &[dot_mixed_scope.to_string()], 20)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.path)
+                .collect();
+            hits.sort();
+            assert_eq!(
+                hits,
+                vec![
+                    "src/helloWorld.ts",
+                    "src/lib/hello.ts",
+                    "src/lib/nested/foo.ts"
+                ],
+                "unexpected find_files hits for dot mixed scope {dot_mixed_scope:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_scope_preserves_escaped_brackets_and_fails_closed_on_invalid_globs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/[id]")).unwrap();
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
+        std::fs::write(
+            dir.path().join("src/[draft.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/[id]/page.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/hello.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("other/hello.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("[draft].ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("foo[draft.ts"),
+            "export function greetUser() {}\n",
+        )
+        .unwrap();
+
+        let root = dir.path().to_str().unwrap();
+
+        // Escaped literal bracket matches only the literal file, not workspace-wide files.
+        let escaped_find = find_files(root, "", &[r"src/\[draft.ts".to_string()], 20).unwrap();
+        assert_eq!(escaped_find.len(), 1);
+        assert_eq!(escaped_find[0].path, "src/[draft.ts");
+
+        let escaped_grep = grep_files(
+            root,
+            "greetUser",
+            &[r"src/\[draft.ts".to_string()],
+            0,
+            20,
+            None,
+        )
+        .unwrap();
+        assert_eq!(escaped_grep.len(), 1);
+        assert_eq!(escaped_grep[0].path, "src/[draft.ts");
+
+        // Escaped directory scope (e.g. Next.js dynamic route `src/[id]`) matches files beneath it.
+        let escaped_dir_hits = find_files(root, "", &[r"src/\[id\]".to_string()], 20).unwrap();
+        assert_eq!(escaped_dir_hits.len(), 1);
+        assert_eq!(escaped_dir_hits[0].path, "src/[id]/page.ts");
+
+        // Root-level escaped filenames keep all escapes intact.
+        let root_pair_hits = find_files(root, "", &[r"\[draft\].ts".to_string()], 20).unwrap();
+        assert_eq!(root_pair_hits.len(), 1);
+        assert_eq!(root_pair_hits[0].path, "[draft].ts");
+
+        let dot_posix_hits = find_files(root, "", &[r"./foo\[draft.ts".to_string()], 20).unwrap();
+        assert_eq!(dot_posix_hits.len(), 1);
+        assert_eq!(dot_posix_hits[0].path, "foo[draft.ts");
+
+        // Non-empty scopes that fail glob compilation must fail closed rather than disabling filtering.
+        for invalid_scope in [r"src\[draft.ts", "src/[draft.ts", "["] {
+            let find_hits = find_files(root, "", &[invalid_scope.to_string()], 20).unwrap();
+            assert!(
+                find_hits.is_empty(),
+                "expected empty find_files hits for invalid scope {invalid_scope:?}, got {find_hits:?}"
+            );
+
+            let grep_hits =
+                grep_files(root, "greetUser", &[invalid_scope.to_string()], 0, 20, None).unwrap();
+            assert!(
+                grep_hits.is_empty(),
+                "expected empty grep_files hits for invalid scope {invalid_scope:?}, got {grep_hits:?}"
+            );
+        }
+
+        // Mixed root + invalid scope still fails closed.
+        let root_and_invalid = find_files(
+            root,
+            "",
+            &[r".\".to_string(), "src/[draft.ts".to_string()],
+            20,
+        )
+        .unwrap();
+        assert!(root_and_invalid.is_empty());
+
+        // Mixed invalid + valid entries still apply the valid scope without widening.
+        let mixed_hits = find_files(
+            root,
+            "",
+            &["src/[draft.ts".to_string(), "src/hello.ts".to_string()],
+            20,
+        )
+        .unwrap();
+        assert_eq!(mixed_hits.len(), 1);
+        assert_eq!(mixed_hits[0].path, "src/hello.ts");
     }
 }
