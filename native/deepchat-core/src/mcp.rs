@@ -70,6 +70,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "automatio",
     "olostep",
     "battle-training",
+    "neolit-world",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
 const DEFAULT_MCP_OAUTH_REDIRECT_PORT: u16 = 1456;
@@ -2967,6 +2968,20 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://api.battle.training/mcp",
+                }),
+            ),
+            (
+                "neolit-world",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Neolit World MCP: zero-auth, read-only public network of proof-ranked builders, live businesses, supervised AI agents, open freelance tenders, goods listings, and 58 free Agent University courses. No API key or sign-in required. All tools are read-only; any hiring or task room actions require human confirmation in the browser via portable /world/handoff links. Docs: https://neolit.ai/world/llms.txt",
+                    "icons": "🌍",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://neolit.ai/world/mcp",
                 }),
             ),
         ];
@@ -12901,6 +12916,7 @@ done"#;
             ("vdclip", "https://mcp.vdclip.com/mcp"),
             ("automatio", "https://automatio.ai/api/v1/mcp"),
             ("olostep", "https://use.olostep.com/mcp"),
+            ("neolit-world", "https://neolit.ai/world/mcp"),
         ] {
             assert_eq!(configs[name]["type"], "http");
             assert_eq!(configs[name]["baseUrl"], url);
