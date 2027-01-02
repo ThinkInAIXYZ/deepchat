@@ -66,6 +66,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "prefectures-japan-trip",
     "vdclip",
     "automatio",
+    "olostep",
     "battle-training",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
@@ -1493,6 +1494,21 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://automatio.ai/api/v1/mcp",
+                    "authorization": { "mode": "interactive" },
+                }),
+            ),
+            (
+                "olostep",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Olostep MCP: search the live web, read web pages as Markdown or structured data, crawl websites, and scrape large lists of URLs in batches. Sign in with your Olostep account in the browser (OAuth). No API key is needed. Signing in also gives the tools access to your Olostep account: they can read usage, billing and team details and make changes such as creating API keys. Uses your account's credits; new accounts get 500 free credits, no credit card required. See https://docs.olostep.com/integrations/mcp-server",
+                    "icons": "🌐",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://use.olostep.com/mcp",
                     "authorization": { "mode": "interactive" },
                 }),
             ),
@@ -10352,11 +10368,13 @@ done"#;
             ("battle-training", "https://api.battle.training/mcp"),
             ("vdclip", "https://mcp.vdclip.com/mcp"),
             ("automatio", "https://automatio.ai/api/v1/mcp"),
+            ("olostep", "https://use.olostep.com/mcp"),
         ] {
             assert_eq!(configs[name]["type"], "http");
             assert_eq!(configs[name]["baseUrl"], url);
             assert!(configs[name].get("customHeaders").is_none());
         }
+        assert_eq!(configs["olostep"]["authorization"]["mode"], "interactive");
         assert_eq!(
             configs["mcpemails"]["baseUrl"],
             "https://mcpemails.com/api/mcp"
