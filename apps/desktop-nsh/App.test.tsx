@@ -113,6 +113,12 @@ test('uses the StochEdge color mark and prefers routed model families', async ()
   expect(resolveProviderIcon('example-stochedge-model').src === mark.default).toBe(false)
 })
 
+test('uses the lxmone.xyz color mark for the provider', async () => {
+  const { resolveProviderIcon } = await import('./src/ui/ProviderIcon')
+  const mark = await import('./assets/llm-icons/lxmone.svg')
+  expect(resolveProviderIcon('lxmone')).toEqual({ src: mark.default })
+})
+
 test('uses monochrome provider marks and prefers the routed model family', async () => {
   const { resolveProviderIcon: icon } = await import('./src/ui/ProviderIcon')
   for (const id of ['haryai', 'spicyapi']) {

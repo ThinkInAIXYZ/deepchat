@@ -51,6 +51,7 @@ import nodecodeIcon from '../../assets/llm-icons/nodecode.svg'
 import tokenDanceIcon from '../../assets/llm-icons/tokendance.svg'
 import quicksilverProIcon from '../../assets/llm-icons/quicksilverpro.svg'
 import stochedgeIcon from '../../assets/llm-icons/stochedge.svg'
+import lxmoneIcon from '../../assets/llm-icons/lxmone.svg'
 import traceEngineIcon from '../../assets/llm-icons/trace-engine.svg'
 import haryaiIcon from '../../assets/llm-icons/haryai.svg'
 import spicyapiIcon from '../../assets/llm-icons/spicyapi.svg'
@@ -373,6 +374,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   tokendance: { src: tokenDanceIcon },
   quicksilverpro: { src: quicksilverProIcon },
   stochedge: { src: stochedgeIcon },
+  lxmone: { src: lxmoneIcon },
   'trace-engine': { src: traceEngineIcon },
   'nodecode-cyber-v1': { src: nodecodeIcon },
   haryai: { src: haryaiIcon, mono: true },
@@ -395,6 +397,7 @@ const STRICT_PREFIX_ICON_KEYS = new Set([
   'aiapi-network',
   'quicksilverpro',
   'stochedge',
+  'lxmone',
   'llmhub',
   'nodecode',
   'nodecode-cyber-v1',
