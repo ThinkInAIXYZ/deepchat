@@ -1670,6 +1670,9 @@ fn fitting_end(text: &str, limit: usize, size: fn(char) -> usize) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
+/// What begins a heading, a quote, a list, a table or a code block in Markdown.
+const LINE_START_MARKS: [char; 8] = ['#', '>', '-', '+', '*', '|', '`', '~'];
+
 /// Splits a long reply into messages, at the end of a line or a word where there is one. With
 /// `fences`, a Markdown code block that goes on in the next message is closed in this one and
 /// opened again there, so that each message is formatted by itself.
@@ -1732,9 +1735,7 @@ impl MessageSplit {
         {
             end = start;
             (open, closing) = (None, String::new());
-        } else if let Some((fence, _)) = &open
-            && let Some(before) = Self::break_before_fence(text, end, fence)
-        {
+        } else if let Some(before) = Self::break_before_fence(text, end) {
             end = before;
             (open, closing) = self.open_after(&text[..end]);
         }
@@ -1760,26 +1761,36 @@ impl MessageSplit {
         (format!("{opening}{body}{closing}").into(), rest)
     }
 
-    /// The last end of a line before `end`, or else of a word, if that isn't too far back.
+    /// The last end of a line before `end`, or else of a word, if that isn't too far back. What
+    /// follows a word begins the next message, so it must not be a mark that means something else
+    /// at the start of a line, like the `#` of a heading.
     fn break_before(text: &str, end: usize) -> usize {
         let window = &text[..end];
-        let after =
-            |at: Option<(usize, &str)>| at.map(|(i, s)| i + s.len()).filter(|i| *i * 2 >= end);
-        after(window.rmatch_indices('\n').next())
-            .or_else(|| after(window.rmatch_indices(char::is_whitespace).next()))
+        let near = |i: &usize| *i * 2 >= end;
+        window
+            .rfind('\n')
+            .map(|i| i + 1)
+            .filter(near)
+            .or_else(|| {
+                window
+                    .rmatch_indices(char::is_whitespace)
+                    .map(|(i, s)| i + s.len())
+                    .take_while(near)
+                    .find(|i| !text[*i..].trim_start().starts_with(LINE_START_MARKS))
+            })
             .unwrap_or(end)
     }
 
-    /// Where to end instead of at `end`, within a line of code, if what is left of that line would
-    /// close the code block in the next message: before the last of the code in front of it.
-    fn break_before_fence(text: &str, end: usize, fence: &CodeFence) -> Option<usize> {
+    /// Where to end instead of at `end`, within a line, if what is left of that line would open or
+    /// close a code block in the next message: before the last character in front of it.
+    fn break_before_fence(text: &str, end: usize) -> Option<usize> {
         let (before, after) = text.split_at(end);
         let start = before.rfind('\n').map_or(0, |i| i + 1);
-        if start == end || !is_closing_fence(after.split('\n').next().unwrap_or(""), fence) {
+        if start == end || parse_code_fence(after.split('\n').next().unwrap_or("")).is_none() {
             return None;
         }
         before[start..]
-            .rfind(|c: char| !c.is_whitespace() && !fence.marker.contains(c))
+            .rfind(|c: char| !c.is_whitespace() && !matches!(c, '`' | '~'))
             .map(|i| start + i)
             .filter(|i| *i > 0)
     }

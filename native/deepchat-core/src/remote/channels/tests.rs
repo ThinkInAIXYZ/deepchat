@@ -1316,6 +1316,26 @@ fn a_code_block_goes_on_in_the_next_message() {
 }
 
 #[test]
+fn a_mark_within_a_line_does_not_begin_a_message() {
+    // Telegram would show the second message as code, without the marker.
+    for mark in ["```rust", "~~~", "# Title", "- an item"] {
+        let text = format!("{}Use {mark}\nfor Rust examples.", "word ".repeat(798));
+        let messages = split_reply(&text, text.find(mark).unwrap() + 1, true);
+        assert_eq!(messages.len(), 2);
+        assert!(messages[1].starts_with("Use "), "{:?}", messages[1]);
+        let html = messages.iter().map(|m| render_telegram_html(m));
+        assert_eq!(html.collect::<String>(), text);
+    }
+    // The same where there is no space to break at.
+    let text = format!("{}```rust\nfor Rust examples.", "文".repeat(3996));
+    let messages = split_reply(&text, 3996, true);
+    assert_eq!(
+        render_telegram_html(&messages[1]),
+        "文```rust\nfor Rust examples."
+    );
+}
+
+#[test]
 fn split_replies_keep_their_text_and_each_closes_its_blocks() {
     let lines = [
         "A line of text with several words in it.",
