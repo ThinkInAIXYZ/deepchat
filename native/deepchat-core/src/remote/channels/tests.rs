@@ -1304,6 +1304,15 @@ fn a_code_block_goes_on_in_the_next_message() {
         split_reply("~~~~\n```\nabcdefghijklmnopqrstuvwx\n~~~~", 26, true),
         ["~~~~\n```\nabcdefghijkl\n~~~~", "~~~~\nmnopqrstuvwx\n~~~~"]
     );
+    // In an indented block, the rest of a line keeps its own spaces.
+    let code = "a".repeat(20);
+    assert_eq!(
+        split_reply(&format!("   ```\n   {code}    b\n   ```"), 38, true),
+        [
+            format!("   ```\n   {code} \n   ```"),
+            "   ```\n      b\n   ```".into()
+        ]
+    );
     // Backticks at the end of such a line don't close the block in the next message.
     assert_eq!(
         split_reply("```\nabcdefghijklmnop ```\nlet\n```", 24, true),

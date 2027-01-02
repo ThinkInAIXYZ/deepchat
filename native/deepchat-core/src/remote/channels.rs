@@ -1705,7 +1705,11 @@ impl MessageSplit {
         let opening = self
             .open
             .as_ref()
-            .map(|f| format!("{}{}{}\n", f.indent, f.marker, f.info))
+            .map(|f| {
+                // The indentation of the fence is taken off every line, this one has none.
+                let indent = if self.within_line { &f.indent } else { "" };
+                format!("{}{}{}\n{indent}", f.indent, f.marker, f.info)
+            })
             .unwrap_or_default();
         let room = limit - units(&opening);
         if fitting_end(text, room, size) == text.len() {
