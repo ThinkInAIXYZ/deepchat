@@ -476,10 +476,6 @@ fn assemble_core_assets(
         &repo_root.join("resources/skills"),
         &core_dest.join("resources/skills"),
     )?;
-    let cdn = copy_if_exists(
-        &repo_root.join("resources/cdn"),
-        &core_dest.join("resources/cdn"),
-    )?;
     let plugins = copy_official_plugins(
         repo_root,
         &core_dest.join("plugins"),
@@ -489,10 +485,17 @@ fn assemble_core_assets(
     let runtime = copy_if_exists(&repo_root.join("runtime"), &core_dest.join("runtime"))?;
 
     // Retired legacy artifacts must never ship
-    for retired in ["headless", "runtime/duckdb", "runtime/dim", "runtime/rtk"] {
+    for retired in [
+        "headless",
+        "resources/cdn",
+        "runtime/duckdb",
+        "runtime/dim",
+        "runtime/rtk",
+    ] {
         let p = core_dest.join(retired);
-        if p.exists() {
-            let _ = fs::remove_dir_all(&p);
+        if p.try_exists()? {
+            fs::remove_dir_all(&p)
+                .with_context(|| format!("failed to remove retired directory {}", p.display()))?;
         }
     }
     let _ = fs::remove_file(core_dest.join("resources/model-db/.gitkeep"));
@@ -518,7 +521,6 @@ fn assemble_core_assets(
             "acpRegistry": acp_reg,
             "runtimeVersions": runtime_ver,
             "skills": skills,
-            "cdn": cdn,
             "plugins": plugins,
             "runtime": runtime
         }

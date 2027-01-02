@@ -13,7 +13,8 @@ import {
   createModelClient,
   createProviderCatalogClient,
   createProviderClient,
-  offlinePreviewMode
+  offlinePreviewMode,
+  resolveCatalogModels
 } from '../../../api'
 import { isAcpProvider } from '../../../stores/modelCatalogStore'
 import {
@@ -226,14 +227,14 @@ export function KnowledgeBasePage() {
       if (enabledIds.length > 0) {
         try {
           const snapshots = await catalogClient.listCatalogs(enabledIds)
-          for (const snap of snapshots) {
-            if (Array.isArray(snap.models) && snap.models.length > 0) {
+          for (const snap of snapshots ?? []) {
+            if (Array.isArray(snap.models)) {
               coveredProviders.add(snap.providerId)
               collectModels(snap.providerId, snap.models)
             }
           }
         } catch {
-          // fall through to DB provider model lookup
+          // fall through to provider catalog lookup
         }
 
         const missingIds = enabledIds.filter((id) => !coveredProviders.has(id))
@@ -241,8 +242,10 @@ export function KnowledgeBasePage() {
           await Promise.all(
             missingIds.map(async (providerId) => {
               try {
-                const dbModels = await modelClient.getDbProviderModels(providerId)
-                collectModels(providerId, dbModels)
+                const models = resolveCatalogModels(
+                  await modelClient.getProviderCatalog(providerId)
+                )
+                collectModels(providerId, models)
               } catch {
                 // ignore provider catalog fallback error
               }

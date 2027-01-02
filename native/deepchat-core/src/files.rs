@@ -1201,6 +1201,24 @@ pub fn extract_docx(path: &Path) -> Result<String, String> {
     docx_text(&xml, &style_headings)
 }
 
+/// An `mc:AlternateContent` block of a Word file.
+#[derive(Default)]
+struct Alternate {
+    /// The preferred content had text.
+    has_text: bool,
+    in_fallback: bool,
+}
+
+/// Notes `text` in the preferred content of the blocks it is in. Spaces alone are no text: a paragraph
+/// of them is left out.
+fn mark_text(alternates: &mut [Alternate], text: &str) {
+    if !text.trim().is_empty() {
+        for alternate in alternates.iter_mut().filter(|a| !a.in_fallback) {
+            alternate.has_text = true;
+        }
+    }
+}
+
 fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<String, String> {
     let mut tables = tables::Tables::default();
     let mut lines = Vec::new();
@@ -1209,6 +1227,8 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
     let mut out = String::new();
     let mut in_text = false;
     let mut in_ppr = false;
+    let mut alternates: Vec<Alternate> = Vec::new();
+    let mut copied_boxes = 0usize;
     let mut para_stack: Vec<(Option<usize>, String)> = Vec::new();
 
     let extract_pstyle_level = |e: &quick_xml::events::BytesStart<'_>| -> Option<usize> {
@@ -1227,7 +1247,39 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
     };
 
     loop {
+        buf.clear();
         let event = reader.read_event_into(&mut buf);
+        // A text box is stored twice, the second time in a fallback for older versions of Word.
+        // The fallback can also hold the only readable text, as with emoji and diagrams.
+        match &event {
+            Ok(XmlEvent::Start(e)) => match local_name(e.name().as_ref()).as_str() {
+                "AlternateContent" => alternates.push(Alternate::default()),
+                "Fallback" => {
+                    if let Some(alternate) = alternates.last_mut() {
+                        alternate.in_fallback = true;
+                    }
+                }
+                "txbxContent" if alternates.iter().any(|a| a.in_fallback && a.has_text) => {
+                    copied_boxes += 1;
+                }
+                _ => {}
+            },
+            Ok(XmlEvent::End(e)) => match local_name(e.name().as_ref()).as_str() {
+                "AlternateContent" => {
+                    alternates.pop();
+                }
+                "txbxContent" if copied_boxes > 0 => copied_boxes -= 1,
+                _ => {}
+            },
+            Ok(XmlEvent::Text(e)) if in_text => mark_text(&mut alternates, e.as_ref()),
+            Ok(XmlEvent::GeneralRef(e)) if in_text => {
+                mark_text(&mut alternates, &decode_xml_ref(e.as_ref()));
+            }
+            _ => {}
+        }
+        if copied_boxes > 0 && !matches!(event, Ok(XmlEvent::Eof) | Err(_)) {
+            continue;
+        }
         if let Ok(e) = &event {
             tables.observe(e, &mut lines, true);
         }
@@ -1246,7 +1298,7 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
                     }
                 } else if local == "t" {
                     in_text = true;
-                } else if local == "tab" {
+                } else if local == "tab" && !in_ppr {
                     if let Some(top) = para_stack.last_mut() {
                         top.1.push('\t');
                     } else {
@@ -1268,7 +1320,7 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
                     {
                         top.0 = Some(lvl);
                     }
-                } else if local == "tab" {
+                } else if local == "tab" && !in_ppr {
                     if let Some(top) = para_stack.last_mut() {
                         top.1.push('\t');
                     } else {
@@ -1329,7 +1381,6 @@ fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<Strin
             Err(e) => return Err(format!("docx xml parse error: {e}")),
             _ => {}
         }
-        buf.clear();
     }
     if !out.is_empty() {
         lines.push(out);
@@ -4564,6 +4615,49 @@ mod tests {
         );
         assert_eq!(left, 0);
         assert!(parse_xlsx_sheet(&far, &[], &mut left).is_empty());
+    }
+
+    #[test]
+    fn word_tab_stops_and_text_box_fallbacks_add_no_text() {
+        let text = |xml: &str| docx_text(xml, &HashMap::new()).unwrap();
+        assert_eq!(
+            text(
+                r#"<w:p><w:t>Dear all,</w:t></w:p>
+                <w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/><w:tab w:val="right" w:pos="9360"/></w:tabs></w:pPr>
+                <w:r><w:t>Total</w:t><w:tab/><w:t>9</w:t></w:r></w:p>"#
+            ),
+            "Dear all,\nTotal\t9"
+        );
+        let text_box = "<w:txbxContent><w:p><w:t>Draft</w:t></w:p></w:txbxContent>";
+        assert_eq!(
+            text(&format!(
+                "<w:p><mc:AlternateContent><mc:Choice>{text_box}</mc:Choice>\
+                 <mc:Fallback>{text_box}</mc:Fallback></mc:AlternateContent><w:t>Report</w:t></w:p>"
+            )),
+            "Draft\nReport"
+        );
+        assert_eq!(
+            text(
+                r#"<w:p><w:t>Done </w:t><mc:AlternateContent>
+                <mc:Choice Requires="w16se"><w16se:symEx w16se:char="2705"/></mc:Choice>
+                <mc:Fallback><w:t>✅</w:t></mc:Fallback></mc:AlternateContent></w:p>"#
+            ),
+            "Done ✅"
+        );
+        for unread in [
+            r#"<dgm:relIds r:dm="rId1"/>"#,
+            r#"<w:t xml:space="preserve"> </w:t>"#,
+            "<w:t>&#160;</w:t>",
+        ] {
+            assert_eq!(
+                text(&format!(
+                    "<w:p><mc:AlternateContent><mc:Choice>{unread}</mc:Choice>\
+                     <mc:Fallback>{text_box}{text_box}</mc:Fallback></mc:AlternateContent></w:p>"
+                )),
+                "Draft\nDraft",
+                "{unread}"
+            );
+        }
     }
 
     #[test]

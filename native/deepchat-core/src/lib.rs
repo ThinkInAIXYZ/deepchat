@@ -262,6 +262,7 @@ impl DeepChatCore {
             master_key,
         ));
         mcp.set_ctx(Arc::clone(&ctx));
+        McpService::set_self_weak(&mcp);
         providers.set_mcp(&mcp);
 
         // Wire PluginSupervisor <-> McpService & SkillService so enabled plugins (Freefall/CUA)

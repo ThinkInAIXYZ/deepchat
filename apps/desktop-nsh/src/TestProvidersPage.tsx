@@ -6,7 +6,13 @@ import { ProvidersPage } from './features/settings/pages/ProvidersPage'
 import { catalogLoaded, providerSummaries } from './stores/modelCatalogStore'
 import { Button } from './ui'
 
-const providers = ['first', 'aiapi-network', 'tokendance'].map((id) => ({
+const providers = [
+  'first',
+  'aiapi-network',
+  'tokendance',
+  'catalog-status',
+  'refreshed-catalog'
+].map((id) => ({
   id,
   name: id,
   apiType: 'openai-completions',
@@ -17,6 +23,9 @@ const providers = ['first', 'aiapi-network', 'tokendance'].map((id) => ({
   models: []
 }))
 const updated = signal('')
+const statusHistory = signal('')
+const catalogReads = signal(0)
+const catalogStatusMap: Record<string, boolean> = { 'db-enabled': true }
 let loadFields!: () => void
 let loadModels!: () => void
 let finishSave!: () => void
@@ -33,7 +42,10 @@ let firstRead = true
 let saveState: 'idle' | 'saving' | 'saved' = 'idle'
 
 setDeepchatBridge({
-  invoke: (async (route: string, input: { providerId: string; modelId: string }) => {
+  invoke: (async (
+    route: string,
+    input: { providerId: string; modelId: string; enabled?: boolean }
+  ) => {
     switch (route) {
       case 'providers.list':
         if (!firstRead) await fields
@@ -52,9 +64,48 @@ setDeepchatBridge({
       case 'onboarding.getState':
         return { state: { status: 'completed', lastActiveAt: 0, steps: [] } }
       case 'models.getProviderCatalog':
+        if (input.providerId === 'catalog-status') {
+          catalogReads.update((n) => n + 1)
+          return {
+            catalog: {
+              providerModels: [],
+              customModels: [
+                { id: 'custom-one', name: 'Custom One', enabled: true, isCustom: true }
+              ],
+              dbProviderModels: [
+                { id: 'db-enabled', name: 'DB Enabled', enabled: false },
+                { id: 'db-disabled', name: 'DB Disabled', enabled: false }
+              ],
+              modelStatusMap: { ...catalogStatusMap }
+            }
+          }
+        }
+        if (input.providerId === 'refreshed-catalog') {
+          return {
+            catalog: {
+              providerModels: [
+                { id: 'remote-one', name: 'Remote One', enabled: true },
+                { id: 'shared-id', name: 'Base Shared', enabled: false }
+              ],
+              customModels: [
+                { id: 'shared-id', name: 'Custom Shared', enabled: true, isCustom: true }
+              ],
+              dbProviderModels: [{ id: 'stale-db', name: 'Stale DB', enabled: false }],
+              modelStatusMap: {}
+            }
+          }
+        }
         if (input.providerId !== 'first') await models
         return { catalog: { dbProviderModels: [{ id: `${input.providerId}-model` }] } }
       case 'models.setStatus':
+        if (input.providerId === 'catalog-status') {
+          catalogStatusMap[input.modelId] = Boolean(input.enabled)
+          statusHistory.update((prev) =>
+            prev
+              ? `${prev},${input.modelId}:${String(input.enabled)}`
+              : `${input.modelId}:${String(input.enabled)}`
+          )
+        }
         updated.set(`${input.providerId}/${input.modelId}`)
     }
     return {}
@@ -69,6 +120,8 @@ mount(() => (
     <Button testID="load-fields" label="Load fields" onPress={() => loadFields()} />
     <Button testID="finish-save" label="Finish save" onPress={() => finishSave()} />
     <Text>{updated()}</Text>
+    <Text testID="status-history">{statusHistory()}</Text>
+    <Text testID="catalog-reads">{`reads:${catalogReads()}`}</Text>
     <ProvidersPage />
   </View>
 ))

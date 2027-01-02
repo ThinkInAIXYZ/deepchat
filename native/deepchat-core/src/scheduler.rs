@@ -4,14 +4,16 @@ use crate::remote::RemoteControlService;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{now_ms, with_main_db};
 use crate::sessions::{DeliveryAnswer, SessionService, model_pair};
-use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
+use chrono::DateTime;
 use croner::Cron;
 use deepchat_storage::StorageRuntime;
+use jiff::{
+    Timestamp,
+    tz::{Offset, TimeZone},
+};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-#[cfg(unix)]
-use std::path::Path;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -139,14 +141,13 @@ impl CronSchedulerService {
     ) -> Result<i64, String> {
         let cron = Cron::from_str(cron_expr.trim())
             .map_err(|e| format!("Invalid cron expression `{cron_expr}`: {e}"))?;
-        let offset = resolve_timezone_offset(timezone, from_ms)?;
-        let from_utc = DateTime::<Utc>::from_timestamp_millis(from_ms)
-            .ok_or_else(|| "invalid timestamp".to_string())?;
-        let from_local = offset.from_utc_datetime(&from_utc.naive_utc());
+        let from = Timestamp::from_millisecond(from_ms)
+            .map_err(|_| "invalid timestamp".to_string())?
+            .to_zoned(resolve_timezone(timezone)?);
         let next = cron
-            .find_next_occurrence(&from_local, false)
+            .find_next_occurrence(&from, false)
             .map_err(|e| format!("failed computing next occurrence: {e}"))?;
-        Ok(next.timestamp_millis())
+        Ok(next.timestamp().as_millisecond())
     }
 
     /// Computes up to `count` upcoming scheduled timestamps in UTC (capped at 10).
@@ -168,21 +169,16 @@ impl CronSchedulerService {
         let safe_count = count.clamp(1, 10);
         let cron = Cron::from_str(cron_expr.trim())
             .map_err(|e| format!("Invalid cron expression `{cron_expr}`: {e}"))?;
-        let mut cursor_ms = from_ms;
+        let mut cursor = Timestamp::from_millisecond(from_ms)
+            .map_err(|_| "invalid timestamp".to_string())?
+            .to_zoned(resolve_timezone(timezone)?);
         let mut out = Vec::with_capacity(safe_count);
         for _ in 0..safe_count {
-            let offset = resolve_timezone_offset(timezone, cursor_ms)?;
-            let cursor_utc = DateTime::<Utc>::from_timestamp_millis(cursor_ms)
-                .ok_or_else(|| "invalid timestamp".to_string())?;
-            let cursor_local = offset.from_utc_datetime(&cursor_utc.naive_utc());
-            match cron.find_next_occurrence(&cursor_local, false) {
-                Ok(next) => {
-                    let ts = next.timestamp_millis();
-                    out.push(ts);
-                    cursor_ms = ts;
-                }
-                Err(_) => break,
-            }
+            let Ok(next) = cron.find_next_occurrence(&cursor, false) else {
+                break;
+            };
+            out.push(next.timestamp().as_millisecond());
+            cursor = next;
         }
         Ok(out)
     }
@@ -691,7 +687,7 @@ impl CronSchedulerService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("UTC");
-                let _ = resolve_timezone_offset(tz, now)?;
+                let _ = resolve_timezone(tz)?;
                 let trigger_at = resolve_trigger_timestamp_ms(args, now)?;
                 let reason = args
                     .get("reason")
@@ -805,7 +801,7 @@ impl CronSchedulerService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("UTC");
-                let _ = resolve_timezone_offset(tz, now)?;
+                let _ = resolve_timezone(tz)?;
                 let trigger_at = resolve_trigger_timestamp_ms(args, now)?;
                 let prompt = args
                     .get("prompt")
@@ -2311,67 +2307,38 @@ fn normalize_delivery_settings(raw: Option<&Value>) -> Value {
     })
 }
 
-/// Resolves an IANA timezone name, `"UTC"`, `"local"`, or fixed offset (`+08:00`, `UTC-5`, `Etc/GMT-8`)
-/// into a `chrono::FixedOffset` at `reference_utc_ms`. Reads system TZif files on Unix for exact DST
-/// accuracy and falls back to a built-in IANA offset table on Windows.
-fn resolve_timezone_offset(tz: &str, reference_utc_ms: i64) -> Result<FixedOffset, String> {
+/// Resolves an IANA timezone name, `"UTC"`, `"local"`, or fixed offset (`+08:00`, `UTC-5`, `Etc/GMT-08`).
+/// Named zones keep their daylight saving rules.
+fn resolve_timezone(tz: &str) -> Result<TimeZone, String> {
     let trimmed = tz.trim();
     if trimmed.is_empty() {
         return Err("Timezone cannot be empty".into());
     }
-    if matches!(
-        trimmed,
-        "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT" | "Z" | "utc" | "gmt"
-    ) {
-        return Ok(FixedOffset::east_opt(0).unwrap());
+    if trimmed.eq_ignore_ascii_case("z") {
+        return Ok(TimeZone::UTC);
     }
     if trimmed.eq_ignore_ascii_case("local") {
-        return Ok(Local::now().offset().fix());
+        return Ok(TimeZone::system());
     }
-
     // Explicit offsets like +08:00, -05:00, +0800, UTC+8, UTC-04:30, GMT+5
-    if let Some(off) = parse_explicit_offset(trimmed) {
-        return Ok(off);
+    if let Some(offset) = parse_explicit_offset(trimmed) {
+        return Ok(TimeZone::fixed(offset));
     }
-
-    // Etc/GMT+N / Etc/GMT-N (POSIX sign is inverted: Etc/GMT-8 == UTC+8)
+    // Saved jobs can hold spellings that are not in the time zone database, such as
+    // Etc/GMT-08 or Etc/GMT+14. The sign is inverted: Etc/GMT-8 is UTC+8.
     if let Some(rest) = trimmed.strip_prefix("Etc/GMT")
-        && let Some(sign) = rest.chars().next()
-        && (sign == '+' || sign == '-')
-        && rest.len() > 1
-        && let Ok(hours) = rest[1..].parse::<i32>()
+        && let Some(sign @ ('+' | '-')) = rest.chars().next()
+        && let Ok(hours) = rest[1..].parse::<u8>()
         && hours <= 14
     {
-        let secs = hours * 3600 * if sign == '-' { 1 } else { -1 };
-        if let Some(off) = FixedOffset::east_opt(secs) {
-            return Ok(off);
-        }
+        let hours = hours as i8;
+        let offset = Offset::from_hours(if sign == '-' { hours } else { -hours });
+        return Ok(TimeZone::fixed(offset.map_err(|e| e.to_string())?));
     }
-
-    // On Unix/macOS, read system TZif database for exact DST-aware offset!
-    #[cfg(unix)]
-    if !trimmed.contains("..") && !trimmed.starts_with('/') {
-        let candidate = Path::new("/usr/share/zoneinfo").join(trimmed);
-        if candidate.is_file()
-            && let Ok(bytes) = std::fs::read(&candidate)
-            && let Some(utoff_secs) = parse_tzif_offset_at(&bytes, reference_utc_ms / 1000)
-            && let Some(off) = FixedOffset::east_opt(utoff_secs)
-        {
-            return Ok(off);
-        }
-    }
-
-    // Built-in IANA fallback table (cross-platform, covers Windows & minimal containers)
-    if let Some(mins) = builtin_iana_offset_minutes(trimmed)
-        && let Some(off) = FixedOffset::east_opt(mins * 60)
-    {
-        return Ok(off);
-    }
-
-    Err(format!("Invalid timezone: {trimmed}"))
+    TimeZone::get(trimmed).map_err(|_| format!("Invalid timezone: {trimmed}"))
 }
 
-fn parse_explicit_offset(s: &str) -> Option<FixedOffset> {
+fn parse_explicit_offset(s: &str) -> Option<Offset> {
     let rest = s
         .strip_prefix("UTC")
         .or_else(|| s.strip_prefix("GMT"))
@@ -2397,106 +2364,7 @@ fn parse_explicit_offset(s: &str) -> Option<FixedOffset> {
     if h > 14 || m >= 60 {
         return None;
     }
-    FixedOffset::east_opt(sign * (h * 3600 + m * 60))
-}
-
-#[cfg(unix)]
-fn parse_tzif_offset_at(data: &[u8], epoch_secs: i64) -> Option<i32> {
-    if data.len() < 44 || &data[0..4] != b"TZif" {
-        return None;
-    }
-    let version = data[4];
-    let read_u32 = |off: usize| -> Option<usize> {
-        let slice = data.get(off..off + 4)?;
-        Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]) as usize)
-    };
-    let v1_isut = read_u32(20)?;
-    let v1_isstd = read_u32(24)?;
-    let v1_leap = read_u32(28)?;
-    let v1_time = read_u32(32)?;
-    let v1_type = read_u32(36)?;
-    let v1_char = read_u32(40)?;
-
-    let (base, is_64, timecnt, typecnt) = if version == b'2' || version == b'3' {
-        let v1_body_len =
-            v1_time * 4 + v1_time + v1_type * 6 + v1_char + v1_leap * 8 + v1_isstd + v1_isut;
-        let v2_hdr = 44 + v1_body_len;
-        if data.get(v2_hdr..v2_hdr + 4) != Some(b"TZif") {
-            (44usize, false, v1_time, v1_type)
-        } else {
-            let t2 = read_u32(v2_hdr + 32)?;
-            let ty2 = read_u32(v2_hdr + 36)?;
-            (v2_hdr + 44, true, t2, ty2)
-        }
-    } else {
-        (44usize, false, v1_time, v1_type)
-    };
-
-    if typecnt == 0 {
-        return None;
-    }
-    let ts_width = if is_64 { 8 } else { 4 };
-    let times_start = base;
-    let indices_start = times_start + timecnt * ts_width;
-    let ttinfo_start = indices_start + timecnt;
-    if ttinfo_start + typecnt * 6 > data.len() {
-        return None;
-    }
-
-    let mut chosen_type_idx = 0usize;
-    if timecnt > 0 {
-        let mut chosen_pos: Option<usize> = None;
-        for i in 0..timecnt {
-            let off = times_start + i * ts_width;
-            let ts = if is_64 {
-                i64::from_be_bytes(data[off..off + 8].try_into().ok()?)
-            } else {
-                i32::from_be_bytes(data[off..off + 4].try_into().ok()?) as i64
-            };
-            if ts <= epoch_secs {
-                chosen_pos = Some(i);
-            } else {
-                break;
-            }
-        }
-        if let Some(pos) = chosen_pos {
-            chosen_type_idx = data[indices_start + pos] as usize;
-        }
-    }
-
-    if chosen_type_idx >= typecnt {
-        chosen_type_idx = 0;
-    }
-    let tt_off = ttinfo_start + chosen_type_idx * 6;
-    Some(i32::from_be_bytes(
-        data[tt_off..tt_off + 4].try_into().ok()?,
-    ))
-}
-
-fn builtin_iana_offset_minutes(tz: &str) -> Option<i32> {
-    Some(match tz {
-        "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Hong_Kong" | "Asia/Taipei"
-        | "Asia/Singapore" | "Asia/Kuala_Lumpur" | "Asia/Manila" | "Australia/Perth" => 8 * 60,
-        "Asia/Tokyo" | "Asia/Seoul" => 9 * 60,
-        "Asia/Bangkok" | "Asia/Ho_Chi_Minh" | "Asia/Jakarta" => 7 * 60,
-        "Asia/Kolkata" | "Asia/Calcutta" => 5 * 60 + 30,
-        "Asia/Dubai" => 4 * 60,
-        "Asia/Riyadh" | "Europe/Moscow" | "Europe/Istanbul" => 3 * 60,
-        "Europe/Athens" | "Africa/Cairo" | "Asia/Jerusalem" => 2 * 60,
-        "Europe/Paris" | "Europe/Berlin" | "Europe/Amsterdam" | "Europe/Madrid" | "Europe/Rome"
-        | "Europe/Zurich" | "Europe/Stockholm" | "Europe/Warsaw" => 60,
-        "Europe/London" | "Europe/Dublin" | "Europe/Lisbon" => 0,
-        "America/Sao_Paulo" | "America/Argentina/Buenos_Aires" => -3 * 60,
-        "America/New_York" | "America/Toronto" | "America/Detroit" => -5 * 60,
-        "America/Chicago" | "America/Mexico_City" => -6 * 60,
-        "America/Denver" | "America/Phoenix" => -7 * 60,
-        "America/Los_Angeles" | "America/Vancouver" => -8 * 60,
-        "America/Anchorage" => -9 * 60,
-        "Pacific/Honolulu" => -10 * 60,
-        "Australia/Sydney" | "Australia/Melbourne" => 10 * 60,
-        "Pacific/Auckland" => 12 * 60,
-        _ => return None,
-    })
+    Offset::from_seconds(sign * (h * 3600 + m * 60)).ok()
 }
 
 fn row_to_cron_job_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -2670,6 +2538,102 @@ mod tests {
             chat,
         ));
         (sched, sessions, storage, handle)
+    }
+
+    #[test]
+    fn cron_keeps_its_local_time_across_clock_changes() {
+        let ms = |s: &str| s.parse::<Timestamp>().unwrap().as_millisecond();
+        for (timezone, from, runs) in [
+            // Clocks go forward on 29 March 2026 and back on 25 October 2026.
+            (
+                "Europe/Berlin",
+                "2026-03-28T08:00:00Z",
+                ["2026-03-29T07:00:00Z", "2026-03-30T07:00:00Z"],
+            ),
+            (
+                "Europe/Berlin",
+                "2026-10-24T07:00:00Z",
+                ["2026-10-25T08:00:00Z", "2026-10-26T08:00:00Z"],
+            ),
+            (
+                "America/New_York",
+                "2026-07-01T13:00:00Z",
+                ["2026-07-02T13:00:00Z", "2026-07-03T13:00:00Z"],
+            ),
+            (
+                "Europe/Vienna",
+                "2026-07-01T07:00:00Z",
+                ["2026-07-02T07:00:00Z", "2026-07-03T07:00:00Z"],
+            ),
+            (
+                "UTC-04:30",
+                "2026-07-01T13:30:00Z",
+                ["2026-07-02T13:30:00Z", "2026-07-03T13:30:00Z"],
+            ),
+            (
+                "Etc/GMT-8",
+                "2026-07-01T01:00:00Z",
+                ["2026-07-02T01:00:00Z", "2026-07-03T01:00:00Z"],
+            ),
+        ] {
+            let runs = runs.map(ms);
+            let preview =
+                CronSchedulerService::preview_schedule_in_tz("0 9 * * *", timezone, 2, ms(from));
+            assert_eq!(preview.unwrap(), runs, "{timezone} {from}");
+            let next =
+                CronSchedulerService::compute_next_run_at_in_tz("0 9 * * *", timezone, ms(from));
+            assert_eq!(next.unwrap(), runs[0], "{timezone} {from}");
+        }
+        for timezone in ["", "Mars/Base", "+15:00", "Etc/GMT+15"] {
+            assert!(resolve_timezone(timezone).is_err(), "{timezone}");
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_jobs_with_old_gmt_spellings_keep_their_local_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, _, storage, handle) = make_temp_scheduler(dir.path());
+        let ms = |s: &str| s.parse::<Timestamp>().unwrap().as_millisecond();
+        for (timezone, due, next) in [
+            ("Etc/GMT-08", "2026-07-01T01:00:00Z", "2026-07-02T01:00:00Z"),
+            ("Etc/GMT+05", "2026-07-01T14:00:00Z", "2026-07-02T14:00:00Z"),
+            ("Etc/GMT+13", "2026-07-01T22:00:00Z", "2026-07-02T22:00:00Z"),
+            ("Etc/GMT+14", "2026-07-01T23:00:00Z", "2026-07-02T23:00:00Z"),
+        ] {
+            let created = scheduler
+                .handle_route(
+                    "cronJobs.upsert",
+                    &json!({
+                        "agentId":"deepchat", "name":timezone, "enabled":true,
+                        "cronExpr":"0 9 * * *", "timezone":"UTC", "taskPrompt":"Check"
+                    }),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let id = created["job"]["id"].as_str().unwrap();
+            let next_run_at = with_main_db(&storage, &handle, |conn| {
+                conn.execute(
+                    "UPDATE cron_jobs SET timezone=?1, next_run_at=?2 WHERE id=?3",
+                    params![timezone, ms(due), id],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .and_then(|()| scheduler.reconcile_due_jobs(ms(due)))
+            .and_then(|_| {
+                with_main_db(&storage, &handle, |conn| {
+                    Ok(conn
+                        .query_row(
+                            "SELECT next_run_at FROM cron_jobs WHERE id=?1",
+                            params![id],
+                            |r| r.get::<_, Option<i64>>(0),
+                        )
+                        .unwrap())
+                })
+            });
+            assert_eq!(next_run_at.unwrap(), Some(ms(next)), "{timezone}");
+        }
     }
 
     #[tokio::test]

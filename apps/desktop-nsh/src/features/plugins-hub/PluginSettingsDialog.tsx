@@ -1,4 +1,4 @@
-import { effect, openUrl, platform, Scroll, signal, Text, token, View } from 'nsh'
+import { cleanup, effect, openUrl, platform, Scroll, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import {
   countGrantedFreefallPermissions,
@@ -21,6 +21,7 @@ import {
 } from '@shared/types/plugin'
 import {
   coreStatus,
+  createMcpClient,
   createNowledgeMemClient,
   createPluginClient,
   offlinePreviewMode
@@ -215,6 +216,12 @@ export function PluginDetailView(props: PluginDetailViewProps) {
   const memcodeBusy = signal(false)
   const memcodeCallbackOpen = signal(false)
   const memcodeCallbackUrl = signal('')
+  let memcodeAuthSeq = 0
+  let memcodeAuthGeneration = 0
+  let memcodeAwaitingAuth = false
+  let memcodeStartingAuthGeneration: number | null = null
+  let memcodeSubmittingManualGeneration: number | null = null
+  let memcodeDeferredAuthSuccessGeneration: number | null = null
 
   const isFreefall = () =>
     props.pluginId === FREEFALL_PLUGIN_ID || props.pluginId === 'official-freefall'
@@ -464,11 +471,14 @@ export function PluginDetailView(props: PluginDetailViewProps) {
 
   const loadMemcodeAuth = async () => {
     if (coreStatus().state !== 'ready') return
+    const reqSeq = memcodeAuthSeq
     try {
       const res = await createPluginClient().invokeAction({
         pluginId: MEMCODE_PLUGIN_ID,
         actionId: 'memcode.getAuthStatus'
       })
+      // Discard snapshots that predate a newer auth-changed event or explicit auth action.
+      if (reqSeq !== memcodeAuthSeq) return
       if (res.ok && res.data && typeof res.data === 'object') {
         const d = res.data as Record<string, unknown>
         const auth = (d.auth ?? {}) as Record<string, unknown>
@@ -489,6 +499,11 @@ export function PluginDetailView(props: PluginDetailViewProps) {
 
   const startMemcodeAuth = async () => {
     if (memcodeBusy() || coreStatus().state !== 'ready') return
+    const generation = ++memcodeAuthGeneration
+    memcodeAuthSeq += 1
+    memcodeAwaitingAuth = true
+    memcodeStartingAuthGeneration = generation
+    memcodeDeferredAuthSuccessGeneration = null
     memcodeBusy.set(true)
     errorMessage.set(null)
     try {
@@ -496,12 +511,38 @@ export function PluginDetailView(props: PluginDetailViewProps) {
         pluginId: MEMCODE_PLUGIN_ID,
         actionId: 'memcode.startAuth'
       })
-      if (!res.ok) throw new Error(res.error || tr('settings.mcp.authFailed'))
+      if (memcodeStartingAuthGeneration === generation) {
+        memcodeStartingAuthGeneration = null
+      }
+      if (generation !== memcodeAuthGeneration) return
+      if (!res.ok) {
+        memcodeAwaitingAuth = false
+        throw new Error(res.error || tr('settings.mcp.authFailed'))
+      }
       await loadMemcodeAuth()
-      memcodeCallbackOpen.set(true)
+      if (generation !== memcodeAuthGeneration) return
+      if (memcodeState().auth.authenticated) {
+        const shouldNotify = memcodeAwaitingAuth
+        memcodeAwaitingAuth = false
+        memcodeCallbackUrl.set('')
+        memcodeCallbackOpen.set(false)
+        errorMessage.set(null)
+        if (shouldNotify) {
+          pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
+          props.onChanged?.()
+        }
+      } else if (memcodeAwaitingAuth) {
+        memcodeCallbackOpen.set(true)
+      }
     } catch (err) {
-      errorMessage.set(err instanceof Error ? err.message : tr('settings.mcp.authFailed'))
+      if (generation === memcodeAuthGeneration) {
+        memcodeAwaitingAuth = false
+        errorMessage.set(err instanceof Error ? err.message : tr('settings.mcp.authFailed'))
+      }
     } finally {
+      if (memcodeStartingAuthGeneration === generation) {
+        memcodeStartingAuthGeneration = null
+      }
       memcodeBusy.set(false)
     }
   }
@@ -509,6 +550,9 @@ export function PluginDetailView(props: PluginDetailViewProps) {
   const completeMemcodeAuth = async () => {
     const cb = memcodeCallbackUrl().trim()
     if (!cb || memcodeBusy() || coreStatus().state !== 'ready') return
+    const generation = memcodeAuthGeneration
+    memcodeSubmittingManualGeneration = generation
+    memcodeDeferredAuthSuccessGeneration = null
     memcodeBusy.set(true)
     errorMessage.set(null)
     try {
@@ -517,21 +561,56 @@ export function PluginDetailView(props: PluginDetailViewProps) {
         actionId: 'memcode.completeAuth',
         payload: { callbackUrl: cb }
       })
+      if (generation !== memcodeAuthGeneration) return
       if (!res.ok) throw new Error(res.error || tr('settings.mcp.authFailed'))
+      memcodeAuthSeq += 1
+      memcodeAwaitingAuth = false
+      memcodeDeferredAuthSuccessGeneration = null
       memcodeCallbackUrl.set('')
       memcodeCallbackOpen.set(false)
       await loadMemcodeAuth()
       pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
       props.onChanged?.()
     } catch (err) {
+      if (generation !== memcodeAuthGeneration) return
+      if (memcodeDeferredAuthSuccessGeneration !== generation) {
+        await loadMemcodeAuth()
+      }
+      if (generation !== memcodeAuthGeneration) return
+      if (
+        memcodeDeferredAuthSuccessGeneration === generation ||
+        memcodeState().auth.authenticated
+      ) {
+        memcodeDeferredAuthSuccessGeneration = null
+        memcodeAwaitingAuth = false
+        memcodeCallbackUrl.set('')
+        memcodeCallbackOpen.set(false)
+        errorMessage.set(null)
+        if (!memcodeState().auth.authenticated) {
+          await loadMemcodeAuth()
+        }
+        pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
+        props.onChanged?.()
+        return
+      }
       errorMessage.set(err instanceof Error ? err.message : tr('settings.mcp.authFailed'))
     } finally {
+      if (memcodeSubmittingManualGeneration === generation) {
+        memcodeSubmittingManualGeneration = null
+      }
       memcodeBusy.set(false)
     }
   }
 
   const logoutMemcode = async () => {
     if (memcodeBusy() || coreStatus().state !== 'ready') return
+    memcodeAuthGeneration += 1
+    memcodeAuthSeq += 1
+    memcodeAwaitingAuth = false
+    memcodeStartingAuthGeneration = null
+    memcodeDeferredAuthSuccessGeneration = null
+    memcodeCallbackOpen.set(false)
+    memcodeCallbackUrl.set('')
     memcodeBusy.set(true)
     errorMessage.set(null)
     try {
@@ -581,7 +660,12 @@ export function PluginDetailView(props: PluginDetailViewProps) {
       errorMessage.set(null)
       techDetailsOpen.set(false)
       nowledgeMsg.set(null)
+      memcodeAuthGeneration += 1
+      memcodeAuthSeq += 1
+      memcodeAwaitingAuth = false
+      memcodeStartingAuthGeneration = null
       memcodeCallbackOpen.set(false)
+      memcodeCallbackUrl.set('')
       void loadPluginDetail(id).then(() => {
         if (id === FREEFALL_PLUGIN_ID && platform.os === 'macos') {
           void checkFreefallPermissions(false)
@@ -595,6 +679,51 @@ export function PluginDetailView(props: PluginDetailViewProps) {
       })
     })
   })
+
+  try {
+    const unsubAuth = createMcpClient().onServerAuthChanged((ev) => {
+      if (!isMemcode()) return
+      const serverName = ev.serverName || ev.status?.serverName
+      const status = ev.status
+      if (!serverName || !status || serverName !== memcodeState().serverId) return
+      if (memcodeStartingAuthGeneration === memcodeAuthGeneration) {
+        return
+      }
+      if (memcodeSubmittingManualGeneration === memcodeAuthGeneration) {
+        if (status.authenticated || status.state === 'authenticated') {
+          memcodeDeferredAuthSuccessGeneration = memcodeAuthGeneration
+        }
+        return
+      }
+      memcodeAuthSeq += 1
+      const shouldNotify = memcodeCallbackOpen() || memcodeAwaitingAuth
+      memcodeState.update((cur) => ({
+        ...cur,
+        auth: {
+          state: status.state,
+          authenticated: Boolean(status.authenticated),
+          error: status.error
+        }
+      }))
+      if (status.authenticated || status.state === 'authenticated') {
+        memcodeAwaitingAuth = false
+        memcodeCallbackUrl.set('')
+        memcodeCallbackOpen.set(false)
+        errorMessage.set(null)
+        if (shouldNotify) {
+          pushToast({ title: tr('settings.mcp.completeAuthentication'), tone: 'success' })
+          props.onChanged?.()
+        }
+        void loadMemcodeAuth()
+      } else if (status.state === 'error' || status.error) {
+        memcodeAwaitingAuth = false
+        errorMessage.set(status.error || tr('settings.mcp.authFailed'))
+      }
+    })
+    cleanup(unsubAuth)
+  } catch {
+    // Bridge not installed in standalone offline preview
+  }
 
   const togglePluginEnabled = async (nextEnabled: boolean) => {
     const cur = detail()
@@ -1386,7 +1515,12 @@ export function PluginDetailView(props: PluginDetailViewProps) {
                       variant="ghost"
                       size="sm"
                       label={tr('common.cancel')}
-                      onPress={() => memcodeCallbackOpen.set(false)}
+                      onPress={() => {
+                        memcodeAwaitingAuth = false
+                        memcodeDeferredAuthSuccessGeneration = null
+                        memcodeCallbackUrl.set('')
+                        memcodeCallbackOpen.set(false)
+                      }}
                     />
                     <Button
                       variant="primary"

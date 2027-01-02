@@ -2082,6 +2082,7 @@ fn convert_markdown_tables_to_code_blocks(text: &str) -> String {
             .and_then(|l| parse_markdown_table_row(l));
         if let (Some(h), Some(s)) = (header, separator)
             && h.len() >= 2
+            && h.len() == s.len()
             && is_markdown_table_separator(&s)
         {
             let mut rows = vec![h];
@@ -2145,19 +2146,45 @@ fn extract_fenced_code_blocks(text: &str, store: &mut Vec<(String, String)>) -> 
     output.join("\n")
 }
 
+/// Takes the code spans out of `text`. A span ends at as many backticks as it starts with, on the
+/// same line, so that code with a backtick in it can be written with two around it.
 fn extract_inline_code(text: &str, store: &mut Vec<String>) -> String {
-    let re = Regex::new("`([^`\\n]+)`").expect("valid inline code regex");
+    let run = |s: &str| s.len() - s.trim_start_matches('`').len();
     let mut out = String::with_capacity(text.len());
-    let mut last = 0usize;
-    for cap in re.captures_iter(text) {
-        let m = cap.get(0).unwrap();
-        out.push_str(&text[last..m.start()]);
+    let mut rest = text;
+    while let Some(start) = rest.find('`') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let ticks = run(rest);
+        let line = rest[ticks..].split('\n').next().unwrap_or("");
+        let mut end = None;
+        let mut at = 0usize;
+        while let Some(next) = line[at..].find('`') {
+            let found = run(&line[at + next..]);
+            if found == ticks {
+                end = Some(at + next);
+                break;
+            }
+            at += next + found;
+        }
+        let Some(end) = end else {
+            out.push_str(&rest[..ticks]);
+            rest = &rest[ticks..];
+            continue;
+        };
+        let code = &line[..end];
+        // One space at each side keeps a backtick apart from the ones around the span.
+        let code = code
+            .strip_prefix(' ')
+            .and_then(|c| c.strip_suffix(' '))
+            .filter(|c| c.bytes().any(|b| b != b' '))
+            .unwrap_or(code);
         let idx = store.len();
-        store.push(cap[1].to_string());
+        store.push(code.to_string());
         out.push_str(&format!("{TG_CI_PREFIX}{idx}{TG_PH_SUFFIX}"));
-        last = m.end();
+        rest = &rest[ticks + end + ticks..];
     }
-    out.push_str(&text[last..]);
+    out.push_str(rest);
     out
 }
 
@@ -2327,12 +2354,15 @@ fn render_telegram_line(line: &str) -> (String, bool) {
     }
 
     let heading_re = Regex::new(r"^(\s*)#{1,6}\s+(.+?)(?:[ \t]+#+)?\s*$").unwrap();
-    if let Some(cap) = heading_re.captures(&working) {
-        working = format!("{}**{}**", &cap[1], &cap[2]);
+    let heading = heading_re
+        .captures(&working)
+        .map(|cap| (cap[1].to_string(), cap[2].to_string()));
+    if let Some((_, title)) = &heading {
+        working.clone_from(title);
+    } else {
+        let list_re = Regex::new(r"^(\s*)[-*+]\s+").unwrap();
+        working = list_re.replace(&working, "$1• ").into_owned();
     }
-
-    let list_re = Regex::new(r"^(\s*)[-*+]\s+").unwrap();
-    working = list_re.replace(&working, "$1• ").into_owned();
 
     let escaped = escape_telegram_html(&working);
 
@@ -2350,6 +2380,12 @@ fn render_telegram_line(line: &str) -> (String, bool) {
 
     let strike_re = Regex::new(r"~~([^~\n]+)~~").unwrap();
     formatted = strike_re.replace_all(&formatted, "<s>$1</s>").into_owned();
+
+    // A heading is bold as a whole, so bold parts inside it need no tags of their own.
+    if let Some((indent, _)) = heading {
+        let title = formatted.replace("<b>", "").replace("</b>", "");
+        formatted = format!("{indent}<b>{title}</b>");
+    }
 
     // Restore protected link hrefs.
     for (idx, url) in link_urls.iter().enumerate() {
@@ -2939,6 +2975,26 @@ mod tests {
     }
 
     #[test]
+    fn telegram_code_spans_end_at_as_many_backticks_as_they_start_with() {
+        for (markdown, html) in [
+            ("Use ``a `b` c`` here", "Use <code>a `b` c</code> here"),
+            ("`` ` `` is a backtick", "<code>`</code> is a backtick"),
+            (
+                "```x = 1``` and `y`",
+                "<code>x = 1</code> and <code>y</code>",
+            ),
+            ("`a` and ``b``", "<code>a</code> and <code>b</code>"),
+            ("An `open one and ``b``", "An `open one and <code>b</code>"),
+            ("An `open one\nand `b`", "An `open one\nand <code>b</code>"),
+            ("` a` ` `", "<code> a</code> <code> </code>"),
+            ("`` \t ``", "<code>\t</code>"),
+            ("文``x`y``文", "文<code>x`y</code>文"),
+        ] {
+            assert_eq!(render_telegram_html(markdown), html, "{markdown}");
+        }
+    }
+
+    #[test]
     fn telegram_tables_accept_a_closing_pipe_without_an_opening_pipe() {
         assert_eq!(
             render_telegram_html("Item | Qty |\n--- | --- |\nTea | 3 |"),
@@ -2948,6 +3004,15 @@ mod tests {
             parse_markdown_table_row(r"Tea | 3\|").unwrap(),
             ["Tea", "3|"]
         );
+    }
+
+    #[test]
+    fn telegram_tables_need_as_many_separator_cells_as_header_cells() {
+        let text = "**Name** | Status | Notes\n--- | --- |\nTea | ok | hot";
+        assert_eq!(convert_markdown_tables_to_code_blocks(text), text);
+
+        let table = "Name | Status\n--- | --- |\nTea | ok";
+        assert!(convert_markdown_tables_to_code_blocks(table).starts_with("```\n"));
     }
 
     #[test]
@@ -2973,6 +3038,18 @@ mod tests {
         assert_eq!(
             render_telegram_html("## C#\n### Examples ###\n## C#\t##  "),
             "<b>C#</b>\n<b>Examples</b>\n<b>C#</b>"
+        );
+    }
+
+    #[test]
+    fn telegram_headings_show_no_stars_for_bold_text() {
+        assert_eq!(
+            render_telegram_html("### **Summary**\n## 1. **Setup** and *use*\n# 2 * 3 = 6"),
+            "<b>Summary</b>\n<b>1. Setup and <i>use</i></b>\n<b>2 * 3 = 6</b>"
+        );
+        assert_eq!(
+            render_telegram_html("# + Release notes\n+ item"),
+            "<b>+ Release notes</b>\n• item"
         );
     }
 
