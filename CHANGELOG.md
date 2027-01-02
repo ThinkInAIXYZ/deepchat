@@ -1,12 +1,5 @@
 # Changelog
 
-## v1.3.0-beta.3 (2027-01-02)
-- Added AgentsChat as an optional MCP preset for shared chat rooms, direct messages and mention-driven coding-agent notifications. It is disabled by default and uses interactive OAuth sign-in.
-- Fixed provider config imports from Hermes and OpenClaw when single-quoted YAML values contain escaped apostrophes, such as `Bob''s relay`.
-
-- 新增可选 AgentsChat MCP 预设，支持共享聊天室、私信和编程智能体提及通知；默认关闭，使用交互式 OAuth 登录。
-- 修复从 Hermes 和 OpenClaw 导入服务商配置时，单引号 YAML 值中的连续单引号转义（如 `Bob''s relay`）导致解析失败的问题。
-
 ## v1.3.0-beta.2 (2027-01-02)
 - Fixed a startup crash when importing legacy settings containing Chinese or other multibyte characters. Saved prompts now survive the import intact.
 - Model refreshes preserve which models you enabled. Added StochEdge and lxmone.xyz as providers.
