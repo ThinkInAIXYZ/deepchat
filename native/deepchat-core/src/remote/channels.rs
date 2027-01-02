@@ -1538,6 +1538,7 @@ impl Transport {
         // QQ permits four passive replies per direct message and five per group message.
         // Reserve room on the last reply for a readable handoff on overflow.
         let qq_limit = m.qq_limit();
+        let mut split = MessageSplit::new(matches!(self.channel, "telegram" | "discord"));
         let mut remaining = text;
         let mut first = None;
         let mut seq = 0;
@@ -1552,20 +1553,18 @@ impl Transport {
                 "feishu" => FEISHU_OUTBOUND_TEXT_LIMIT,
                 _ => 2000,
             };
-            let mut size = 0;
-            let end = remaining
-                .char_indices()
-                .find(|(_, ch)| {
-                    size += if self.channel == "feishu" {
-                        ch.len_utf8()
-                    } else {
-                        ch.len_utf16()
-                    };
-                    size > limit
-                })
-                .map_or(remaining.len(), |(i, _)| i);
-            let (chunk, rest) = remaining.split_at(end);
-            remaining = rest;
+            let chunk;
+            (chunk, remaining) = match self.channel {
+                // A full message each, as the replies are counted.
+                "qqbot" => {
+                    let (chunk, rest) =
+                        remaining.split_at(fitting_end(remaining, limit, char::len_utf16));
+                    (chunk.into(), rest)
+                }
+                "feishu" => split.next(remaining, limit, char::len_utf8),
+                _ => split.next(remaining, limit, char::len_utf16),
+            };
+            let chunk = chunk.as_ref();
             if chunk.trim().is_empty() {
                 continue;
             }
@@ -1657,6 +1656,239 @@ impl Transport {
             return Err("Empty remote message".into());
         }
         Ok(first)
+    }
+}
+
+/// How far `text` goes in `limit` units, `size` being those of a character.
+fn fitting_end(text: &str, limit: usize, size: fn(char) -> usize) -> usize {
+    let mut used = 0;
+    text.char_indices()
+        .find(|(_, ch)| {
+            used += size(*ch);
+            used > limit
+        })
+        .map_or(text.len(), |(i, _)| i)
+}
+
+/// Whether the first line of `text` would be a heading, a quote, a list item, a table, a rule or
+/// the fence of a code block.
+fn begins_with_mark(text: &str) -> bool {
+    let line = text.split('\n').next().unwrap_or("").trim();
+    let Some(mark) = line.chars().next() else {
+        return false;
+    };
+    let after = line.trim_start_matches(mark);
+    let count = line.len() - after.len();
+    let spaced = after.starts_with(char::is_whitespace);
+    match mark {
+        '>' | '|' => true,
+        '#' => count <= 6 && spaced,
+        '+' => count == 1 && spaced,
+        // Discord has small text too: `-# text`.
+        '-' | '*' | '_' => {
+            (count == 1 && (spaced || after.starts_with('#'))) || (count >= 3 && after.is_empty())
+        }
+        '`' | '~' => parse_code_fence(line).is_some(),
+        _ => false,
+    }
+}
+
+/// Splits a long reply into messages, at the end of a line or a word where there is one. With
+/// `fences`, a Markdown code block that goes on in the next message is closed in this one and
+/// opened again there, so that each message is formatted by itself.
+struct MessageSplit {
+    fences: bool,
+    /// The code block that the last message left open.
+    open: Option<CodeFence>,
+    /// The last message ended within a line.
+    within_line: bool,
+}
+
+/// A line of code that a message may end in.
+struct CodeLine {
+    start: usize,
+    fence: CodeFence,
+}
+
+impl CodeLine {
+    /// Whether the line, cut at `end`, would close its block: one that goes on after three
+    /// backticks and a space does.
+    fn closes_at(&self, text: &str, end: usize) -> bool {
+        is_closing_fence(&text[self.start..end], &self.fence)
+    }
+}
+
+impl MessageSplit {
+    fn new(fences: bool) -> Self {
+        Self {
+            fences,
+            open: None,
+            within_line: false,
+        }
+    }
+
+    /// The next message of `text`, and the text after it. The message is empty if only blank
+    /// text was left out.
+    fn next<'a>(
+        &mut self,
+        text: &'a str,
+        limit: usize,
+        size: fn(char) -> usize,
+    ) -> (std::borrow::Cow<'a, str>, &'a str) {
+        let units = |s: &str| s.chars().map(size).sum::<usize>();
+        let opening = self
+            .open
+            .as_ref()
+            .map(|f| {
+                // The indentation of the fence is taken off every line, this one has none.
+                let indent = if self.within_line { &f.indent } else { "" };
+                format!("{}{}{}\n{indent}", f.indent, f.marker, f.info)
+            })
+            .unwrap_or_default();
+        let room = limit - units(&opening);
+        if fitting_end(text, room, size) == text.len() {
+            return if text.trim().is_empty() {
+                ("".into(), "")
+            } else if opening.is_empty() {
+                (text.into(), "")
+            } else {
+                (format!("{opening}{text}").into(), "")
+            };
+        }
+        let mut reserved = 0;
+        let (mut end, mut open, mut closing);
+        loop {
+            end = self.break_before(text, fitting_end(text, room - reserved, size));
+            (open, closing) = self.open_after(&text[..end]);
+            let over = (units(&text[..end]) + units(&closing)).saturating_sub(room);
+            if over == 0 {
+                break;
+            }
+            // Make room to close the block.
+            reserved += over;
+        }
+        // A block that has only begun goes to the next message as a whole.
+        if let Some((_, Some(start))) = open
+            && !text[..start].trim().is_empty()
+        {
+            end = start;
+            (open, closing) = (None, String::new());
+        } else if let Some(before) = self.break_before_mark(text, end) {
+            end = before;
+            (open, closing) = self.open_after(&text[..end]);
+        }
+        let (body, mut rest) = text.split_at(end);
+        self.open = open.map(|(fence, _)| fence);
+        self.within_line = !body.ends_with('\n');
+        if let Some(fence) = &self.open
+            && !self.within_line
+        {
+            // The block ends right here, and this message closes it already.
+            let line = rest.split_inclusive('\n').next().unwrap_or("");
+            if is_closing_fence(line.trim_end_matches('\n'), fence) {
+                rest = &rest[line.len()..];
+                self.open = None;
+            }
+        }
+        if body.trim().is_empty() {
+            return ("".into(), rest);
+        }
+        if opening.is_empty() && closing.is_empty() {
+            return (body.into(), rest);
+        }
+        (format!("{opening}{body}{closing}").into(), rest)
+    }
+
+    /// The last end of a line before `end`, or else of a word, if that isn't too far back. What
+    /// follows a word begins the next message, so it must not be a mark that means something else
+    /// at the start of a line, like the `#` of a heading.
+    fn break_before(&self, text: &str, end: usize) -> usize {
+        let window = &text[..end];
+        let code = self.code_line(text, end);
+        let closes = |i: usize| code.as_ref().is_some_and(|line| line.closes_at(text, i));
+        let near = |i: &usize| *i * 2 >= end;
+        window
+            .rfind('\n')
+            .map(|i| i + 1)
+            .filter(near)
+            .or_else(|| {
+                window
+                    .rmatch_indices(char::is_whitespace)
+                    .map(|(i, s)| i + s.len())
+                    .take_while(near)
+                    .find(|i| !begins_with_mark(&text[*i..]) && !closes(*i))
+            })
+            .unwrap_or_else(|| match &code {
+                // Nothing but space for as long as the message: only its marks can be parted.
+                Some(line) if line.closes_at(text, end) => {
+                    let marks = text[line.start..].trim_start();
+                    text.len() - marks.len() + 1
+                }
+                _ => end,
+            })
+    }
+
+    /// The line of code that `end` is in, unless it is the one that closes the block.
+    fn code_line(&self, text: &str, end: usize) -> Option<CodeLine> {
+        let start = text[..end].rfind('\n').map_or(0, |i| i + 1);
+        let (fence, _) = self.open_after(&text[..start]).0?;
+        let line = text[start..].split('\n').next().unwrap_or("");
+        (!is_closing_fence(line, &fence)).then_some(CodeLine { start, fence })
+    }
+
+    /// Where to end instead of at `end`, within a line, if what is left of that line begins with a
+    /// mark: before the last character in front of it that can begin a line.
+    fn break_before_mark(&self, text: &str, end: usize) -> Option<usize> {
+        let start = text[..end].rfind('\n').map_or(0, |i| i + 1);
+        if start == end || !begins_with_mark(&text[end..]) {
+            return None;
+        }
+        let code = self.code_line(text, end);
+        let closes = |i: usize| code.as_ref().is_some_and(|line| line.closes_at(text, i));
+        text[start..end]
+            .char_indices()
+            .rev()
+            .map(|(i, c)| (start + i, c))
+            .take_while(|(i, _)| *i * 2 >= end)
+            .find(|(i, c)| !c.is_whitespace() && !begins_with_mark(&text[*i..]) && !closes(*i))
+            .map(|(i, _)| i)
+    }
+
+    /// The code block that is open behind `body`, with where it starts if nothing of it is in
+    /// `body` yet, and the text that closes it.
+    fn open_after(&self, body: &str) -> (Option<(CodeFence, Option<usize>)>, String) {
+        if !self.fences {
+            return (None, String::new());
+        }
+        let mut open = self.open.clone().map(|fence| (fence, None));
+        let mut at = 0;
+        for (i, line) in body.split_inclusive('\n').enumerate() {
+            let start = at;
+            at += line.len();
+            if i == 0 && self.within_line {
+                continue;
+            }
+            let line = line.trim_end_matches('\n');
+            match &mut open {
+                Some((fence, _)) if is_closing_fence(line, fence) => open = None,
+                Some((_, begun)) => {
+                    if !line.trim().is_empty() {
+                        *begun = None;
+                    }
+                }
+                None => {
+                    // One with a very long line would leave no room for the code.
+                    open = parse_code_fence(line)
+                        .filter(|_| line.len() <= 200)
+                        .map(|fence| (fence, Some(start)));
+                }
+            }
+        }
+        let closing = open.as_ref().map_or_else(String::new, |(fence, _)| {
+            let newline = if body.ends_with('\n') { "" } else { "\n" };
+            format!("{newline}{}{}", fence.indent, fence.marker)
+        });
+        (open, closing)
     }
 }
 
