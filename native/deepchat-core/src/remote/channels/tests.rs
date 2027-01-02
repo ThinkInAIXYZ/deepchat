@@ -1340,12 +1340,40 @@ fn a_mark_within_a_line_does_not_begin_a_message() {
         assert_eq!(html.collect::<String>(), text);
     }
     // The same where there is no space to break at.
-    let text = format!("{}```rust\nfor Rust examples.", "文".repeat(3996));
-    let messages = split_reply(&text, 3996, true);
-    assert_eq!(
-        render_telegram_html(&messages[1]),
-        "文```rust\nfor Rust examples."
+    for mark in [
+        "```rust\nfor Rust examples.",
+        ">output.txt",
+        "# Title",
+        "- an item",
+        "| a cell",
+        "---",
+    ] {
+        let text = format!("{}{mark}", "文".repeat(3996));
+        let messages = split_reply(&text, 3996, true);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            render_telegram_html(&messages[1]),
+            format!("文{}", mark.replace('>', "&gt;"))
+        );
+    }
+    // An option of a command is no list, so the command stays in one piece.
+    let text = format!(
+        "{}\n{} --help>output.txt",
+        "x".repeat(3950),
+        "文".repeat(3993)
     );
+    let messages = split_reply(&text, 4000, true);
+    assert_eq!(
+        render_telegram_html(messages.last().unwrap()),
+        "--help&gt;output.txt"
+    );
+    // A line of nothing but marks is still split.
+    for mark in [">", "-", "|", "`"] {
+        assert_eq!(
+            split_reply(&mark.repeat(900), 400, true).concat(),
+            mark.repeat(900)
+        );
+    }
 }
 
 #[test]
