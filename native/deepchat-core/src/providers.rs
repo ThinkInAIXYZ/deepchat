@@ -3607,12 +3607,13 @@ pub struct ProviderCatalogService {
 }
 
 fn apply_saved_model_status(models: &mut [Value], status_map: &HashMap<String, bool>) {
-    for m in models {
-        if let Some(mid) = m.get("id").and_then(Value::as_str)
-            && let Some(&enabled) = status_map.get(mid)
-        {
-            m["enabled"] = json!(enabled);
-        }
+    for model in models {
+        let enabled = model
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|mid| status_map.get(mid).copied())
+            .unwrap_or(false);
+        model["enabled"] = json!(enabled);
     }
 }
 
@@ -3620,32 +3621,16 @@ fn merge_custom_models_by_id(mut base: Vec<Value>, custom_models: &[Value]) -> V
     if custom_models.is_empty() {
         return base;
     }
-    let mut custom_by_id: HashMap<&str, &Value> = HashMap::new();
-    let mut extra_custom = Vec::new();
-    for cm in custom_models {
-        if let Some(mid) = cm.get("id").and_then(Value::as_str) {
-            custom_by_id.insert(mid, cm);
-        } else {
-            extra_custom.push(cm.clone());
-        }
-    }
-    let mut replaced: HashSet<String> = HashSet::new();
-    for m in &mut base {
-        if let Some(mid) = m.get("id").and_then(Value::as_str).map(str::to_owned)
-            && let Some(custom) = custom_by_id.get(mid.as_str())
-        {
-            *m = (*custom).clone();
-            replaced.insert(mid);
-        }
-    }
-    for cm in custom_models {
-        if let Some(mid) = cm.get("id").and_then(Value::as_str)
-            && !replaced.contains(mid)
-        {
-            base.push(cm.clone());
-        }
-    }
-    base.extend(extra_custom);
+    let custom_ids: HashSet<&str> = custom_models
+        .iter()
+        .filter_map(|m| m.get("id").and_then(Value::as_str))
+        .collect();
+    base.retain(|m| {
+        m.get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| !custom_ids.contains(id))
+    });
+    base.extend_from_slice(custom_models);
     base
 }
 
