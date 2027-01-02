@@ -17,6 +17,7 @@ import apiRouteIcon from '../../assets/llm-icons/api-route.svg'
 import apimartIcon from '../../assets/llm-icons/apimart.png'
 import apimodelsIcon from '../../assets/llm-icons/apimodels.png'
 import apistoreIcon from '../../assets/llm-icons/apistore.svg'
+import apivaleIcon from '../../assets/llm-icons/apivale.svg'
 import assetfeedIcon from '../../assets/llm-icons/assetfeed.svg'
 import astraflowIcon from '../../assets/llm-icons/astraflow.png'
 import astrlinkIcon from '../../assets/llm-icons/astrlink.svg'
@@ -243,6 +244,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   xxapi: { src: xxapiIcon, mono: true },
   llmbuzz: { src: llmbuzzIcon, mono: true },
   worldrouter: { src: worldrouterIcon, mono: true },
+  apivale: { src: apivaleIcon, mono: true },
   aigrow: { src: aigrowIcon, mono: true },
   apimodels: { src: apimodelsIcon },
   zeabur: { src: zeaburColorIcon },

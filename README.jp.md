@@ -458,7 +458,7 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
   </tr>
   <tr>
     <td><img src="./apps/desktop-nsh/assets/llm-icons/zhipu-color.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="Zhipu"> <a href="https://open.bigmodel.cn/">Zhipu</a></td>
-    <td></td>
+    <td><img src="./apps/desktop-nsh/assets/llm-icons/apivale.svg#gh-light-mode-only" width="20" height="20" align="absmiddle" alt="APIVALE"> <a href="https://apivale.com/">APIVALE</a></td>
   </tr>
 </table>
 
