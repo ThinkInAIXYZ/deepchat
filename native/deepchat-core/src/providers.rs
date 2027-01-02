@@ -11601,10 +11601,8 @@ fn strip_yaml_comment(line: &str) -> Result<String, String> {
             continue;
         }
         if in_single {
+            // An escaped `''` closes and reopens the string, leaving it open.
             if ch == '\'' {
-                if i + 1 < chars.len() && chars[i + 1] == '\'' {
-                    continue;
-                }
                 in_single = false;
             }
             continue;
@@ -16034,6 +16032,22 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn simple_yaml_keeps_escaped_single_quotes() {
+        let parsed = parse_simple_yaml(
+            "llm:\n  providers:\n    - name: 'Bob''s relay' # team\n      apiKey: 'sk-it''s'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.pointer("/llm/providers/0/name"),
+            Some(&json!("Bob's relay"))
+        );
+        assert_eq!(
+            parsed.pointer("/llm/providers/0/apiKey"),
+            Some(&json!("sk-it's"))
+        );
     }
 
     #[test]
