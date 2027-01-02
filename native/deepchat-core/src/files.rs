@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use zip::ZipArchive;
 
 mod tables;
+mod xlsx_dates;
 
 const MAX_EXTRACTED_CHARS: usize = 512_000;
 const MAX_TEMP_WRITE_BYTES: usize = 25 * 1024 * 1024;
@@ -1400,6 +1401,16 @@ pub fn extract_xlsx(path: &Path) -> Result<String, String> {
         shared_strings = parse_xlsx_shared_strings(&ss_xml);
     }
 
+    let mut read_part = |name: &str| {
+        let mut xml = String::new();
+        if let Ok(mut entry) = zip.by_name(name) {
+            let _ = entry.read_to_string(&mut xml);
+        }
+        xml
+    };
+    let date_styles =
+        xlsx_dates::DateStyles::parse(&read_part("xl/styles.xml"), &read_part("xl/workbook.xml"));
+
     let mut sheet_names: Vec<String> = Vec::new();
     for i in 0..zip.len() {
         if let Ok(entry) = zip.by_index(i) {
@@ -1420,7 +1431,7 @@ pub fn extract_xlsx(path: &Path) -> Result<String, String> {
         if let Ok(mut entry) = zip.by_name(sheet_name) {
             let _ = entry.read_to_string(&mut xml);
         }
-        let rows = parse_xlsx_sheet(&xml, &shared_strings, &mut padding_left);
+        let rows = parse_xlsx_sheet(&xml, &shared_strings, &date_styles, &mut padding_left);
         if rows.is_empty() {
             continue;
         }
@@ -1519,6 +1530,7 @@ fn xlsx_cell_column(cell: &quick_xml::events::BytesStart<'_>) -> Option<usize> {
 fn parse_xlsx_sheet(
     xml: &str,
     shared_strings: &[String],
+    date_styles: &xlsx_dates::DateStyles,
     padding_left: &mut usize,
 ) -> Vec<Vec<String>> {
     let mut reader = XmlReader::from_str(xml);
@@ -1528,6 +1540,7 @@ fn parse_xlsx_sheet(
     // Column after the last cell read, blank or not.
     let mut next_column = 0usize;
     let mut cell_type = String::new();
+    let mut cell_style = 0usize;
     let mut cell_val = String::new();
     let mut in_v = false;
     let mut in_t = false;
@@ -1544,10 +1557,13 @@ fn parse_xlsx_sheet(
                     next_column = 0;
                 } else if local == "c" {
                     cell_type.clear();
+                    cell_style = 0;
                     cell_val.clear();
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == "t" {
-                            cell_type = attr.value.to_string();
+                        match attr.key.as_ref() {
+                            "t" => cell_type = attr.value.to_string(),
+                            "s" => cell_style = attr.value.parse().unwrap_or_default(),
+                            _ => {}
                         }
                     }
                     next_column = xlsx_cell_column(&e).unwrap_or(0).max(next_column) + 1;
@@ -1578,6 +1594,10 @@ fn parse_xlsx_sheet(
                             .and_then(|i| shared_strings.get(i))
                             .cloned()
                             .unwrap_or_default()
+                    } else if matches!(cell_type.as_str(), "" | "n") {
+                        date_styles
+                            .format(cell_style, &cell_val)
+                            .unwrap_or_else(|| cell_val.clone())
                     } else {
                         cell_val.clone()
                     };
@@ -4569,6 +4589,7 @@ mod tests {
             parse_xlsx_sheet(
                 r#"<row><c t="s"><v>0</v></c><c t="str"><v>x &lt; y</v></c><c t="inlineStr"><is><t>A&amp;B</t></is></c></row>"#,
                 &shared,
+                &Default::default(),
                 &mut 1_000,
             ),
             [["Q&A", "x < y", "A&B"]]
@@ -4577,7 +4598,7 @@ mod tests {
 
     #[test]
     fn excel_cells_stay_in_their_column() {
-        let sheet = |xml: &str| parse_xlsx_sheet(xml, &[], &mut 1_000);
+        let sheet = |xml: &str| parse_xlsx_sheet(xml, &[], &Default::default(), &mut 1_000);
         assert_eq!(
             sheet(
                 r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c></row>
@@ -4610,11 +4631,11 @@ mod tests {
         let mut left = 5;
         let far = r#"<row><c r="C1"><v>8</v></c></row>"#.repeat(9);
         assert_eq!(
-            parse_xlsx_sheet(&far, &[], &mut left),
+            parse_xlsx_sheet(&far, &[], &Default::default(), &mut left),
             [["", "", "8"], ["", "", "8"]]
         );
         assert_eq!(left, 0);
-        assert!(parse_xlsx_sheet(&far, &[], &mut left).is_empty());
+        assert!(parse_xlsx_sheet(&far, &[], &Default::default(), &mut left).is_empty());
     }
 
     #[test]
@@ -4821,9 +4842,13 @@ mod tests {
             )
             .unwrap();
             z.write_all(
-                b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row><row><c t=\"s\"><v>2</v></c><c t=\"s\"><v>3</v></c></row><row><c r=\"C3\"><v>7</v></c></row></sheetData></worksheet>",
+                b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row><row><c t=\"s\"><v>2</v></c><c t=\"s\"><v>3</v></c></row><row><c r=\"C3\"><v>7</v></c></row><row><c s=\"1\"><v>46024</v></c><c t=\"str\" s=\"1\"><v>46024</v></c></row></sheetData></worksheet>",
             )
             .unwrap();
+            z.start_file("xl/styles.xml", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(b"<styleSheet><cellXfs><xf/><xf numFmtId=\"14\"/></cellXfs></styleSheet>")
+                .unwrap();
             z.finish().unwrap();
         }
         let xlsx_doc = extract_document(&xlsx_path).unwrap();
@@ -4833,6 +4858,7 @@ mod tests {
                 .contains("| Name | Notes |  |\n| --- | --- | --- |")
         );
         assert!(xlsx_doc.text.contains("|  |  | 7 |"));
+        assert!(xlsx_doc.text.contains("| 2026-01-02 | 46024 |"));
         assert!(xlsx_doc.text.contains(r"| Ada | Line1 Line2 Col\\\|Pipe |"));
 
         // DOCX with intro paragraph + Heading1 + Heading2
