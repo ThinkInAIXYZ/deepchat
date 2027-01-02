@@ -14616,7 +14616,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 151);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 152);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -14729,8 +14729,8 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 97);
-        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 74);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 98);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 75);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
         assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 28);
