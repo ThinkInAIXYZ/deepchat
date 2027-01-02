@@ -1313,6 +1313,10 @@ fn a_code_block_goes_on_in_the_next_message() {
             "   ```\n      b\n   ```".into()
         ]
     );
+    assert_eq!(
+        render_telegram_html("   ```\n      b\n   ```"),
+        "<pre>   b</pre>"
+    );
     // Backticks at the end of such a line don't close the block in the next message.
     assert_eq!(
         split_reply("```\nabcdefghijklmnop ```\nlet\n```", 24, true),
