@@ -2082,6 +2082,7 @@ fn convert_markdown_tables_to_code_blocks(text: &str) -> String {
             .and_then(|l| parse_markdown_table_row(l));
         if let (Some(h), Some(s)) = (header, separator)
             && h.len() >= 2
+            && h.len() == s.len()
             && is_markdown_table_separator(&s)
         {
             let mut rows = vec![h];
@@ -2957,6 +2958,15 @@ mod tests {
             parse_markdown_table_row(r"Tea | 3\|").unwrap(),
             ["Tea", "3|"]
         );
+    }
+
+    #[test]
+    fn telegram_tables_need_as_many_separator_cells_as_header_cells() {
+        let text = "**Name** | Status | Notes\n--- | --- |\nTea | ok | hot";
+        assert_eq!(convert_markdown_tables_to_code_blocks(text), text);
+
+        let table = "Name | Status\n--- | --- |\nTea | ok";
+        assert!(convert_markdown_tables_to_code_blocks(table).starts_with("```\n"));
     }
 
     #[test]
