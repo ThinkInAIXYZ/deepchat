@@ -1400,31 +1400,48 @@ pub fn extract_xlsx(path: &Path) -> Result<String, String> {
         shared_strings = parse_xlsx_shared_strings(&ss_xml);
     }
 
-    let mut sheet_names: Vec<String> = Vec::new();
-    for i in 0..zip.len() {
-        if let Ok(entry) = zip.by_index(i) {
-            let Ok(name_cow) = entry.name() else { continue };
-            let name = name_cow.into_owned();
-            if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
-                sheet_names.push(name);
+    let mut read_part = |name: &str| {
+        let mut xml = String::new();
+        if let Ok(mut entry) = zip.by_name(name) {
+            let _ = entry.read_to_string(&mut xml);
+        }
+        xml
+    };
+    let mut sheets = parse_xlsx_sheet_list(
+        &read_part("xl/workbook.xml"),
+        &read_part("xl/_rels/workbook.xml.rels"),
+    );
+    if sheets.is_empty() {
+        let mut parts: Vec<String> = Vec::new();
+        for i in 0..zip.len() {
+            if let Ok(entry) = zip.by_index(i) {
+                let Ok(name_cow) = entry.name() else { continue };
+                let name = name_cow.into_owned();
+                if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
+                    parts.push(name);
+                }
             }
         }
+        parts.sort_by_key(|s| extract_trailing_number(s));
+        sheets = (1..)
+            .map(|number| format!("Sheet {number}"))
+            .zip(parts)
+            .collect();
     }
-    sheet_names.sort_by_key(|s| extract_trailing_number(s));
 
     // Bounds the empty cells an untrusted workbook can ask for. Text this long is cut off anyway.
     let mut padding_left = 1_000_000usize;
     let mut sections = Vec::new();
-    for (idx, sheet_name) in sheet_names.iter().enumerate() {
+    for (title, part) in &sheets {
         let mut xml = String::new();
-        if let Ok(mut entry) = zip.by_name(sheet_name) {
+        if let Ok(mut entry) = zip.by_name(part) {
             let _ = entry.read_to_string(&mut xml);
         }
         let rows = parse_xlsx_sheet(&xml, &shared_strings, &mut padding_left);
         if rows.is_empty() {
             continue;
         }
-        let mut section = format!("## Sheet {}\n", idx + 1);
+        let mut section = format!("## {title}\n");
         let width = rows.iter().map(Vec::len).max().unwrap_or_default();
         for (r_idx, row) in rows.iter().enumerate() {
             let mut escaped: Vec<String> = row
@@ -1451,6 +1468,49 @@ pub fn extract_xlsx(path: &Path) -> Result<String, String> {
         }
     }
     Ok(sections.join("\n").trim().to_string())
+}
+
+/// Names and parts of the worksheets, in the order of the tabs.
+fn parse_xlsx_sheet_list(workbook_xml: &str, rels_xml: &str) -> Vec<(String, String)> {
+    let elements = |xml: &str, element: &str, keys: [&str; 2]| {
+        let mut reader = XmlReader::from_str(xml);
+        let mut found = Vec::new();
+        while let Ok(event) = reader.read_event() {
+            match event {
+                XmlEvent::Start(e) | XmlEvent::Empty(e)
+                    if local_name(e.name().as_ref()) == element =>
+                {
+                    let [first, second] = keys.map(|key| {
+                        e.attributes()
+                            .flatten()
+                            .find(|attr| local_name(attr.key.as_ref()) == key)
+                            .map(|attr| {
+                                html_escape::decode_html_entities(attr.value.as_ref()).into_owned()
+                            })
+                    });
+                    found.extend(first.zip(second));
+                }
+                XmlEvent::Eof => break,
+                _ => {}
+            }
+        }
+        found
+    };
+    let targets: HashMap<String, String> = elements(rels_xml, "Relationship", ["Id", "Target"])
+        .into_iter()
+        .collect();
+    elements(workbook_xml, "sheet", ["name", "id"])
+        .into_iter()
+        .filter_map(|(name, id)| {
+            let target = targets.get(&id)?;
+            let part = match target.strip_prefix('/') {
+                Some(absolute) => absolute.to_string(),
+                None => format!("xl/{target}"),
+            };
+            // Chart sheets have no cells.
+            part.contains("worksheets/").then_some((name, part))
+        })
+        .collect()
 }
 
 fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
@@ -4572,6 +4632,51 @@ mod tests {
                 &mut 1_000,
             ),
             [["Q&A", "x < y", "A&B"]]
+        );
+    }
+
+    #[test]
+    fn excel_sheets_keep_their_names_and_order() {
+        let workbook = r#"<workbook xmlns:r="r"><sheets><sheet name="Q1 &amp; Q2" sheetId="3" r:id="rId2"/><sheet name="Chart" sheetId="4" r:id="rId3"/><sheet name="Notes" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+        let rels = r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/><Relationship Id="rId3" Target="chartsheets/sheet1.xml"/></Relationships>"#;
+        let sheet = |text: &str| {
+            format!(
+                r#"<sheetData><row><c t="inlineStr"><is><t>{text}</t></is></c></row></sheetData>"#
+            )
+        };
+        let extract = |parts: &[(&str, &str)]| {
+            use std::io::Write;
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let mut z = zip::ZipWriter::new(file.reopen().unwrap());
+            for (name, xml) in parts {
+                z.start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                z.write_all(xml.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+            extract_xlsx(file.path()).unwrap()
+        };
+        let (first, second) = (sheet("first part"), sheet("second part"));
+        let sheets = [
+            ("xl/worksheets/sheet1.xml", first.as_str()),
+            ("xl/worksheets/sheet2.xml", second.as_str()),
+        ];
+        assert_eq!(
+            extract(&sheets),
+            "## Sheet 1\n| first part |\n| --- |\n\n## Sheet 2\n| second part |\n| --- |"
+        );
+        assert_eq!(
+            extract(
+                &[
+                    &sheets[..],
+                    &[
+                        ("xl/workbook.xml", workbook),
+                        ("xl/_rels/workbook.xml.rels", rels),
+                    ],
+                ]
+                .concat()
+            ),
+            "## Q1 & Q2\n| second part |\n| --- |\n\n## Notes\n| first part |\n| --- |"
         );
     }
 
