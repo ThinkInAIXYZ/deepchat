@@ -140,6 +140,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "stepfun-step-plan",
     "tokenlab",
     "upstage",
+    "hips",
 ];
 
 const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
@@ -1356,6 +1357,17 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
         "https://lxmone.xyz/docs/",
         "https://lxmone.xyz/model-plaza",
         "https://lxmone.xyz/v1",
+    ),
+    preset(
+        "hips",
+        "HIPS",
+        "openai-completions",
+        "https://ai.hips.com/v1",
+        "https://hips.com",
+        "https://console.hips.com",
+        "https://hips.com/docs",
+        "https://hips.com/pricing",
+        "https://ai.hips.com/v1",
     ),
     preset(
         "beatapi",
@@ -7551,6 +7563,48 @@ impl ProviderCatalogService {
                 self.discover_openai_derived_models(provider_id, "openrouter", &records);
             models.retain(|model| model["type"] == "chat");
             return Ok(models);
+        }
+        if pid_lower == "hips" {
+            // The list holds every kind of model; keep the ones DeepChat calls.
+            for item in records {
+                let model_id = item["id"].as_str().unwrap_or_default().trim();
+                let hips = &item["hips"];
+                let model_type = match hips["task"].as_str() {
+                    Some("chat") => "chat",
+                    Some("embedding") => "embedding",
+                    Some("image_generation") => "imageGeneration",
+                    _ => continue,
+                };
+                if model_id.is_empty() || !seen.insert(model_id.to_string()) {
+                    continue;
+                }
+                // Features are listed per pool; any pool counts.
+                let has = |name: &str| {
+                    hips["features"].as_object().is_some_and(|pools| {
+                        pools.values().any(|list| {
+                            list.as_array()
+                                .is_some_and(|list| list.iter().any(|f| f == name))
+                        })
+                    })
+                };
+                let caps = self.resolve_model_capabilities(provider_id, model_id);
+                out.push(json!({
+                    "id": model_id,
+                    "name": model_id,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": model_type,
+                    "vision": has("vision"),
+                    "functionCall": has("tools"),
+                    "reasoning": !hips["reasoning_levels"].is_null(),
+                    "enableSearch": false,
+                    "contextLength": positive_u64(hips.get("context_length"))
+                        .unwrap_or(caps.context_length),
+                    "maxTokens": positive_u64(hips.get("max_output_tokens"))
+                        .unwrap_or(caps.max_tokens),
+                }));
+            }
+            return Ok(out);
         }
         if pid_lower == "lxmone" {
             for item in records {
@@ -14603,7 +14657,7 @@ mod tests {
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 151);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 152);
         assert_eq!(providers.len(), BUILTIN_PROVIDER_PRESETS.len());
 
         let mut seen = HashSet::new();
@@ -14716,7 +14770,7 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 97);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 98);
         assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 74);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
@@ -15432,6 +15486,40 @@ mod tests {
                 );
             }
         }
+
+        let models = svc
+            .discover_models_from_payload(
+                preset("hips"),
+                &json!({"data":[
+                    {"id":"chat","hips":{"task":"chat","context_length":131072,
+                        "max_output_tokens":8192,"reasoning_levels":["low","high"],
+                        "features":{"approved":["tools"],"personal":["vision"]}}},
+                    {"id":"chat","hips":{"task":"chat"}},
+                    {"id":"embed","hips":{"task":"embedding","reasoning_levels":null}},
+                    {"id":"image","hips":{"task":"image_generation"}},
+                    {"id":"voice","hips":{"task":"speech"}},
+                    {"id":"text","hips":{"task":"transcription"}}
+                ]}),
+            )
+            .unwrap();
+        let kinds: Vec<_> = models
+            .iter()
+            .map(|m| (m["id"].as_str().unwrap(), m["type"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("chat", "chat"),
+                ("embed", "embedding"),
+                ("image", "imageGeneration")
+            ]
+        );
+        assert_eq!(models[0]["contextLength"], 131_072);
+        assert_eq!(models[0]["maxTokens"], 8192);
+        assert_eq!(models[0]["functionCall"], true);
+        assert_eq!(models[0]["vision"], true);
+        assert_eq!(models[0]["reasoning"], true);
+        assert_eq!(models[1]["reasoning"], false);
 
         let models = svc
             .discover_models_from_payload(

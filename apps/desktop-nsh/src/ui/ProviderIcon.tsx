@@ -70,6 +70,7 @@ import groqColorIcon from '../../assets/llm-icons/groq.svg'
 import gutsverseIcon from '../../assets/llm-icons/gutsverse.svg'
 import heabsyIcon from '../../assets/llm-icons/heabsy.svg'
 import hopbaseIcon from '../../assets/llm-icons/hopbase.svg'
+import hipsIcon from '../../assets/llm-icons/hips.svg'
 import hopscotchIcon from '../../assets/llm-icons/hopscotch.svg'
 import huggingfaceColorIcon from '../../assets/llm-icons/huggingface-color.svg'
 import hunyuanColorIcon from '../../assets/llm-icons/hunyuan-color.svg'
@@ -373,6 +374,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   nodecode: { src: nodecodeIcon },
   tokendance: { src: tokenDanceIcon },
   quicksilverpro: { src: quicksilverProIcon },
+  hips: { src: hipsIcon },
   stochedge: { src: stochedgeIcon },
   lxmone: { src: lxmoneIcon },
   'trace-engine': { src: traceEngineIcon },
@@ -396,6 +398,7 @@ const STRICT_PREFIX_ICON_KEYS = new Set([
   'spicyapi',
   'aiapi-network',
   'quicksilverpro',
+  'hips',
   'stochedge',
   'lxmone',
   'llmhub',
