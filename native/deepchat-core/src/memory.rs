@@ -553,7 +553,16 @@ impl MemoryService {
 
         // 1. FTS5 + escaped LIKE fallback candidates
         let fts_ids: Vec<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let mut ids = Vec::new();
+            // Pairs of CJK characters and FTS words are ranked separately: the pair search has no
+            // word boundaries, so it must not decide matches for the Latin words of the query.
+            let cjk_ids = search_cjk_memories(
+                conn,
+                agent_id,
+                trimmed,
+                max_k * 3,
+                scope_ctx.map(MemoryScopeIds::from_context),
+            )?;
+            let mut fts_only: Vec<String> = Vec::new();
             if let Some(fts_q) = build_memory_fts_match_query(trimmed)
                 && let Ok(mut stmt) = conn.prepare(
                     "SELECT memory_id FROM agent_memory_fts
@@ -565,10 +574,11 @@ impl MemoryService {
                         r.get::<_, String>(0)
                     })
             {
-                for id in rows.flatten() {
-                    ids.push(id);
-                }
+                fts_only.extend(rows.flatten());
             }
+            // FTS goes first: at an equal fused score (both lists' first hits) the word-boundary
+            // match of the Latin term must not lose to a pair-only hit, which has no word boundary.
+            let mut ids = merge_ranked_ids(&fts_only, &cjk_ids);
             if ids.is_empty() {
                 let pat = format!("%{}%", escape_like_pattern(trimmed));
                 if let Ok(mut stmt) = conn.prepare(
@@ -5021,6 +5031,121 @@ fn build_memory_fts_match_query(raw: &str) -> Option<String> {
     }
 }
 
+/// FTS5 indexes a whole Chinese or Japanese phrase as one word, because nothing separates the words
+/// in it. Splits such a query into pairs of neighbouring characters, and the rest of it into words.
+fn cjk_search_terms(query: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for word in query.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        let chars: Vec<char> = word.chars().collect();
+        for run in chars.chunk_by(|a, b| is_cjk_char(*a) == is_cjk_char(*b)) {
+            let size = if is_cjk_char(run[0]) { 2 } else { run.len() };
+            for term in run.windows(size.min(run.len())).map(String::from_iter) {
+                if terms.len() == 64 {
+                    return terms;
+                }
+                if !terms.contains(&term) && !is_recall_stop_word(&term) {
+                    terms.push(term);
+                }
+            }
+        }
+    }
+    terms
+}
+
+/// Ranks the memories of an agent for a query with CJK text by the terms they share with it. Rare
+/// terms count more. Returns nothing for other queries. Only the CJK pairs of the query count here;
+/// its other words keep the word-boundary rules of FTS. With a scope, memories of other scopes are
+/// left out before the ranking, so they cannot fill the limit and push out an eligible memory.
+fn search_cjk_memories(
+    conn: &Connection,
+    agent_id: &str,
+    query: &str,
+    limit: usize,
+    scope: Option<MemoryScopeIds>,
+) -> Result<Vec<String>, String> {
+    if !query.chars().any(is_cjk_char) {
+        return Ok(Vec::new());
+    }
+    let mut terms = cjk_search_terms(query);
+    terms.retain(|term| term.chars().any(is_cjk_char));
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, content FROM agent_memory
+             WHERE agent_id = ?1 AND lifecycle_state = 'active' AND superseded_by IS NULL
+               AND kind NOT IN ('persona', 'working')
+               AND (?2 = 0 OR scope_type = 'agent'
+                    OR (scope_type = 'user' AND scope_id = ?3)
+                    OR (scope_type = 'project' AND scope_id = ?4)
+                    OR (scope_type = 'session' AND scope_id = ?5))
+             ORDER BY importance DESC, created_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let scoped = scope.is_some() as i64;
+    let scope = scope.unwrap_or_default();
+    let rows = stmt
+        .query_map(
+            params![agent_id, scoped, scope.user, scope.project, scope.session],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let mut hits: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut counts = vec![0usize; terms.len()];
+    for (id, content) in rows.flatten() {
+        let content = content.to_lowercase();
+        let found: Vec<usize> = (0..terms.len())
+            .filter(|&i| content.contains(&terms[i]))
+            .collect();
+        if !found.is_empty() {
+            found.iter().for_each(|&i| counts[i] += 1);
+            hits.push((id, found));
+        }
+    }
+    let total = hits.len() as f64;
+    let score = |found: &[usize]| -> f64 {
+        found
+            .iter()
+            .map(|&i| (1.0 + total / counts[i] as f64).ln())
+            .sum()
+    };
+    hits.sort_by(|a, b| score(&b.1).total_cmp(&score(&a.1)));
+    Ok(hits.into_iter().take(limit).map(|(id, _)| id).collect())
+}
+
+/// Scope ids a search may read. A NULL id never equals a column, so a missing id matches nothing.
+#[derive(Default)]
+struct MemoryScopeIds<'a> {
+    user: Option<&'a str>,
+    project: Option<&'a str>,
+    session: Option<&'a str>,
+}
+
+impl<'a> MemoryScopeIds<'a> {
+    fn from_context(ctx: &'a Value) -> Self {
+        let id = |key| ctx.get(key).and_then(Value::as_str);
+        Self {
+            user: id("userId"),
+            project: id("projectId"),
+            session: id("sessionId"),
+        }
+    }
+}
+
+/// Fuses two ranked id lists with reciprocal rank (k=60); ties keep the first list ahead.
+fn merge_ranked_ids(first: &[String], second: &[String]) -> Vec<String> {
+    let mut scores: Vec<(String, f64)> = Vec::new();
+    for list in [first, second] {
+        for (rank, id) in list.iter().enumerate() {
+            let gain = 1.0 / (60.0 + rank as f64 + 1.0);
+            match scores.iter_mut().find(|(seen, _)| seen == id) {
+                Some((_, score)) => *score += gain,
+                None => scores.push((id.clone(), gain)),
+            }
+        }
+    }
+    scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+    scores.into_iter().map(|(id, _)| id).collect()
+}
+
 fn is_cjk_char(ch: char) -> bool {
     matches!(
         ch,
@@ -5212,6 +5337,102 @@ mod tests {
         // All-stopword query falls back gracefully rather than dropping everything
         assert!(build_memory_fts_match_query("what do we use").is_some());
         assert!(build_memory_fts_match_query("??? — !!!").is_none());
+    }
+
+    #[test]
+    fn chinese_memories_are_found_by_part_of_a_sentence() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::ensure_core_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO agent_memory (id, agent_id, content, lifecycle_state, created_at) VALUES
+                ('port', 'a', '测试环境的PostgreSQL端口是5433。', 'active', 1),
+                ('tea', 'a', '用户喜欢喝绿茶，不喜欢咖啡。', 'active', 2),
+                ('env', 'a', '测试环境每天晚上重启。', 'active', 3),
+                ('old', 'a', '测试环境的端口是5432。', 'archived', 4),
+                ('other', 'b', '测试环境的端口是6000。', 'active', 5);",
+        )
+        .unwrap();
+        let search = |query| search_cjk_memories(&conn, "a", query, 8, None).unwrap();
+        assert_eq!(search("测试环境的端口是多少？"), ["port", "env"]);
+        assert_eq!(search("postgresql 端口"), ["port"]);
+        assert_eq!(search("茶"), ["tea"]);
+        assert!(search("PostgreSQL port").is_empty());
+    }
+
+    /// Search through the service entry point with embeddings off, so candidate selection and the
+    /// final scope check run together.
+    async fn search_memories(
+        rows: &str,
+        query: &str,
+        limit: usize,
+        scope: Option<Value>,
+    ) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(dir.path());
+        with_main_db(&core.memory.storage, &core.memory.main_db_handle, |conn| {
+            conn.execute_batch(&format!(
+                "INSERT INTO agent_memory
+                    (id, agent_id, scope_type, scope_id, content, importance, lifecycle_state, created_at)
+                 VALUES {rows};
+                 INSERT INTO agent_memory_fts (memory_id, agent_scope, content)
+                    SELECT id, agent_id, content FROM agent_memory;"
+            ))
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let hits = core
+            .memory
+            .hybrid_search_scoped("a", query, limit, scope.as_ref())
+            .await
+            .unwrap();
+        hits.iter()
+            .map(|hit| hit["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    // Review of #2940: `go` matched inside Django, MongoDB and Google, which outrank `Go 1.24`.
+    #[tokio::test]
+    async fn latin_word_in_a_chinese_query_keeps_its_word_boundary() {
+        let rows = "('django', 'a', 'agent', NULL, 'Django settings', 0.9, 'active', 1),
+                    ('mongo', 'a', 'agent', NULL, 'MongoDB 7', 0.8, 'active', 2),
+                    ('maps', 'a', 'agent', NULL, 'Google Maps', 0.7, 'active', 3),
+                    ('go', 'a', 'agent', NULL, 'Go 1.24', 0.5, 'active', 4)";
+        assert_eq!(search_memories(rows, "Go 版本", 1, None).await, ["go"]);
+    }
+
+    // Review of #2940: FTS found only `Go 1.24`, the pair search only the Python row; both first
+    // hits score 1/61 and the pair list used to win the tie.
+    #[tokio::test]
+    async fn exact_latin_match_wins_tie_against_chinese_pair_only_match() {
+        let rows = "('py', 'a', 'agent', NULL, 'Python版本是3.12', 0.5, 'active', 1),
+                    ('go', 'a', 'agent', NULL, 'Go 1.24', 0.5, 'active', 2)";
+        assert_eq!(search_memories(rows, "Go 版本", 1, None).await, ["go"]);
+    }
+
+    // Control: the tie-break must not override a higher fused score; a memory found by both the
+    // Latin word and the pairs outranks the Latin-only one.
+    #[tokio::test]
+    async fn memory_found_by_both_lists_outranks_latin_only_match() {
+        let rows = "('go', 'a', 'agent', NULL, 'Go 1.24', 0.5, 'active', 1),
+                    ('both', 'a', 'agent', NULL, 'Go 版本是1.24', 0.5, 'active', 2)";
+        assert_eq!(search_memories(rows, "Go 版本", 1, None).await, ["both"]);
+    }
+
+    // Review of #2940: three other-project rows with the same pairs filled the candidate list and
+    // the scope check then dropped all of them, leaving the one memory of the current scope out.
+    #[tokio::test]
+    async fn chinese_candidates_are_scoped_before_the_limit() {
+        let rows = "('mine', 'a', 'project', 'p1', '测试环境在北京', 0.3, 'active', 1),
+                    ('x1', 'a', 'project', 'p2', '测试，试环，环境一', 0.9, 'active', 2),
+                    ('x2', 'a', 'project', 'p2', '测试，试环，环境二', 0.8, 'active', 3),
+                    ('x3', 'a', 'project', 'p2', '测试，试环，环境三', 0.7, 'active', 4)";
+        let scope = json!({"projectId": "p1"});
+        assert_eq!(
+            search_memories(rows, "测试环境", 1, Some(scope)).await,
+            ["mine"]
+        );
+        // Without a scope context every memory of the agent stays eligible.
+        assert_eq!(search_memories(rows, "测试环境", 1, None).await, ["x1"]);
     }
 
     #[test]
