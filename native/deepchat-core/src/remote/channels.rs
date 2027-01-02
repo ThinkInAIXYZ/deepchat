@@ -1732,6 +1732,11 @@ impl MessageSplit {
         {
             end = start;
             (open, closing) = (None, String::new());
+        } else if let Some((fence, _)) = &open
+            && let Some(before) = Self::break_before_fence(text, end, fence)
+        {
+            end = before;
+            (open, closing) = self.open_after(&text[..end]);
         }
         let (body, mut rest) = text.split_at(end);
         self.open = open.map(|(fence, _)| fence);
@@ -1763,6 +1768,20 @@ impl MessageSplit {
         after(window.rmatch_indices('\n').next())
             .or_else(|| after(window.rmatch_indices(char::is_whitespace).next()))
             .unwrap_or(end)
+    }
+
+    /// Where to end instead of at `end`, within a line of code, if what is left of that line would
+    /// close the code block in the next message: before the last of the code in front of it.
+    fn break_before_fence(text: &str, end: usize, fence: &CodeFence) -> Option<usize> {
+        let (before, after) = text.split_at(end);
+        let start = before.rfind('\n').map_or(0, |i| i + 1);
+        if start == end || !is_closing_fence(after.split('\n').next().unwrap_or(""), fence) {
+            return None;
+        }
+        before[start..]
+            .rfind(|c: char| !c.is_whitespace() && !fence.marker.contains(c))
+            .map(|i| start + i)
+            .filter(|i| *i > 0)
     }
 
     /// The code block that is open behind `body`, with where it starts if nothing of it is in
